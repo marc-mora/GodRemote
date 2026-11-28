@@ -20,7 +20,8 @@ has, for each of the two editions, an installer and a portable `.zip` for
 Windows, a universal application (`.dmg`, Intel and Apple Silicon) for macOS
 and a `.deb` package and a `.tar.gz` for Linux, with their checksums in
 `SHA256SUMS.txt`. The executables are not signed: Windows and macOS warn you
-the first time.
+the first time (see the [code signing policy](#code-signing-policy)).
+GodRemote is free software, under the [GPL version 3 or later](#license).
 
 ![SSH terminal](docs/terminal.png)
 
@@ -1463,3 +1464,57 @@ src/
   render.rs       what the window is rendered with (DirectX or OpenGL)
   ui/             interface (egui)
 ```
+
+## Privacy
+
+GodRemote does not collect or send usage data, and has no telemetry or
+advertising. It only connects to the hosts you tell it to; the configuration
+and the credentials stay on your computer (and, if you turn sync on, in the
+folder you choose, encrypted).
+
+The only connection it makes on its own is the **new-version notice**: at
+startup, and at most once a day, it asks `github.com` which is the latest
+published version, without sending any data of yours; it does not download
+or install anything. It can be turned off in **⚙ Settings → Safeguards →
+Notify when a new version is available**, the Windows installer explains it
+before installing, and the hardened SSH edition does not make that query.
+That request is received by GitHub, which applies its own
+[privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+## Code signing policy
+
+The executables published so far are **not signed**. For Windows, the plan
+is to sign them through SignPath Foundation's program for open source
+projects; once that is in place:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- **What is signed**: only this project's Windows executables and
+  installers, built by the public continuous integration (GitHub Actions)
+  from the code in this repository; the build recipe
+  (`.github/workflows/ci.yml` and `empaquetado/`) is part of that code.
+- **Team**:
+  - Committers and reviewers: [marc-mora](https://github.com/marc-mora).
+  - Approvers: [marc-mora](https://github.com/marc-mora).
+- **Every release** is approved by hand before it is signed.
+- **Privacy policy**: the one in the [Privacy](#privacy) section.
+
+To report a signed executable that does not match this code, open an issue
+in the repository.
+
+## License
+
+Copyright © 2026 marc-mora.
+
+GodRemote is free software: you can redistribute it and/or modify it under
+the terms of the **GNU General Public License, version 3 or (at your
+option) any later version** (`GPL-3.0-or-later`), as published by the Free
+Software Foundation. It is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY. The full text is in [`LICENSE`](LICENSE) and ships
+inside every package.
+
+Versions 0.7.0 and 0.8.0 were published declaring the MIT license; the GPL
+applies to what is published afterwards. The third-party libraries it is
+built with keep their own licenses (MIT, Apache 2.0, BSD, ISC, MPL 2.0 and
+similar, all compatible with GPL version 3).

@@ -1,6 +1,7 @@
 ; Instalador de GodRemote para Windows (Inno Setup 6).
 ; Lo llama empaquetado/empaquetar.sh, que define Version, Nombre, Ejecutable,
-; Identificador, Origen, Icono, Salida y Fichero.
+; Identificador, Origen, Icono, Salida, Fichero y Avisos (la carpeta de los
+; textos que se enseñan antes de instalar).
 
 [Setup]
 AppId=GodRemote.{#Identificador}
@@ -24,10 +25,13 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
+; La licencia (GPL) se enseña antes de instalar.
+LicenseFile={#Origen}\LICENSE.txt
 
 [Languages]
-Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
-Name: "en"; MessagesFile: "compiler:Default.isl"
+; Antes de instalar se dice qué conexiones hace el programa por su cuenta.
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"; InfoBeforeFile: "{#Avisos}\aviso-es.txt"
+Name: "en"; MessagesFile: "compiler:Default.isl"; InfoBeforeFile: "{#Avisos}\aviso-en.txt"
 
 [Tasks]
 Name: "escritorio"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -35,6 +39,7 @@ Name: "escritorio"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{c
 [Files]
 Source: "{#Origen}\{#Ejecutable}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Origen}\LEEME.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Origen}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"

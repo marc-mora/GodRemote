@@ -1,0 +1,13 @@
+﻿GodRemote es software libre, bajo la licencia GNU GPL, versión 3 o posterior.
+
+PRIVACIDAD
+
+GodRemote no recoge ni envía datos de uso. Solo se conecta a los equipos que tú le indiques.
+
+La única conexión que hace por su cuenta es el aviso de versión nueva: al arrancar, y como mucho una vez al día, pregunta a github.com cuál es la última versión publicada, sin enviar ningún dato tuyo. Si hay una más nueva lo dice en la barra de estado; no descarga ni instala nada.
+
+Se desactiva en Ajustes > Protecciones > «Avisar cuando haya una versión nueva». La edición «SSH reforzada» no hace esa consulta.
+
+DESINSTALAR
+
+Desde Configuración de Windows > Aplicaciones, como cualquier otro programa.

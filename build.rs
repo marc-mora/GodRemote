@@ -47,7 +47,7 @@ fn windows_resources(manifest_dir: &Path) {
         .set_icon(&icon.to_string_lossy())
         .set("ProductName", "GodRemote")
         .set("FileDescription", "GodRemote")
-        .set("LegalCopyright", "Licencia MIT");
+        .set("LegalCopyright", "GPL-3.0-or-later");
     if let Err(error) = resources.compile() {
         println!("cargo:warning=el ejecutable sale sin icono: {error}");
     }

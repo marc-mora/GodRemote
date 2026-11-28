@@ -30,6 +30,7 @@ linux() {
   mkdir -p "$carpeta"
   install -m 755 "$binarios/$binario" "$carpeta/$visible"
   install -m 644 "$raiz/README.md" "$carpeta/LEEME.md"
+  install -m 644 "$raiz/LICENSE" "$carpeta/LICENSE"
   tar -C "$carpeta" -czf "$salida/$visible-linux-x64.tar.gz" .
 
   # Paquete .deb, con su entrada en el menú de aplicaciones.
@@ -41,6 +42,27 @@ linux() {
   install -m 644 "$raiz/assets/icono-256.png" "$deb/usr/share/icons/hicolor/256x256/apps/$id.png"
   install -m 644 "$raiz/assets/icono.png" "$deb/usr/share/icons/hicolor/512x512/apps/$id.png"
   install -m 644 "$raiz/README.md" "$deb/usr/share/doc/$id/LEEME.md"
+  cat > "$deb/usr/share/doc/$id/copyright" <<COPYRIGHT
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: GodRemote
+Source: https://github.com/marc-mora/GodRemote
+
+Files: *
+Copyright: 2026 marc-mora
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify it
+ under the terms of the GNU General Public License as published by the Free
+ Software Foundation, either version 3 of the License, or (at your option)
+ any later version.
+ .
+ This program is distributed in the hope that it will be useful, but WITHOUT
+ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+ more details.
+ .
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in "/usr/share/common-licenses/GPL-3".
+COPYRIGHT
   sed -e "s|@ID@|$id|g" -e "s|@NOMBRE@|${visible//-/ }|g" -e "s|@RESUMEN@|$resumen|g" \
     "$raiz/empaquetado/linux/aplicacion.desktop" > "$deb/usr/share/applications/$id.desktop"
   local instalado
@@ -70,6 +92,7 @@ macos() {
   mkdir -p "$carpeta"
   install -m 755 "$binarios/$binario" "$carpeta/$visible"
   install -m 644 "$raiz/README.md" "$carpeta/LEEME.md"
+  install -m 644 "$raiz/LICENSE" "$carpeta/LICENSE"
   tar -C "$carpeta" -czf "$salida/$visible-macos-universal.tar.gz" .
 
   # Aplicación (.app) dentro de una imagen de disco.
@@ -77,6 +100,7 @@ macos() {
   local app="$imagen/${visible//-/ }.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   install -m 755 "$binarios/$binario" "$app/Contents/MacOS/$visible"
+  install -m 644 "$raiz/LICENSE" "$app/Contents/Resources/LICENSE"
   local iconos="$trabajo/$id.iconset"
   mkdir -p "$iconos"
   local lado
@@ -108,6 +132,7 @@ windows() {
   mkdir -p "$carpeta"
   cp "$binarios/$binario.exe" "$carpeta/$visible.exe"
   cp "$raiz/README.md" "$carpeta/LEEME.md"
+  cp "$raiz/LICENSE" "$carpeta/LICENSE.txt"
   (cd "$carpeta" && 7z a -tzip "$salida/$visible-windows-x64.zip" . > /dev/null)
 
   # Instalador (Inno Setup): por usuario, sin pedir permisos de administrador.
@@ -122,6 +147,7 @@ windows() {
     "/DVersion=$version" "/DNombre=${visible//-/ }" "/DEjecutable=$visible.exe" "/DIdentificador=$id" \
     "/DOrigen=$(cygpath -w "$carpeta")" "/DIcono=$(cygpath -w "$raiz/assets/icono.ico")" \
     "/DSalida=$(cygpath -w "$salida")" "/DFichero=$visible-windows-x64-instalador" \
+    "/DAvisos=$(cygpath -w "$raiz/empaquetado/windows")" \
     "$(cygpath -w "$raiz/empaquetado/windows/instalador.iss")"
 }
 

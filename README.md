@@ -20,7 +20,9 @@ cifrado para las credenciales.
 hay, para cada una de las dos ediciones, instalador y `.zip` portátil para
 Windows, aplicación universal (`.dmg`, Intel y Apple Silicon) para macOS y
 paquete `.deb` y `.tar.gz` para Linux, con sus sumas en `SHA256SUMS.txt`. Los
-ejecutables no están firmados: Windows y macOS avisan la primera vez.
+ejecutables no están firmados: Windows y macOS avisan la primera vez (véase
+la [política de firma de código](#política-de-firma-de-código-code-signing-policy)).
+GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 
 ![Terminal SSH](docs/terminal.png)
 ![Barra de información del servidor y fondo del terminal](docs/barra-y-fondo.png)
@@ -1458,3 +1460,59 @@ src/
   render.rs       con qué se pinta la ventana (DirectX u OpenGL)
   ui/             interfaz (egui)
 ```
+
+## Privacidad
+
+GodRemote no recoge ni envía datos de uso, y no lleva telemetría ni
+publicidad. Solo se conecta a los equipos que tú le indiques; la
+configuración y las credenciales se quedan en tu equipo (y, si activas la
+sincronización, en la carpeta que elijas, cifradas).
+
+La única conexión que hace por su cuenta es el **aviso de versión nueva**:
+al arrancar, y como mucho una vez al día, pregunta a `github.com` cuál es la
+última versión publicada, sin enviar ningún dato tuyo; no descarga ni
+instala nada. Se desactiva en **⚙ Ajustes → Protecciones → Avisar cuando
+haya una versión nueva**, el instalador de Windows lo explica antes de
+instalar y la edición «SSH reforzada» no hace esa consulta. Esa petición la
+recibe GitHub, que aplica su propia
+[declaración de privacidad](https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement).
+
+## Política de firma de código (Code signing policy)
+
+Los ejecutables publicados hasta ahora **no están firmados**. Para Windows
+está previsto firmarlos con el programa para proyectos de código abierto de
+SignPath Foundation; cuando esté en marcha:
+
+Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- **Qué se firma**: solo los ejecutables e instaladores de Windows de este
+  proyecto, compilados por la integración continua pública (GitHub Actions)
+  a partir del código de este repositorio; la receta de compilación
+  (`.github/workflows/ci.yml` y `empaquetado/`) forma parte de ese código.
+- **Equipo**:
+  - Autores y revisores (*committers and reviewers*):
+    [marc-mora](https://github.com/marc-mora).
+  - Quien aprueba cada firma (*approvers*):
+    [marc-mora](https://github.com/marc-mora).
+- **Cada versión** se aprueba a mano antes de firmarse.
+- **Privacidad**: la de la sección [Privacidad](#privacidad).
+
+Para avisar de un ejecutable firmado que no corresponda a este código, abre
+una incidencia en el repositorio.
+
+## Licencia
+
+Copyright © 2026 marc-mora.
+
+GodRemote es software libre: puedes redistribuirlo y modificarlo bajo los
+términos de la **Licencia Pública General de GNU, versión 3 o (a tu
+elección) cualquier versión posterior** (`GPL-3.0-or-later`), publicada por
+la Free Software Foundation. Se distribuye con la esperanza de que sea útil,
+pero SIN NINGUNA GARANTÍA. El texto completo está en [`LICENSE`](LICENSE) y
+va dentro de cada paquete.
+
+Las versiones 0.7.0 y 0.8.0 se publicaron declarando la licencia MIT; la GPL
+se aplica a lo publicado después. Las librerías de terceros con las que se
+compila conservan sus propias licencias (MIT, Apache 2.0, BSD, ISC, MPL 2.0
+y similares, todas compatibles con la GPL versión 3).

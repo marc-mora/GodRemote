@@ -17,7 +17,7 @@ name = "godremote"
 version = "0.8.0"
 edition = "2024"
 description = "Gestor de conexiones remotas (edición SSH reforzada, sin RDP integrado)"
-license = "MIT"
+license = "GPL-3.0-or-later"
 build = "../build.rs"
 
 [lib]
