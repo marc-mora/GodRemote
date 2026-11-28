@@ -6,10 +6,20 @@
 
 mod backend;
 mod base;
+mod checks;
+mod containers;
+mod inventory;
+mod launch;
+mod rdp;
+mod remote_editor;
+mod sftp_extra;
 mod sync;
+mod tags;
+mod tmux;
 mod ui_main;
 mod ui_tools;
 mod ui_views;
+mod unlock;
 
 /// Una tabla de traducciones.
 pub(super) type Table = &'static [(&'static str, &'static str)];
@@ -18,9 +28,19 @@ pub(super) fn tables() -> &'static [Table] {
     &[
         base::T,
         backend::T,
+        checks::T,
+        containers::T,
+        inventory::T,
+        launch::T,
+        rdp::T,
+        remote_editor::T,
+        sftp_extra::T,
         sync::T,
+        tags::T,
+        tmux::T,
         ui_main::T,
         ui_tools::T,
         ui_views::T,
+        unlock::T,
     ]
 }
