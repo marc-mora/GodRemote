@@ -205,6 +205,22 @@ const CTRL: Modifiers = Modifiers {
     command: true,
 };
 
+/// Lleva el cursor al final del texto con el atajo de cada sistema: Ctrl+Fin
+/// en Linux y Windows; en macOS egui no mueve nada con Ctrl+Fin y lo hace con
+/// Cmd+Flecha abajo.
+fn go_to_end(h: &mut Harness) {
+    if cfg!(target_os = "macos") {
+        let cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        h.key(Key::ArrowDown, cmd);
+    } else {
+        h.key(Key::End, CTRL);
+    }
+}
+
 // --- El texto ---------------------------------------------------------------
 
 #[test]
@@ -646,7 +662,7 @@ fn saving_sends_the_file_as_it_was_written() {
     assert!(h.sent().is_empty());
     assert!(h.sees("No hay cambios que guardar"));
 
-    h.key(Key::End, CTRL);
+    go_to_end(&mut h);
     h.type_text("c=3");
     h.key(Key::Enter, Modifiers::NONE);
     h.key(Key::S, CTRL);
@@ -1100,7 +1116,7 @@ fn odd_files_are_shown_without_trouble() {
     for bytes in samples {
         for name in ["a.sh", "a.yml", "a.json", "a.conf", "Dockerfile", "a.txt"] {
             let mut h = Harness::open(&format!("/tmp/{name}"), &bytes);
-            h.key(Key::End, CTRL);
+            go_to_end(&mut h);
             h.type_text("é");
             h.key(Key::Enter, Modifiers::NONE);
             h.key(Key::Tab, Modifiers::NONE);
