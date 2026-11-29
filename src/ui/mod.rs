@@ -1837,6 +1837,7 @@ impl App {
                 let _ = crate::paths::open_url(crate::update_check::RELEASES_URL);
             }
             self.sync_status(ui);
+            self.dashboard_status(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some((msg, is_error, _)) = &self.toast {
                     let color = if *is_error {

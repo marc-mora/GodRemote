@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{answers, find_program, free_port, is_root, prompter, start_sshd};
 use godremote::fleet::{self, FleetRun, HostJob, HostState, MAX_OUTPUT};
+use godremote::fleet_groups;
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session};
 use godremote::ssh::{Credentials, Endpoint};
@@ -160,4 +161,123 @@ fn a_command_runs_on_several_hosts() {
     assert!(run.hosts.iter().all(|h| h.state == HostState::Cancelled));
     // Lo que ya había escrito se conserva.
     assert!(run.hosts[0].output.contains("empiezo"));
+
+    // --- 5. Salidas agrupadas -------------------------------------------------
+    // Varios «equipos» contestan a la misma orden; lo que dice cada uno sale
+    // de un fichero suyo, como si fueran máquinas distintas.
+    let replies = dir.path().join("respuestas");
+    std::fs::create_dir_all(&replies).unwrap();
+    let usual = "nginx 1.24.0\nworkers 4\nestado activo\n";
+    for name in ["web01", "web02", "web03"] {
+        std::fs::write(replies.join(name), usual).unwrap();
+    }
+    // Espacios al final de línea y líneas vacías finales: la misma salida.
+    std::fs::write(
+        replies.join("web04"),
+        "nginx 1.24.0  \nworkers 4\t\nestado activo\n\n\n",
+    )
+    .unwrap();
+    std::fs::write(replies.join("db01"), usual.replace("1.24.0", "1.18.0")).unwrap();
+    // Bytes que no son UTF-8.
+    std::fs::write(
+        replies.join("raro"),
+        b"nginx 1.24.0\nworkers 4\nestado \xff\xfe\n",
+    )
+    .unwrap();
+    let reply =
+        |name: &str, port: u16| job(name, port, &format!("cat {}/{name}", replies.display()));
+    let (closed_a, closed_b) = (free_port(), free_port());
+    let mut run = start(
+        vec![
+            reply("apagado1", closed_a),
+            reply("web01", port),
+            reply("db01", port),
+            reply("web02", port),
+            reply("raro", port),
+            // Uno que no contesta a tiempo (y termina solo poco después,
+            // para no dejar nada en marcha).
+            job("lento", port, "sleep 14"),
+            reply("web03", port),
+            // No tiene fichero: `cat` protesta y sale con error.
+            reply("roto", port),
+            reply("web04", port),
+            reply("apagado2", closed_b),
+        ],
+        10,
+        8,
+    );
+    wait_finished(&mut run, Duration::from_secs(40));
+    let answers = run.answers();
+    let groups = fleet_groups::group(&answers);
+    let seen: Vec<(String, String)> = groups
+        .iter()
+        .map(|g| (fleet_groups::member_names(g, &answers), g.kind.label()))
+        .collect();
+    let seen: Vec<(&str, &str)> = seen.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // Del grupo más numeroso al menos; los dos apagados, juntos aunque cada
+    // uno tenga su puerto.
+    assert_eq!(seen[0], ("web01, web02, web03, web04", "código 0"));
+    assert_eq!(seen[1].0, "apagado1, apagado2");
+    assert!(
+        seen[1].1.starts_with("error: ") && !seen[1].1.contains("127.0.0.1"),
+        "{seen:?}"
+    );
+    assert_eq!(seen[2], ("db01", "código 0"));
+    assert_eq!(seen[3], ("raro", "código 0"));
+    assert_eq!(seen[4], ("roto", "código 1"));
+    assert_eq!(seen[5], ("lento", "error: no terminó en 8 s"));
+    assert!(groups[0].reference && groups[0].diff.is_none());
+    let changes = |group: &fleet_groups::Group| -> Vec<String> {
+        match group.diff.as_ref().expect("diferencias") {
+            fleet_groups::Diff::TooBig => panic!("no es grande"),
+            fleet_groups::Diff::Lines { lines, .. } => lines
+                .iter()
+                .map(|line| match line {
+                    fleet_groups::DiffLine::Line(fleet_groups::Op::Same, t) => format!("  {t}"),
+                    fleet_groups::DiffLine::Line(fleet_groups::Op::Added, t) => format!("+ {t}"),
+                    fleet_groups::DiffLine::Line(fleet_groups::Op::Removed, t) => format!("- {t}"),
+                    fleet_groups::DiffLine::Gap(n) => format!("… {n}"),
+                })
+                .collect(),
+        }
+    };
+    assert_eq!(
+        changes(&groups[2]),
+        [
+            "- nginx 1.24.0",
+            "+ nginx 1.18.0",
+            "  workers 4",
+            "  estado activo"
+        ]
+    );
+    assert_eq!(
+        changes(&groups[3]),
+        [
+            "  nginx 1.24.0",
+            "  workers 4",
+            "- estado activo",
+            "+ estado \u{fffd}\u{fffd}"
+        ]
+    );
+    let broken = changes(&groups[4]);
+    assert_eq!(broken.len(), 4, "{broken:?}");
+    assert!(broken[3].starts_with("+ cat: "), "{broken:?}");
+    assert!(groups[1].diff.is_none() && groups[5].diff.is_none());
+    let report = run.grouped_report();
+    assert!(
+        report
+            .starts_with("===== 4 equipos · código 0 =====\nEquipos: web01, web02, web03, web04\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains("- nginx 1.24.0\n+ nginx 1.18.0\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains("===== 1 equipo · error: no terminó en 8 s =====\nEquipos: lento\n"),
+        "{report}"
+    );
+    // La vista sin agrupar sigue diciendo lo de cada uno.
+    assert!(run.report().contains("===== db01 (código 0) ====="));
 }

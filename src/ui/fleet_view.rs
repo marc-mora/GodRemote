@@ -2,10 +2,12 @@
 //! y ver, de cada uno, lo que contesta.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use crate::fleet::{FleetRun, HostState};
+use crate::fleet_groups::{self, Diff, DiffLine, Group, GroupKind, Op};
 use crate::i18n::{decimal, tr};
 use crate::macros::MacroStore;
 use crate::model::Tree;
@@ -40,7 +42,23 @@ pub struct FleetWindow {
     /// Se ha pulsado «Ejecutar» y falta el «sí».
     confirming: bool,
     message: Option<(String, bool)>,
+    /// Enseñar una vez cada salida distinta, con los equipos que la dan.
+    grouped: bool,
+    /// Los grupos ya calculados, y para qué estado de la ejecución.
+    groups: Option<GroupCache>,
+    /// Del grupo elegido, la salida entera en vez de sus diferencias.
+    whole_output: bool,
 }
+
+/// Los grupos se calculan cuando cambia algo, no en cada fotograma.
+struct GroupCache {
+    revision: u64,
+    at: Instant,
+    groups: Vec<Group>,
+}
+
+/// Mientras siguen llegando salidas, cada cuánto se reagrupa como mucho.
+const REGROUP_EVERY: Duration = Duration::from_millis(400);
 
 impl FleetWindow {
     pub fn new(folder: Option<Uuid>) -> Self {
@@ -55,6 +73,9 @@ impl FleetWindow {
             shown: None,
             confirming: false,
             message: None,
+            grouped: false,
+            groups: None,
+            whole_output: false,
         }
     }
 
@@ -64,6 +85,31 @@ impl FleetWindow {
             view: Some(view),
             ..Self::new(None)
         }
+    }
+
+    /// Pone al día los grupos, si se están enseñando.
+    fn regroup(&mut self, ctx: &egui::Context) {
+        let Some(run) = self.run.as_ref().filter(|_| self.grouped) else {
+            self.groups = None;
+            return;
+        };
+        if let Some(cache) = &self.groups {
+            if cache.revision == run.revision {
+                return;
+            }
+            // Con salidas largas llegando a trozos, agrupar a cada trozo
+            // sería trabajar de más.
+            let waited = cache.at.elapsed();
+            if !run.is_finished() && waited < REGROUP_EVERY {
+                ctx.request_repaint_after(REGROUP_EVERY - waited);
+                return;
+            }
+        }
+        self.groups = Some(GroupCache {
+            revision: run.revision,
+            at: Instant::now(),
+            groups: fleet_groups::group(&run.answers()),
+        });
     }
 
     /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
@@ -83,6 +129,7 @@ impl FleetWindow {
         let mut request = FleetRequest::None;
         let hosts = self.hosts(tree);
         let running = self.run.as_ref().is_some_and(|run| !run.is_finished());
+        self.regroup(ctx);
         egui::Window::new(tr("Ejecutar en varios equipos"))
             .id(egui::Id::unique("fleet_window"))
             .open(&mut open)
@@ -181,9 +228,20 @@ impl FleetWindow {
                 self.shown = None;
             }
         });
+        let mut list_height = 400.0;
+        if self.run.is_some() {
+            let top = ui.cursor().top();
+            ui.checkbox(&mut self.grouped, tr("Agrupar las salidas iguales"))
+                .on_hover_text(tr(
+                    "Enseña una vez cada salida distinta, con los equipos que la han dado, y \
+                     en qué líneas se apartan los demás de la mayoritaria. Al comparar no \
+                     cuentan los espacios al final de línea ni las líneas vacías finales",
+                ));
+            list_height -= ui.cursor().top() - top;
+        }
         egui::ScrollArea::vertical()
             .id_salt("fleet_hosts")
-            .max_height(400.0)
+            .max_height(list_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if hosts.is_empty() {
@@ -193,9 +251,45 @@ impl FleetWindow {
                         tr("No hay equipos SSH en esta carpeta.")
                     });
                 }
-                match &self.run {
+                match (&self.run, &self.groups) {
+                    // Agrupados: cada salida distinta, una vez.
+                    (Some(run), Some(cache)) => {
+                        let chosen = chosen_group(&cache.groups, run, self.shown);
+                        for (index, group) in cache.groups.iter().enumerate() {
+                            let names: Vec<&str> = group
+                                .members
+                                .iter()
+                                .map(|member| run.hosts[*member].name.as_str())
+                                .collect();
+                            let all = names.join(", ");
+                            ui.horizontal(|ui| {
+                                super::status_dot(ui, group_color(ui, &group.kind));
+                                let mut title = group.title();
+                                if group.reference && cache.groups.len() > 1 {
+                                    title = trf!("{title} (mayoritario)", title);
+                                }
+                                let label = ui
+                                    .add(
+                                        egui::Button::selectable(chosen == Some(index), title)
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(format!("{}\n{all}", group.title()));
+                                if label.clicked() {
+                                    self.shown = Some(run.hosts[group.sample()].id);
+                                    self.whole_output = false;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&all).weak()).truncate(),
+                                )
+                                .on_hover_text(&all);
+                            });
+                        }
+                    }
                     // Con una ejecución hecha (o en curso): su estado.
-                    Some(run) => {
+                    (Some(run), None) => {
                         for host in &run.hosts {
                             ui.horizontal(|ui| {
                                 let (color, text) = match &host.state {
@@ -244,7 +338,7 @@ impl FleetWindow {
                         }
                     }
                     // Antes de ejecutar: en cuáles se va a lanzar.
-                    None => {
+                    (None, _) => {
                         for (id, path) in hosts {
                             let mut included = !self.skipped.contains(id);
                             if ui.checkbox(&mut included, path).changed() {
@@ -368,6 +462,13 @@ impl FleetWindow {
             ui.weak(tr("Aquí aparecerá lo que conteste cada equipo."));
             return;
         };
+        if let Some(cache) = &self.groups {
+            let saved = grouped_output(ui, run, &cache.groups, self.shown, &mut self.whole_output);
+            if saved.is_some() {
+                self.message = saved;
+            }
+            return;
+        }
         // Sin elegir ninguno se enseña el primero que tenga algo que decir.
         let shown = self
             .shown
@@ -413,16 +514,173 @@ impl FleetWindow {
                     ui.colored_label(warn_color(), tr("[salida recortada: era demasiado larga]"));
                 }
             });
-        if save
-            && let Some(path) = rfd::FileDialog::new()
-                .set_title(tr("Guardar la salida de todos los equipos"))
-                .set_file_name(tr("salida-equipos.txt"))
-                .save_file()
+        if save {
+            let saved = save_report(run.report());
+            if saved.is_some() {
+                self.message = saved;
+            }
+        }
+    }
+}
+
+/// Pregunta dónde y guarda el informe. Devuelve el mensaje para la ventana;
+/// `None` si se cancela.
+fn save_report(report: String) -> Option<(String, bool)> {
+    let path = rfd::FileDialog::new()
+        .set_title(tr("Guardar la salida de todos los equipos"))
+        .set_file_name(tr("salida-equipos.txt"))
+        .save_file()?;
+    Some(match std::fs::write(&path, report) {
+        Ok(()) => (trf!("Guardado en {ruta}", ruta = path.display()), false),
+        Err(error) => (trf!("No se pudo guardar: {error}", error), true),
+    })
+}
+
+/// El grupo que se está viendo: el del equipo elegido o, sin elegir, el
+/// primero (el más numeroso).
+fn chosen_group(groups: &[Group], run: &FleetRun, shown: Option<Uuid>) -> Option<usize> {
+    shown
+        .and_then(|id| run.hosts.iter().position(|host| host.id == id))
+        .and_then(|host| groups.iter().position(|g| g.members.contains(&host)))
+        .or(if groups.is_empty() { None } else { Some(0) })
+}
+
+fn group_color(ui: &egui::Ui, kind: &GroupKind) -> egui::Color32 {
+    match kind {
+        GroupKind::Output {
+            code: None | Some(0),
+            ..
+        } => ok_color(),
+        GroupKind::Output { .. } | GroupKind::Failed(_) => error_color(),
+        GroupKind::Cancelled => ui.visuals().weak_text_color(),
+        GroupKind::Pending => warn_color(),
+    }
+}
+
+/// La salida del grupo elegido: entera en el mayoritario y, en los demás,
+/// en qué se apartan de él. Devuelve el mensaje de haber guardado, si se
+/// guarda.
+fn grouped_output(
+    ui: &mut egui::Ui,
+    run: &FleetRun,
+    groups: &[Group],
+    shown: Option<Uuid>,
+    whole_output: &mut bool,
+) -> Option<(String, bool)> {
+    let group = &groups[chosen_group(groups, run, shown)?];
+    let host = &run.hosts[group.sample()];
+    let mut saved = None;
+    // (Lo que ocupe de más la cabecera se le quita a la salida, para que la
+    // ventana mida lo mismo agrupada que sin agrupar.)
+    let top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        ui.strong(match group.members.len() {
+            1 => host.name.clone(),
+            n => trf!("{n} equipos", n),
+        });
+        if ui.button(tr("Copiar su salida")).clicked() {
+            ui.ctx().copy_text(host.output.clone());
+        }
+        if ui
+            .button(tr("Copiar todo"))
+            .on_hover_text(tr(
+                "El informe agrupado: cada salida distinta una vez, con sus equipos y sus \
+                 diferencias",
+            ))
+            .clicked()
         {
-            self.message = Some(match std::fs::write(&path, run.report()) {
-                Ok(()) => (trf!("Guardado en {ruta}", ruta = path.display()), false),
-                Err(error) => (trf!("No se pudo guardar: {error}", error), true),
+            ui.ctx().copy_text(run.grouped_report());
+        }
+        if ui
+            .button(tr("Guardar todo…"))
+            .on_hover_text(tr("Guarda el informe agrupado en un fichero de texto"))
+            .clicked()
+        {
+            saved = save_report(run.grouped_report());
+        }
+    });
+    let row = ui.cursor().top() - top;
+    let names: Vec<&str> = group
+        .members
+        .iter()
+        .map(|member| run.hosts[*member].name.as_str())
+        .collect();
+    let names = names.join(", ");
+    ui.add(
+        egui::Label::new(trf!(
+            "{estado} · {equipos}",
+            estado = group.kind.label(),
+            equipos = names
+        ))
+        .truncate(),
+    )
+    .on_hover_text(&names);
+    let lines = match &group.diff {
+        Some(diff) => {
+            ui.horizontal(|ui| {
+                let color = match diff {
+                    Diff::TooBig => warn_color(),
+                    Diff::Lines { .. } => ui.visuals().text_color(),
+                };
+                ui.colored_label(color, sentence(&fleet_groups::diff_summary(diff)));
+                if matches!(diff, Diff::Lines { .. }) {
+                    ui.checkbox(whole_output, tr("Ver la salida entera"));
+                }
+            });
+            match diff {
+                Diff::Lines { lines, .. } if !*whole_output => Some(lines),
+                // Demasiado grande para compararla: se enseña entera.
+                _ => None,
+            }
+        }
+        None => None,
+    };
+    let height = (210.0 + row - (ui.cursor().top() - top)).max(60.0);
+    let area = egui::ScrollArea::both()
+        .id_salt(("fleet_group_output", lines.is_some()))
+        .max_height(height)
+        .auto_shrink([false, false]);
+    match lines {
+        Some(lines) => {
+            let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+            area.show_rows(ui, row_height, lines.len(), |ui, range| {
+                let weak = ui.visuals().weak_text_color();
+                let normal = ui.visuals().text_color();
+                for line in &lines[range] {
+                    let (text, color) = match line {
+                        DiffLine::Line(Op::Same, text) => (format!("  {text}"), normal),
+                        DiffLine::Line(Op::Added, text) => (format!("+ {text}"), ok_color()),
+                        DiffLine::Line(Op::Removed, text) => (format!("- {text}"), error_color()),
+                        DiffLine::Gap(n) => (trf!("  … {n} línea(s) iguales", n), weak),
+                    };
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).monospace().color(color))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                }
             });
         }
+        None => {
+            area.show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&host.output).monospace())
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                if host.truncated {
+                    ui.colored_label(warn_color(), tr("[salida recortada: era demasiado larga]"));
+                }
+            });
+        }
+    }
+    saved
+}
+
+/// Con la primera letra en mayúscula, para empezar una línea con una frase
+/// que también se usa a mitad de otra.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }

@@ -11,10 +11,11 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 use uuid::Uuid;
 
 use super::util::percent;
+use crate::checks::{self, Check, CheckSpec, Pass};
 use crate::dashboard::{
-    AlertEvent, AlertKind, Column, Dashboard, DashboardSettings, HostJob, HostRow, Link, Options,
-    State, Thresholds, TrendMetric, TrendPoint, brief, fullest_disk, is_real_disk, load_per_core,
-    memory_percent, summarize,
+    AlertEvent, AlertKind, CheckRow, CheckStatus, Column, Dashboard, DashboardSettings, HostJob,
+    HostRow, Link, Options, State, Thresholds, TrendMetric, TrendPoint, brief, fullest_disk,
+    is_real_disk, load_per_core, memory_percent, summarize,
 };
 use crate::i18n::tr;
 use crate::model::Tree;
@@ -31,6 +32,8 @@ pub enum DashboardRequest {
     Open(Uuid),
     /// Reintentar ya la conexión de un equipo, preguntando lo que haga falta.
     Retry(Uuid),
+    /// Repetir ya las comprobaciones de un equipo, sin esperar a que toquen.
+    CheckNow(Uuid),
 }
 
 /// Lo que se elige en la ventana: filtro, orden, qué está desplegado.
@@ -42,6 +45,9 @@ struct View {
     selected: Option<Uuid>,
     show_settings: bool,
     show_history: bool,
+    /// La ventana de las comprobaciones está abierta.
+    show_checks: bool,
+    editor: ChecksEditor,
     /// Orden de las filas ya calculado, y para qué estado se calculó.
     order: Option<(OrderKey, Vec<usize>)>,
 }
@@ -64,7 +70,25 @@ pub struct DashboardWindow {
     /// Alertas de las que aún no se ha avisado, y desde cuándo esperan.
     news: Vec<AlertEvent>,
     news_since: Option<Instant>,
+    /// La ventana está cerrada, pero el panel sigue vigilando en segundo
+    /// plano («Seguir vigilando con la ventana cerrada»).
+    hidden: bool,
+    /// Las comprobaciones con las que el panel está trabajando. Si los
+    /// ajustes traen otras (por la sincronización), no se ejecutan hasta
+    /// que el usuario recargue.
+    applied_checks: Vec<Check>,
     view: View,
+}
+
+/// Lo que se está editando en la ventana de las comprobaciones.
+#[derive(Default)]
+struct ChecksEditor {
+    /// La comprobación a la vista: una guardada con sus cambios, o una
+    /// nueva. Nada de lo que se teclea llega a los equipos hasta que se
+    /// pulsa «Guardar».
+    draft: Option<Check>,
+    /// Se ha pulsado «Eliminar» y falta el «sí».
+    confirm_delete: bool,
 }
 
 /// Lo que se espera antes de avisar de una alerta, por si llegan más: al
@@ -83,6 +107,8 @@ impl DashboardWindow {
             started_connections: 0,
             news: vec![],
             news_since: None,
+            hidden: false,
+            applied_checks: vec![],
             view: View {
                 filter: String::new(),
                 only_problems: false,
@@ -91,6 +117,8 @@ impl DashboardWindow {
                 selected: None,
                 show_settings: false,
                 show_history: true,
+                show_checks: false,
+                editor: ChecksEditor::default(),
                 order: None,
             },
         }
@@ -146,20 +174,27 @@ impl DashboardWindow {
         let saved_view = &mut self.saved_view;
         let restart_needed =
             self.run.is_some() && self.started_connections != settings.max_connections;
+        let checks_pending = self.run.is_some() && self.applied_checks != settings.checks;
+        // La primera vez, tan ancha como pida la tabla con las comprobaciones
+        // (si cabe en la pantalla; si no, la tabla se desplaza a lo ancho).
+        let screen = ctx.content_rect().width();
+        let names = settings.checks.iter().filter(|c| c.enabled);
+        let wide = (width_for(names.map(|c| c.name.as_str())) + 40.0)
+            .clamp(1040.0, (screen - 20.0).max(1040.0));
         let shown = egui::Window::new(tr("📊 Panel de estado"))
             .id(egui::Id::unique("dashboard_window"))
             .open(&mut open)
             .collapsible(true)
             .resizable(true)
-            .default_pos([210.0, 56.0])
-            .default_size([1040.0, 500.0])
+            .default_pos([(screen - wide - 10.0).clamp(10.0, 210.0), 56.0])
+            .default_size([wide, 500.0])
             .min_size([980.0, 260.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     egui::ComboBox::from_id_salt("dashboard_folder")
                         .selected_text(&folder_name)
-                        .width(210.0)
+                        .width(180.0)
                         .show_ui(ui, |ui| {
                             // Elegir una carpeta deja la vista.
                             let mut picked = saved_view.is_none().then_some(*folder);
@@ -178,7 +213,7 @@ impl DashboardWindow {
                     ui.add(
                         egui::TextEdit::singleline(&mut view.filter)
                             .hint_text(tr("🔍 Filtrar por nombre, dirección o estado…"))
-                            .desired_width(250.0),
+                            .desired_width(190.0),
                     );
                     ui.checkbox(&mut view.only_problems, tr("Solo con problemas"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -196,8 +231,26 @@ impl DashboardWindow {
                             .on_hover_text(tr(
                                 "Cada cuánto se actualiza y cuándo salta una alerta",
                             ));
+                        let label = match settings.checks.len() {
+                            0 => tr("☑ Comprobaciones").to_string(),
+                            n => trf!("☑ Comprobaciones ({n})", n),
+                        };
+                        ui.toggle_value(&mut view.show_checks, label)
+                            .on_hover_text(tr(
+                                "Órdenes propias que se ejecutan cada cierto tiempo en los \
+                                 equipos y dicen si algo está bien o mal",
+                            ));
                     });
                 });
+                if checks_pending {
+                    ui.colored_label(
+                        warn_color(),
+                        tr(
+                            "Las comprobaciones han cambiado desde fuera de este panel (por la \
+                            sincronización): las nuevas no se ejecutarán hasta recargar (🔄)",
+                        ),
+                    );
+                }
                 if view.show_settings {
                     ui.separator();
                     settings_ui(ui, settings, restart_needed);
@@ -232,6 +285,16 @@ impl DashboardWindow {
                 });
             });
         drop(state);
+        if view.show_checks {
+            checks_window(
+                ctx,
+                &mut view.show_checks,
+                settings,
+                &folders,
+                *folder,
+                &mut view.editor,
+            );
+        }
         if let Some(run) = &self.run {
             // Plegada (o cerrada), los datos nuevos no hacen repintar.
             run.set_watched(shown.is_some_and(|window| window.inner.is_some()));
@@ -250,6 +313,17 @@ fn summary(ui: &mut egui::Ui, state: &State) {
     let total = state.hosts.len();
     let online = state.online();
     let alerting = state.alerting();
+    let failing = state.failing_checks();
+    if failing > 0 {
+        ui.colored_label(
+            error_color(),
+            match failing {
+                1 => tr("1 comprobación en fallo").to_string(),
+                n => trf!("{n} comprobaciones en fallo", n),
+            },
+        );
+        ui.weak("·");
+    }
     if alerting > 0 {
         ui.colored_label(
             error_color(),
@@ -346,6 +420,13 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     tr("Avisar en la aplicación al saltar o resolverse una alerta"),
                 );
                 ui.end_row();
+                ui.label(tr("Segundo plano"));
+                ui.checkbox(
+                    &mut settings.background,
+                    tr("Seguir vigilando con la ventana cerrada"),
+                )
+                .on_hover_text(tr(BACKGROUND_HELP));
+                ui.end_row();
             });
         ui.add_space(24.0);
         let limits = &mut settings.thresholds;
@@ -427,7 +508,344 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
             });
     });
     if reset {
-        *settings = DashboardSettings::default();
+        // (Las comprobaciones no son umbrales: se quedan como están.)
+        *settings = DashboardSettings {
+            checks: std::mem::take(&mut settings.checks),
+            background: settings.background,
+            ..Default::default()
+        };
+    }
+}
+
+/// Qué hace «Seguir vigilando con la ventana cerrada», y qué no.
+const BACKGROUND_HELP: &str = mark!(
+    "Al cerrar la ventana, el panel sigue conectado a los equipos, ejecutando las \
+     comprobaciones y avisando, mientras GodRemote siga abierto: un indicador en la barra de \
+     estado lo recuerda y vuelve a abrir la ventana. Con GodRemote cerrado no se vigila nada"
+);
+
+/// Nombre de la carpeta de una comprobación.
+fn folder_label(folders: &[(Uuid, String)], folder: Option<Uuid>) -> String {
+    match folder {
+        None => tr("todas las carpetas").to_string(),
+        Some(id) => folders
+            .iter()
+            .find(|(fid, _)| *fid == id)
+            .map(|(_, path)| path.clone())
+            .unwrap_or_else(|| tr("(carpeta eliminada)").into()),
+    }
+}
+
+/// Ventana en la que se definen las comprobaciones. `panel_folder` es la
+/// carpeta del panel: para ella se crean las nuevas.
+fn checks_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    settings: &mut DashboardSettings,
+    folders: &[(Uuid, String)],
+    panel_folder: Option<Uuid>,
+    editor: &mut ChecksEditor,
+) {
+    let mut keep_open = *open;
+    egui::Window::new(tr("Comprobaciones programadas"))
+        .id(egui::Id::unique("dashboard_checks_window"))
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .default_pos([300.0, 110.0])
+        .show(ctx, |ui| {
+            ui.set_width(800.0);
+            ui.weak(tr(
+                "Órdenes propias que el panel ejecuta cada cierto tiempo en los equipos SSH de \
+                 una carpeta y de sus subcarpetas, por la conexión que ya tiene con cada uno, \
+                 para saber si algo está bien o mal. Cada una es una columna de la tabla.",
+            ));
+            ui.separator();
+            ui.allocate_ui_with_layout(
+                egui::vec2(800.0, 340.0),
+                egui::Layout::left_to_right(egui::Align::TOP),
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(240.0);
+                        checks_list(ui, settings, folders, panel_folder, editor);
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(540.0);
+                        check_form(ui, settings, folders, editor);
+                    });
+                },
+            );
+            ui.separator();
+            ui.checkbox(
+                &mut settings.background,
+                tr("Seguir vigilando con la ventana cerrada"),
+            );
+            ui.weak(tr(
+                "Las comprobaciones se ejecutan mientras el panel de la carpeta esté abierto. \
+                 Con esta opción, al cerrar su ventana sigue trabajando en segundo plano \
+                 mientras GodRemote siga abierto (un indicador en la barra de estado lo dice y \
+                 vuelve a abrirla). Con GodRemote cerrado no se vigila nada.",
+            ));
+        });
+    *open = keep_open;
+}
+
+/// La lista de comprobaciones, y los botones para añadir.
+fn checks_list(
+    ui: &mut egui::Ui,
+    settings: &DashboardSettings,
+    folders: &[(Uuid, String)],
+    panel_folder: Option<Uuid>,
+    editor: &mut ChecksEditor,
+) {
+    ui.strong(trf!("Comprobaciones ({n})", n = settings.checks.len()));
+    let chosen = editor.draft.as_ref().map(|draft| draft.id);
+    let mut choose = None;
+    egui::ScrollArea::vertical()
+        .id_salt("dashboard_checks_list")
+        .max_height(272.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if settings.checks.is_empty() && editor.draft.is_none() {
+                ui.weak(tr("Aún no hay ninguna. Crea una o parte de un ejemplo."));
+            }
+            for check in &settings.checks {
+                let selected = chosen == Some(check.id);
+                let folder = folder_label(folders, check.folder);
+                let name = if check.enabled {
+                    RichText::new(&check.name)
+                } else {
+                    RichText::new(&check.name).weak()
+                };
+                let label = ui
+                    .add(egui::Button::selectable(selected, name).truncate())
+                    .on_hover_text(format!("{}\n{}", check.command, check.condition_label()));
+                if label.clicked() && !selected {
+                    choose = Some(check.clone());
+                }
+                let place = if check.enabled {
+                    folder
+                } else {
+                    trf!("{carpeta} · desactivada", carpeta = folder)
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.add(egui::Label::new(RichText::new(place).weak().small()).truncate());
+                });
+            }
+            // La nueva, mientras no se guarde.
+            if let Some(draft) = &editor.draft
+                && !settings.checks.iter().any(|check| check.id == draft.id)
+            {
+                let name = match draft.name.trim() {
+                    "" => tr("(nueva)"),
+                    name => name,
+                };
+                let _ = ui.add(
+                    egui::Button::selectable(true, trf!("{nombre} · sin guardar", nombre = name))
+                        .truncate(),
+                );
+            }
+        });
+    if let Some(check) = choose {
+        editor.draft = Some(check);
+        editor.confirm_delete = false;
+    }
+    let room = settings.checks.len() < checks::MAX_CHECKS;
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(room, egui::Button::new(tr("➕ Nueva")))
+            .clicked()
+        {
+            editor.draft = Some(Check::new(panel_folder));
+            editor.confirm_delete = false;
+        }
+        ui.add_enabled_ui(room, |ui| {
+            ui.menu_button(tr("Ejemplos"), |ui| {
+                for (label, check) in checks::examples(panel_folder) {
+                    if ui.button(tr(label)).clicked() {
+                        editor.draft = Some(check);
+                        editor.confirm_delete = false;
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(tr(
+                "Rellena una comprobación de ejemplo, para retocarla y guardarla",
+            ));
+        });
+    });
+}
+
+/// La ficha de la comprobación elegida. Lo que se cambia aquí no tiene
+/// efecto (ni se ejecuta en ningún equipo) hasta pulsar «Guardar».
+fn check_form(
+    ui: &mut egui::Ui,
+    settings: &mut DashboardSettings,
+    folders: &[(Uuid, String)],
+    editor: &mut ChecksEditor,
+) {
+    let Some(draft) = &mut editor.draft else {
+        ui.weak(tr(
+            "Elige una comprobación de la lista, crea una nueva o parte de un ejemplo.",
+        ));
+        return;
+    };
+    let saved = settings
+        .checks
+        .iter()
+        .position(|check| check.id == draft.id);
+    egui::Grid::new("dashboard_check_form")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label(tr("Nombre"));
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.name)
+                    .desired_width(260.0)
+                    .char_limit(checks::MAX_NAME)
+                    .hint_text(tr("el título de su columna")),
+            );
+            ui.end_row();
+            ui.label(tr("Equipos de"));
+            egui::ComboBox::from_id_salt("dashboard_check_folder")
+                .selected_text(folder_label(folders, draft.folder))
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.folder, None, tr("todas las carpetas"));
+                    for (id, path) in folders {
+                        ui.selectable_value(&mut draft.folder, Some(*id), path);
+                    }
+                });
+            ui.end_row();
+            ui.label(tr("Orden"));
+            ui.add(
+                egui::TextEdit::multiline(&mut draft.command)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(3)
+                    .desired_width(410.0)
+                    .hint_text("systemctl is-active nginx"),
+            );
+            ui.end_row();
+            ui.label(tr("Cada"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.every)
+                        .range(checks::MIN_EVERY..=checks::MAX_EVERY)
+                        .suffix(" s"),
+                );
+                ui.weak(format!("({})", checks::every_label(u64::from(draft.every))));
+                ui.add_space(12.0);
+                ui.label(tr("Tiempo máximo"));
+                ui.add(
+                    egui::DragValue::new(&mut draft.timeout)
+                        .range(1..=checks::MAX_TIMEOUT)
+                        .suffix(" s"),
+                )
+                .on_hover_text(tr(
+                    "Si la orden no ha terminado en este tiempo, se da por fallida y se para",
+                ));
+            });
+            ui.end_row();
+            ui.label(tr("Se da por buena si"));
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("dashboard_check_pass")
+                    .selected_text(tr(draft.pass.label()))
+                    .width(290.0)
+                    .show_ui(ui, |ui| {
+                        for pass in Pass::ALL {
+                            ui.selectable_value(&mut draft.pass, pass, tr(pass.label()));
+                        }
+                    });
+                if draft.pass.needs_text() {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.text)
+                            .desired_width(110.0)
+                            .char_limit(checks::MAX_TEXT),
+                    )
+                    .on_hover_text(tr(
+                        "Se busca tal cual, con sus mayúsculas, en lo que escriba la orden",
+                    ));
+                } else if draft.pass.needs_value() {
+                    ui.add(egui::DragValue::new(&mut draft.value).speed(1.0))
+                        .on_hover_text(tr(
+                            "Se compara con el primer número suelto de la salida (con punto o \
+                             coma decimal)",
+                        ));
+                }
+            });
+            ui.end_row();
+            ui.label(tr("Avisar tras"));
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut draft.failures).range(1..=checks::MAX_FAILURES));
+                ui.label(tr("fallos seguidos")).on_hover_text(tr(
+                    "Un solo fallo puede ser un tropiezo: se ve en la tabla, pero no se \
+                         avisa hasta que se repite. Tras un fallo la comprobación se repite \
+                         antes (al minuto, como mucho) para confirmarlo",
+                ));
+                ui.add_space(12.0);
+                ui.checkbox(&mut draft.enabled, tr("Activa"));
+            });
+            ui.end_row();
+        });
+    ui.add_space(4.0);
+    ui.weak(tr(
+        "Se ejecuta sola en cada equipo, sin terminal, como «ssh equipo 'orden'»: tiene que \
+         terminar por sí misma y no preguntar nada. Lo que escriba se enseña como texto, \
+         recortado.",
+    ));
+    ui.add_space(4.0);
+    let dirty = saved.is_none_or(|at| settings.checks[at] != *draft);
+    let problem = draft.problem();
+    let (mut save, mut discard, mut delete) = (false, false, false);
+    ui.horizontal(|ui| {
+        save = ui
+            .add_enabled(dirty && problem.is_none(), egui::Button::new(tr("Guardar")))
+            .on_hover_text(tr(
+                "Hasta que no se guarda, la comprobación no se ejecuta en ningún equipo",
+            ))
+            .clicked();
+        if ui
+            .add_enabled(dirty, egui::Button::new(tr("Descartar")))
+            .clicked()
+        {
+            discard = true;
+        }
+        if editor.confirm_delete {
+            ui.colored_label(warn_color(), tr("¿Eliminarla?"));
+            delete = ui.button(tr("Sí, eliminar")).clicked();
+            if ui.button(tr("No")).clicked() {
+                editor.confirm_delete = false;
+            }
+        } else if saved.is_some() && ui.button(tr("🗑 Eliminar")).clicked() {
+            editor.confirm_delete = true;
+        }
+        if let Some(problem) = problem {
+            ui.colored_label(warn_color(), tr(problem));
+        } else if dirty {
+            ui.weak(tr("cambios sin guardar"));
+        }
+    });
+    if save {
+        let mut check = draft.clone();
+        check.sanitize();
+        match saved {
+            Some(at) => settings.checks[at] = check.clone(),
+            None => settings.checks.push(check.clone()),
+        }
+        editor.draft = Some(check);
+        editor.confirm_delete = false;
+    } else if discard {
+        editor.draft = saved.map(|at| settings.checks[at].clone());
+        editor.confirm_delete = false;
+    } else if delete {
+        if let Some(at) = saved {
+            settings.checks.remove(at);
+        }
+        editor.draft = None;
+        editor.confirm_delete = false;
     }
 }
 
@@ -444,6 +862,8 @@ enum Cell {
     Uptime,
     Trend,
     Updated,
+    /// Una comprobación (su posición en la lista del panel).
+    Check(usize),
 }
 
 impl Cell {
@@ -463,8 +883,9 @@ impl Cell {
     ];
 
     /// Por qué se ordena al pulsar su título.
-    fn sorts_by(self) -> Option<Column> {
+    fn sorts_by(self, checks: &[CheckSpec]) -> Option<Column> {
         Some(match self {
+            Cell::Check(index) => Column::Check(checks.get(index)?.id),
             Cell::Name => Column::Name,
             Cell::State => Column::State,
             Cell::Latency => Column::Latency,
@@ -479,20 +900,64 @@ impl Cell {
     }
 }
 
-/// Reparte el ancho entre las columnas: la del nombre se queda lo que sobre.
-fn layout(left: f32, width: f32) -> Vec<(Cell, &'static str, f32, f32)> {
+/// Una columna ya colocada.
+#[derive(Debug, Clone, PartialEq)]
+struct Placed {
+    cell: Cell,
+    /// Su título, ya traducido (el de una comprobación es su nombre).
+    title: String,
+    x0: f32,
+    x1: f32,
+}
+
+/// Lo menos que mide la columna del nombre.
+const NAME_MIN: f32 = 130.0;
+
+/// Ancho de la columna de una comprobación: lo que pida su nombre, sin
+/// pasarse (un nombre largo se corta con «…»; entero, al pasar el ratón).
+fn check_width(name: &str) -> f32 {
+    (name.chars().count() as f32 * 7.0 + 22.0).clamp(44.0, 96.0)
+}
+
+/// Lo que necesita la tabla, a lo ancho, con comprobaciones de esos nombres.
+fn width_for<'a>(names: impl Iterator<Item = &'a str>) -> f32 {
     let fixed: f32 = Cell::ALL.iter().map(|(_, _, w)| w).sum();
-    let name = (width - fixed).max(130.0);
+    fixed + NAME_MIN + names.map(check_width).sum::<f32>()
+}
+
+/// Lo que necesita la tabla, a lo ancho, con estas comprobaciones.
+fn needed_width(checks: &[CheckSpec]) -> f32 {
+    width_for(checks.iter().map(|c| c.name.as_str()))
+}
+
+/// Reparte el ancho entre las columnas: la del nombre se queda lo que
+/// sobre. Las comprobaciones van a continuación del estado.
+fn layout(left: f32, width: f32, checks: &[CheckSpec]) -> Vec<Placed> {
+    let name = (width - needed_width(checks) + NAME_MIN).max(NAME_MIN);
     let mut x = left;
-    Cell::ALL
-        .iter()
-        .map(|(cell, title, w)| {
-            let w = if *w == 0.0 { name } else { *w };
-            let range = (*cell, *title, x, x + w);
-            x += w;
-            range
-        })
-        .collect()
+    let mut columns = vec![];
+    let mut place = |cell, title: String, w: f32| {
+        columns.push(Placed {
+            cell,
+            title,
+            x0: x,
+            x1: x + w,
+        });
+        x += w;
+    };
+    for (cell, title, w) in Cell::ALL {
+        place(cell, tr(title).to_string(), if w == 0.0 { name } else { w });
+        if cell == Cell::State {
+            for (index, check) in checks.iter().enumerate() {
+                place(
+                    Cell::Check(index),
+                    check.name.clone(),
+                    check_width(&check.name),
+                );
+            }
+        }
+    }
+    columns
 }
 
 /// Con la coma (o el punto) decimal del idioma en uso.
@@ -538,7 +1003,8 @@ fn cell_text(host: &HostRow, cell: Cell) -> String {
             .updated
             .map(|at| at.format("%H:%M:%S").to_string())
             .unwrap_or_default(),
-        Cell::Trend => String::new(),
+        // (La gráfica y las comprobaciones se dibujan.)
+        Cell::Trend | Cell::Check(_) => String::new(),
     }
 }
 
@@ -615,12 +1081,149 @@ fn details(host: &HostRow) -> String {
             ));
         }
     }
+    for row in &host.checks {
+        lines.push(trf!(
+            "Comprobación «{nombre}»: {estado}",
+            nombre = row.spec.name,
+            estado = check_state(host, row)
+        ));
+    }
     let alerts: Vec<&str> = host.alerts.active().map(|kind| tr(kind.label())).collect();
     if !alerts.is_empty() {
         lines.push(trf!("Alertas: {lista}", lista = alerts.join(", ")));
     }
     lines.push(tr("Doble clic: abrir su terminal").into());
     lines.join("\n")
+}
+
+/// Un momento, para una frase: «las 12:03:10» o, si no es de hoy, con su
+/// fecha.
+fn when(at: Option<chrono::DateTime<chrono::Local>>) -> String {
+    match at {
+        None => "?".to_string(),
+        Some(at) if at.date_naive() == chrono::Local::now().date_naive() => {
+            trf!("las {hora}", hora = at.format("%H:%M:%S"))
+        }
+        Some(at) => trf!(
+            "el {fecha} a las {hora}",
+            fecha = at.format("%Y-%m-%d"),
+            hora = at.format("%H:%M")
+        ),
+    }
+}
+
+/// Cómo está una comprobación en un equipo, en una frase.
+fn check_state(host: &HostRow, row: &CheckRow) -> String {
+    match host.check_status(row) {
+        CheckStatus::Unknown if !host.reachable() => {
+            tr("no se sabe (no hay conexión con el equipo)").to_string()
+        }
+        CheckStatus::Unknown if row.ran.is_none() => tr("aún no se ha ejecutado").to_string(),
+        CheckStatus::Unknown => trf!(
+            "no se sabe (no se pudo ejecutar: {motivo})",
+            motivo = row.detail
+        ),
+        CheckStatus::Ok => trf!("bien desde {cuando}", cuando = when(row.since)),
+        CheckStatus::Failing if row.alerted => {
+            trf!("mal desde {cuando}", cuando = when(row.since))
+        }
+        CheckStatus::Failing => trf!(
+            "ha fallado {n} vez/veces seguidas (se avisa al llegar a {m})",
+            n = row.streak,
+            m = row.spec.failures
+        ),
+    }
+}
+
+/// Cuándo y cómo se ejecuta una comprobación, para quien deja el ratón
+/// sobre su columna.
+fn check_summary(spec: &CheckSpec) -> String {
+    format!(
+        "{}\n{}",
+        brief(&spec.command, 300),
+        trf!(
+            "Cada {cada} · tiempo máximo {maximo} s · buena si {condicion}",
+            cada = checks::every_label(spec.every.as_secs()),
+            maximo = spec.timeout.as_secs().max(1),
+            condicion = spec.condition.label()
+        )
+    )
+}
+
+/// Lo que se enseña, como mucho, de la última salida de una comprobación
+/// al dejar el ratón encima.
+fn output_excerpt(output: &str) -> String {
+    let mut lines: Vec<String> = output.lines().take(12).map(|l| brief(l, 160)).collect();
+    if output.lines().count() > lines.len() {
+        lines.push("…".to_string());
+    }
+    lines.join("\n")
+}
+
+/// Todo lo que se sabe de una comprobación en un equipo.
+fn check_tooltip(ui: &mut egui::Ui, host: &HostRow, row: &CheckRow) {
+    ui.set_max_width(460.0);
+    ui.label(RichText::new(format!("{}: {}", row.spec.name, check_state(host, row))).strong());
+    if let Some(ran) = row.ran {
+        ui.label(trf!(
+            "Última ejecución: {hora} · {detalle}",
+            hora = ran.format("%H:%M:%S"),
+            detalle = row.detail
+        ));
+    }
+    // (Texto que escribió el servidor: se enseña tal cual, sin más.)
+    let output = output_excerpt(&row.output);
+    if !output.is_empty() {
+        ui.weak(tr("Última salida:"));
+        ui.label(RichText::new(output).monospace());
+    }
+    ui.weak(check_summary(&row.spec));
+}
+
+/// Dibuja el estado de una comprobación: una marca si va bien, un aspa si
+/// falla (ámbar mientras es un tropiezo, roja cuando ya se ha avisado) y un
+/// interrogante si no se sabe.
+fn paint_check(
+    painter: &egui::Painter,
+    center: Pos2,
+    status: CheckStatus,
+    alerted: bool,
+    weak: Color32,
+    font: &FontId,
+) {
+    match status {
+        CheckStatus::Ok => {
+            painter.line(
+                vec![
+                    center + egui::vec2(-5.0, 0.5),
+                    center + egui::vec2(-1.5, 4.0),
+                    center + egui::vec2(5.5, -4.5),
+                ],
+                Stroke::new(2.0, ok_color()),
+            );
+        }
+        CheckStatus::Failing => {
+            let color = if alerted { error_color() } else { warn_color() };
+            let stroke = Stroke::new(2.2, color);
+            painter.line_segment(
+                [
+                    center + egui::vec2(-4.5, -4.5),
+                    center + egui::vec2(4.5, 4.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    center + egui::vec2(-4.5, 4.5),
+                    center + egui::vec2(4.5, -4.5),
+                ],
+                stroke,
+            );
+        }
+        CheckStatus::Unknown => {
+            painter.text(center, Align2::CENTER_CENTER, "?", font.clone(), weak);
+        }
+    }
 }
 
 /// Tramos de la minigráfica: cada uno es una línea seguida, y entre uno y
@@ -748,6 +1351,30 @@ fn table(
     view: &mut View,
     settings: &DashboardSettings,
 ) -> Option<DashboardRequest> {
+    // (14 puntos son de la barra de desplazamiento.)
+    let needed = needed_width(&state.checks) + 14.0;
+    let width = ui.available_width();
+    if needed <= width {
+        return table_body(ui, state, view, settings, width);
+    }
+    // Con muchas comprobaciones no cabe: se desplaza a lo ancho.
+    egui::ScrollArea::horizontal()
+        .id_salt("dashboard_wide")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(needed);
+            table_body(ui, state, view, settings, needed)
+        })
+        .inner
+}
+
+fn table_body(
+    ui: &mut egui::Ui,
+    state: &State,
+    view: &mut View,
+    settings: &DashboardSettings,
+    width: f32,
+) -> Option<DashboardRequest> {
     let mut request = None;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let small = FontId::proportional(font.size - 1.0);
@@ -755,25 +1382,40 @@ fn table(
     let table_id = ui.scope_id().with("dashboard_table");
 
     // Cabecera: pulsar un título ordena por esa columna; otra vez, al revés.
-    let width = ui.available_width();
     let (header, _) = ui.allocate_exact_size(egui::vec2(width, row_height), Sense::hover());
-    let columns = layout(header.left(), width - 14.0);
-    for (cell, title, x0, x1) in &columns {
+    let columns = layout(header.left(), width - 14.0, &state.checks);
+    for (index, column) in columns.iter().enumerate() {
+        let Placed {
+            cell,
+            title,
+            x0,
+            x1,
+            ..
+        } = column;
         let rect = Rect::from_min_max(
             Pos2::new(*x0, header.top()),
             Pos2::new(*x1, header.bottom()),
         );
-        let sorts_by = cell.sorts_by();
+        let sorts_by = cell.sorts_by(&state.checks);
         let sorted = sorts_by == Some(view.sort);
-        let mut text = tr(title).to_string();
-        if sorted {
-            text.push_str(if view.descending { " ⬇" } else { " ⬆" });
-        }
+        let arrow = match (sorted, view.descending) {
+            (false, _) => "",
+            (true, true) => " ⬇",
+            (true, false) => " ⬆",
+        };
         let mut color = ui.visuals().strong_text_color();
         if let Some(column) = sorts_by {
+            let hint = match cell {
+                Cell::Check(at) => format!(
+                    "{title}\n{}\n{}",
+                    check_summary(&state.checks[*at]),
+                    tr("Ordenar por esta columna")
+                ),
+                _ => tr("Ordenar por esta columna").to_string(),
+            };
             let response = ui
-                .interact(rect, table_id.with(("title", *title)), Sense::click())
-                .on_hover_text(tr("Ordenar por esta columna"));
+                .interact(rect, table_id.with(("title", index)), Sense::click())
+                .on_hover_text(hint);
             if response.hovered() {
                 ui.painter()
                     .rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -784,25 +1426,34 @@ fn table(
                 } else {
                     view.sort = column;
                     // Los números, de mayor a menor: lo que más preocupa, arriba.
-                    view.descending = !matches!(column, Column::Name | Column::State);
+                    view.descending =
+                        !matches!(column, Column::Name | Column::State | Column::Check(_));
                 }
             }
         } else {
             color = ui.visuals().text_color();
-            ui.interact(rect, table_id.with(("title", *title)), Sense::hover())
+            ui.interact(rect, table_id.with(("title", index)), Sense::hover())
                 .on_hover_text(trf!(
                     "{dato} en los últimos {minutos} min. La raya marca el umbral de la alerta",
                     dato = tr(settings.trend.label()),
                     minutos = settings.trend_minutes
                 ));
         }
-        ui.painter().with_clip_rect(rect).text(
-            Pos2::new(rect.left() + 6.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            font.clone(),
-            color,
-        );
+        // El título, cortado con «…» si no cabe, y la flecha del orden.
+        let painter = ui.painter().with_clip_rect(rect);
+        let arrow = painter.layout_no_wrap(arrow.to_string(), font.clone(), color);
+        let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), color);
+        job.wrap = egui::text::TextWrapping {
+            max_width: (rect.width() - 10.0 - arrow.size().x).max(8.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = painter.layout_job(job);
+        let at = Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+        let after = at + egui::vec2(galley.size().x, 0.0);
+        painter.galley(at, galley, color);
+        painter.galley(after, arrow, color);
     }
 
     // El orden solo se recalcula cuando cambian los datos o lo elegido.
@@ -872,7 +1523,7 @@ fn table(
                 let stale = host.is_stale(now, settings.interval);
                 let data_color = if stale { weak } else { normal };
                 let stats = host.stats.as_ref();
-                for (cell, _, x0, x1) in &columns {
+                for Placed { cell, x0, x1, .. } in &columns {
                     let cell_rect = Rect::from_min_max(
                         Pos2::new(*x0 + 6.0, rect.top()),
                         Pos2::new(*x1 - 4.0, rect.bottom()),
@@ -1012,8 +1663,36 @@ fn table(
                                 sparkline(&clipped, area, host, settings, faint);
                             }
                         }
+                        Cell::Check(at) => {
+                            // (Vacía si a este equipo no le toca.)
+                            if let Some(row) = state.checks.get(*at).and_then(|c| host.check(c.id))
+                            {
+                                paint_check(
+                                    &clipped,
+                                    Pos2::new((*x0 + *x1) / 2.0, rect.center().y),
+                                    host.check_status(row),
+                                    row.alerted,
+                                    weak,
+                                    &font,
+                                );
+                            }
+                        }
                     }
                 }
+                // Sobre una comprobación, el ratón enseña lo de esa
+                // comprobación; en el resto de la fila, lo del equipo.
+                let pointed = ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .filter(|pos| rect.contains(*pos))
+                    .and_then(|pos| {
+                        columns.iter().find_map(|column| match column.cell {
+                            Cell::Check(at) if (column.x0..column.x1).contains(&pos.x) => {
+                                state.checks.get(at).and_then(|c| host.check(c.id))
+                            }
+                            _ => None,
+                        })
+                    });
                 if response.double_clicked() {
                     request = Some(DashboardRequest::Open(host.id));
                 } else if response.clicked() || response.secondary_clicked() {
@@ -1035,14 +1714,29 @@ fn table(
                         request = Some(DashboardRequest::Retry(host.id));
                         ui.close();
                     }
+                    if !host.checks.is_empty()
+                        && ui
+                            .add_enabled(
+                                host.link == Link::Online,
+                                egui::Button::new(tr("☑ Repetir sus comprobaciones ahora")),
+                            )
+                            .on_hover_text(tr("Las ejecuta ya, sin esperar a que les toque"))
+                            .clicked()
+                    {
+                        request = Some(DashboardRequest::CheckNow(host.id));
+                        ui.close();
+                    }
                     if ui.button(tr("Copiar lo que se sabe de él")).clicked() {
                         ui.ctx().copy_text(details(host));
                         ui.close();
                     }
                 });
-                response.on_hover_ui_at_pointer(|ui| {
-                    ui.set_max_width(460.0);
-                    ui.label(details(host));
+                response.on_hover_ui_at_pointer(|ui| match pointed {
+                    Some(row) => check_tooltip(ui, host, row),
+                    None => {
+                        ui.set_max_width(460.0);
+                        ui.label(details(host));
+                    }
                 });
             }
         });
@@ -1054,7 +1748,7 @@ fn table(
 fn history(ui: &mut egui::Ui, state: &State, shown: &mut bool) -> bool {
     let mut clear = false;
     ui.horizontal(|ui| {
-        let active: usize = state.hosts.iter().map(|h| h.alerts.active().count()).sum();
+        let active: usize = state.hosts.iter().map(|h| h.active_alerts()).sum();
         let title = match active {
             0 => tr("🔔 Alertas: ninguna activa").to_string(),
             1 => tr("🔔 Alertas: 1 activa").to_string(),
@@ -1113,7 +1807,91 @@ impl super::App {
     /// Abre el panel de estado de una carpeta (`None`: todos los equipos).
     /// Si ya había uno abierto, lo sustituye y se cierran sus conexiones.
     pub(super) fn open_dashboard(&mut self, folder: Option<Uuid>) {
+        // El de esa carpeta seguía vigilando en segundo plano: es el mismo.
+        if let Some(window) = &mut self.dashboard_window
+            && window.hidden
+            && window.folder == folder
+            && window.run.is_some()
+        {
+            window.hidden = false;
+            return;
+        }
         self.dashboard_window = Some(DashboardWindow::new(folder));
+    }
+
+    /// Dice al panel qué comprobaciones hay y a qué equipos les toca cada
+    /// una: los de su carpeta y los de sus subcarpetas.
+    fn apply_checks(&self, window: &mut DashboardWindow) {
+        let Some(run) = &window.run else {
+            return;
+        };
+        let checks = &self.settings.dashboard.checks;
+        let specs: Vec<CheckSpec> = checks
+            .iter()
+            .filter(|check| check.enabled)
+            .map(Check::spec)
+            .collect();
+        run.set_checks(&specs, |host, id| {
+            checks
+                .iter()
+                .find(|check| check.id == id)
+                .is_some_and(|check| {
+                    check
+                        .folder
+                        .is_none_or(|folder| self.tree.is_inside(folder, host))
+                })
+        });
+        window.applied_checks = checks.clone();
+    }
+
+    /// Indicador de la barra de estado mientras el panel vigila con la
+    /// ventana cerrada: dice si algo va mal y vuelve a abrirla.
+    pub(super) fn dashboard_status(&mut self, ui: &mut egui::Ui) {
+        let Some(window) = self.dashboard_window.as_mut().filter(|w| w.hidden) else {
+            return;
+        };
+        let Some(run) = &window.run else {
+            return;
+        };
+        let (failing, alerting, hosts) = {
+            let state = run.state();
+            (state.failing_checks(), state.alerting(), state.hosts.len())
+        };
+        let (text, color) = match (failing, alerting) {
+            (0, 0) => (
+                trf!("📊 Vigilando {n} equipo(s)", n = hosts),
+                ui.visuals().weak_text_color(),
+            ),
+            (0, 1) => (tr("📊 1 equipo con alertas").to_string(), error_color()),
+            (0, n) => (trf!("📊 {n} equipos con alertas", n), error_color()),
+            (1, _) => (tr("📊 1 comprobación en fallo").to_string(), error_color()),
+            (n, _) => (trf!("📊 {n} comprobaciones en fallo", n), error_color()),
+        };
+        ui.separator();
+        let label = ui
+            .add(egui::Label::new(RichText::new(text).color(color)).sense(Sense::click()))
+            .on_hover_text(tr(
+                "El panel de estado sigue vigilando en segundo plano (pulsa para abrirlo; \
+                 botón derecho para dejar de vigilar). Con GodRemote cerrado no se vigila nada",
+            ));
+        let mut stop = false;
+        label.context_menu(|ui| {
+            if ui.button(tr("📊 Abrir el panel")).clicked() {
+                window.hidden = false;
+                ui.close();
+            }
+            if ui.button(tr("⏹ Dejar de vigilar")).clicked() {
+                stop = true;
+                ui.close();
+            }
+        });
+        if label.clicked() {
+            window.hidden = false;
+        }
+        if stop {
+            // (Al soltarlo se cierran sus conexiones.)
+            self.dashboard_window = None;
+        }
     }
 
     /// Reúne los equipos de la carpeta y arranca el panel.
@@ -1154,6 +1932,7 @@ impl super::App {
             &self.settings.dashboard,
             options,
         ));
+        self.apply_checks(window);
     }
 
     pub(super) fn dashboard_ui(&mut self, ctx: &egui::Context) {
@@ -1205,17 +1984,35 @@ impl super::App {
                 window.news_since = None;
                 if let Some((text, bad)) = summarize(&std::mem::take(&mut window.news)) {
                     self.notify(text, bad);
+                    // (La barra de estado ya está pintada: con la ventana
+                    // cerrada, nada más pediría otro fotograma para verlo.)
+                    ctx.request_repaint();
                 }
             } else {
                 // Un único repintado, para cuando toque avisar.
                 ctx.request_repaint_after(NEWS_DELAY - waited);
             }
         }
-        let (open, changed, request) = window.show(ctx, &self.tree, &mut self.settings.dashboard);
+        let checks_before = self.settings.dashboard.checks.clone();
+        let (open, changed, request) = if window.hidden {
+            // Sin ventana: sigue vigilando, y solo despierta a la
+            // aplicación para avisar.
+            if let Some(run) = &window.run {
+                run.set_watched(false);
+            }
+            (true, false, DashboardRequest::None)
+        } else {
+            window.show(ctx, &self.tree, &mut self.settings.dashboard)
+        };
         if changed {
             self.settings.dashboard.sanitize();
             if let Some(run) = &window.run {
                 run.configure(&self.settings.dashboard);
+            }
+            // Las comprobaciones que el usuario acaba de guardar en esta
+            // ventana se aplican al momento.
+            if self.settings.dashboard.checks != checks_before {
+                self.apply_checks(&mut window);
             }
             if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
                 self.notify(
@@ -1246,9 +2043,30 @@ impl super::App {
                     run.retry(id, endpoint, true);
                 }
             }
+            DashboardRequest::CheckNow(id) => {
+                if let Some(run) = &window.run {
+                    run.check_now(Some(id));
+                }
+            }
         }
         if open {
             self.dashboard_window = Some(window);
+        } else if self.settings.dashboard.background && window.run.is_some() {
+            // Se cierra la ventana, no el panel: sigue en segundo plano.
+            window.hidden = true;
+            window.view.show_checks = false;
+            if let Some(run) = &window.run {
+                run.set_watched(false);
+            }
+            self.dashboard_window = Some(window);
+            self.notify(
+                tr(
+                    "El panel de estado sigue vigilando en segundo plano: el indicador 📊 de la \
+                    barra de estado vuelve a abrirlo",
+                ),
+                false,
+            );
+            self.focus_active_terminal();
         } else {
             self.focus_active_terminal();
         }
@@ -1261,24 +2079,119 @@ mod tests {
 
     #[test]
     fn columns_share_the_width() {
-        let columns = layout(10.0, 1000.0);
+        let columns = layout(10.0, 1000.0, &[]);
         assert_eq!(columns.len(), Cell::ALL.len());
-        assert_eq!(columns[0].2, 10.0);
+        assert_eq!(columns[0].x0, 10.0);
         // Sin huecos ni solapes, y hasta el borde.
         for pair in columns.windows(2) {
-            assert_eq!(pair[0].3, pair[1].2);
+            assert_eq!(pair[0].x1, pair[1].x0);
         }
-        assert_eq!(columns.last().unwrap().3, 1010.0);
+        assert_eq!(columns.last().unwrap().x1, 1010.0);
         // La del nombre no desaparece en una ventana estrecha.
-        let narrow = layout(0.0, 300.0);
-        assert_eq!(narrow[0].3 - narrow[0].2, 130.0);
+        let narrow = layout(0.0, 300.0, &[]);
+        assert_eq!(narrow[0].x1 - narrow[0].x0, 130.0);
         // Todas se pueden ordenar menos la gráfica.
         let unsortable: Vec<Cell> = Cell::ALL
             .iter()
             .map(|(cell, ..)| *cell)
-            .filter(|cell| cell.sorts_by().is_none())
+            .filter(|cell| cell.sorts_by(&[]).is_none())
             .collect();
         assert_eq!(unsortable, [Cell::Trend]);
+    }
+
+    fn spec(name: &str) -> CheckSpec {
+        Check {
+            name: name.into(),
+            command: "true".into(),
+            ..Check::new(None)
+        }
+        .spec()
+    }
+
+    #[test]
+    fn each_check_is_a_column_after_the_state() {
+        let checks = [spec("nginx"), spec("una comprobación de nombre larguísimo")];
+        let needed = needed_width(&checks);
+        let columns = layout(0.0, needed + 100.0, &checks);
+        assert_eq!(columns.len(), Cell::ALL.len() + 2);
+        let cells: Vec<Cell> = columns.iter().map(|c| c.cell).collect();
+        assert_eq!(
+            cells[..5],
+            [
+                Cell::Name,
+                Cell::State,
+                Cell::Check(0),
+                Cell::Check(1),
+                Cell::Latency
+            ]
+        );
+        assert_eq!(columns[2].title, "nginx");
+        // Su ancho va con su nombre, entre un mínimo y un máximo.
+        assert_eq!(columns[2].x1 - columns[2].x0, check_width("nginx"));
+        assert_eq!(check_width("ab"), 44.0);
+        assert_eq!(columns[3].x1 - columns[3].x0, 96.0);
+        // Lo que sobra es para el nombre, y no hay huecos.
+        assert_eq!(columns[0].x1 - columns[0].x0, NAME_MIN + 100.0);
+        for pair in columns.windows(2) {
+            assert_eq!(pair[0].x1, pair[1].x0);
+        }
+        assert_eq!(columns.last().unwrap().x1, needed + 100.0);
+        // Si no cabe, la tabla pide su ancho (y se desplaza): el nombre no
+        // se encoge más.
+        let tight = layout(0.0, 500.0, &checks);
+        assert_eq!(tight[0].x1 - tight[0].x0, NAME_MIN);
+        assert_eq!(tight.last().unwrap().x1, needed);
+        // Se ordena por cada una; una que ya no está, no.
+        assert_eq!(
+            Cell::Check(1).sorts_by(&checks),
+            Some(Column::Check(checks[1].id))
+        );
+        assert_eq!(Cell::Check(7).sorts_by(&checks), None);
+    }
+
+    #[test]
+    fn a_check_is_described_for_whoever_hovers_it() {
+        let nginx = Check {
+            name: "nginx".into(),
+            command: "systemctl is-active nginx".into(),
+            ..Check::new(None)
+        }
+        .spec();
+        assert_eq!(
+            check_summary(&nginx),
+            "systemctl is-active nginx\nCada 5 min · tiempo máximo 20 s · buena si el código de \
+             salida es 0"
+        );
+        // Lo que escribió el servidor: unas pocas líneas, recortadas.
+        let long: String = (1..=30).map(|n| format!("línea {n}\n")).collect();
+        let excerpt = output_excerpt(&long);
+        assert_eq!(excerpt.lines().count(), 13);
+        assert!(excerpt.starts_with("línea 1\n") && excerpt.ends_with("línea 12\n…"));
+        assert_eq!(output_excerpt("inactive"), "inactive");
+        assert_eq!(output_excerpt(&"x".repeat(500)).chars().count(), 161);
+        assert_eq!(when(None), "?");
+        let today = chrono::Local::now();
+        assert_eq!(
+            when(Some(today)),
+            format!("las {}", today.format("%H:%M:%S"))
+        );
+        let old = today - chrono::Duration::days(3);
+        assert!(when(Some(old)).starts_with("el 2"), "{}", when(Some(old)));
+        // Un equipo al que no le toca ninguna no habla de comprobaciones.
+        let mut host = HostRow::new(Uuid::new_v4(), "web01".into(), "root@web01:22".into());
+        assert!(!details(&host).contains("Comprobación"));
+        assert_eq!(folder_label(&[], None), "todas las carpetas");
+        assert_eq!(
+            folder_label(&[], Some(Uuid::new_v4())),
+            "(carpeta eliminada)"
+        );
+        let folder = Uuid::new_v4();
+        assert_eq!(
+            folder_label(&[(folder, "Producción / Web".into())], Some(folder)),
+            "Producción / Web"
+        );
+        host.link = Link::Down("sin red".into());
+        assert!(!host.reachable());
     }
 
     #[test]

@@ -55,6 +55,8 @@ impl HostState {
 pub struct HostResult {
     pub id: Uuid,
     pub name: String,
+    /// `host:puerto`, para reconocerlo en los mensajes de error.
+    pub address: String,
     pub state: HostState,
     /// Salida estándar y de errores, en el orden en que llegaron.
     pub output: String,
@@ -76,6 +78,8 @@ pub struct FleetRun {
     events: std::sync::mpsc::Receiver<Event>,
     cancel: watch::Sender<bool>,
     pub hosts: Vec<HostResult>,
+    /// Sube cada vez que cambia el estado o la salida de algún equipo.
+    pub revision: u64,
     /// Secretos pendientes de guardar en el baúl (los recoge la app).
     pub secrets_to_save: Vec<(String, String)>,
     /// Bytes de salida aún sin convertir a texto (UTF-8 a medias).
@@ -86,6 +90,7 @@ impl FleetRun {
     /// Procesa lo ocurrido desde la última llamada.
     pub fn poll(&mut self) {
         while let Ok(event) = self.events.try_recv() {
+            self.revision += 1;
             match event {
                 Event::State(index, state) => {
                     let host = &mut self.hosts[index];
@@ -155,6 +160,26 @@ impl FleetRun {
         (ok, self.hosts.len() - ok - running, running)
     }
 
+    /// Lo que ha contestado cada equipo, para agruparlo.
+    pub fn answers(&self) -> Vec<crate::fleet_groups::Answer<'_>> {
+        self.hosts
+            .iter()
+            .map(|host| crate::fleet_groups::Answer {
+                name: &host.name,
+                state: &host.state,
+                output: &host.output,
+                truncated: host.truncated,
+                address: &host.address,
+            })
+            .collect()
+    }
+
+    /// El informe con los equipos que han dado lo mismo agrupados.
+    pub fn grouped_report(&self) -> String {
+        let answers = self.answers();
+        crate::fleet_groups::report(&crate::fleet_groups::group(&answers), &answers)
+    }
+
     /// Toda la salida en un solo texto, con una cabecera por equipo.
     pub fn report(&self) -> String {
         let mut out = String::new();
@@ -208,6 +233,11 @@ pub fn run(
         .map(|job| HostResult {
             id: job.id,
             name: job.name.clone(),
+            address: format!(
+                "{}:{}",
+                job.endpoint.session.host.trim(),
+                job.endpoint.session.port
+            ),
             state: HostState::Waiting,
             output: String::new(),
             truncated: false,
@@ -260,6 +290,7 @@ pub fn run(
         events: event_rx,
         cancel: cancel_tx,
         hosts,
+        revision: 0,
         secrets_to_save: vec![],
         partial,
     }

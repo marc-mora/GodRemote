@@ -133,6 +133,10 @@ name = "dashboard"
 path = "../tests/dashboard.rs"
 
 [[test]]
+name = "dashboard_checks"
+path = "../tests/dashboard_checks.rs"
+
+[[test]]
 name = "ssh_certificates"
 path = "../tests/ssh_certificates.rs"
 

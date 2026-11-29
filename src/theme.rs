@@ -1665,6 +1665,18 @@ mod tests {
                     disk: 95.0,
                     unreachable: false,
                 },
+                checks: vec![crate::checks::Check {
+                    name: "cola".into(),
+                    command: "ls /var/spool/cola | wc -l".into(),
+                    every: 60,
+                    timeout: 10,
+                    pass: crate::checks::Pass::Below,
+                    value: 100.0,
+                    failures: 3,
+                    enabled: false,
+                    ..crate::checks::Check::new(Some(uuid::Uuid::new_v4()))
+                }],
+                background: true,
             },
             agent: crate::agent::AgentChoice::Pageant,
             x_server: XServerSettings {

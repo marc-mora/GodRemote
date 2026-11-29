@@ -6,8 +6,13 @@
 //! la latencia. Todo el trabajo —conectar, interpretar las muestras, decidir
 //! las alertas, guardar la tendencia— se hace en segundo plano: la interfaz
 //! solo lee el estado ya calculado, y solo se la despierta cuando cambia.
+//!
+//! Por esa misma conexión corren también las comprobaciones propias del
+//! usuario ([`crate::checks`]): cada equipo ejecuta las suyas de una en una,
+//! cuando les toca, y sus cambios de bien a mal (y de vuelta) entran en el
+//! mismo historial de alertas.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -19,6 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit, watch};
 use uuid::Uuid;
 
+use crate::checks::{Check, CheckSpec, Launch, Report, Verdict};
 use crate::i18n::tr;
 use crate::monitor::{Disk, Probe, Sampler, Stats, format_kb};
 use crate::ssh::{Connected, Endpoint, PromptRequest, Prompter, SshHandle, Waker};
@@ -153,6 +159,14 @@ pub struct DashboardSettings {
     pub notify: bool,
     #[serde(rename = "umbrales")]
     pub thresholds: Thresholds,
+    /// Comprobaciones propias: órdenes que se ejecutan cada cierto tiempo
+    /// en los equipos de una carpeta y dicen si algo está bien o mal.
+    #[serde(rename = "comprobaciones", deserialize_with = "crate::checks::lenient")]
+    pub checks: Vec<Check>,
+    /// Al cerrar la ventana del panel, seguir vigilando en segundo plano
+    /// mientras la aplicación siga abierta.
+    #[serde(rename = "segundo_plano")]
+    pub background: bool,
 }
 
 impl Default for DashboardSettings {
@@ -164,6 +178,8 @@ impl Default for DashboardSettings {
             trend_minutes: 15,
             notify: true,
             thresholds: Thresholds::default(),
+            checks: vec![],
+            background: false,
         }
     }
 }
@@ -179,6 +195,7 @@ impl DashboardSettings {
         self.max_connections = self.max_connections.clamp(1, Self::MAX_CONNECTIONS);
         self.trend_minutes = self.trend_minutes.clamp(1, Self::MAX_TREND_MINUTES);
         self.thresholds.sanitize();
+        crate::checks::sanitize(&mut self.checks);
     }
 
     /// Tiempo que abarca la minigráfica.
@@ -202,16 +219,19 @@ pub enum AlertKind {
     Load,
     Memory,
     Disk,
+    /// Falla alguna de las comprobaciones propias del usuario.
+    Check,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 6] = [
+    pub const ALL: [AlertKind; 7] = [
         AlertKind::Unreachable,
         AlertKind::Access,
         AlertKind::Cpu,
         AlertKind::Load,
         AlertKind::Memory,
         AlertKind::Disk,
+        AlertKind::Check,
     ];
 
     fn index(self) -> usize {
@@ -227,6 +247,7 @@ impl AlertKind {
             AlertKind::Load => tr("carga"),
             AlertKind::Memory => tr("memoria"),
             AlertKind::Disk => tr("disco"),
+            AlertKind::Check => tr("comprobación"),
         }
     }
 }
@@ -285,6 +306,11 @@ impl Alerts {
     /// Las que están activas ahora.
     pub fn active(&self) -> impl Iterator<Item = AlertKind> + '_ {
         AlertKind::ALL.into_iter().filter(|k| self.is_active(*k))
+    }
+
+    /// Pone o quita una alerta sin más: quien llama decide los avisos.
+    fn set(&mut self, kind: AlertKind, active: bool) {
+        self.active[kind.index()] = active;
     }
 
     /// Retira una alerta sin avisar (se ha dejado de vigilar ese dato).
@@ -622,6 +648,92 @@ impl Trend {
 }
 
 // ----------------------------------------------------------------------
+// Comprobaciones
+// ----------------------------------------------------------------------
+
+/// Cómo está una comprobación en un equipo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckStatus {
+    /// Aún no se ha ejecutado, o no se pudo ejecutar: no se sabe.
+    Unknown,
+    Ok,
+    Failing,
+}
+
+/// Una comprobación en un equipo: lo último que se sabe de ella.
+#[derive(Debug, Clone)]
+pub struct CheckRow {
+    pub spec: CheckSpec,
+    pub status: CheckStatus,
+    /// Desde cuándo está así.
+    pub since: Option<DateTime<Local>>,
+    /// Cuándo se ejecutó por última vez.
+    pub ran: Option<DateTime<Local>>,
+    /// Por qué está así, en una frase.
+    pub detail: String,
+    /// Lo último que escribió la orden: texto del servidor, ya acotado y
+    /// sin caracteres de control.
+    pub output: String,
+    /// Fallos seguidos.
+    pub streak: u32,
+    /// Se ha avisado de que falla y aún no de que se ha recuperado.
+    pub alerted: bool,
+    /// Cuándo toca ejecutarla.
+    due: Instant,
+    /// Cuándo empezó su última ejecución.
+    started: Option<Instant>,
+}
+
+impl CheckRow {
+    fn new(spec: CheckSpec, due: Instant) -> Self {
+        Self {
+            spec,
+            status: CheckStatus::Unknown,
+            since: None,
+            ran: None,
+            detail: String::new(),
+            output: String::new(),
+            streak: 0,
+            alerted: false,
+            due,
+            started: None,
+        }
+    }
+}
+
+/// Lo mínimo que se espera entre dos ejecuciones de una comprobación, se
+/// pida lo que se pida.
+const MIN_CHECK_GAP: Duration = Duration::from_millis(50);
+
+/// El texto del aviso de una comprobación que empieza a fallar o se
+/// recupera.
+fn check_news(row: &CheckRow, raised: bool) -> String {
+    let check = &row.spec.name;
+    if !raised {
+        return trf!(
+            "{check}: vuelve a estar bien ({detalle})",
+            check,
+            detalle = row.detail
+        );
+    }
+    // Con la primera línea de lo que dijo la orden, que suele ser el porqué.
+    let said = row.output.lines().map(str::trim).find(|l| !l.is_empty());
+    let detail = match said {
+        Some(line) => format!("{} · «{}»", row.detail, brief(line, 80)),
+        None => row.detail.clone(),
+    };
+    match row.streak {
+        0 | 1 => format!("{check}: {detail}"),
+        n => trf!(
+            "{check}: {detalle} ({n} fallos seguidos)",
+            check,
+            detalle = detail,
+            n
+        ),
+    }
+}
+
+// ----------------------------------------------------------------------
 // Estado de cada equipo
 // ----------------------------------------------------------------------
 
@@ -674,6 +786,9 @@ pub struct HostRow {
     updated_at: Option<Instant>,
     pub trend: Trend,
     pub alerts: Alerts,
+    /// Las comprobaciones que le tocan, con lo último que se sabe de cada
+    /// una.
+    pub checks: Vec<CheckRow>,
 }
 
 impl HostRow {
@@ -693,7 +808,42 @@ impl HostRow {
             updated_at: None,
             trend: Trend::default(),
             alerts: Alerts::default(),
+            checks: vec![],
         }
+    }
+
+    /// `false` si no hay manera de hablar con el equipo: lo que se supiera
+    /// de sus comprobaciones ya no dice cómo está ahora.
+    pub fn reachable(&self) -> bool {
+        !matches!(
+            self.link,
+            Link::Down(_) | Link::NeedsCredential | Link::Rejected(_)
+        )
+    }
+
+    /// Lo que se sabe de una de sus comprobaciones; `None` si no le toca.
+    pub fn check(&self, id: Uuid) -> Option<&CheckRow> {
+        self.checks.iter().find(|row| row.spec.id == id)
+    }
+
+    /// Cómo se ve una comprobación: lo último que dio, salvo que no haya
+    /// conexión con el equipo, que entonces no se sabe (un equipo caído no
+    /// es una comprobación en fallo).
+    pub fn check_status(&self, row: &CheckRow) -> CheckStatus {
+        if self.reachable() {
+            row.status
+        } else {
+            CheckStatus::Unknown
+        }
+    }
+
+    /// Alertas activas: cada dato vigilado y cada comprobación en fallo.
+    pub fn active_alerts(&self) -> usize {
+        self.alerts
+            .active()
+            .filter(|kind| *kind != AlertKind::Check)
+            .count()
+            + self.checks.iter().filter(|row| row.alerted).count()
     }
 
     /// Estado en pocas palabras.
@@ -723,14 +873,34 @@ impl HostRow {
         }
     }
 
-    /// Algo no va bien: sin conexión, sin datos o con alguna alerta.
+    /// Algo no va bien: sin conexión, sin datos, con alguna alerta o con
+    /// una comprobación que acaba de fallar.
     pub fn has_problem(&self) -> bool {
         self.alerts.any()
             || self.probe_error.is_some()
+            || self
+                .checks
+                .iter()
+                .any(|row| row.status == CheckStatus::Failing)
             || matches!(
                 self.link,
                 Link::Down(_) | Link::NeedsCredential | Link::Rejected(_)
             )
+    }
+
+    /// Tiene alguna comprobación a la que ya le toca.
+    #[cfg(test)]
+    fn checks_due(&self, now: Instant) -> bool {
+        self.checks.iter().any(|row| row.due <= now)
+    }
+
+    /// Tiene alguna comprobación a la que le toca y que no se ha ejecutado
+    /// desde `since`. (Una que se repite sin parar —tarda lo mismo que su
+    /// intervalo— no debe impedir que el equipo ceda su turno.)
+    fn checks_owed(&self, now: Instant, since: Instant) -> bool {
+        self.checks
+            .iter()
+            .any(|row| row.due <= now && row.started.is_none_or(|at| at < since))
     }
 
     /// Los datos son viejos: hace más de tres intervalos que no llega una
@@ -752,6 +922,11 @@ impl HostRow {
                 .alerts
                 .active()
                 .any(|k| k.label().to_lowercase() == needle)
+            // Por el nombre de una comprobación: los equipos en los que falla.
+            || self.checks.iter().any(|row| {
+                row.status == CheckStatus::Failing
+                    && row.spec.name.to_lowercase().contains(needle)
+            })
     }
 }
 
@@ -762,8 +937,21 @@ pub struct AlertEvent {
     pub host: Uuid,
     pub name: String,
     pub kind: AlertKind,
+    /// Nombre de la comprobación, si la alerta es de una.
+    pub check: Option<String>,
     pub raised: bool,
     pub detail: String,
+}
+
+impl AlertEvent {
+    /// De qué es la alerta, en una palabra: el dato vigilado o el nombre de
+    /// la comprobación.
+    pub fn what(&self) -> String {
+        match &self.check {
+            Some(name) => name.clone(),
+            None => self.kind.label().to_string(),
+        }
+    }
 }
 
 /// Entradas que guarda el historial de alertas.
@@ -783,11 +971,16 @@ pub enum Column {
     Disk,
     Uptime,
     Updated,
+    /// Una comprobación: primero donde falla.
+    Check(Uuid),
 }
 
 /// Lo que la interfaz pinta: se calcula en segundo plano.
 pub struct State {
     pub hosts: Vec<HostRow>,
+    /// Las comprobaciones que le tocan a algún equipo, por orden: las
+    /// columnas de la tabla.
+    pub checks: Vec<CheckSpec>,
     /// Alertas recientes, de la más antigua a la más nueva.
     pub history: VecDeque<AlertEvent>,
     /// Sube cada vez que cambia algo de lo que se ve.
@@ -797,17 +990,22 @@ pub struct State {
     news: Vec<AlertEvent>,
     /// Secretos pendientes de guardar en el baúl.
     secrets: Vec<(String, String)>,
+    /// Ha saltado o se ha resuelto alguna alerta: la interfaz tiene que
+    /// enterarse aunque la ventana no esté a la vista.
+    attention: bool,
 }
 
 impl State {
     fn new(hosts: Vec<HostRow>, settings: DashboardSettings) -> Self {
         Self {
             hosts,
+            checks: vec![],
             history: VecDeque::new(),
             revision: 0,
             settings,
             news: vec![],
             secrets: vec![],
+            attention: false,
         }
     }
 
@@ -816,15 +1014,28 @@ impl State {
     }
 
     fn record(&mut self, index: usize, change: AlertChange) {
+        self.record_event(index, change.kind, None, change.raised, change.detail);
+    }
+
+    fn record_event(
+        &mut self,
+        index: usize,
+        kind: AlertKind,
+        check: Option<String>,
+        raised: bool,
+        detail: String,
+    ) {
         let host = &self.hosts[index];
         let event = AlertEvent {
             at: Local::now(),
             host: host.id,
             name: host.name.clone(),
-            kind: change.kind,
-            raised: change.raised,
-            detail: change.detail,
+            kind,
+            check,
+            raised,
+            detail,
         };
+        self.attention = true;
         if self.settings.notify {
             if self.news.len() >= NEWS_MAX {
                 self.news.remove(0);
@@ -909,9 +1120,128 @@ impl State {
         self.settings = settings;
     }
 
+    /// Deja en cada equipo las comprobaciones que le tocan
+    /// (`applies(equipo, comprobación)`). Las que siguen siendo la misma
+    /// prueba conservan lo que se sabía de ellas; las nuevas se ejecutan en
+    /// cuanto haya conexión; las que ya no están dejan de contar, sin
+    /// avisos.
+    fn set_checks(
+        &mut self,
+        checks: &[CheckSpec],
+        applies: &dyn Fn(Uuid, Uuid) -> bool,
+        now: Instant,
+    ) {
+        let mut used = BTreeSet::new();
+        for host in &mut self.hosts {
+            let mut old = std::mem::take(&mut host.checks);
+            for spec in checks.iter().filter(|spec| applies(host.id, spec.id)) {
+                used.insert(spec.id);
+                let row = match old.iter().position(|row| row.spec.same_test(spec)) {
+                    Some(at) => {
+                        let mut row = old.swap_remove(at);
+                        // Con otro intervalo, no espera más de lo que ahora toca.
+                        row.due = row.due.min(now + spec.every);
+                        row.spec = spec.clone();
+                        row
+                    }
+                    None => CheckRow::new(spec.clone(), now),
+                };
+                host.checks.push(row);
+            }
+            let alerted = host.checks.iter().any(|row| row.alerted);
+            host.alerts.set(AlertKind::Check, alerted);
+        }
+        self.checks = checks
+            .iter()
+            .filter(|spec| used.contains(&spec.id))
+            .cloned()
+            .collect();
+    }
+
+    /// Anota el resultado de una ejecución que empezó en `started`. Avisa
+    /// cuando la comprobación lleva los fallos seguidos que pide y cuando
+    /// se recupera; mientras siga igual, bien o mal, nada.
+    fn check_result(&mut self, index: usize, spec: &CheckSpec, started: Instant, report: Report) {
+        let now = Local::now();
+        let host = &mut self.hosts[index];
+        // (Si entre tanto la han cambiado o quitado, el resultado ya no vale.)
+        let Some(row) = host.checks.iter_mut().find(|row| row.spec.same_test(spec)) else {
+            return;
+        };
+        let every = row.spec.every.max(MIN_CHECK_GAP);
+        let mut next = every;
+        let mut change = None;
+        let status = match report.verdict {
+            // No se pudo ejecutar: ni cuenta como fallo ni lo desmiente. Se
+            // vuelve a intentar antes, como tras un tropiezo.
+            Verdict::Unknown => {
+                next = row.spec.retry.clamp(MIN_CHECK_GAP, every);
+                CheckStatus::Unknown
+            }
+            Verdict::Pass => {
+                row.streak = 0;
+                if std::mem::take(&mut row.alerted) {
+                    change = Some(false);
+                }
+                CheckStatus::Ok
+            }
+            Verdict::Fail => {
+                row.streak = row.streak.saturating_add(1);
+                if !row.alerted {
+                    if row.streak >= row.spec.failures.max(1) {
+                        row.alerted = true;
+                        change = Some(true);
+                    } else {
+                        // Un tropiezo: se repite antes, para confirmarlo.
+                        next = row.spec.retry.clamp(MIN_CHECK_GAP, every);
+                    }
+                }
+                CheckStatus::Failing
+            }
+        };
+        if row.status != status || row.since.is_none() {
+            row.since = Some(now);
+        }
+        row.status = status;
+        row.ran = Some(now);
+        row.detail = report.detail;
+        row.output = report.output;
+        row.due = started + next;
+        row.started = Some(started);
+        let event = change.map(|raised| (raised, row.spec.name.clone(), check_news(row, raised)));
+        let alerted = host.checks.iter().any(|row| row.alerted);
+        host.alerts.set(AlertKind::Check, alerted);
+        if let Some((raised, name, detail)) = event {
+            self.record_event(index, AlertKind::Check, Some(name), raised, detail);
+        }
+    }
+
+    /// Adelanta a ahora las comprobaciones de un equipo (`None`: de todos).
+    fn check_now(&mut self, host: Option<Uuid>, now: Instant) {
+        for row in &mut self.hosts {
+            if host.is_none_or(|id| id == row.id) {
+                for check in &mut row.checks {
+                    check.due = now;
+                }
+            }
+        }
+    }
+
     /// Equipos con alguna alerta activa.
     pub fn alerting(&self) -> usize {
         self.hosts.iter().filter(|h| h.alerts.any()).count()
+    }
+
+    /// Comprobaciones en fallo (ya avisadas), contando cada equipo en el
+    /// que fallan. Las de un equipo al que ahora no se llega no cuentan: no
+    /// se sabe cómo están (su aviso sigue pendiente de resolverse).
+    pub fn failing_checks(&self) -> usize {
+        self.hosts
+            .iter()
+            .filter(|h| h.reachable())
+            .flat_map(|h| h.checks.iter())
+            .filter(|row| row.alerted)
+            .count()
     }
 
     /// Equipos conectados.
@@ -950,6 +1280,16 @@ impl State {
                 Column::Updated => host.updated.map(|u| u.timestamp_millis() as f64),
                 Column::State => Some(f64::from(host.state_rank())),
                 Column::Name => Some(0.0),
+                // De peor a mejor: en fallo, tropiezo, no se sabe, bien.
+                Column::Check(id) => {
+                    host.check(id)
+                        .map(|row| match (host.check_status(row), row.alerted) {
+                            (CheckStatus::Failing, true) => 0.0,
+                            (CheckStatus::Failing, false) => 1.0,
+                            (CheckStatus::Unknown, _) => 2.0,
+                            (CheckStatus::Ok, _) => 3.0,
+                        })
+                }
             }
         };
         let name = |host: &HostRow| host.name.to_lowercase();
@@ -995,7 +1335,7 @@ pub fn summarize(news: &[AlertEvent]) -> Option<(String, bool)> {
             let mut list: Vec<String> = events
                 .iter()
                 .take(4)
-                .map(|e| format!("{} ({})", e.name, e.kind.label()))
+                .map(|e| format!("{} ({})", e.name, e.what()))
                 .collect();
             if events.len() > list.len() {
                 list.push(trf!("y {n} más", n = events.len() - list.len()));
@@ -1083,6 +1423,8 @@ struct Shared {
     waiting: AtomicUsize,
     /// Segundos entre muestras; al cambiar, se relanza la consulta.
     interval: watch::Sender<u32>,
+    /// Sube cuando cambian las comprobaciones o cuándo les toca.
+    checks_changed: watch::Sender<u64>,
     stop: watch::Sender<bool>,
     /// Hay algo nuevo que pintar.
     changed: Notify,
@@ -1205,6 +1547,7 @@ impl Dashboard {
             connecting: Semaphore::new(options.connecting_at_once.clamp(1, max_connections)),
             waiting: AtomicUsize::new(0),
             interval: watch::channel(settings.interval).0,
+            checks_changed: watch::channel(0).0,
             stop: watch::channel(false).0,
             changed: Notify::new(),
             watched: AtomicBool::new(true),
@@ -1224,8 +1567,10 @@ impl Dashboard {
                         _ = shared.changed.notified() => {}
                     }
                     let pending = {
-                        let state = shared.lock();
-                        !state.news.is_empty() || !state.secrets.is_empty()
+                        let mut state = shared.lock();
+                        std::mem::take(&mut state.attention)
+                            || !state.news.is_empty()
+                            || !state.secrets.is_empty()
                     };
                     if pending || shared.watched.load(Ordering::Relaxed) {
                         waker();
@@ -1280,6 +1625,25 @@ impl Dashboard {
             std::mem::replace(current, settings.interval) != settings.interval
         });
         self.shared.update(|state| state.configure(settings));
+    }
+
+    /// Dice qué comprobaciones hay y a qué equipos les toca cada una
+    /// (`applies(equipo, comprobación)`). Se ejecutan por la conexión que
+    /// el panel ya tiene con cada equipo, de una en una. Se puede volver a
+    /// llamar cuando cambien: las que sigan siendo la misma prueba
+    /// conservan su estado.
+    pub fn set_checks(&self, checks: &[CheckSpec], applies: impl Fn(Uuid, Uuid) -> bool) {
+        self.shared
+            .update(|state| state.set_checks(checks, &applies, Instant::now()));
+        self.shared.checks_changed.send_modify(|n| *n += 1);
+    }
+
+    /// Ejecuta ya las comprobaciones de un equipo (`None`: de todos), sin
+    /// esperar a que les toque.
+    pub fn check_now(&self, host: Option<Uuid>) {
+        self.shared
+            .update(|state| state.check_now(host, Instant::now()));
+        self.shared.checks_changed.send_modify(|n| *n += 1);
     }
 
     /// Alertas que han saltado o se han resuelto desde la última llamada.
@@ -1545,6 +1909,62 @@ async fn connect(
     }
 }
 
+/// Ejecuta las comprobaciones del equipo por su conexión, de una en una y
+/// cuando le toca a cada una. No termina: se abandona con la conexión.
+/// `busy` dice si hay una en marcha.
+async fn run_checks(index: usize, shared: &Shared, handle: &SshHandle, busy: &AtomicBool) {
+    let mut changed = shared.checks_changed.subscribe();
+    loop {
+        // (Lo que cambie a partir de aquí vuelve a despertar la espera.)
+        changed.borrow_and_update();
+        let next = shared.lock().hosts[index]
+            .checks
+            .iter()
+            .min_by_key(|row| row.due)
+            .map(|row| (row.due, row.spec.clone()));
+        let Some((due, spec)) = next else {
+            if changed.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            continue;
+        };
+        tokio::select! {
+            _ = tokio::time::sleep_until(due.into()) => {}
+            changed = changed.changed() => {
+                if changed.is_err() {
+                    return std::future::pending().await;
+                }
+                continue;
+            }
+        }
+        // Con shell POSIX en el equipo (la consulta del panel da datos),
+        // la orden va con vigilante; si no, tal cual. Hasta que la consulta
+        // no ha dicho una cosa u otra, se espera.
+        let launch = loop {
+            let known = {
+                let state = shared.lock();
+                let host = &state.hosts[index];
+                if host.probe_error.is_some() {
+                    Some(Launch::Plain)
+                } else if host.stats.is_some() {
+                    Some(Launch::Guarded)
+                } else {
+                    None
+                }
+            };
+            match known {
+                Some(launch) => break launch,
+                None => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        busy.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        let report = crate::checks::run(handle, &spec, launch).await;
+        shared.update(|state| state.check_result(index, &spec, started, report));
+        busy.store(false, Ordering::SeqCst);
+    }
+}
+
 async fn next_sample(sampler: &mut Option<Sampler>) -> Result<Stats> {
     match sampler {
         Some(sampler) => sampler.next().await,
@@ -1609,8 +2029,14 @@ async fn session(
     let mut probe_at = tokio::time::Instant::now();
     let mut probe_failures = 0u32;
     let mut samples = 0u32;
+    // Las comprobaciones propias, por esta misma conexión.
+    let connected_at = Instant::now();
+    let checking = AtomicBool::new(false);
+    let checks = run_checks(index, shared, &handle, &checking);
+    tokio::pin!(checks);
     loop {
         let probe_error = tokio::select! {
+            _ = &mut checks => None,
             _ = tokio::time::sleep_until(probe_at), if sampler.is_none() => {
                 let command = crate::monitor::probe_command(every.as_secs() as u32, Probe::Light);
                 let start = Sampler::start(handle.clone(), command);
@@ -1633,8 +2059,13 @@ async fn session(
                     shared.update(|state| state.sample(index, stats, Instant::now(), first));
                     // Con más equipos que conexiones permitidas, se cede el
                     // turno en cuanto hay datos (dos muestras: la segunda
-                    // trae el uso de CPU).
-                    if samples >= 2 && shared.waiting.load(Ordering::SeqCst) > 0 {
+                    // trae el uso de CPU) y no queda ninguna comprobación a
+                    // medias ni pendiente.
+                    if samples >= 2
+                        && shared.waiting.load(Ordering::SeqCst) > 0
+                        && !checking.load(Ordering::SeqCst)
+                        && !shared.lock().hosts[index].checks_owed(Instant::now(), connected_at)
+                    {
                         if let Some(sampler) = sampler.take() {
                             sampler.close().await;
                         }
@@ -2051,6 +2482,7 @@ mod tests {
             host: Uuid::new_v4(),
             name: name.into(),
             kind,
+            check: None,
             raised,
             detail: detail.into(),
         };
@@ -2286,6 +2718,354 @@ mod tests {
         let mut fixed = nan.clone();
         fixed.sanitize();
         assert_eq!(fixed, Thresholds::default());
+        // Las comprobaciones van con los ajustes del panel. Una que no se
+        // entiende o no tiene orden se descarta sin estropear lo demás.
+        assert!(settings.checks.is_empty() && !settings.background);
+        let mut settings: DashboardSettings = serde_json::from_str(
+            r#"{"intervalo":20,"segundo_plano":true,"comprobaciones":[
+                {"id":"6f0d7f0c-58e8-4d7c-9d5c-0f6f2a4f1a11","nombre":"nginx",
+                 "orden":"systemctl is-active nginx","cada":5,"fallos":0},
+                {"nombre":"sin orden","orden":"  "},
+                {"orden":"true","buena_si":"algo de otra versión"},
+                7]}"#,
+        )
+        .unwrap();
+        settings.sanitize();
+        assert!(settings.background && settings.interval == 20);
+        assert_eq!(settings.checks.len(), 1);
+        let check = &settings.checks[0];
+        assert_eq!(check.name, "nginx");
+        assert_eq!(
+            (check.every, check.timeout, check.failures, check.enabled),
+            (
+                crate::checks::MIN_EVERY,
+                crate::checks::DEFAULT_TIMEOUT,
+                1,
+                true
+            )
+        );
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            json.contains(r#""comprobaciones":[{"id":"6f0d7f0c-"#),
+            "{json}"
+        );
+        assert!(json.contains(r#""segundo_plano":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<DashboardSettings>(&json).unwrap(),
+            settings
+        );
+    }
+
+    fn spec(name: &str, failures: u32) -> CheckSpec {
+        CheckSpec {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            command: format!("comprobar {name}"),
+            every: Duration::from_secs(300),
+            retry: Duration::from_secs(60),
+            timeout: Duration::from_secs(20),
+            condition: crate::checks::Condition::ExitZero,
+            failures,
+        }
+    }
+
+    fn report(verdict: Verdict, detail: &str, output: &str) -> Report {
+        Report {
+            verdict,
+            detail: detail.into(),
+            output: output.into(),
+        }
+    }
+
+    fn failed() -> Report {
+        report(Verdict::Fail, "código 3", "inactive\n")
+    }
+
+    fn passed() -> Report {
+        report(Verdict::Pass, "código 0", "active\n")
+    }
+
+    #[test]
+    fn checks_alert_after_several_failures_and_only_once() {
+        let mut state = state(&["web01", "db01"]);
+        let (nginx, queue) = (spec("nginx", 2), spec("cola", 1));
+        let now = Instant::now();
+        let web = state.hosts[0].id;
+        // nginx les toca a los dos; la cola, solo a web01.
+        let applies = |host: Uuid, check: Uuid| check == nginx.id || host == web;
+        state.set_checks(&[nginx.clone(), queue.clone()], &applies, now);
+        assert_eq!(state.checks, [nginx.clone(), queue.clone()]);
+        assert_eq!(state.hosts[0].checks.len(), 2);
+        assert_eq!(state.hosts[1].checks.len(), 1);
+        state.set_link(0, Link::Online, 0, None);
+        state.set_link(1, Link::Online, 0, None);
+        // Aún sin ejecutar: no se sabe, no es un problema y le toca ya.
+        assert_eq!(state.hosts[0].checks[0].status, CheckStatus::Unknown);
+        assert!(state.hosts[0].checks_due(now) && !state.hosts[0].has_problem());
+        state.check_result(0, &nginx, now, passed());
+        let row = state.hosts[0].check(nginx.id).unwrap();
+        assert_eq!((row.status, row.streak), (CheckStatus::Ok, 0));
+        assert!(row.since.is_some() && row.ran.is_some());
+        assert_eq!(row.due, now + Duration::from_secs(300));
+        assert_eq!(
+            (row.detail.as_str(), row.output.as_str()),
+            ("código 0", "active\n")
+        );
+        // Un fallo: un tropiezo. No avisa, pero se ve y se repite antes.
+        state.check_result(0, &nginx, now, failed());
+        let row = state.hosts[0].check(nginx.id).unwrap();
+        assert_eq!(
+            (row.status, row.streak, row.alerted),
+            (CheckStatus::Failing, 1, false)
+        );
+        assert_eq!(row.due, now + Duration::from_secs(60));
+        assert!(state.history.is_empty() && state.hosts[0].has_problem());
+        assert!(!state.hosts[0].alerts.any());
+        assert_eq!((state.failing_checks(), state.alerting()), (0, 0));
+        // Si a la siguiente va bien, la cuenta empieza de cero.
+        state.check_result(0, &nginx, now, passed());
+        state.check_result(0, &nginx, now, failed());
+        assert!(state.history.is_empty());
+        // El segundo fallo seguido: alerta, una vez.
+        state.check_result(0, &nginx, now, failed());
+        assert_eq!(state.history.len(), 1);
+        let event = &state.history[0];
+        assert_eq!(
+            (event.name.as_str(), event.kind, event.raised),
+            ("web01", AlertKind::Check, true)
+        );
+        assert_eq!(event.check.as_deref(), Some("nginx"));
+        assert_eq!(event.what(), "nginx");
+        assert_eq!(
+            event.detail,
+            "nginx: código 3 · «inactive» (2 fallos seguidos)"
+        );
+        let host = &state.hosts[0];
+        let row = host.check(nginx.id).unwrap();
+        assert!(row.alerted && row.due == now + Duration::from_secs(300));
+        assert!(host.alerts.is_active(AlertKind::Check) && host.has_problem());
+        assert_eq!(host.active_alerts(), 1);
+        assert_eq!((state.failing_checks(), state.alerting()), (1, 1));
+        // Mientras siga mal, ni un aviso más.
+        for _ in 0..6 {
+            state.check_result(0, &nginx, now, failed());
+        }
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.hosts[0].check(nginx.id).unwrap().streak, 8);
+        // No poder ejecutarla no la da por resuelta ni vuelve a avisar.
+        let unknown = report(Verdict::Unknown, "El servidor no dejó abrir otro canal", "");
+        state.check_result(0, &nginx, now, unknown);
+        let row = state.hosts[0].check(nginx.id).unwrap();
+        assert_eq!(
+            (row.status, row.alerted, row.streak),
+            (CheckStatus::Unknown, true, 8)
+        );
+        assert_eq!(state.history.len(), 1);
+        // (Y se vuelve a intentar antes de su intervalo.)
+        assert_eq!(row.due, now + Duration::from_secs(60));
+        state.check_result(0, &nginx, now, failed());
+        assert_eq!(state.history.len(), 1);
+        // Se recupera: un aviso, y ya.
+        state.check_result(0, &nginx, now, passed());
+        assert_eq!(state.history.len(), 2);
+        let event = &state.history[1];
+        assert!(!event.raised && event.kind == AlertKind::Check);
+        assert_eq!(event.detail, "nginx: vuelve a estar bien (código 0)");
+        assert!(!state.hosts[0].alerts.any());
+        state.check_result(0, &nginx, now, passed());
+        assert_eq!(state.history.len(), 2);
+        // Con «1 fallo» avisa a la primera; sin salida, sin comillas.
+        let over = report(Verdict::Fail, "120 no es menor que 100", "");
+        state.check_result(0, &queue, now, over);
+        assert_eq!(state.history.len(), 3);
+        assert_eq!(state.history[2].detail, "cola: 120 no es menor que 100");
+        assert_eq!(state.hosts[0].active_alerts(), 1);
+        // Lo que pasa en un equipo no toca al otro.
+        assert_eq!(state.hosts[1].checks[0].status, CheckStatus::Unknown);
+        assert!(!state.hosts[1].has_problem());
+        // El resultado de una comprobación que ya no es la misma se tira.
+        let mut edited = nginx.clone();
+        edited.command = "otra orden".into();
+        state.check_result(1, &edited, now, failed());
+        state.check_result(1, &queue, now, failed());
+        assert_eq!(state.hosts[1].checks[0].status, CheckStatus::Unknown);
+        // Los avisos de la aplicación llevan el nombre de la comprobación.
+        let news = std::mem::take(&mut state.news);
+        assert_eq!(news.len(), 3);
+        let (text, bad) = summarize(&news).unwrap();
+        assert!(bad);
+        assert_eq!(text, "2 alertas nuevas: web01 (nginx), web01 (cola)");
+        assert_eq!(
+            summarize(&news[1..2]),
+            Some((
+                "Resuelto: web01 — nginx: vuelve a estar bien (código 0)".into(),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn changing_the_checks_keeps_what_still_holds() {
+        let mut state = state(&["web01", "db01"]);
+        let (nginx, queue) = (spec("nginx", 2), spec("cola", 1));
+        let now = Instant::now();
+        let all = |_: Uuid, _: Uuid| true;
+        state.set_checks(&[nginx.clone(), queue.clone()], &all, now);
+        state.check_result(0, &nginx, now, passed());
+        state.check_result(0, &queue, now, failed());
+        assert_eq!(state.history.len(), 1);
+        // Otro nombre, otro intervalo, otros fallos: es la misma prueba y
+        // conserva lo que se sabía; solo se adelanta si ahora toca antes.
+        let renamed = CheckSpec {
+            name: "cola de correo".into(),
+            every: Duration::from_secs(60),
+            failures: 4,
+            ..queue.clone()
+        };
+        let later = now + Duration::from_secs(10);
+        state.set_checks(&[renamed.clone(), nginx.clone()], &all, later);
+        assert_eq!(state.checks, [renamed.clone(), nginx.clone()]);
+        let host = &state.hosts[0];
+        let row = host.check(queue.id).unwrap();
+        assert_eq!(row.spec.name, "cola de correo");
+        assert!(row.alerted && row.status == CheckStatus::Failing);
+        assert_eq!(row.due, later + Duration::from_secs(60));
+        assert!(host.alerts.is_active(AlertKind::Check));
+        let row = host.check(nginx.id).unwrap();
+        assert_eq!(
+            (row.status, row.due),
+            (CheckStatus::Ok, now + Duration::from_secs(300))
+        );
+        // Otra orden (u otra condición): es otra prueba. Empieza de cero y
+        // lo que hubiera se retira sin avisar.
+        let other = CheckSpec {
+            command: "otra orden".into(),
+            failures: 1,
+            ..renamed.clone()
+        };
+        state.set_checks(&[nginx.clone(), other.clone()], &all, later);
+        let host = &state.hosts[0];
+        let row = host.check(queue.id).unwrap();
+        assert_eq!(
+            (row.status, row.alerted, row.streak),
+            (CheckStatus::Unknown, false, 0)
+        );
+        assert!(row.due == later && row.output.is_empty());
+        assert!(!host.alerts.any());
+        assert_eq!(state.history.len(), 1, "ni «resuelto» ni nada");
+        assert_eq!(state.failing_checks(), 0);
+        // Una que no le toca a ningún equipo no es una columna; y quitarlas
+        // todas no deja rastro.
+        state.check_result(0, &other, later, failed());
+        assert!(state.hosts[0].alerts.any());
+        state.set_checks(
+            &[nginx.clone(), other],
+            &|_, check| check == nginx.id,
+            later,
+        );
+        assert_eq!(state.checks, std::slice::from_ref(&nginx));
+        assert!(!state.hosts[0].alerts.any());
+        state.set_checks(&[], &all, later);
+        assert!(state.checks.is_empty());
+        assert!(state.hosts.iter().all(|h| h.checks.is_empty()));
+        // «Comprobar ahora» adelanta las de un equipo, o las de todos.
+        state.set_checks(std::slice::from_ref(&nginx), &all, now);
+        for index in 0..2 {
+            state.check_result(index, &nginx, now, passed());
+        }
+        let soon = now + Duration::from_secs(1);
+        assert!(!state.hosts[0].checks_due(soon) && !state.hosts[1].checks_due(soon));
+        state.check_now(Some(state.hosts[1].id), soon);
+        assert!(!state.hosts[0].checks_due(soon) && state.hosts[1].checks_due(soon));
+        state.check_now(None, soon);
+        assert!(state.hosts[0].checks_due(soon));
+        // Para ceder el turno cuenta lo que toca y no se ha ejecutado desde
+        // que el equipo conectó: una que se repite sin parar no lo retiene.
+        assert!(state.hosts[0].checks_owed(soon, soon));
+        state.check_result(0, &nginx, soon, passed());
+        state.check_now(None, soon);
+        assert!(state.hosts[0].checks_due(soon) && !state.hosts[0].checks_owed(soon, soon));
+        let next_turn = soon + Duration::from_secs(1);
+        assert!(state.hosts[0].checks_owed(next_turn, next_turn));
+    }
+
+    #[test]
+    fn a_host_that_is_down_leaves_its_checks_unknown() {
+        let mut state = state(&["a-bien", "b-mal", "c-nose", "d-tropiezo", "e-sin"]);
+        let nginx = spec("nginx", 2);
+        let now = Instant::now();
+        let free = state.hosts[4].id;
+        state.set_checks(std::slice::from_ref(&nginx), &|host, _| host != free, now);
+        for index in 0..5 {
+            state.set_link(index, Link::Online, 0, None);
+        }
+        state.check_result(0, &nginx, now, passed());
+        state.check_result(1, &nginx, now, failed());
+        state.check_result(1, &nginx, now, failed());
+        state.check_result(3, &nginx, now, failed());
+        assert_eq!(state.history.len(), 1);
+        let shown = |state: &State, index: usize| {
+            let host = &state.hosts[index];
+            host.check_status(host.check(nginx.id).unwrap())
+        };
+        assert_eq!(shown(&state, 1), CheckStatus::Failing);
+        // Por la columna de la comprobación: primero donde falla, luego el
+        // tropiezo, lo que no se sabe y lo que va bien; al final, el equipo
+        // al que no le toca.
+        let names = |rows: Vec<usize>| -> Vec<String> {
+            rows.into_iter()
+                .map(|i| state.hosts[i].name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(state.order("", false, Column::Check(nginx.id), false)),
+            ["b-mal", "d-tropiezo", "c-nose", "a-bien", "e-sin"]
+        );
+        // Por su nombre salen los equipos en los que falla, que son también
+        // los que tienen problemas.
+        assert_eq!(
+            names(state.order("NGINX", false, Column::Name, false)),
+            ["b-mal", "d-tropiezo"]
+        );
+        assert_eq!(
+            names(state.order("comprobación", false, Column::Name, false)),
+            ["b-mal"]
+        );
+        assert_eq!(
+            names(state.order("", true, Column::Name, false)),
+            ["b-mal", "d-tropiezo"]
+        );
+        // Se pierde la conexión: lo que se sabía ya no dice cómo está el
+        // equipo. No es un fallo de la comprobación ni su recuperación.
+        state.set_link(1, Link::Down("se perdió la conexión".into()), 0, None);
+        state.set_link(0, Link::Down("se perdió la conexión".into()), 0, None);
+        assert_eq!(shown(&state, 1), CheckStatus::Unknown);
+        assert_eq!(shown(&state, 0), CheckStatus::Unknown);
+        assert_eq!(state.history.len(), 1);
+        assert!(state.hosts[1].check(nginx.id).unwrap().alerted);
+        // El aviso sigue sin resolver, pero no se cuenta como en fallo lo
+        // que no se sabe.
+        assert_eq!(state.failing_checks(), 0);
+        assert_eq!(state.hosts[1].active_alerts(), 1);
+        assert!(!state.hosts[0].alerts.any());
+        state.set_link(0, Link::NeedsCredential, 1, None);
+        assert_eq!(shown(&state, 0), CheckStatus::Unknown);
+        // Al volver se ve lo último que se supo, hasta que se repita; y el
+        // aviso pendiente sigue pendiente de resolverse.
+        state.set_link(1, Link::Online, 0, None);
+        assert_eq!(shown(&state, 1), CheckStatus::Failing);
+        assert_eq!(state.failing_checks(), 1);
+        // Esperar turno (más equipos que conexiones) no borra lo que se sabe.
+        state.set_link(1, Link::Waiting, 0, None);
+        assert_eq!(shown(&state, 1), CheckStatus::Failing);
+        state.set_link(1, Link::Online, 0, None);
+        state.check_result(1, &nginx, now, passed());
+        assert_eq!(
+            state.history.len(),
+            3,
+            "más el sin acceso de a-bien y lo resuelto"
+        );
+        assert_eq!(state.failing_checks(), 0);
     }
 
     #[test]
