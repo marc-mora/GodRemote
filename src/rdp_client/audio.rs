@@ -13,9 +13,15 @@
 //! Sin salida de audio (un servidor, el CI…), [`Output::open`] falla con un
 //! mensaje: se avisa una vez y la sesión sigue sin sonido.
 //!
+//! El sonido llega por el canal estático RDPSND o, con Windows 8 y
+//! posteriores, por los dinámicos AUDIO_PLAYBACK_DVC y
+//! AUDIO_PLAYBACK_LOSSY_DVC ([`dynamic_channels`]); el servidor elige.
+//!
 //! Para depurar (y para probar contra servidores reales donde no hay
 //! altavoces), con `GODREMOTE_RDP_SONIDO_WAV=fichero.wav` el sonido se
-//! guarda en ese fichero ([`WavFile`]) en vez de sonar.
+//! guarda en ese fichero ([`WavFile`]) en vez de sonar. Con
+//! `GODREMOTE_RDP_TRACE` se anota lo que llega por los canales de sonido
+//! (y por RDPDR, que Windows quiere junto a RDPSND).
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -23,10 +29,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use ironrdp_rdpsnd::client::RdpsndClientHandler;
+use ironrdp_dvc::{DrdynvcClient, DvcClientProcessor, DvcMessage, DvcProcessor};
+use ironrdp_pdu::PduResult;
+use ironrdp_pdu::gcc::{ChannelName, ChannelOptions};
+use ironrdp_rdpsnd::client::{RdpsndClientHandler, RdpsndDvc, RdpsndDvcState};
 use ironrdp_rdpsnd::codec::AudioDecoder;
 use ironrdp_rdpsnd::pdu::{AudioFormat, AudioFormatFlags, PitchPdu, VolumePdu, WaveFormat};
 use ironrdp_rdpsnd::playout::{Period, PlayoutController, stretch};
+use ironrdp_svc::{CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor};
 
 use crate::i18n::tr;
 use crate::trf;
@@ -331,25 +341,41 @@ where
 // Lo que IronRDP entrega
 // ---------------------------------------------------------------------------
 
-/// Extremo del canal RDPSND: decodifica y pasa las muestras a la salida.
+/// Extremo de un canal de sonido: decodifica y pasa las muestras a la
+/// salida.
 #[derive(Debug)]
 pub(super) struct RemoteSound {
     sink: Arc<dyn Sink>,
+    /// Por qué canal llega (para la traza).
+    channel: &'static str,
     /// Decodificador del formato en uso.
     decoder: Option<(AudioFormat, AudioDecoder)>,
     decoded: Vec<i16>,
     converted: Vec<i16>,
+    /// Bloques de audio recibidos (para la traza).
+    blocks: u64,
 }
 
 impl RemoteSound {
-    pub(super) fn new(sink: Arc<dyn Sink>) -> Self {
+    pub(super) fn new(sink: Arc<dyn Sink>, channel: &'static str) -> Self {
         Self {
             sink,
+            channel,
             decoder: None,
             decoded: Vec::new(),
             converted: Vec::new(),
+            blocks: 0,
         }
     }
+}
+
+/// ¿Es 1, 10, 100…? (Para anotar en la traza de vez en cuando.)
+fn power_of_ten(n: u64) -> bool {
+    let mut n = n;
+    while n >= 10 && n.is_multiple_of(10) {
+        n /= 10;
+    }
+    n == 1
 }
 
 /// Orden de preferencia de un formato (menor es mejor) para una salida.
@@ -425,9 +451,10 @@ impl RdpsndClientHandler for RemoteSound {
         formats.sort_by_key(|format| preference(format, layout));
         if super::tracing() {
             eprintln!(
-                "[rdp] sonido: el servidor ofrece {} formatos; se aceptan {} (preferido: {:?}); \
-                 salida {}×{} Hz",
+                "[rdp] sonido: el servidor ofrece {} formatos por el canal {}; se aceptan {} \
+                 (preferido: {:?}); salida {}×{} Hz",
                 server_formats.len(),
+                self.channel,
                 formats.len(),
                 formats.first(),
                 layout.channels,
@@ -438,6 +465,19 @@ impl RdpsndClientHandler for RemoteSound {
     }
 
     fn wave(&mut self, format: &AudioFormat, _ts: u32, data: Cow<'_, [u8]>) {
+        self.blocks += 1;
+        if super::tracing() && power_of_ten(self.blocks) {
+            eprintln!(
+                "[rdp] sonido: {} bloques de audio recibidos por el canal {} (el último, {} \
+                 bytes en {:?}, {} canales a {} Hz)",
+                self.blocks,
+                self.channel,
+                data.len(),
+                format.format,
+                format.n_channels,
+                format.n_samples_per_sec
+            );
+        }
         if !usable(format) {
             return;
         }
@@ -482,8 +522,186 @@ impl RdpsndClientHandler for RemoteSound {
     fn set_pitch(&mut self, _pitch: PitchPdu) {}
 
     fn close(&mut self) {
+        if super::tracing() {
+            eprintln!(
+                "[rdp] sonido: se cierra el sonido del canal {} ({} bloques recibidos)",
+                self.channel, self.blocks
+            );
+        }
         self.sink.clear();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Canales de sonido
+// ---------------------------------------------------------------------------
+
+/// Añade a los canales dinámicos los de sonido (MS-RDPEA 3.1.3): Windows 8 y
+/// posteriores los prefieren al estático RDPSND y, si el cliente tiene
+/// canales dinámicos pero no estos, el sonido no llega. Los dos comparten la
+/// negociación (se hace por AUDIO_PLAYBACK_DVC) y el sonido puede llegar por
+/// cualquiera de ellos. El servidor puede cerrarlos y volverlos a abrir:
+/// cada vez se crea su extremo de nuevo, sobre el mismo estado.
+pub(super) fn dynamic_channels(drdynvc: DrdynvcClient, sink: Arc<dyn Sink>) -> DrdynvcClient {
+    let state = RdpsndDvcState::new(Box::new(RemoteSound::new(
+        sink,
+        ironrdp_rdpsnd::client::DVC_CHANNEL_NAME,
+    )));
+    let lossy = state.clone();
+    drdynvc
+        .with_dynamic_channel_factory(ironrdp_rdpsnd::client::DVC_CHANNEL_NAME, move || {
+            TracedDvc(state.channel())
+        })
+        .with_dynamic_channel_factory(ironrdp_rdpsnd::client::LOSSY_DVC_CHANNEL_NAME, move || {
+            TracedDvc(lossy.lossy_channel())
+        })
+}
+
+/// Un canal dinámico de sonido que anota en la traza cuándo lo abre y lo
+/// cierra el servidor.
+#[derive(Debug)]
+struct TracedDvc(RdpsndDvc);
+
+ironrdp_core::impl_as_any!(TracedDvc);
+
+impl DvcProcessor for TracedDvc {
+    fn channel_name(&self) -> &str {
+        self.0.channel_name()
+    }
+
+    fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        if super::tracing() {
+            eprintln!(
+                "[rdp] sonido: el servidor abre el canal dinámico {} ({channel_id})",
+                self.0.channel_name()
+            );
+        }
+        self.0.start(channel_id)
+    }
+
+    fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+        self.0.process(channel_id, payload)
+    }
+
+    fn close(&mut self, channel_id: u32) {
+        if super::tracing() {
+            eprintln!(
+                "[rdp] sonido: el servidor cierra el canal dinámico {} ({channel_id})",
+                self.0.channel_name()
+            );
+        }
+        self.0.close(channel_id);
+    }
+}
+
+impl DvcClientProcessor for TracedDvc {}
+
+/// Un canal estático que anota en la traza lo que llega del servidor (el
+/// tipo de cada PDU, según `describe`) y cuántos mensajes se le contestan.
+/// Es para RDPSND y RDPDR, cuya negociación no se ve de otro modo.
+#[derive(Debug)]
+pub(super) struct Traced<T> {
+    inner: T,
+    /// Nombre del PDU que empieza por estos bytes (`None`: no se anota).
+    describe: fn(&[u8]) -> Option<String>,
+}
+
+impl<T> Traced<T> {
+    pub(super) fn new(inner: T, describe: fn(&[u8]) -> Option<String>) -> Self {
+        Self { inner, describe }
+    }
+}
+
+impl<T: 'static> ironrdp_core::AsAny for Traced<T> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+impl<T: SvcProcessor + 'static> SvcProcessor for Traced<T> {
+    fn channel_name(&self) -> ChannelName {
+        self.inner.channel_name()
+    }
+
+    fn compression_condition(&self) -> CompressionCondition {
+        self.inner.compression_condition()
+    }
+
+    fn channel_options(&self) -> ChannelOptions {
+        self.inner.channel_options()
+    }
+
+    fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
+        self.inner.start()
+    }
+
+    fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
+        let result = self.inner.process(payload);
+        if super::tracing()
+            && let Some(what) = (self.describe)(payload)
+        {
+            let name = self.inner.channel_name();
+            eprintln!(
+                "[rdp] canal {}: llega {what} ({} bytes); {}",
+                String::from_utf8_lossy(name.as_bytes()).trim_end_matches('\0'),
+                payload.len(),
+                match &result {
+                    Ok(replies) => format!("se contestan {} mensajes", replies.len()),
+                    Err(error) => format!("error al atenderlo: {error}"),
+                }
+            );
+        }
+        result
+    }
+}
+
+impl<T: SvcClientProcessor + 'static> SvcClientProcessor for Traced<T> {}
+
+/// El tipo de un PDU de RDPSND (MS-RDPEA 2.2.1), salvo los de audio (que se
+/// cuentan en [`RemoteSound`]).
+pub(super) fn describe_rdpsnd(payload: &[u8]) -> Option<String> {
+    let name = match payload.first()? {
+        0x01 => "SNDC_CLOSE",
+        // Audio. (Los datos de un Wave antiguo empiezan por cuatro ceros.)
+        0x00 | 0x02 | 0x0A | 0x0B | 0x0D => return None,
+        0x03 => "SNDC_SETVOLUME",
+        0x04 => "SNDC_SETPITCH",
+        0x06 => "SNDC_TRAINING",
+        0x07 => "SNDC_FORMATS",
+        0x08 => "SNDC_CRYPTKEY",
+        0x09 => "SNDC_WAVEENCRYPT",
+        0x0C => "SNDC_QUALITYMODE",
+        other => return Some(format!("un PDU de tipo 0x{other:02X}")),
+    };
+    Some(name.to_string())
+}
+
+/// El tipo de un PDU de RDPDR (MS-RDPEFS 2.2.1.1).
+pub(super) fn describe_rdpdr(payload: &[u8]) -> Option<String> {
+    let [c0, c1, p0, p1, ..] = *payload else {
+        return Some("un PDU corto".to_string());
+    };
+    let component = u16::from_le_bytes([c0, c1]);
+    let packet = u16::from_le_bytes([p0, p1]);
+    let name = match (component, packet) {
+        (0x4472, 0x496E) => "SERVER_ANNOUNCE",
+        (0x4472, 0x4343) => "CLIENTID_CONFIRM",
+        (0x4472, 0x5350) => "SERVER_CAPABILITY",
+        (0x4472, 0x6472) => "DEVICE_REPLY",
+        (0x4472, 0x4952) => "DEVICE_IOREQUEST",
+        (0x4472, 0x554C) => "USER_LOGGEDON",
+        (0x5052, _) => "un PDU de impresoras",
+        _ => {
+            return Some(format!(
+                "un PDU de componente 0x{component:04X} y tipo 0x{packet:04X}"
+            ));
+        }
+    };
+    Some(name.to_string())
 }
 
 #[cfg(test)]
@@ -554,7 +772,7 @@ mod tests {
 
     #[test]
     fn formats_are_chosen_for_the_output() {
-        let sound = RemoteSound::new(Capture::new(48_000, 2));
+        let sound = RemoteSound::new(Capture::new(48_000, 2), "prueba");
         let mut weird = pcm(48_000, 2);
         weird.n_channels = 40;
         let aac = AudioFormat {
@@ -653,7 +871,7 @@ mod tests {
         fn new(offered: Vec<AudioFormat>, sink: Arc<dyn Sink>) -> Self {
             let mut wire = Self {
                 server: RdpsndServer::new(Box::new(Server { formats: offered })),
-                client: Rdpsnd::new(Box::new(RemoteSound::new(sink))),
+                client: Rdpsnd::new(Box::new(RemoteSound::new(sink, "prueba"))),
             };
             let hello = wire.server.start().unwrap();
             wire.deliver(hello);
@@ -765,6 +983,127 @@ mod tests {
         assert!(samples.chunks(2).all(|f| f[0] == f[1]));
         let n = crossings(&samples);
         assert!((870..=894).contains(&n), "{n} cruces");
+    }
+
+    /// Bytes ya codificados, para pasarlos por un canal dinámico.
+    struct Raw(Vec<u8>);
+
+    impl ironrdp_core::Encode for Raw {
+        fn encode(
+            &self,
+            dst: &mut ironrdp_core::WriteCursor<'_>,
+        ) -> ironrdp_core::EncodeResult<()> {
+            ironrdp_core::ensure_size!(in: dst, size: self.0.len());
+            dst.write_slice(&self.0);
+            Ok(())
+        }
+
+        fn name(&self) -> &'static str {
+            "Raw"
+        }
+
+        fn size(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    impl ironrdp_dvc::DvcEncode for Raw {}
+
+    fn raw(messages: Vec<SvcMessage>) -> Vec<DvcMessage> {
+        messages
+            .into_iter()
+            .map(|message| Box::new(Raw(message.encode_unframed_pdu().unwrap())) as DvcMessage)
+            .collect()
+    }
+
+    /// El extremo servidor de AUDIO_PLAYBACK_DVC: el RDPSND de IronRDP
+    /// (los mismos PDUs) sobre un canal dinámico.
+    #[derive(Debug)]
+    struct ServerDvc(Arc<Mutex<RdpsndServer>>);
+
+    ironrdp_core::impl_as_any!(ServerDvc);
+
+    impl DvcProcessor for ServerDvc {
+        fn channel_name(&self) -> &str {
+            ironrdp_rdpsnd::client::DVC_CHANNEL_NAME
+        }
+
+        fn start(&mut self, _: u32) -> PduResult<Vec<DvcMessage>> {
+            Ok(raw(self.0.lock().unwrap().start()?))
+        }
+
+        fn process(&mut self, _: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+            Ok(raw(self.0.lock().unwrap().process(payload)?))
+        }
+    }
+
+    impl ironrdp_dvc::DvcServerProcessor for ServerDvc {}
+
+    /// Los canales dinámicos en memoria: los del cliente (con los de
+    /// sonido) frente a un servidor que abre AUDIO_PLAYBACK_DVC.
+    struct DvcWire {
+        client: DrdynvcClient,
+        server: ironrdp_dvc::DrdynvcServer,
+    }
+
+    impl DvcWire {
+        fn deliver_to_client(&mut self, messages: Vec<SvcMessage>) {
+            for message in messages {
+                let payload = message.encode_unframed_pdu().unwrap();
+                let replies = self.client.process(&payload).unwrap();
+                self.deliver_to_server(replies);
+            }
+        }
+
+        fn deliver_to_server(&mut self, messages: Vec<SvcMessage>) {
+            for message in messages {
+                let payload = message.encode_unframed_pdu().unwrap();
+                let replies = self.server.process(&payload).unwrap();
+                self.deliver_to_client(replies);
+            }
+        }
+    }
+
+    #[test]
+    fn sound_also_arrives_by_the_dynamic_channel() {
+        // Windows 8 y posteriores mandan el sonido por AUDIO_PLAYBACK_DVC
+        // si el cliente tiene canales dinámicos: se negocia y se oye igual.
+        let sink = Capture::new(48_000, 2);
+        let rdpsnd = Arc::new(Mutex::new(RdpsndServer::new(Box::new(Server {
+            formats: vec![pcm(48_000, 2)],
+        }))));
+        let mut wire = DvcWire {
+            client: dynamic_channels(DrdynvcClient::new(), sink.clone()),
+            server: ironrdp_dvc::DrdynvcServer::new()
+                .with_dynamic_channel(ServerDvc(rdpsnd.clone())),
+        };
+        let hello = wire.server.start().unwrap();
+        wire.deliver_to_client(hello);
+        let channel = wire
+            .server
+            .get_channel_id_by_type::<ServerDvc>()
+            .expect("el cliente acepta el canal de sonido");
+        let send = |wire: &mut DvcWire, messages: Vec<SvcMessage>| {
+            let messages = ironrdp_dvc::encode_dvc_messages(
+                channel,
+                raw(messages),
+                ironrdp_svc::ChannelFlags::empty(),
+            )
+            .unwrap();
+            wire.deliver_to_client(messages);
+        };
+        let training = rdpsnd.lock().unwrap().training_pdu().unwrap();
+        send(&mut wire, training.into());
+        assert!(rdpsnd.lock().unwrap().is_ready(), "negociación terminada");
+        // Medio segundo de un seno de 440 Hz, en bloques de 100 ms.
+        let tone = sine(440.0, 48_000, 24_000);
+        for (n, block) in tone.chunks(4_800 * 2).enumerate() {
+            let data: Vec<u8> = block.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let wave = rdpsnd.lock().unwrap().wave(data, n as u32 * 100).unwrap();
+            send(&mut wire, wave.into());
+        }
+        let samples = sink.samples.lock().unwrap().clone();
+        assert_eq!(samples, tone);
     }
 
     #[test]

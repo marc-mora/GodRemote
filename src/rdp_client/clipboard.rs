@@ -20,8 +20,8 @@ use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_cliprdr::backend::CliprdrBackend;
 use ironrdp_cliprdr::pdu::{
     ClipboardFormat, ClipboardFormatId, ClipboardFormatName, ClipboardGeneralCapabilityFlags,
-    FileContentsRequest, FileContentsResponse, FileDescriptor, FormatDataRequest,
-    FormatDataResponse, LockDataId, OwnedFormatDataResponse,
+    FileContentsFlags, FileContentsRequest, FileContentsResponse, FileDescriptor,
+    FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
 };
 use ironrdp_session::{ActiveStage, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
@@ -34,6 +34,26 @@ use crate::trf;
 
 /// Tope del texto de portapapeles aceptado del servidor (en bytes UTF-16).
 const MAX_CLIPBOARD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Anota un paso del portapapeles en la traza del protocolo (con
+/// `GODREMOTE_RDP_TRACE`). Nunca el contenido: solo tamaños y formatos.
+fn trace(what: std::fmt::Arguments<'_>) {
+    if super::tracing() {
+        eprintln!("[rdp] portapapeles: {what}");
+    }
+}
+
+/// Los formatos de una lista, para la traza: número y nombre (si lo tiene).
+fn describe_formats(formats: &[ClipboardFormat]) -> String {
+    formats
+        .iter()
+        .map(|format| match format.name() {
+            Some(name) => format!("{} «{}»", format.id().value(), name.value()),
+            None => format.id().value().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Avisos del canal de portapapeles (que vive dentro de IronRDP) al bucle de
 /// la sesión.
@@ -130,6 +150,11 @@ impl CliprdrBackend for ClipChannel {
     }
 
     fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
+        trace(format_args!(
+            "el remoto anuncia una copia con {} formatos: {}",
+            available_formats.len(),
+            describe_formats(available_formats)
+        ));
         let text = available_formats
             .iter()
             .any(|format| format.id() == ClipboardFormatId::CF_UNICODETEXT);
@@ -275,6 +300,11 @@ pub(super) struct Clipboard {
     offer_text: Option<String>,
     /// …y las ofertas que el remoto ha bloqueado para seguir leyéndolas.
     locked: HashMap<u32, Arc<Offer>>,
+    /// Listas de formatos enviadas al remoto y contestadas por él, desde el
+    /// principio (para que la entrada espere a la respuesta: véase
+    /// `pacing`).
+    lists_sent: u64,
+    lists_answered: u64,
 }
 
 impl Clipboard {
@@ -292,7 +322,19 @@ impl Clipboard {
             offer: None,
             offer_text: None,
             locked: HashMap::new(),
+            lists_sent: 0,
+            lists_answered: 0,
         }
+    }
+
+    /// Listas de formatos enviadas al remoto hasta ahora.
+    pub(super) fn format_lists_sent(&self) -> u64 {
+        self.lists_sent
+    }
+
+    /// Listas de formatos que el remoto ha contestado hasta ahora.
+    pub(super) fn format_lists_answered(&self) -> u64 {
+        self.lists_answered
     }
 
     /// Anota el texto local sin anunciarlo (aún no hay sesión): se ofrecerá
@@ -318,6 +360,15 @@ impl Clipboard {
     ) -> ironrdp_pdu::PduResult<ClipMessages> {
         let messages = cliprdr.initiate_copy(&self.formats())?;
         self.advertised.push_back(false);
+        self.lists_sent += 1;
+        trace(format_args!(
+            "se anuncia al remoto {} (lista de formatos {})",
+            match &self.local {
+                Some(text) => format!("texto local de {} caracteres", text.chars().count()),
+                None => "un portapapeles local vacío".to_string(),
+            },
+            self.lists_sent
+        ));
         // Anunciar otra cosa retira los ficheros ofrecidos (los bloqueados
         // por el remoto se siguen sirviendo).
         self.offer = None;
@@ -349,18 +400,30 @@ impl Clipboard {
         text: String,
         cliprdr: &mut CliprdrClient,
     ) -> Option<ClipMessages> {
-        if !self.enabled || self.remote.as_deref() == Some(text.as_str()) {
+        if !self.enabled {
+            return None;
+        }
+        if self.remote.as_deref() == Some(text.as_str()) {
+            trace(format_args!(
+                "el texto local es el que llegó del remoto: no se vuelve a anunciar"
+            ));
             return None;
         }
         // Es el texto que ya había al ofrecer ficheros: no ha cambiado nada
         // (es el Ctrl+V con el que se pegan en el remoto).
         if self.offer.is_some() && self.offer_text.as_deref() == Some(text.as_str()) {
+            trace(format_args!(
+                "el texto local no ha cambiado desde que se ofrecieron ficheros: siguen ofrecidos"
+            ));
             return None;
         }
         self.local = Some(text);
         self.remote = None;
         // Antes de estar listo, la lista se envía cuando la pide el servidor.
         if !cliprdr.is_ready() {
+            trace(format_args!(
+                "el canal aún no está listo: el texto local se anunciará al empezar"
+            ));
             return None;
         }
         self.advertise_text(cliprdr).ok()
@@ -373,12 +436,30 @@ impl Clipboard {
         cliprdr: &mut CliprdrClient,
     ) -> ClipReply {
         match signal {
-            ClipSignal::Advertise => ClipReply::send(self.advertise_text(cliprdr)),
+            ClipSignal::Advertise => {
+                trace(format_args!("el remoto está listo y pide nuestra lista"));
+                ClipReply::send(self.advertise_text(cliprdr))
+            }
             ClipSignal::Negotiated { files } => {
+                trace(format_args!(
+                    "capacidades negociadas; ficheros por el canal: {}",
+                    if files { "sí" } else { "no" }
+                ));
                 self.files_available = files;
                 ClipReply::event(FileEvent::Available(files))
             }
             ClipSignal::RemoteCopy { text, files } => {
+                trace(format_args!(
+                    "copia en el remoto: texto {}, lista de ficheros {}",
+                    if text { "sí" } else { "no" },
+                    match files {
+                        Some(format) if self.files_available => {
+                            format!("sí (formato {}, se pide)", format.value())
+                        }
+                        Some(_) => "sí (pero no se negoció)".to_string(),
+                        None => "no".to_string(),
+                    }
+                ));
                 let mut reply = ClipReply::default();
                 // Lo ofrecido desde aquí ya no está en el portapapeles remoto
                 // (lo que el remoto bloqueó se sigue sirviendo).
@@ -408,9 +489,21 @@ impl Clipboard {
             ClipSignal::DataRequest(format) => {
                 let response = match (&self.local, format) {
                     (Some(text), ClipboardFormatId::CF_UNICODETEXT) => {
+                        trace(format_args!(
+                            "el remoto pega: pide el texto local (formato {}) y se le envían {} \
+                             caracteres",
+                            format.value(),
+                            text.chars().count()
+                        ));
                         OwnedFormatDataResponse::new_unicode_string(&to_remote_newlines(text))
                     }
-                    _ => OwnedFormatDataResponse::new_error(),
+                    _ => {
+                        trace(format_args!(
+                            "el remoto pide el formato {}, que no hay: se contesta con un error",
+                            format.value()
+                        ));
+                        OwnedFormatDataResponse::new_error()
+                    }
                 };
                 ClipReply::send(cliprdr.submit_format_data(response))
             }
@@ -418,9 +511,15 @@ impl Clipboard {
                 // Si contestaba a la lista de ficheros es que no se pudo
                 // obtener: no hay nada que ofrecer.
                 if self.asked.pop_front() == Some(Asked::FileList) {
+                    trace(format_args!(
+                        "el remoto no pudo dar la lista de ficheros copiados"
+                    ));
                     return ClipReply::default();
                 }
                 let Some(text) = text else {
+                    trace(format_args!(
+                        "el remoto contestó sin texto (error) a la petición de texto"
+                    ));
                     return ClipReply::default();
                 };
                 let text = to_local_newlines(text);
@@ -429,6 +528,15 @@ impl Clipboard {
                 let known = [&self.local, &self.remote]
                     .iter()
                     .any(|held| held.as_deref() == Some(text.as_str()));
+                trace(format_args!(
+                    "llega del remoto el texto copiado: {} caracteres{}",
+                    text.chars().count(),
+                    if known {
+                        " (ya se tenía: no se avisa a la interfaz)"
+                    } else {
+                        ""
+                    }
+                ));
                 if known {
                     return ClipReply::default();
                 }
@@ -443,6 +551,13 @@ impl Clipboard {
                 count,
                 clip_data_id,
             } => {
+                trace(format_args!(
+                    "llega del remoto la lista de ficheros copiados: {count} entradas{}",
+                    match clip_data_id {
+                        Some(id) => format!(", bloqueo {id}"),
+                        None => String::new(),
+                    }
+                ));
                 self.asked.pop_front();
                 let id = self.next_list_id;
                 self.next_list_id += 1;
@@ -485,9 +600,37 @@ impl Clipboard {
                     Some(offer) => offer.serve(&request),
                     None => FileContentsResponse::new_error(request.stream_id),
                 };
+                // (De cada fichero solo la primera petición: un fichero
+                // grande se pide a trozos.)
+                if request.position == 0 || offer.is_none() {
+                    trace(format_args!(
+                        "el remoto pide {} del fichero ofrecido {}{}: {}",
+                        if request.flags.contains(FileContentsFlags::SIZE) {
+                            "el tamaño".to_string()
+                        } else {
+                            format!("{} bytes", request.requested_size)
+                        },
+                        request.index,
+                        match request.data_id {
+                            Some(id) => format!(" (bloqueo {id})"),
+                            None => String::new(),
+                        },
+                        if response.is_error() {
+                            "se contesta con un error"
+                        } else {
+                            "se le sirve"
+                        }
+                    ));
+                }
                 ClipReply::send(cliprdr.submit_file_contents(response))
             }
             ClipSignal::FormatListAnswer(ok) => {
+                self.lists_answered += 1;
+                trace(format_args!(
+                    "el remoto {} nuestra lista de formatos {}",
+                    if ok { "acepta" } else { "RECHAZA" },
+                    self.lists_answered
+                ));
                 let offered_files = self.advertised.pop_front().unwrap_or(false);
                 if offered_files && !ok {
                     self.offer = None;
@@ -500,6 +643,10 @@ impl Clipboard {
                 ClipReply::default()
             }
             ClipSignal::Lock(id) => {
+                trace(format_args!(
+                    "el remoto bloquea lo ofrecido (bloqueo {id}; ficheros ofrecidos: {})",
+                    if self.offer.is_some() { "sí" } else { "no" }
+                ));
                 if let Some(offer) = &self.offer
                     && self.locked.len() < ironrdp_cliprdr::MAX_LOCKED_FILE_LISTS
                 {
@@ -576,7 +723,12 @@ impl Clipboard {
                     }
                 };
                 self.advertised.push_back(true);
+                self.lists_sent += 1;
                 let count = offer.file_count();
+                trace(format_args!(
+                    "se ofrecen al remoto {count} ficheros (lista de formatos {})",
+                    self.lists_sent
+                ));
                 let skipped = offer.skipped;
                 self.offer = Some(Arc::new(offer));
                 // El texto local deja de estar en el portapapeles remoto.

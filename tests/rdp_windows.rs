@@ -21,19 +21,23 @@
 //! Lo que se exige siempre: conectar con autenticación de red (NLA), aceptar
 //! el certificado por la vía normal de confianza, recibir un escritorio de
 //! verdad, enviar ratón y teclado sin que la sesión se caiga, cambiar el
-//! tamaño del escritorio sin reconectar (canal «Display Control»), cambiar de
+//! tamaño del escritorio sin reconectar (canal «Display Control») y que el
+//! escritorio nuevo quede repintado entero (sin franjas negras), cambiar de
 //! contraseña mala a buena con un mensaje claro, conectar con el sonido
 //! activado y cerrar limpio.
 //!
 //! Va muy habladora a propósito (qué fase, qué negocia el servidor, qué
-//! error exacto): nadie puede depurarla en un Windows a mano, así que un
-//! fallo en el CI debe entenderse leyendo el registro.
+//! error exacto, la traza «[rdp] …» del propio cliente): nadie puede
+//! depurarla en un Windows a mano, así que un fallo en el CI debe entenderse
+//! leyendo el registro y las capturas (`paso-NN-…` enseña qué se tecleó en
+//! el cuadro «Ejecutar» y qué pasó después).
 #![cfg(all(windows, feature = "rdp-integrado"))]
 
 mod common;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -148,6 +152,73 @@ fn frame_stats(frame: &SharedFrame) -> FrameStats {
         lit: lit as f64 / total.max(1) as f64,
         digest,
     }
+}
+
+/// Un punto de la imagen «encendido» (no negro) tiene algún canal de su color
+/// medio por encima de esto. Las franjas sin repintar que dejó el primer
+/// cambio de tamaño contra Windows eran gris casi negro (16, 20, 16).
+const LIT_LEVEL: u8 = 48;
+
+/// Puntos que se miran para saber si queda algo sin repintar, en fracciones
+/// del ancho y del alto: las cuatro esquinas, el centro, el centro de arriba
+/// y la franja derecha (la que solo existe al ensanchar el escritorio).
+const PROBES: [(&str, f64, f64); 8] = [
+    ("arriba-izquierda", 0.02, 0.02),
+    ("arriba-centro", 0.5, 0.02),
+    ("arriba-derecha", 0.98, 0.02),
+    ("centro", 0.5, 0.5),
+    ("franja-derecha-alta", 0.9, 0.3),
+    ("franja-derecha-baja", 0.9, 0.7),
+    ("abajo-izquierda", 0.02, 0.98),
+    ("abajo-derecha", 0.98, 0.98),
+];
+
+/// Color medio (RGB) de un cuadradito de 7×7 alrededor de cada sonda.
+fn probe_colors(frame: &SharedFrame) -> Vec<[u8; 3]> {
+    let fb = frame.lock().unwrap_or_else(|e| e.into_inner());
+    let (width, height) = (fb.width() as i64, fb.height() as i64);
+    PROBES
+        .iter()
+        .map(|(_, fx, fy)| {
+            if width == 0 || height == 0 {
+                return [0; 3];
+            }
+            let (cx, cy) = ((fx * width as f64) as i64, (fy * height as f64) as i64);
+            let mut sum = [0u64; 3];
+            let mut n = 0u64;
+            for y in (cy - 3)..=(cy + 3) {
+                for x in (cx - 3)..=(cx + 3) {
+                    if (0..width).contains(&x) && (0..height).contains(&y) {
+                        let at = ((y * width + x) * 4) as usize;
+                        for (channel, total) in sum.iter_mut().enumerate() {
+                            *total += u64::from(fb.pixels[at + channel]);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            sum.map(|total| (total / n.max(1)) as u8)
+        })
+        .collect()
+}
+
+fn lit(color: [u8; 3]) -> bool {
+    color.iter().any(|c| *c > LIT_LEVEL)
+}
+
+/// Las sondas, con su color y si están encendidas, para el registro.
+fn describe_probes(colors: &[[u8; 3]]) -> String {
+    PROBES
+        .iter()
+        .zip(colors)
+        .map(|((name, _, _), color)| {
+            format!(
+                "{name} {color:?}{}",
+                if lit(*color) { "" } else { " NEGRO" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Guarda la imagen remota como PNG en la carpeta de capturas.
@@ -366,6 +437,49 @@ impl Watch {
         self.key(key, false);
     }
 
+    /// Pulsa `key` con `modifier` mantenido (Win+R, Ctrl+V, Mayús+Inicio…).
+    fn chord(&self, modifier: KeyCode, key: KeyCode) {
+        self.key(modifier, true);
+        self.tap(key);
+        self.key(modifier, false);
+    }
+
+    /// Suelta los modificadores en el remoto, por si alguno se quedó pulsado
+    /// (una pulsación perdida deja Mayús puesta para lo que sigue). La tecla
+    /// Windows no: soltarla sin más puede abrir el menú Inicio.
+    fn release_modifiers(&self) {
+        for key in [KeyCode::Shift, KeyCode::Control, KeyCode::Alt] {
+            self.key(key, false);
+        }
+    }
+
+    /// Espera a que el escritorio mida `size` y esté repintado: con variedad
+    /// de colores y con encendidas todas las sondas de `expected` (las que lo
+    /// estaban antes de cambiar de tamaño). Devuelve si se cumplió.
+    fn wait_repainted(&mut self, size: (u32, u32), expected: &[usize], patience: Duration) -> bool {
+        let mut last_report = Instant::now();
+        self.wait(patience, |w| {
+            let stats = w.stats();
+            let colors = probe_colors(&w.backend.frame);
+            let dark: Vec<&str> = expected
+                .iter()
+                .filter(|&&i| !lit(colors[i]))
+                .map(|&i| PROBES[i].0)
+                .collect();
+            if last_report.elapsed() > Duration::from_secs(3) {
+                last_report = Instant::now();
+                say(format!(
+                    "  …imagen por ahora: {stats}; sondas aún negras: {dark:?}; {}",
+                    describe_probes(&colors)
+                ));
+            }
+            w.closed.is_some()
+                || ((stats.width, stats.height) == size
+                    && stats.colors >= MIN_COLORS
+                    && dark.is_empty())
+        })
+    }
+
     /// Pide el cierre y exige que sea limpio.
     fn close(mut self) {
         say(format!("[{}] se pide cerrar la sesión", self.name));
@@ -492,25 +606,88 @@ impl Extras {
     }
 }
 
-/// Ejecuta una orden en el Windows remoto con el cuadro «Ejecutar» (Win+R),
-/// tecleándola como lo haría el usuario.
-fn run_remote(watch: &mut Watch, command: &str) {
-    say(format!("[{}] Win+R y se teclea: {command}", watch.name));
-    let before = watch.stats().digest;
-    watch.key(KeyCode::Meta, true);
-    watch.tap(KeyCode::Letter(b'r'));
-    watch.key(KeyCode::Meta, false);
-    // El cuadro tarda un instante en abrirse y tomar el foco.
-    let opened = watch.wait(Duration::from_secs(8), |w| w.stats().digest != before);
-    say(format!(
-        "[{}] la imagen {} tras Win+R",
-        watch.name,
-        if opened { "cambió" } else { "NO cambió" }
-    ));
+/// Guarda una captura numerada (para que salgan en orden) de lo que se está
+/// haciendo en el remoto: qué se tecleó en el cuadro «Ejecutar», qué pasó
+/// después… Es lo que explica un fallo de las comprobaciones extra.
+fn numbered_shot(watch: &Watch, label: &str) {
+    static NUMBER: AtomicU32 = AtomicU32::new(1);
+    let n = NUMBER.fetch_add(1, Ordering::Relaxed);
+    screenshot(
+        &watch.backend.frame,
+        &watch._shot.dir,
+        &format!("paso-{n:02}-{}-{label}", watch.name),
+    );
+}
+
+/// Abre el cuadro «Ejecutar» (Win+R) con el campo vacío. Devuelve si la
+/// imagen cambió al abrirlo (si no, quizá ya estaba abierto).
+fn open_run_box(watch: &mut Watch) -> bool {
+    // (Un modificador que se hubiera quedado pulsado convertiría Win+R en
+    // otra cosa.)
+    watch.release_modifiers();
+    let mut opened = false;
+    for attempt in 1..=2 {
+        let before = watch.stats().digest;
+        watch.chord(KeyCode::Meta, KeyCode::Letter(b'r'));
+        opened = watch.wait(Duration::from_secs(8), |w| w.stats().digest != before);
+        say(format!(
+            "[{}] la imagen {} tras Win+R (intento {attempt})",
+            watch.name,
+            if opened { "cambió" } else { "NO cambió" }
+        ));
+        if opened {
+            break;
+        }
+        // Puede haber algo abierto que se coma las teclas.
+        watch.tap(KeyCode::Escape);
+        watch.tap(KeyCode::Escape);
+        watch.pump(Duration::from_secs(1));
+    }
+    // El cuadro tarda un instante en tomar el foco.
     watch.pump(Duration::from_millis(1500));
-    watch.send(DesktopInput::Text(command.into()));
-    watch.pump(Duration::from_millis(500));
+    // El campo trae la última orden (seleccionada, o no si el cuadro ya
+    // estaba abierto): se vacía del todo.
+    watch.tap(KeyCode::End);
+    watch.chord(KeyCode::Shift, KeyCode::Home);
+    watch.tap(KeyCode::Delete);
+    watch.pump(Duration::from_millis(300));
+    opened
+}
+
+/// Teclea `text` a trozos de pocos caracteres, como una persona rápida. Es
+/// para las órdenes del cuadro «Ejecutar»: su autocompletado (con las
+/// órdenes de antes) va por detrás y, con todo de golpe, puede acabar
+/// mezclando lo tecleado con lo que propone.
+fn type_steadily(watch: &mut Watch, text: &str) {
+    let chars: Vec<char> = text.chars().collect();
+    for piece in chars.chunks(4) {
+        watch.send(DesktopInput::Text(piece.iter().collect()));
+        watch.pump(Duration::from_millis(30));
+    }
+}
+
+/// Ejecuta una orden en el Windows remoto con el cuadro «Ejecutar», como lo
+/// haría el usuario, con capturas de lo tecleado y de lo que pasa después.
+fn run_remote(watch: &mut Watch, label: &str, command: &str) {
+    say(format!("[{}] Win+R y se teclea: {command}", watch.name));
+    open_run_box(watch);
+    type_steadily(watch, command);
+    watch.pump(Duration::from_millis(700));
+    // Si el autocompletado ha añadido algo (seleccionado) al final, fuera.
+    watch.tap(KeyCode::Delete);
+    watch.pump(Duration::from_millis(300));
+    numbered_shot(watch, &format!("{label}-tecleado"));
     watch.tap(KeyCode::Enter);
+    watch.pump(Duration::from_secs(3));
+    numbered_shot(watch, &format!("{label}-tras-intro"));
+}
+
+/// Espera hasta `time` a que llegue al portapapeles local, después del aviso
+/// número `already`, un texto que contenga `expected`.
+fn wait_clipboard(watch: &mut Watch, already: usize, expected: &str, time: Duration) -> bool {
+    watch.wait(time, |w| {
+        w.closed.is_some() || w.clipboard[already..].iter().any(|t| t.contains(expected))
+    }) && watch.closed.is_none()
 }
 
 /// Ejecuta `command` en el remoto (hasta `attempts` veces) y espera a que
@@ -518,27 +695,27 @@ fn run_remote(watch: &mut Watch, command: &str) {
 fn clipboard_roundtrip(
     watch: &mut Watch,
     attempts: u32,
+    label: &str,
     command: &str,
     expected: &str,
 ) -> (bool, String) {
     for attempt in 1..=attempts {
         let already = watch.clipboard.len();
-        run_remote(watch, command);
-        let arrived = watch.wait(Duration::from_secs(30), |w| {
-            w.closed.is_some() || w.clipboard[already..].iter().any(|t| t.contains(expected))
-        });
+        run_remote(watch, label, command);
+        if wait_clipboard(watch, already, expected, Duration::from_secs(30)) {
+            return (true, format!("llegó {expected:?} (intento {attempt})"));
+        }
         if watch.closed.is_some() {
             return (false, "la sesión se cerró".into());
-        }
-        if arrived {
-            return (true, format!("llegó {expected:?} (intento {attempt})"));
         }
         say(format!(
             "[{}] intento {attempt}: no llegó {expected:?}; recibido desde entonces: {:?}",
             watch.name,
             &watch.clipboard[already..]
         ));
+        numbered_shot(watch, &format!("{label}-sin-respuesta"));
         // Por si quedó algo abierto que se haya comido las teclas.
+        watch.tap(KeyCode::Escape);
         watch.tap(KeyCode::Escape);
         watch.pump(Duration::from_secs(1));
     }
@@ -548,6 +725,62 @@ fn clipboard_roundtrip(
             "no llegó {expected:?}; textos recibidos en toda la sesión: {:?}",
             watch.clipboard
         ),
+    )
+}
+
+/// Comprobación sin ejecutar nada: se abre el cuadro «Ejecutar», `fill`
+/// escribe en su campo (tecleando, pegando…), se selecciona todo el campo
+/// (Inicio, Mayús+Fin), se copia (Ctrl+C) y se cierra el cuadro con Escape.
+/// Lo copiado debe llegar al portapapeles local y contener `expected`.
+fn copy_from_run_box(
+    watch: &mut Watch,
+    attempts: u32,
+    label: &str,
+    expected: &str,
+    mut fill: impl FnMut(&mut Watch),
+) -> (bool, String) {
+    for attempt in 1..=attempts {
+        let already = watch.clipboard.len();
+        say(format!(
+            "[{}] en el cuadro «Ejecutar» se escribe ({label}) y se copia; se espera {expected:?}",
+            watch.name
+        ));
+        open_run_box(watch);
+        fill(watch);
+        watch.pump(Duration::from_millis(1500));
+        numbered_shot(watch, &format!("{label}-escrito"));
+        watch.tap(KeyCode::Home);
+        watch.chord(KeyCode::Shift, KeyCode::End);
+        watch.chord(KeyCode::Control, KeyCode::Letter(b'c'));
+        let arrived = wait_clipboard(watch, already, expected, Duration::from_secs(20));
+        // (Dos veces: la primera puede cerrar solo la lista de sugerencias.)
+        watch.tap(KeyCode::Escape);
+        watch.tap(KeyCode::Escape);
+        watch.pump(Duration::from_millis(500));
+        if arrived {
+            return (true, format!("llegó {expected:?} (intento {attempt})"));
+        }
+        if watch.closed.is_some() {
+            return (false, "la sesión se cerró".into());
+        }
+        let received = &watch.clipboard[already..];
+        say(format!(
+            "[{}] intento {attempt}: no llegó {expected:?}; recibido desde entonces: {received:?}",
+            watch.name
+        ));
+    }
+    let received: Vec<String> = watch
+        .clipboard
+        .iter()
+        .map(|text| {
+            // Lo recibido, sin cortar, y cuánto mide: si llega a medias se ve
+            // qué parte falta.
+            format!("{} caracteres: {text:?}", text.chars().count())
+        })
+        .collect();
+    (
+        false,
+        format!("no llegó {expected:?}; textos recibidos en toda la sesión: {received:?}"),
     )
 }
 
@@ -571,24 +804,53 @@ fn first_notice(events: &[FileEvent]) -> Option<(String, bool)> {
 /// Explorador) y se guarda en `folder`.
 fn download_check(watch: &mut Watch, folder: &Path) -> (bool, String) {
     let already = watch.files.len();
+    // (En la traza «[rdp] portapapeles: …» se ve qué formatos anuncia el
+    // remoto al copiar: debe estar «FileGroupDescriptorW».)
     run_remote(
         watch,
+        "bajada",
         "powershell -NoProfile -Command \"Set-Content -Path $env:TEMP\\godremote-bajada.txt -Value \
          'godremote-bajada-ok'; Set-Clipboard -Path $env:TEMP\\godremote-bajada.txt\"",
     );
     watch.wait(Duration::from_secs(30), |w| {
         w.closed.is_some() || remote_list(&w.files[already..]).is_some()
     });
+    let mut how = "Set-Clipboard -Path";
+    if remote_list(&watch.files[already..]).is_none() && watch.closed.is_none() {
+        // Como lo haría el usuario: el fichero seleccionado en el Explorador
+        // y Ctrl+C.
+        numbered_shot(watch, "bajada-sin-lista");
+        say(format!(
+            "[{}] con Set-Clipboard -Path no llegó la lista: se copia desde el Explorador",
+            watch.name
+        ));
+        how = "el Explorador";
+        run_remote(
+            watch,
+            "bajada-explorador",
+            "explorer /select,\"%TEMP%\\godremote-bajada.txt\"",
+        );
+        watch.pump(Duration::from_secs(4));
+        watch.chord(KeyCode::Control, KeyCode::Letter(b'c'));
+        watch.wait(Duration::from_secs(20), |w| {
+            w.closed.is_some() || remote_list(&w.files[already..]).is_some()
+        });
+        numbered_shot(watch, "bajada-explorador-copiado");
+    }
     let Some(list) = remote_list(&watch.files[already..]) else {
         return (
             false,
             format!(
-                "no llegó la lista de ficheros copiados; avisos: {:?}",
+                "no llegó la lista de ficheros copiados (ni con Set-Clipboard -Path ni desde el \
+                 Explorador); avisos: {:?}",
                 &watch.files[already..]
             ),
         );
     };
-    say(format!("[{}] lista del remoto: {list:?}", watch.name));
+    say(format!(
+        "[{}] lista del remoto (copiada con {how}): {list:?}",
+        watch.name
+    ));
     std::fs::create_dir_all(folder).expect("carpeta de bajadas");
     let asked = watch.files.len();
     watch.send(DesktopInput::Files(FileOrder::Save {
@@ -606,13 +868,20 @@ fn download_check(watch: &mut Watch, folder: &Path) -> (bool, String) {
         .is_ok_and(|text| text.trim_end() == "godremote-bajada-ok");
     (
         ok,
-        format!("aviso: {notice:?}; contenido guardado: {saved:?}"),
+        format!("copiado con {how}; aviso: {notice:?}; contenido guardado: {saved:?}"),
     )
 }
 
 /// De este equipo al remoto: se ofrece un fichero, se pega con Ctrl+V en una
 /// carpeta abierta en el Explorador remoto y se comprueba lo pegado.
-fn upload_check(watch: &mut Watch, local: &Path, attempts: u32) -> (bool, String) {
+/// `local_text` es el texto del portapapeles local, que la interfaz envía
+/// antes de reenviar Ctrl+V (con ficheros ofrecidos no debe sustituirlos).
+fn upload_check(
+    watch: &mut Watch,
+    local: &Path,
+    local_text: &str,
+    attempts: u32,
+) -> (bool, String) {
     std::fs::write(local, "godremote-subida-ok").unwrap();
     let before = watch.files.len();
     watch.send(DesktopInput::Files(FileOrder::Offer(vec![
@@ -627,14 +896,18 @@ fn upload_check(watch: &mut Watch, local: &Path, attempts: u32) -> (bool, String
     }
     run_remote(
         watch,
+        "explorador",
         "cmd /c mkdir \"%TEMP%\\gr-pegado\" & start \"\" explorer \"%TEMP%\\gr-pegado\"",
     );
     // Que el Explorador se abra y tome el foco.
-    watch.pump(Duration::from_secs(6));
+    watch.pump(Duration::from_secs(5));
+    numbered_shot(watch, "explorador-abierto");
+    // Como la interfaz: primero el texto del portapapeles local (que no
+    // sustituye a los ficheros ofrecidos) y después Ctrl+V. (En la traza se
+    // ve si el remoto pide la lista y el contenido del fichero.)
     say(format!("[{}] Ctrl+V en el Explorador remoto", watch.name));
-    watch.key(KeyCode::Control, true);
-    watch.tap(KeyCode::Letter(b'v'));
-    watch.key(KeyCode::Control, false);
+    watch.send(DesktopInput::ClipboardText(local_text.into()));
+    watch.chord(KeyCode::Control, KeyCode::Letter(b'v'));
     watch.pump(Duration::from_secs(6));
     screenshot(
         &watch.backend.frame,
@@ -647,6 +920,7 @@ fn upload_check(watch: &mut Watch, local: &Path, attempts: u32) -> (bool, String
     let (ok, detail) = clipboard_roundtrip(
         watch,
         attempts,
+        "comprobar-subida",
         "cmd /c type \"%TEMP%\\gr-pegado\\godremote-subida.txt\" \
          \"%USERPROFILE%\\Desktop\\godremote-subida.txt\" 2>nul | clip",
         "godremote-subida-ok",
@@ -715,6 +989,41 @@ $w.Write([int]($r*2)); $w.Write([int16]2); $w.Write([int16]16)\r\n\
 $w.Write($a.GetBytes('data')); $w.Write([int]($n*2))\r\n\
 for($i=0; $i -lt $n; $i++) { $w.Write([int16](12000*[Math]::Sin(2*[Math]::PI*440*$i/$r))) }\r\n\
 $ms.Position=0; (New-Object Media.SoundPlayer($ms)).PlaySync()\r\n";
+
+/// La sesión de la prueba con el sonido del remoto activado.
+fn with_sound_session(session: &Session) -> Session {
+    let mut with_sound = session.clone();
+    with_sound.rdp.audio = true;
+    with_sound
+}
+
+/// Toca en el remoto el tono de [`TONE_SCRIPT`] (el guion va por el
+/// portapapeles) y mira si llega al WAV en que el cliente guarda el sonido.
+fn play_tone(watch: &mut Watch, wav: &Path) -> (bool, String) {
+    let before = sound_stats(wav);
+    say(format!("[{}] WAV antes del tono: {before:?}", watch.name));
+    watch.send(DesktopInput::ClipboardText(TONE_SCRIPT.into()));
+    watch.pump(Duration::from_secs(2));
+    // (En la traza se ve que el remoto pide el texto local al ejecutar
+    // Get-Clipboard, y si llega sonido y por qué canal.)
+    run_remote(
+        watch,
+        "tono",
+        "powershell -NoProfile -WindowStyle Hidden -Command \"iex (Get-Clipboard -Raw)\"",
+    );
+    watch.pump(Duration::from_secs(10));
+    numbered_shot(watch, "tras-el-tono");
+    let after = sound_stats(wav);
+    say(format!(
+        "[{}] WAV tras el tono (muestras por canal, pico, cruces): {after:?}",
+        watch.name
+    ));
+    // Un segundo de 440 Hz son unos 880 cruces por cero.
+    let heard = after.as_ref().is_ok_and(|(samples, peak, crossings)| {
+        *samples >= 24_000 && *peak >= 2_000 && *crossings >= 600
+    });
+    (heard, format!("antes: {before:?}; después: {after:?}"))
+}
 
 /// Lo que se oyó, según el WAV en que el cliente guarda el sonido: muestras
 /// (por canal), pico y cruces por cero del canal izquierdo.
@@ -967,6 +1276,7 @@ fn rdp_embedded_client_against_windows() {
     let (ok, detail) = clipboard_roundtrip(
         &mut first,
         2,
+        "eco",
         "cmd /c echo godremote-teclado-ok|clip",
         "godremote-teclado-ok",
     );
@@ -975,31 +1285,63 @@ fn rdp_embedded_client_against_windows() {
     // demás se intenta una sola vez: no merece esperar el doble.
     let attempts = if ok { 2 } else { 1 };
     // Caracteres que no están en un teclado estadounidense: viajan como
-    // eventos Unicode.
-    let (ok, detail) = clipboard_roundtrip(
-        &mut first,
-        attempts,
-        "powershell -NoProfile -Command \"Set-Clipboard -Value 'godremote ñ€ unicode'\"",
-        "godremote ñ€ unicode",
-    );
+    // eventos Unicode. Se escriben en el campo del cuadro «Ejecutar» y se
+    // copian de ahí, sin ejecutar nada: así no depende de cómo pase el
+    // texto una orden de PowerShell (ni de que arranque).
+    let unicode = "godremote ñ€ unicode";
+    let (ok, detail) = copy_from_run_box(&mut first, attempts, "unicode", unicode, |w| {
+        w.send(DesktopInput::Text(unicode.into()));
+    });
     extras.record(
         "texto no ASCII (eventos Unicode) hasta el remoto",
         ok,
         detail,
     );
+    // Una ráfaga: un texto largo enviado de una vez (más de 300 eventos de
+    // teclado). En la primera prueba Windows perdía lo que pasaba de unos
+    // 100 eventos seguidos: el cliente lo envía ahora a trozos, a su ritmo.
+    let burst: String = format!(
+        "godremote-rafaga-{}-fin",
+        (0..7)
+            .map(|i| format!("Bloque{i:02}:AbC-xyz_09"))
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    let (ok, detail) = copy_from_run_box(&mut first, attempts, "rafaga", &burst, |w| {
+        w.send(DesktopInput::Text(burst.clone()));
+    });
+    extras.record(
+        "ráfaga de teclado (texto largo de una vez) llega entera",
+        ok,
+        format!("{} caracteres; {detail}", burst.chars().count()),
+    );
     assert_eq!(first.closed, None, "la sesión se cayó en la fase 5");
 
     // ---------------------------------------------------------------------
     phase(6, "extra: portapapeles de este equipo → remoto → vuelta");
-    first.send(DesktopInput::ClipboardText("ida-ñ-123".into()));
-    first.pump(Duration::from_secs(2));
-    let (ok, detail) = clipboard_roundtrip(
+    // Lo que hace la interfaz al pegar (Ctrl+V) en el escritorio remoto:
+    // anunciar el portapapeles local e inmediatamente reenviar Ctrl+V. Se
+    // pega en el campo del cuadro «Ejecutar», tras «vuelta:», y lo que queda
+    // se copia de vuelta. (En la traza «[rdp] portapapeles: …» se ve el
+    // anuncio, la espera a que el remoto lo acepte y su petición del texto.)
+    let local_text = "ida-ñ-123";
+    let (ok, detail) = copy_from_run_box(
         &mut first,
         attempts,
-        "powershell -NoProfile -Command \"Set-Clipboard -Value ('vuelta:' + (Get-Clipboard))\"",
-        "vuelta:ida-ñ-123",
+        "pegar",
+        &format!("vuelta:{local_text}"),
+        |w| {
+            w.send(DesktopInput::Text("vuelta:".into()));
+            w.pump(Duration::from_millis(300));
+            w.send(DesktopInput::ClipboardText(local_text.into()));
+            w.chord(KeyCode::Control, KeyCode::Letter(b'v'));
+        },
     );
-    extras.record("portapapeles local → remoto (y vuelta)", ok, detail);
+    extras.record(
+        "portapapeles local → remoto con Ctrl+V (y vuelta)",
+        ok,
+        detail,
+    );
     screenshot(&first.backend.frame, &shots, "4-tras-portapapeles");
     assert_eq!(first.closed, None, "la sesión se cayó en la fase 6");
 
@@ -1020,6 +1362,7 @@ fn rdp_embedded_client_against_windows() {
         let (ok, detail) = upload_check(
             &mut first,
             &dir.path().join("godremote-subida.txt"),
+            local_text,
             attempts,
         );
         extras.record(
@@ -1032,10 +1375,28 @@ fn rdp_embedded_client_against_windows() {
 
     // ---------------------------------------------------------------------
     phase(8, "cambio de tamaño en caliente (canal «Display Control»)");
+    // Primero el escritorio despejado (Win+M minimiza todas las ventanas):
+    // así se ve el fondo de pantalla y la barra de tareas, y las sondas
+    // encendidas ahora deben seguir encendidas con el tamaño nuevo. Una
+    // ventana oscura (un terminal) no se confunde con una zona sin repintar.
+    first.release_modifiers();
+    first.tap(KeyCode::Escape);
+    first.tap(KeyCode::Escape);
+    first.chord(KeyCode::Meta, KeyCode::Letter(b'm'));
+    first.pump(Duration::from_secs(3));
+    let baseline = probe_colors(&first.backend.frame);
+    let expected: Vec<usize> = (0..PROBES.len()).filter(|&i| lit(baseline[i])).collect();
+    say(format!(
+        "[primera] escritorio despejado (Win+M): {}; sondas: {}",
+        first.stats(),
+        describe_probes(&baseline)
+    ));
+    screenshot(&first.backend.frame, &shots, "6a-antes-del-cambio");
     // La pestaña ofrece otro espacio: el cliente se lo pide al servidor
     // (pasado un pequeño retardo) y este reactiva la sesión con el escritorio
     // nuevo, sin reconectar. En la traza («[rdp] …») se ve si el canal llegó
-    // a abrirse, qué se pidió y con qué tamaño se reactivó.
+    // a abrirse, qué se pidió, con qué tamaño se reactivó y que después se
+    // pide el repintado del escritorio entero.
     let resized = (1280, 720);
     say(format!(
         "[primera] la pestaña ofrece {}×{}; escritorio actual: {}",
@@ -1068,15 +1429,59 @@ fn rdp_embedded_client_against_windows() {
         resized.1,
         first.stats()
     );
+    let resized_at = Instant::now();
     say(format!(
         "[primera] escritorio con el tamaño nuevo: {}",
         first.stats()
     ));
-    // El escritorio nuevo empieza en negro: el servidor debe repintarlo.
-    first.expect("escritorio repintado con el tamaño nuevo", PATIENCE, |w| {
-        w.stats().is_desktop()
-    });
-    screenshot(&first.backend.frame, &shots, "6-tamano-nuevo");
+    screenshot(&first.backend.frame, &shots, "6b-recien-cambiado");
+    // El escritorio nuevo empieza en negro: el servidor debe repintarlo
+    // ENTERO (la primera vez contra Windows quedaron franjas negras a la
+    // derecha y abajo). Obligatorio: sondas que estaban encendidas antes del
+    // cambio, encendidas también después, y variedad de colores.
+    if expected.len() >= 3 {
+        say(format!(
+            "[primera] se espera el repintado completo: sondas que deben encenderse: {:?}",
+            expected.iter().map(|&i| PROBES[i].0).collect::<Vec<_>>()
+        ));
+        let repainted = first.wait_repainted(resized, &expected, PATIENCE);
+        if let Some(error) = &first.closed {
+            panic!("la sesión se cerró esperando el repintado. Error: {error:?}");
+        }
+        let colors = probe_colors(&first.backend.frame);
+        screenshot(&first.backend.frame, &shots, "6-tamano-nuevo");
+        assert!(
+            repainted,
+            "el escritorio de {}×{} no quedó repintado entero en {PATIENCE:?}: imagen {}; \
+             sondas: {}. Si en la traza no aparece «se pide al servidor que repinte el \
+             escritorio entero» tras «sesión reactivada», el cliente no lo pidió",
+            resized.0,
+            resized.1,
+            first.stats(),
+            describe_probes(&colors)
+        );
+        say(format!(
+            "[primera] hecho: escritorio repintado entero {:.1} s después del cambio: {}; sondas: \
+             {}",
+            resized_at.elapsed().as_secs_f64(),
+            first.stats(),
+            describe_probes(&colors)
+        ));
+    } else {
+        // Un escritorio sin zonas claras (fondo negro, tema oscuro…): no hay
+        // con qué comparar. Se dice bien alto y se exige lo de antes.
+        let text = format!(
+            "no se pudo comprobar el repintado completo tras cambiar de tamaño: con Win+M el \
+             escritorio no tenía zonas claras ({})",
+            describe_probes(&baseline)
+        );
+        say(&text);
+        annotate("warning", &text);
+        first.expect("escritorio repintado con el tamaño nuevo", PATIENCE, |w| {
+            w.stats().is_desktop()
+        });
+        screenshot(&first.backend.frame, &shots, "6-tamano-nuevo");
+    }
     // El ratón llega ya a todo el escritorio nuevo.
     for (x, y) in [(resized.0 as u16 - 3, resized.1 as u16 - 3), (20, 20)] {
         first.send(DesktopInput::PointerMove { x, y });
@@ -1095,18 +1500,25 @@ fn rdp_embedded_client_against_windows() {
         w.closed.is_some() || (stats.width, stats.height) == rounded
     });
     assert_eq!(first.closed, None, "la sesión se cayó en la fase 8");
+    // Y también se repinta entero (comprobación extra: lo obligatorio ya se
+    // ha visto con el primer cambio).
+    let repainted = ok
+        && expected.len() >= 3
+        && first.wait_repainted(rounded, &expected, Duration::from_secs(30));
     extras.record(
-        "un espacio de medidas impares se pide redondeado y se concede",
-        ok,
+        "un espacio de medidas impares se pide redondeado, se concede y se repinta entero",
+        ok && repainted,
         format!(
-            "pestaña {}×{}, se esperaba {}×{}; imagen: {}",
+            "pestaña {}×{}, se esperaba {}×{}; imagen: {}; sondas: {}",
             odd.0,
             odd.1,
             rounded.0,
             rounded.1,
-            first.stats()
+            first.stats(),
+            describe_probes(&probe_colors(&first.backend.frame))
         ),
     );
+    screenshot(&first.backend.frame, &shots, "6c-medidas-impares");
     first.pump(Duration::from_secs(2));
     assert_eq!(
         first.closed, None,
@@ -1170,14 +1582,23 @@ fn rdp_embedded_client_against_windows() {
     // ---------------------------------------------------------------------
     phase(
         11,
-        "con el sonido del equipo remoto (canales RDPSND y RDPDR)",
+        "con el sonido del equipo remoto (canales de audio estático y dinámicos)",
     );
     // Con el sonido activado la sesión debe ir igual (esto es obligatorio);
-    // que el tono llegue depende del servicio de audio del servidor: extra.
-    let mut with_sound = rig.session.clone();
-    with_sound.rdp.audio = true;
+    // que el tono llegue depende del servicio de audio del servidor y de que
+    // permita redirigir el sonido (en Windows Server viene prohibido: el CI
+    // lo permite con fDisableCam = 0): extra. En la traza, «[rdp] sonido: el
+    // servidor ofrece N formatos … por el canal …» dice si el servidor llegó
+    // a abrir el sonido y por qué canal (Windows 8 y posteriores prefieren
+    // el dinámico AUDIO_PLAYBACK_DVC al estático RDPSND).
     let a = answers(false, &[]);
-    let mut third = rig.connect_with("sonido", with_sound, Some(&password), FIRST_SIZE, &a);
+    let mut third = rig.connect_with(
+        "sonido",
+        with_sound_session(&rig.session),
+        Some(&password),
+        FIRST_SIZE,
+        &a,
+    );
     if let Err(error) = third.outcome() {
         panic!(
             "con el sonido activado la conexión falló: {error:?}. Estados: {:?}",
@@ -1191,29 +1612,64 @@ fn rdp_embedded_client_against_windows() {
     );
     third.pump(Duration::from_secs(5));
     let sound = dir.path().join("sonido.wav");
-    let before = sound_stats(&sound);
-    say(format!("[sonido] WAV antes del tono: {before:?}"));
-    third.send(DesktopInput::ClipboardText(TONE_SCRIPT.into()));
-    third.pump(Duration::from_secs(2));
-    run_remote(
-        &mut third,
-        "powershell -NoProfile -WindowStyle Hidden -Command \"iex (Get-Clipboard -Raw)\"",
-    );
-    third.pump(Duration::from_secs(10));
-    let after = sound_stats(&sound);
-    say(format!(
-        "[sonido] WAV tras el tono (muestras por canal, pico, cruces): {after:?}"
-    ));
-    // Un segundo de 440 Hz son unos 880 cruces por cero.
-    let heard = after.as_ref().is_ok_and(|(samples, peak, crossings)| {
-        *samples >= 24_000 && *peak >= 2_000 && *crossings >= 600
-    });
+    // Esta conexión vuelve a la sesión de Windows que abrió la primera (sin
+    // sonido): Windows debe redirigirlo igualmente al reconectar.
+    let (heard, detail) = play_tone(&mut third, &sound);
     extras.record(
-        "el sonido del remoto llega y se decodifica (tono de 440 Hz)",
+        "el sonido del remoto llega y se decodifica (tono de 440 Hz, sesión reconectada)",
         heard,
-        format!("antes: {before:?}; después: {after:?}"),
+        detail,
     );
-    third.close();
+    if heard {
+        third.close();
+    } else {
+        // ¿Es por volver a una sesión que empezó sin sonido? Se cierra la
+        // sesión de Windows y se prueba con una nueva, que nace con él.
+        say("[sonido] no llegó: se cierra la sesión de Windows (logoff) y se prueba en una nueva");
+        run_remote(&mut third, "cerrar-sesion", "logoff");
+        let ended = third.wait(PATIENCE, |w| w.closed.is_some());
+        say(format!(
+            "[sonido] tras «logoff»: sesión cerrada: {ended}; error: {:?}",
+            third.closed
+        ));
+        if !ended {
+            third.close();
+        }
+        let a = answers(false, &[]);
+        let mut fourth = rig.connect_with(
+            "sonido-nueva",
+            with_sound_session(&rig.session),
+            Some(&password),
+            FIRST_SIZE,
+            &a,
+        );
+        let ready = fourth.outcome().is_ok()
+            && fourth.wait(LOGON_PATIENCE, |w| {
+                w.closed.is_some() || w.stats().is_desktop()
+            })
+            && fourth.closed.is_none();
+        let (heard, detail) = if ready {
+            // Que termine de iniciarse la sesión antes de teclear.
+            fourth.pump(Duration::from_secs(10));
+            play_tone(&mut fourth, &sound)
+        } else {
+            (
+                false,
+                format!(
+                    "no se pudo abrir la sesión nueva: estados {:?}; cierre {:?}",
+                    fourth.status, fourth.closed
+                ),
+            )
+        };
+        extras.record(
+            "el sonido del remoto llega y se decodifica (tono de 440 Hz, sesión nueva)",
+            heard,
+            detail,
+        );
+        if fourth.closed.is_none() {
+            fourth.close();
+        }
+    }
 
     // ---------------------------------------------------------------------
     extras.finish();

@@ -223,7 +223,8 @@ no longer be needed.
 - In SFTP: a double-click enters a folder or transfers a file; `Ctrl+click`
   selects several.
 - In a remote desktop: the keyboard and the mouse go to the remote host
-  while the tab has the focus. `Ctrl+V` sends the local clipboard first. The
+  while the tab has the focus. `Ctrl+V` sends the local clipboard first (and
+  waits, at most one second, for the remote host to have it). The
   **Ctrl+Alt+Del** and **Win** buttons send those keys, which the local
   system does not allow to be captured.
 
@@ -1629,13 +1630,20 @@ recovered; the rest of the configuration remains intact.
   over 2 GiB only if the server supports large files; paths longer than 259
   characters and links inside folders are not offered. What is copied on
   the remote host cannot be pasted directly into an application on this
-  computer: it is saved with the button. Sound: only through the static
-  RDPSND channel (no dynamic channels or UDP), in PCM, G.711 or ADPCM, with
-  about 120 ms of delay; on Linux, the full edition needs the ALSA library
+  computer: it is saved with the button. Sound: through the static RDPSND
+  channel or the dynamic audio channels (no UDP), in PCM, G.711 or ADPCM,
+  with about 120 ms of delay; on Windows Server, sound redirection is
+  disabled by default and has to be allowed on the server; on Linux, the
+  full edition needs the ALSA library
   (`libasound2`). If something fails, the same session can be opened with
-  the external client (right-click → "Open with the external client"). In
-  the first run against Windows, areas were left unpainted after resizing;
-  a fix is in progress.
+  the external client (right-click → "Open with the external client"). The
+  first run against Windows showed that Windows drops keystrokes when too
+  many arrive at once (text sent in one go now travels at about 650
+  characters per second), that `Ctrl+V` could paste the previous content,
+  and that after resizing it was worth asking for the whole desktop to be
+  repainted. All three are fixed; against Windows, non-ASCII text, the
+  clipboard from this computer to the remote one, files through the
+  clipboard and sound are still not verified.
 - **SSH library version**: the full edition uses russh 0.65.1 instead of
   0.65.4 (see "Two editions"); the "hardened SSH" edition uses 0.65.4 and
   does not come with built-in RDP.

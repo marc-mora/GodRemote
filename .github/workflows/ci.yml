@@ -260,10 +260,33 @@ jobs:
                 Write-Host "Servicio $audio sin arrancar: $($_.Exception.Message)"
               }
             }
+            # Y que deje redirigir el sonido a la sesion: en Windows Server
+            # viene prohibido (fDisableCam = 1, la directiva "Permitir la
+            # redireccion de la reproduccion de audio y video" sin configurar).
+            # En la conexion y en la directiva, por si una manda sobre la otra.
+            try {
+              $directiva = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+              if (-not (Test-Path $directiva)) { New-Item -Path $directiva -Force | Out-Null }
+              Set-ItemProperty -Path $directiva -Name fDisableCam -Value 0 -Type DWord -ErrorAction Stop
+              Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name fDisableCam -Value 0 -ErrorAction Stop
+              Write-Host "Redireccion del sonido permitida (fDisableCam = 0)."
+            } catch {
+              Write-Host "fDisableCam sin cambiar: $($_.Exception.Message)"
+            }
             $servicio = Get-Service -Name TermService
             Write-Host "Servicio TermService: $($servicio.Status), arranque $($servicio.StartType)"
             if ($servicio.StartType -eq 'Disabled') { Set-Service -Name TermService -StartupType Manual }
-            if ($servicio.Status -ne 'Running') { Start-Service -Name TermService }
+            if ($servicio.Status -ne 'Running') {
+              Start-Service -Name TermService
+            } else {
+              # Para que tome lo cambiado en la conexion RDP-Tcp.
+              try {
+                Restart-Service -Name TermService -Force -ErrorAction Stop
+                Write-Host "TermService reiniciado."
+              } catch {
+                Write-Host "TermService sin reiniciar: $($_.Exception.Message)"
+              }
+            }
 
             # A esperar a que escuche; a medio camino se reinicia el servicio.
             $abierto = $false
@@ -286,6 +309,14 @@ jobs:
             whoami /groups | Select-String -Pattern 'S-1-5-32-544', 'S-1-5-32-555' | ForEach-Object { $_.Line.Trim() }
           }
           Diagnostico "Sesiones antes de la prueba:" { qwinsta }
+          Diagnostico "Sonido (fDisableCam: 0 = se permite redirigirlo; servicios; dispositivos):" {
+            $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+            $directiva = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+            "RDP-Tcp fDisableCam = $((Get-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name fDisableCam -ErrorAction SilentlyContinue).fDisableCam)"
+            "Directiva fDisableCam = $((Get-ItemProperty -Path $directiva -Name fDisableCam -ErrorAction SilentlyContinue).fDisableCam)"
+            Get-Service -Name AudioEndpointBuilder, Audiosrv | ForEach-Object { "$($_.Name): $($_.Status)" }
+            Get-CimInstance Win32_SoundDevice | ForEach-Object { "Dispositivo: $($_.Name) ($($_.Status))" }
+          }
           Write-Host "::endgroup::"
 
           # A partir de aqui el servidor esta listo: si la prueba falla, es

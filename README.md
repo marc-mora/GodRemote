@@ -222,7 +222,8 @@ segunda edición.
 - En SFTP: doble clic entra en una carpeta o transfiere un fichero;
   `Ctrl+clic` selecciona varios.
 - En un escritorio remoto: el teclado y el ratón van al equipo remoto mientras
-  la pestaña tiene el foco. `Ctrl+V` envía antes el portapapeles local. Los
+  la pestaña tiene el foco. `Ctrl+V` envía antes el portapapeles local (y
+  espera, como mucho un segundo, a que el equipo remoto lo tenga). Los
   botones **Ctrl+Alt+Supr** y **Win** envían esas teclas, que el sistema local
   no deja capturar.
 
@@ -1620,13 +1621,20 @@ recuperar; el resto de la configuración sigue intacta.
   solo si el servidor admite ficheros grandes; no se ofrecen rutas de más de
   259 caracteres ni enlaces de dentro de las carpetas. Lo copiado en el
   remoto no se puede pegar directamente en una aplicación de este equipo: se
-  guarda con el botón. Sonido: solo por el canal estático RDPSND (ni canales
-  dinámicos ni UDP), en PCM, G.711 o ADPCM, con unos 120 ms de retraso; en
+  guarda con el botón. Sonido: por el canal estático RDPSND o por los canales
+  dinámicos de audio (sin UDP), en PCM, G.711 o ADPCM, con unos 120 ms de
+  retraso; en Windows Server la redirección del sonido viene prohibida de
+  fábrica y hay que permitirla en el servidor; en
   Linux, la edición completa necesita la librería ALSA (`libasound2`). Si
   algo falla, la misma sesión se puede abrir con el cliente externo (clic
-  derecho → «Abrir con el cliente externo»). En la primera ejecución contra
-  Windows, tras cambiar el tamaño quedaban zonas sin repintar; está en
-  corrección.
+  derecho → «Abrir con el cliente externo»). La primera ejecución contra
+  Windows enseñó que Windows pierde pulsaciones si le llegan muchas de golpe
+  (el texto que se envía de una vez va ahora a unos 650 caracteres por
+  segundo), que `Ctrl+V` podía pegar lo anterior y que, tras cambiar el
+  tamaño, convenía pedir que se repinte el escritorio entero. Las tres cosas
+  están corregidas; contra Windows siguen sin estar verificados el texto no
+  ASCII, el portapapeles de este equipo al remoto, los ficheros por el
+  portapapeles y el sonido.
 - **Versión de la librería SSH**: la edición completa usa russh 0.65.1 en
   lugar de 0.65.4 (véase «Dos ediciones»); la edición «SSH reforzada» usa la
   0.65.4 y no trae RDP integrado.

@@ -63,11 +63,13 @@ mod audio;
 mod clipboard;
 mod files;
 mod input;
+mod pacing;
 mod resize;
 mod tls;
 
 use self::clipboard::{ClipChannel, ClipSignal, Clipboard, with_cliprdr};
 use self::input::InputEncoder;
+use self::pacing::InputPacer;
 use self::resize::ResizeTracker;
 
 /// Límite de cada fase posterior a la conexión TCP (negociación, TLS,
@@ -79,7 +81,8 @@ const MAX_PASSWORD_ATTEMPTS: u32 = 3;
 /// Tamaños de escritorio que admite el protocolo.
 const MIN_SIZE: u16 = 200;
 const MAX_SIZE: u16 = 8192;
-/// Eventos de entrada que se agrupan como mucho en un mismo envío.
+/// Eventos de entrada que se recogen como mucho de una vez de la interfaz
+/// (el envío al servidor va luego a trozos: véase `pacing`).
 const MAX_INPUT_BATCH: usize = 128;
 /// Identificador de la distribución de teclado «inglés (EE. UU.)».
 const KEYBOARD_LAYOUT_EN_US: u32 = 0x0409;
@@ -549,24 +552,39 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
         connector.attach_static_channel(CliprdrClient::new(Box::new(ClipChannel::new(tx.clone()))));
     }
     if let Some(sink) = &target.sound {
-        // El sonido llega por RDPSND. Windows lo quiere junto a RDPDR (aquí
-        // sin dispositivos que compartir), como hacen mstsc y FreeRDP.
-        connector.attach_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(
-            audio::RemoteSound::new(sink.clone()),
-        )));
-        connector.attach_static_channel(ironrdp_rdpdr::Rdpdr::new(
-            Box::new(ironrdp_rdpdr::NoopRdpdrBackend),
-            "GodRemote".into(),
+        // El sonido puede llegar por el canal estático RDPSND (servidores
+        // antiguos, xrdp…), que Windows quiere junto a RDPDR (aquí sin
+        // dispositivos que compartir), como hacen mstsc y FreeRDP. Los dos
+        // anotan en la traza lo que les llega.
+        connector.attach_static_channel(audio::Traced::new(
+            ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(audio::RemoteSound::new(
+                sink.clone(),
+                "RDPSND",
+            ))),
+            audio::describe_rdpsnd,
+        ));
+        connector.attach_static_channel(audio::Traced::new(
+            ironrdp_rdpdr::Rdpdr::new(
+                Box::new(ironrdp_rdpdr::NoopRdpdrBackend),
+                "GodRemote".into(),
+            ),
+            audio::describe_rdpdr,
         ));
     }
-    if target.session.rdp.follows_tab_size() {
-        // Canales dinámicos, con el de «Display Control»: por él se pide
-        // otro tamaño de escritorio sin reconectar. Si el servidor no lo
-        // abre, todo sigue como siempre (la imagen se escala).
-        connector.attach_static_channel(
-            DrdynvcClient::new()
-                .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
-        );
+    let follow_size = target.session.rdp.follows_tab_size();
+    if follow_size || target.sound.is_some() {
+        // Canales dinámicos: el de «Display Control», por el que se pide
+        // otro tamaño de escritorio sin reconectar (si el servidor no lo
+        // abre, la imagen se escala, como siempre), y los de sonido, que
+        // Windows 8 y posteriores prefieren al estático.
+        let mut dynamic = DrdynvcClient::new();
+        if follow_size {
+            dynamic = dynamic.with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+        }
+        if let Some(sink) = &target.sound {
+            dynamic = audio::dynamic_channels(dynamic, sink.clone());
+        }
+        connector.attach_static_channel(dynamic);
     }
     let mut framed = TokioFramed::new(stream);
     let should_upgrade = phase(
@@ -954,6 +972,59 @@ fn session_error(error: SessionError) -> anyhow::Error {
     )
 }
 
+/// Cómo se puede pedir al servidor que repinte (lo anuncia en sus
+/// capacidades generales, MS-RDPBCGR 2.2.7.1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RedrawSupport {
+    /// Refresh Rect PDU (MS-RDPBCGR 2.2.11.2).
+    refresh_rect: bool,
+    /// Suppress Output PDU (MS-RDPBCGR 2.2.11.3).
+    suppress_output: bool,
+}
+
+/// Mensajes que piden al servidor que repinte el escritorio entero.
+///
+/// Hace falta tras cada reactivación (al cambiar de tamaño, el escritorio
+/// nuevo empieza en negro y Windows solo manda lo que cambia) y cuando
+/// IronRDP ha tenido que descartar una actualización gráfica mal formada.
+/// Se usan las dos vías que admita el servidor: suprimir y volver a permitir
+/// la salida (Windows lo atiende repintando todo, como al restaurar una
+/// ventana minimizada de mstsc) y el Refresh Rect del escritorio entero.
+fn full_redraw(stage: &ActiveStage, size: DesktopSize, support: RedrawSupport) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut ask = |refresh_rect, suppress_output| match stage.request_full_redraw(
+        size.width,
+        size.height,
+        refresh_rect,
+        suppress_output,
+    ) {
+        Ok(more) => frames.extend(more),
+        Err(e) => trace!(
+            "no se pudo preparar la petición de repintado: {}",
+            e.report()
+        ),
+    };
+    if support.suppress_output {
+        ask(false, true);
+    }
+    if support.refresh_rect {
+        ask(true, false);
+    }
+    if frames.is_empty() {
+        trace!("el servidor no admite que se le pida repintar: se espera a que lo haga él");
+        return frames;
+    }
+    trace!(
+        "se pide al servidor que repinte el escritorio entero ({}×{}): Suppress Output {}, \
+         Refresh Rect {}",
+        size.width,
+        size.height,
+        if support.suppress_output { "sí" } else { "no" },
+        if support.refresh_rect { "sí" } else { "no" },
+    );
+    frames
+}
+
 // ---------------------------------------------------------------------------
 // Sesión activa
 // ---------------------------------------------------------------------------
@@ -1024,8 +1095,21 @@ where
         pointer_software_rendering,
         activation_factory,
         compression_type,
+        refresh_rect_support,
+        suppress_output_support,
         ..
     } = result;
+    let mut redraw = RedrawSupport {
+        refresh_rect: refresh_rect_support,
+        suppress_output: suppress_output_support,
+    };
+    trace!(
+        "para pedir repintados el servidor admite: Refresh Rect {}, Suppress Output {}",
+        if redraw.refresh_rect { "sí" } else { "no" },
+        if redraw.suppress_output { "sí" } else { "no" },
+    );
+    // Tamaño actual del escritorio remoto.
+    let mut desktop = desktop_size;
     let (mut reader, mut writer) = split_tokio_framed(framed);
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
     let mut stage = ActiveStageBuilder {
@@ -1049,6 +1133,8 @@ where
     let mut display_control_traced = false;
     // Actualizaciones recibidas durante una reactivación, por atender.
     let mut backlog: VecDeque<Vec<u8>> = VecDeque::new();
+    // Entrada pendiente de enviar, a su ritmo (véase `pacing`).
+    let mut pacer = InputPacer::new();
 
     // Vencimientos internos del canal de portapapeles.
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -1085,6 +1171,12 @@ where
                     .filter(|_| closing.is_none())
                     .map(tokio::time::Instant::from_std),
             );
+            // Cuándo toca enviar más entrada de la que espera en cola.
+            let input_due = wait_until(
+                pacer
+                    .deadline(std::time::Instant::now())
+                    .map(tokio::time::Instant::from_std),
+            );
             tokio::select! {
                 pdu = reader.read_pdu() => {
                     let (action, payload) = pdu.map_err(connection_lost_error)?;
@@ -1106,9 +1198,26 @@ where
                                 break;
                             }
                             Some(DesktopInput::ClipboardText(text)) => {
+                                // Lo tecleado antes va antes; lo de después
+                                // (el Ctrl+V con que se pega) espera a que el
+                                // remoto acepte el texto nuevo.
+                                pacer.push(events.drain(..));
+                                let before = clipboard.format_lists_sent();
                                 outputs.extend(with_cliprdr(&mut stage, |cliprdr| {
                                     clipboard.local_copy(text, cliprdr)
                                 }));
+                                let list = clipboard.format_lists_sent();
+                                if list > before {
+                                    trace!(
+                                        "portapapeles: se anuncia al remoto el texto local (lista \
+                                         de formatos {list}); la entrada que sigue espera a que \
+                                         la acepte"
+                                    );
+                                    pacer.hold_for_clipboard(
+                                        list,
+                                        std::time::Instant::now() + pacing::CLIPBOARD_HOLD,
+                                    );
+                                }
                             }
                             Some(DesktopInput::Resize { width, height }) => {
                                 resize.want(width, height, std::time::Instant::now());
@@ -1130,13 +1239,7 @@ where
                             Err(_) => break,
                         }
                     }
-                    if !events.is_empty() {
-                        let mut sent = stage
-                            .process_fastpath_input(&mut image, &events)
-                            .map_err(session_error)?;
-                        sent.append(&mut outputs);
-                        outputs = sent;
-                    }
+                    pacer.push(events);
                     for event in file_events {
                         emit.emit(DesktopEvent::Files(event));
                     }
@@ -1144,6 +1247,8 @@ where
                         trace!("la interfaz pide cerrar: cierre ordenado");
                         *close_requested = true;
                         closing = Some(tokio::time::Instant::now() + CLOSE_GRACE);
+                        // Lo que quede de entrada ya no importa.
+                        pacer.clear();
                         outputs.extend(stage.graceful_shutdown().map_err(session_error)?);
                     }
                     outputs
@@ -1164,6 +1269,9 @@ where
                         for event in file_events {
                             emit.emit(DesktopEvent::Files(event));
                         }
+                        // Si contestaba a nuestra lista de formatos, la
+                        // entrada que la esperaba ya puede salir.
+                        pacer.clipboard_answered(clipboard.format_lists_answered());
                         outputs
                     }
                     None => {
@@ -1173,9 +1281,30 @@ where
                 },
                 _ = ticker.tick() => with_cliprdr(&mut stage, |cliprdr| cliprdr.drive_timeouts().ok()),
                 () = settled => Vec::new(),
+                () = input_due => Vec::new(),
                 () = grace => return Ok(()),
             }
         };
+        let mut outputs = outputs;
+        // La entrada que toque enviar ya va antes que lo demás (así, lo que
+        // se tecleó antes de un anuncio del portapapeles llega antes que él).
+        if let Some(chunk) = pacer.next(std::time::Instant::now()) {
+            let mut sent = stage
+                .process_fastpath_input(&mut image, &chunk)
+                .map_err(session_error)?;
+            sent.append(&mut outputs);
+            outputs = sent;
+        }
+        // IronRDP descarta las actualizaciones gráficas mal formadas (antes
+        // tumbaban la sesión): lo que tapaban se pide de nuevo.
+        if stage.take_bitmap_recovery_request() {
+            trace!("se descartó una actualización gráfica mal formada");
+            outputs.extend(
+                full_redraw(&stage, desktop, redraw)
+                    .into_iter()
+                    .map(ActiveStageOutput::ResponseFrame),
+            );
+        }
 
         let mut painted = false;
         for output in outputs {
@@ -1212,10 +1341,15 @@ where
                     )
                     .await?
                     {
-                        Reactivation::Done { size, early } => {
+                        Reactivation::Done {
+                            size,
+                            early,
+                            redraw: support,
+                        } => {
                             // Lo que el servidor pintó ya para el escritorio
                             // nuevo se atiende en cuanto exista su imagen.
                             backlog = early.into();
+                            redraw = support;
                             size
                         }
                         Reactivation::Terminated(reason) => return termination(reason),
@@ -1224,11 +1358,21 @@ where
                         "sesión reactivada: escritorio {}×{}",
                         size.width, size.height
                     );
+                    desktop = size;
                     image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
                     encoder.set_size(size);
                     resize.applied((size.width, size.height));
                     lock(frame).resize(u32::from(size.width), u32::from(size.height));
                     painted = true;
+                    // La imagen nueva empieza en negro y el servidor solo
+                    // manda lo que cambia: sin esto quedan franjas negras
+                    // donde no ha vuelto a pintar nada.
+                    for request in full_redraw(&stage, size, redraw) {
+                        writer
+                            .write_all(&request)
+                            .await
+                            .context(tr("Se perdió la conexión con el servidor"))?;
+                    }
                 }
                 // El puntero se dibuja en la imagen; el resto son avisos que
                 // esta interfaz no usa.
@@ -1279,6 +1423,8 @@ enum Reactivation {
         /// Actualizaciones gráficas (de vía rápida) que el servidor envió
         /// antes de terminar la secuencia, ya para el escritorio nuevo.
         early: Vec<Vec<u8>>,
+        /// Cómo se le puede pedir ahora que repinte.
+        redraw: RedrawSupport,
     },
     /// El servidor ha terminado la sesión en lugar de reactivarla.
     Terminated(GracefulDisconnectReason),
@@ -1383,6 +1529,8 @@ where
                 static_channel_chunk_size,
                 enable_server_pointer,
                 pointer_software_rendering,
+                refresh_rect_support,
+                suppress_output_support,
                 ..
             } => {
                 if !stage.reactivate(
@@ -1408,6 +1556,10 @@ where
                 return Ok(Reactivation::Done {
                     size: checked_size(desktop_size)?,
                     early,
+                    redraw: RedrawSupport {
+                        refresh_rect: refresh_rect_support,
+                        suppress_output: suppress_output_support,
+                    },
                 });
             }
             ConnectionActivationState::Redirected { .. } => bail!(

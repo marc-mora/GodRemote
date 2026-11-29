@@ -10,6 +10,13 @@ use std::any::TypeId;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ironrdp_cliprdr::backend::CliprdrBackend;
+use ironrdp_cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+    OwnedFormatDataResponse,
+};
+use ironrdp_cliprdr::{CliprdrClient, CliprdrServer};
 use ironrdp_connector::connection_activation::ConnectionActivationFactory;
 use ironrdp_core::{decode, encode_vec};
 use ironrdp_displaycontrol::pdu::{
@@ -22,6 +29,7 @@ use ironrdp_pdu::bitmap::{BitmapData, BitmapUpdateData, Compression};
 use ironrdp_pdu::fast_path::{
     EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode,
 };
+use ironrdp_pdu::input::fast_path::{FastPathInput, KeyboardFlags};
 use ironrdp_pdu::mcs::{DisconnectReason, McsMessage, SendDataIndication, SendDataIndicationCtx};
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, General, Input, InputFlags,
@@ -40,10 +48,12 @@ use ironrdp_svc::{
 use tokio::io::DuplexStream;
 
 use super::*;
+use crate::desktop::KeyCode;
 
 /// Canales MCS de la sesión de pega.
 const IO_CHANNEL: u16 = 1003;
 const DRDYNVC_CHANNEL: u16 = 1005;
+const CLIPRDR_CHANNEL: u16 = 1006;
 const USER_CHANNEL: u16 = 1007;
 /// Identificador del servidor en MCS.
 const SERVER_CHANNEL: u16 = 1002;
@@ -63,11 +73,67 @@ impl DisplayControlHandler for Layouts {
     }
 }
 
+/// Lo que ve el extremo «servidor» del canal de portapapeles.
+#[derive(Debug, Default)]
+struct ClipLog {
+    /// Listas de formatos recibidas del cliente.
+    copies: Vec<Vec<ClipboardFormat>>,
+    /// Peticiones de datos del cliente.
+    requests: usize,
+    /// Datos recibidos del cliente (`None`: respondió con un error).
+    data: Vec<Option<String>>,
+}
+
+#[derive(Debug)]
+struct ClipServer(Arc<Mutex<ClipLog>>);
+
+ironrdp_core::impl_as_any!(ClipServer);
+
+impl CliprdrBackend for ClipServer {
+    fn temporary_directory(&self) -> &str {
+        ""
+    }
+
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+    }
+
+    fn on_ready(&mut self) {}
+
+    fn on_request_format_list(&mut self) {}
+
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        self.0.lock().unwrap().copies.push(formats.to_vec());
+    }
+
+    fn on_format_data_request(&mut self, _: FormatDataRequest) {
+        self.0.lock().unwrap().requests += 1;
+    }
+
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        let text = (!response.is_error()).then(|| response.to_unicode_string().unwrap());
+        self.0.lock().unwrap().data.push(text);
+    }
+
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+
+    fn on_lock(&mut self, _: LockDataId) {}
+
+    fn on_unlock(&mut self, _: LockDataId) {}
+}
+
 /// Lo que llega del cliente, ya clasificado.
 #[derive(Debug)]
 enum FromClient {
     /// Entrada de vía rápida (teclado, ratón…).
-    Input,
+    Input(Vec<FastPathInputEvent>),
+    /// Datos del canal de portapapeles (las respuestas del servidor quedan
+    /// guardadas hasta [`Server::flush_clipboard`]).
+    Clipboard,
     /// PDU del canal de E/S.
     Share(Box<ShareControlPdu>),
     /// Datos del canal de los canales dinámicos (ya atendidos).
@@ -81,6 +147,11 @@ struct Server {
     framed: TokioFramed<DuplexStream>,
     drdynvc: StaticVirtualChannel,
     layouts: Arc<Mutex<Vec<(u32, u32)>>>,
+    /// El extremo servidor del portapapeles, si la sesión lo tiene.
+    cliprdr: Option<StaticVirtualChannel>,
+    clip_log: Arc<Mutex<ClipLog>>,
+    /// Respuestas del portapapeles aún sin enviar.
+    clip_replies: Vec<SvcMessage>,
 }
 
 impl Server {
@@ -123,6 +194,34 @@ impl Server {
         self.write(frame).await;
     }
 
+    /// Envía mensajes por el canal de portapapeles.
+    async fn send_clipboard(&mut self, messages: Vec<SvcMessage>) {
+        if messages.is_empty() {
+            return;
+        }
+        let frame = server_encode_svc_messages(messages, CLIPRDR_CHANNEL, SERVER_CHANNEL).unwrap();
+        self.write(frame).await;
+    }
+
+    /// Envía las respuestas del portapapeles que estaban guardadas.
+    async fn flush_clipboard(&mut self) {
+        let replies = std::mem::take(&mut self.clip_replies);
+        self.send_clipboard(replies).await;
+    }
+
+    fn clip_server(&mut self) -> &mut CliprdrServer {
+        self.cliprdr
+            .as_mut()
+            .expect("sesión con portapapeles")
+            .channel_processor_downcast_mut::<CliprdrServer>()
+            .unwrap()
+    }
+
+    /// Como [`Self::recv`], pero sin esperar más de `time`.
+    async fn recv_within(&mut self, time: Duration) -> Option<FromClient> {
+        tokio::time::timeout(time, self.recv()).await.ok()
+    }
+
     /// Lee y clasifica lo siguiente que envíe el cliente; lo que va por los
     /// canales dinámicos se atiende (y contesta) aquí mismo.
     async fn recv(&mut self) -> FromClient {
@@ -131,7 +230,8 @@ impl Server {
             .expect("el cliente no envió nada a tiempo")
             .expect("lectura");
         if action == Action::FastPath {
-            return FromClient::Input;
+            let input = decode::<FastPathInput>(&payload).expect("entrada de vía rápida");
+            return FromClient::Input(input.input_events().to_vec());
         }
         match decode::<X224<McsMessage<'_>>>(&payload)
             .expect("PDU del cliente")
@@ -144,6 +244,12 @@ impl Server {
                     user_data: &request.user_data,
                 };
                 FromClient::Share(Box::new(decode_share_control(ctx).expect("PDU de E/S").pdu))
+            }
+            McsMessage::SendDataRequest(request) if request.channel_id == CLIPRDR_CHANNEL => {
+                let channel = self.cliprdr.as_mut().expect("sesión con portapapeles");
+                let replies = channel.process(&request.user_data).unwrap();
+                self.clip_replies.extend(replies);
+                FromClient::Clipboard
             }
             McsMessage::SendDataRequest(request) => {
                 assert_eq!(request.channel_id, DRDYNVC_CHANNEL);
@@ -175,7 +281,7 @@ impl Server {
         loop {
             match self.recv().await {
                 FromClient::Share(pdu) => return *pdu,
-                FromClient::Input | FromClient::Dynamic => {}
+                FromClient::Input(_) | FromClient::Dynamic | FromClient::Clipboard => {}
                 FromClient::Disconnect(reason) => panic!("el cliente se despidió: {reason:?}"),
             }
         }
@@ -196,10 +302,15 @@ impl Server {
             .get_channel_id_by_type::<DisplayControlServer>()
     }
 
-    /// El servidor ofrece el escritorio con este tamaño (Demand Active).
-    async fn demand_active(&mut self, width: u16, height: u16) {
+    /// El servidor ofrece el escritorio con este tamaño (Demand Active), y
+    /// admite (o no) que se le pida repintar.
+    async fn demand_active(&mut self, width: u16, height: u16, redraw: bool) {
         let capability_sets = vec![
-            CapabilitySet::General(General::default()),
+            CapabilitySet::General(General {
+                refresh_rect_support: redraw,
+                suppress_output_support: redraw,
+                ..General::default()
+            }),
             CapabilitySet::Bitmap(Bitmap {
                 pref_bits_per_pix: 32,
                 desktop_width: width,
@@ -264,9 +375,47 @@ impl Server {
     }
 }
 
+/// Lo que debe pedir el cliente para que se le repinte un escritorio de
+/// `width`×`height`: suprimir la salida, volver a permitirla y el Refresh
+/// Rect del escritorio entero.
+async fn expect_full_redraw(server: &mut Server, width: u16, height: u16) {
+    let whole = InclusiveRectangle {
+        left: 0,
+        top: 0,
+        right: width - 1,
+        bottom: height - 1,
+    };
+    match server.recv_data().await {
+        ShareDataPdu::SuppressOutput(pdu) => assert_eq!(pdu.desktop_rect, None, "suprimir"),
+        other => panic!("se esperaba Suppress Output, no {other:?}"),
+    }
+    match server.recv_data().await {
+        ShareDataPdu::SuppressOutput(pdu) => {
+            assert_eq!(pdu.desktop_rect, Some(whole.clone()), "permitir")
+        }
+        other => panic!("se esperaba Suppress Output, no {other:?}"),
+    }
+    match server.recv_data().await {
+        ShareDataPdu::RefreshRectangle(pdu) => assert_eq!(pdu.areas_to_refresh, [whole]),
+        other => panic!("se esperaba Refresh Rect, no {other:?}"),
+    }
+}
+
 /// Actualización gráfica de vía rápida: un rectángulo de un color (BGRX, sin
 /// comprimir).
 fn solid_update(left: u16, top: u16, width: u16, height: u16, bgrx: [u8; 4]) -> Vec<u8> {
+    fast_path_frame(&solid_update_body(left, top, width, height, bgrx))
+}
+
+/// Un PDU de vía rápida con este contenido.
+fn fast_path_frame(body: &[u8]) -> Vec<u8> {
+    let mut frame = encode_vec(&FastPathHeader::new(EncryptionFlags::empty(), body.len())).unwrap();
+    frame.extend_from_slice(body);
+    frame
+}
+
+/// El contenido de [`solid_update`], sin la cabecera de vía rápida.
+fn solid_update_body(left: u16, top: u16, width: u16, height: u16, bgrx: [u8; 4]) -> Vec<u8> {
     let pixels: Vec<u8> = std::iter::repeat_n(bgrx, usize::from(width) * usize::from(height))
         .flatten()
         .collect();
@@ -294,10 +443,15 @@ fn solid_update(left: u16, top: u16, width: u16, height: u16, bgrx: [u8; 4]) -> 
         compression_type: None,
         data: &data,
     };
-    let body = encode_vec(&update).unwrap();
-    let mut frame = encode_vec(&FastPathHeader::new(EncryptionFlags::empty(), body.len())).unwrap();
-    frame.extend_from_slice(&body);
-    frame
+    encode_vec(&update).unwrap()
+}
+
+/// Una actualización de imagen cortada: dice traer más de lo que trae.
+/// IronRDP la descarta (sin tumbar la sesión) y avisa de que hay que pedir
+/// que se repinte.
+fn truncated_update() -> Vec<u8> {
+    let body = solid_update_body(0, 0, 4, 4, [1, 2, 3, 0]);
+    fast_path_frame(&body[..body.len() - 16])
 }
 
 /// Tamaño de la imagen compartida. (Con un solo cerrojo: dos en la misma
@@ -337,6 +491,36 @@ struct Rig {
 }
 
 fn start_session(size: (u16, u16), display_control: bool, tab_size: Option<(u32, u32)>) -> Rig {
+    start(
+        size,
+        Options {
+            display_control,
+            tab_size,
+            ..Options::default()
+        },
+    )
+}
+
+/// Cómo es la sesión de pega.
+#[derive(Debug, Default)]
+struct Options {
+    /// Con el canal de «Display Control».
+    display_control: bool,
+    /// El espacio que ofreció la pestaña mientras se conectaba.
+    tab_size: Option<(u32, u32)>,
+    /// El servidor admite desde el principio que se le pida repintar.
+    redraw: bool,
+    /// Con el canal de portapapeles.
+    clipboard: bool,
+}
+
+fn start(size: (u16, u16), options: Options) -> Rig {
+    let Options {
+        display_control,
+        tab_size,
+        redraw,
+        clipboard,
+    } = options;
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     let mut static_channels = StaticChannelSet::new();
     if display_control {
@@ -345,6 +529,13 @@ fn start_session(size: (u16, u16), display_control: bool, tab_size: Option<(u32,
                 .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
         );
         static_channels.attach_channel_id(TypeId::of::<DrdynvcClient>(), DRDYNVC_CHANNEL);
+    }
+    let (clip_tx, mut clip_rx) = mpsc::unbounded_channel();
+    if clipboard {
+        static_channels.insert(CliprdrClient::new(Box::new(ClipChannel::new(
+            clip_tx.clone(),
+        ))));
+        static_channels.attach_channel_id(TypeId::of::<CliprdrClient>(), CLIPRDR_CHANNEL);
     }
     let config = build_config(size, None, false).unwrap();
     let desktop_size = DesktopSize {
@@ -361,8 +552,8 @@ fn start_session(size: (u16, u16), display_control: bool, tab_size: Option<(u32,
         input_flags: InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
         enable_server_pointer: true,
         pointer_software_rendering: true,
-        refresh_rect_support: false,
-        suppress_output_support: false,
+        refresh_rect_support: redraw,
+        suppress_output_support: redraw,
         window_support_level: None,
         monitor_layout: None,
         activation_factory: ConnectionActivationFactory::new(config, IO_CHANNEL, USER_CHANNEL),
@@ -378,8 +569,9 @@ fn start_session(size: (u16, u16), display_control: bool, tab_size: Option<(u32,
     };
     let session_frame = frame.clone();
     let session = tokio::spawn(async move {
-        let (_clip_tx, mut clip_rx) = mpsc::unbounded_channel();
-        let mut clipboard = Clipboard::new(false);
+        // (El remitente vive lo que la sesión, como en la de verdad.)
+        let _clip_tx = clip_tx;
+        let mut clipboard = Clipboard::new(clipboard);
         let mut close_requested = false;
         let outcome = active_session(
             TokioFramed::new(client_io),
@@ -396,12 +588,18 @@ fn start_session(size: (u16, u16), display_control: bool, tab_size: Option<(u32,
         (outcome, close_requested)
     });
     let layouts = Arc::new(Mutex::new(Vec::new()));
+    let clip_log = Arc::new(Mutex::new(ClipLog::default()));
     let server = Server {
         framed: TokioFramed::new(server_io),
         drdynvc: StaticVirtualChannel::new(DrdynvcServer::new().with_dynamic_channel(
             DisplayControlServer::new(Box::new(Layouts(layouts.clone()))),
         )),
         layouts,
+        cliprdr: clipboard.then(|| {
+            StaticVirtualChannel::new(CliprdrServer::new(Box::new(ClipServer(clip_log.clone()))))
+        }),
+        clip_log,
+        clip_replies: Vec::new(),
     };
     Rig {
         server,
@@ -438,7 +636,7 @@ async fn tab_resize_is_requested_and_the_session_reactivates() {
     let mut rig = start_session((1024, 768), true, None);
     let server = &mut rig.server;
     // Lo primero que envía el cliente: el estado de los bloqueos del teclado.
-    assert!(matches!(server.recv().await, FromClient::Input));
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
 
     // La pestaña cambia de tamaño ANTES de que exista el canal: la petición
     // queda pendiente, y varios avisos seguidos acaban en una sola.
@@ -477,7 +675,7 @@ async fn tab_resize_is_requested_and_the_session_reactivates() {
     ));
     let again = encode_dvc_messages(display_channel, vec![caps], ChannelFlags::empty()).unwrap();
     server.send_dynamic(again).await;
-    server.demand_active(1280, 801).await;
+    server.demand_active(1280, 801, true).await;
     match server.recv_share().await {
         ShareControlPdu::ClientConfirmActive(confirm) => {
             let bitmap = confirm
@@ -507,6 +705,9 @@ async fn tab_resize_is_requested_and_the_session_reactivates() {
     server
         .send_data(ShareDataPdu::FontMap(FontPdu::default()))
         .await;
+    // Reactivada la sesión, el cliente pide que se le repinte el escritorio
+    // nuevo entero (el servidor solo mandaría lo que cambie).
+    expect_full_redraw(server, 1280, 801).await;
 
     // La imagen compartida tiene el tamaño nuevo y lo pintado por adelantado.
     let frame = rig.frame.clone();
@@ -555,7 +756,7 @@ async fn tab_size_announced_while_connecting_is_requested() {
     // porque no cambia): en cuanto el canal está listo, se pide.
     let mut rig = start_session((1024, 768), true, Some((1600, 902)));
     let server = &mut rig.server;
-    assert!(matches!(server.recv().await, FromClient::Input));
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
     let hello = server.drdynvc.start().unwrap();
     server.send_dynamic(hello).await;
     server
@@ -572,7 +773,7 @@ async fn without_display_control_nothing_is_requested() {
     // Sin el canal (la opción está desactivada o el servidor no lo abre) los
     // avisos de tamaño no producen nada: la imagen se escala, como siempre.
     let mut rig = start_session((800, 600), false, None);
-    assert!(matches!(rig.server.recv().await, FromClient::Input));
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
     rig.input
         .send(DesktopInput::Resize {
             width: 1280,
@@ -585,7 +786,7 @@ async fn without_display_control_nothing_is_requested() {
     rig.input
         .send(DesktopInput::PointerMove { x: 5, y: 6 })
         .unwrap();
-    assert!(matches!(rig.server.recv().await, FromClient::Input));
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
     assert_eq!(size_of(&rig.frame), (800, 600));
 
     // Aun así el servidor puede cambiar el tamaño por su cuenta (lo hace
@@ -593,7 +794,8 @@ async fn without_display_control_nothing_is_requested() {
     rig.server
         .send_share(ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll))
         .await;
-    rig.server.demand_active(1024, 768).await;
+    // (Este servidor no admite que se le pida repintar: no se le pide.)
+    rig.server.demand_active(1024, 768, false).await;
     assert!(matches!(
         rig.server.recv_share().await,
         ShareControlPdu::ClientConfirmActive(_)
@@ -607,6 +809,40 @@ async fn without_display_control_nothing_is_requested() {
         size_of(&frame) == (1024, 768)
     })
     .await;
+    // Lo siguiente que ve el servidor es el ratón, no una petición.
+    rig.input
+        .send(DesktopInput::PointerMove { x: 7, y: 8 })
+        .unwrap();
+    match rig.server.recv().await {
+        FromClient::Input(_) => {}
+        other => panic!("se esperaba el ratón, no {other:?}"),
+    }
+    close_cleanly(rig).await;
+}
+
+#[tokio::test]
+async fn a_discarded_update_asks_for_a_full_redraw() {
+    // Una actualización de imagen mal formada no tumba la sesión: se
+    // descarta y se pide al servidor que repinte el escritorio entero.
+    let mut rig = start(
+        (800, 600),
+        Options {
+            redraw: true,
+            ..Options::default()
+        },
+    );
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
+    rig.server.write(truncated_update()).await;
+    expect_full_redraw(&mut rig.server, 800, 600).await;
+    // Y la sesión sigue: lo siguiente se pinta con normalidad.
+    rig.server
+        .write(solid_update(10, 10, 2, 2, [0x00, 0xFF, 0x00, 0x00]))
+        .await;
+    let frame = rig.frame.clone();
+    eventually("actualización tras la descartada", || {
+        pixel(&frame, 11, 11) == [0x00, 0xFF, 0x00]
+    })
+    .await;
     close_cleanly(rig).await;
 }
 
@@ -615,7 +851,7 @@ async fn server_ending_the_session_while_reactivating_is_not_an_error() {
     // En lugar de reactivar, el servidor se despide (p. ej. porque el
     // usuario ha cerrado su sesión allí).
     let mut rig = start_session((800, 600), false, None);
-    assert!(matches!(rig.server.recv().await, FromClient::Input));
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
     rig.server
         .send_share(ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll))
         .await;
@@ -631,4 +867,167 @@ async fn server_ending_the_session_while_reactivating_is_not_an_error() {
         .unwrap();
     assert!(!close_requested);
     outcome.expect("una despedida ordenada no es un error");
+}
+
+#[tokio::test]
+async fn long_text_is_sent_in_small_pieces_and_in_order() {
+    // Windows pierde pulsaciones si llegan demasiadas de golpe: un texto
+    // largo (más de 200 eventos de teclado) sale en PDUs pequeños, en orden.
+    let mut rig = start_session((800, 600), false, None);
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
+    let text = "cmd /c echo Prueba-Larga|clip & ".repeat(4);
+    let mut expected = Vec::new();
+    InputEncoder::new(
+        DesktopSize {
+            width: 800,
+            height: 600,
+        },
+        InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
+    )
+    .push(DesktopInput::Text(text.clone()), &mut expected);
+    assert!(expected.len() > 200, "{}", expected.len());
+    rig.input.send(DesktopInput::Text(text)).unwrap();
+    let mut received = Vec::new();
+    let mut pieces = 0;
+    while received.len() < expected.len() {
+        match rig.server.recv().await {
+            FromClient::Input(events) => {
+                assert!(
+                    events.len() <= pacing::CHUNK,
+                    "{} eventos en un PDU",
+                    events.len()
+                );
+                received.extend(events);
+                pieces += 1;
+            }
+            other => panic!("se esperaba entrada, no {other:?}"),
+        }
+    }
+    assert_eq!(received, expected);
+    assert!(pieces >= expected.len() / pacing::CHUNK, "{pieces} trozos");
+    close_cleanly(rig).await;
+}
+
+/// Ctrl+V tal como lo reenvía la interfaz.
+fn ctrl_v() -> Vec<DesktopInput> {
+    [
+        (KeyCode::Control, true),
+        (KeyCode::Letter(b'v'), true),
+        (KeyCode::Letter(b'v'), false),
+        (KeyCode::Control, false),
+    ]
+    .into_iter()
+    .map(|(key, pressed)| DesktopInput::Key { key, pressed })
+    .collect()
+}
+
+/// Los eventos de vía rápida de [`ctrl_v`].
+fn ctrl_v_events() -> Vec<FastPathInputEvent> {
+    let release = KeyboardFlags::RELEASE;
+    vec![
+        FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1D),
+        FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x2F),
+        FastPathInputEvent::KeyboardEvent(release, 0x2F),
+        FastPathInputEvent::KeyboardEvent(release, 0x1D),
+    ]
+}
+
+#[tokio::test]
+async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
+    let mut rig = start(
+        (800, 600),
+        Options {
+            clipboard: true,
+            ..Options::default()
+        },
+    );
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    // Arranque del canal: el servidor se presenta, el cliente le manda su
+    // lista (vacía) y el servidor la acepta.
+    let hello = server.cliprdr.as_mut().unwrap().start().unwrap();
+    server.send_clipboard(hello).await;
+    server
+        .serve_until("la lista inicial del cliente", |s| {
+            s.clip_log.lock().unwrap().copies.len() == 1
+        })
+        .await;
+    server.flush_clipboard().await;
+    // Para saber que el cliente ya está listo: el remoto copia un texto, y el
+    // cliente lo acepta y lo pide.
+    let copy = server
+        .clip_server()
+        .initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
+        .unwrap();
+    server.send_clipboard(copy.into()).await;
+    server
+        .serve_until("el cliente pide el texto copiado en el remoto", |s| {
+            s.clip_log.lock().unwrap().requests == 1
+        })
+        .await;
+    let answer = server
+        .clip_server()
+        .submit_format_data(OwnedFormatDataResponse::new_unicode_string("remoto"))
+        .unwrap();
+    server.send_clipboard(answer.into()).await;
+    server.flush_clipboard().await;
+
+    // La interfaz pega: anuncia el texto local y reenvía Ctrl+V seguido.
+    rig.input
+        .send(DesktopInput::ClipboardText("pegado ñ".into()))
+        .unwrap();
+    for key in ctrl_v() {
+        rig.input.send(key).unwrap();
+    }
+    // Lo primero que llega es el anuncio del portapapeles…
+    assert!(matches!(server.recv().await, FromClient::Clipboard));
+    let copies = server.clip_log.lock().unwrap().copies.clone();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[1][0].id(), ClipboardFormatId::CF_UNICODETEXT);
+    // …y el Ctrl+V no sale mientras el remoto no lo acepte.
+    if let Some(early) = server.recv_within(Duration::from_millis(300)).await {
+        panic!("llegó antes de que el remoto aceptara el portapapeles: {early:?}");
+    }
+    server.flush_clipboard().await;
+    match server.recv().await {
+        FromClient::Input(events) => assert_eq!(events, ctrl_v_events()),
+        other => panic!("se esperaba el Ctrl+V, no {other:?}"),
+    }
+    // Al pegar, el remoto pide el texto y lo recibe.
+    let paste = server
+        .clip_server()
+        .initiate_paste(ClipboardFormatId::CF_UNICODETEXT)
+        .unwrap();
+    server.send_clipboard(paste.into()).await;
+    server
+        .serve_until("el cliente entrega el texto local", |s| {
+            !s.clip_log.lock().unwrap().data.is_empty()
+        })
+        .await;
+    assert_eq!(
+        server.clip_log.lock().unwrap().data,
+        [Some("pegado ñ".to_string())]
+    );
+
+    // Si el remoto no contesta, la entrada no se queda esperando para
+    // siempre.
+    rig.input
+        .send(DesktopInput::ClipboardText("sin respuesta".into()))
+        .unwrap();
+    for key in ctrl_v() {
+        rig.input.send(key).unwrap();
+    }
+    assert!(matches!(server.recv().await, FromClient::Clipboard));
+    let started = std::time::Instant::now();
+    match server.recv().await {
+        FromClient::Input(events) => assert_eq!(events, ctrl_v_events()),
+        other => panic!("se esperaba el Ctrl+V, no {other:?}"),
+    }
+    assert!(
+        started.elapsed() >= pacing::CLIPBOARD_HOLD - Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+    server.flush_clipboard().await;
+    close_cleanly(rig).await;
 }
