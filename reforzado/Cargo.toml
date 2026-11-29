@@ -156,6 +156,14 @@ path = "../tests/sync_devices.rs"
 name = "share_folders"
 path = "../tests/share_folders.rs"
 
+[[test]]
+name = "tags_sync"
+path = "../tests/tags_sync.rs"
+
+[[test]]
+name = "view_fleet"
+path = "../tests/view_fleet.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

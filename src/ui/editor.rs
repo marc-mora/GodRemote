@@ -29,6 +29,8 @@ pub struct SessionEditor {
     cert: super::auth_extras::CertField,
     /// Secreto TOTP del segundo factor.
     totp: super::auth_extras::TotpField,
+    /// Etiquetas, con las sugerencias de las que ya se usan.
+    tags: super::tags_view::TagsField,
     /// El cliente RDP integrado está disponible (lo incluye la edición y
     /// no está desactivado en los ajustes). Lo fija la aplicación.
     pub embedded_rdp: bool,
@@ -183,6 +185,7 @@ impl SessionEditor {
             backdrop: Default::default(),
             cert: Default::default(),
             totp: Default::default(),
+            tags: Default::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
         }
     }
@@ -640,6 +643,15 @@ impl SessionEditor {
                         }
                     });
                 ui.end_row();
+
+                super::tags_view::session_rows(
+                    ui,
+                    &mut self.tags,
+                    s,
+                    tree,
+                    self.parent,
+                    FIELD_WIDTH,
+                );
 
                 ui.label(tr("Notas"));
                 ui.add(

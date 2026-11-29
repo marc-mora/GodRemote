@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::fleet::{FleetRun, HostState};
 use crate::i18n::{decimal, tr};
 use crate::macros::MacroStore;
-use crate::model::{Protocol, Tree};
+use crate::model::Tree;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 
@@ -27,6 +27,8 @@ pub enum FleetRequest {
 pub struct FleetWindow {
     /// Carpeta cuyos equipos se listan; `None` son todos.
     folder: Option<Uuid>,
+    /// Vista guardada cuyos equipos se listan, en lugar de una carpeta.
+    view: Option<crate::views::View>,
     /// Equipos desmarcados de la lista.
     skipped: BTreeSet<Uuid>,
     command: String,
@@ -44,6 +46,7 @@ impl FleetWindow {
     pub fn new(folder: Option<Uuid>) -> Self {
         Self {
             folder,
+            view: None,
             skipped: BTreeSet::new(),
             command: String::new(),
             parallel: 4,
@@ -55,16 +58,18 @@ impl FleetWindow {
         }
     }
 
-    /// Equipos SSH de la carpeta elegida (con sus subcarpetas).
+    /// Para los equipos que cumplen una vista guardada, estén donde estén.
+    pub fn for_view(view: crate::views::View) -> Self {
+        Self {
+            view: Some(view),
+            ..Self::new(None)
+        }
+    }
+
+    /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
+    /// vista.
     fn hosts(&self, tree: &Tree) -> Vec<(Uuid, String)> {
-        tree.session_paths()
-            .into_iter()
-            .filter(|(id, _)| {
-                tree.session(*id)
-                    .is_some_and(|s| s.protocol == Protocol::Ssh)
-                    && self.folder.is_none_or(|folder| tree.is_inside(folder, *id))
-            })
-            .collect()
+        crate::views::ssh_hosts(tree, self.folder, self.view.as_ref())
     }
 
     /// Devuelve si la ventana sigue abierta y lo que haya que hacer.
@@ -89,9 +94,10 @@ impl FleetWindow {
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     let folders = tree.folder_paths();
-                    let current = match self.folder {
-                        None => tr("todas las carpetas").to_string(),
-                        Some(id) => folders
+                    let current = match (&self.view, self.folder) {
+                        (Some(view), _) => trf!("la vista «{name}»", name = view.title()),
+                        (None, None) => tr("todas las carpetas").to_string(),
+                        (None, Some(id)) => folders
                             .iter()
                             .find(|(fid, _)| *fid == id)
                             .map(|(_, path)| path.clone())
@@ -102,13 +108,21 @@ impl FleetWindow {
                             .selected_text(current)
                             .width(300.0)
                             .show_ui(ui, |ui| {
+                                // Elegir una carpeta deja la vista.
+                                let mut picked = self.view.is_none().then_some(self.folder);
                                 ui.selectable_value(
-                                    &mut self.folder,
-                                    None,
+                                    &mut picked,
+                                    Some(None),
                                     tr("todas las carpetas"),
                                 );
                                 for (id, path) in &folders {
-                                    ui.selectable_value(&mut self.folder, Some(*id), path);
+                                    ui.selectable_value(&mut picked, Some(Some(*id)), path);
+                                }
+                                if let Some(folder) = picked
+                                    && (self.view.is_some() || folder != self.folder)
+                                {
+                                    self.folder = folder;
+                                    self.view = None;
                                 }
                             });
                     });
@@ -173,7 +187,11 @@ impl FleetWindow {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if hosts.is_empty() {
-                    ui.weak(tr("No hay equipos SSH en esta carpeta."));
+                    ui.weak(if self.view.is_some() {
+                        tr("Ningún equipo SSH cumple esta vista.")
+                    } else {
+                        tr("No hay equipos SSH en esta carpeta.")
+                    });
                 }
                 match &self.run {
                     // Con una ejecución hecha (o en curso): su estado.

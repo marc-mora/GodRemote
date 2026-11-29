@@ -241,6 +241,10 @@ fn clean_session(session: &mut Session) -> bool {
     if let Some(backdrop) = &mut session.backdrop {
         backdrop.sanitize();
     }
+    // Las etiquetas son texto de otro: pocas, cortas y de una línea. Y ser
+    // favorito es cosa de cada uno: ni se publica ni se acepta.
+    crate::tags::sanitize(&mut session.tags);
+    session.favorite = false;
     // Un puerto serie es de cada equipo; y sin dirección no hay a dónde ir.
     session.protocol != Protocol::Serial
         && !session.host.is_empty()
@@ -277,6 +281,7 @@ fn clean_folder(
     if let Some(backdrop) = &mut defaults.backdrop {
         backdrop.sanitize();
     }
+    crate::tags::sanitize(&mut defaults.tags);
     // Una contraseña guardada es de un equipo, no de la carpeta: si no,
     // quien publica podría añadir un equipo suyo y recibirla.
     let password_here = match defaults.auth {
@@ -911,7 +916,10 @@ impl Subscription {
         }
         let position = tree.nodes.iter().position(|n| n.id() == self.id);
         let mut rescued = vec![];
+        // Los favoritos son de quien se suscribe: se conservan los suyos.
+        let mut favorites = BTreeSet::new();
         if let Some(Node::Folder(old)) = tree.remove(self.id) {
+            favorites = crate::tags::favorite_ids(&old.children);
             fn foreign(folder: Folder, ours: &BTreeSet<Uuid>, out: &mut Vec<Node>) {
                 for node in folder.children {
                     if !ours.contains(&node.id()) {
@@ -923,7 +931,8 @@ impl Subscription {
             }
             foreign(old, &ours, &mut rescued);
         }
-        if let Some(folder) = self.graft() {
+        if let Some(mut folder) = self.graft() {
+            crate::tags::set_favorites(&mut folder.children, &favorites);
             let at = position.unwrap_or(tree.nodes.len()).min(tree.nodes.len());
             tree.nodes.insert(at, Node::Folder(folder));
         }
@@ -1662,6 +1671,116 @@ mod tests {
         assert_eq!(sub.remove_from(&mut mine), 1);
         assert!(mine.find(sub.id).is_none() && mine.find(local_web).is_none());
         assert_eq!(mine.nodes.len(), 4);
+    }
+
+    #[test]
+    fn tags_are_bounded_and_favorites_stay_personal() {
+        let (mut tree, team, web, db, _) = team();
+        // Quien publica tiene etiquetas y sus propios favoritos.
+        if let Some(Node::Session(s)) = tree.find_mut(web.id) {
+            s.tags = vec!["web".into(), "producción".into()];
+            s.favorite = true;
+        }
+        if let Some(Node::Folder(f)) = tree.find_mut(team) {
+            f.defaults.tags = vec!["equipo-a".into()];
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("equipo.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut publication = publication(team, &path);
+        publish(&tree, &mut publication, "ana", &mut keys).unwrap();
+        // Las etiquetas se publican; «favorito», no.
+        let exported = export(&tree, team).unwrap().unwrap();
+        let shared = find(&exported.folder, "web");
+        assert_eq!(shared.tags, ["web", "producción"]);
+        assert!(!shared.favorite);
+        assert_eq!(exported.folder.defaults.tags, ["equipo-a"]);
+        // Marcar o desmarcar un favorito no es motivo para volver a publicar.
+        if let Some(Node::Session(s)) = tree.find_mut(db.id) {
+            s.favorite = true;
+        }
+        assert_eq!(
+            export(&tree, team).unwrap().unwrap().digest,
+            exported.digest
+        );
+        // Cambiar una etiqueta sí.
+        if let Some(Node::Session(s)) = tree.find_mut(db.id) {
+            s.tags = vec!["bbdd".into()];
+        }
+        assert_ne!(
+            export(&tree, team).unwrap().unwrap().digest,
+            exported.digest
+        );
+
+        // Quien se suscribe recibe las etiquetas y busca por ellas, también
+        // por las que da la carpeta.
+        let first = fetch(&path, &mut keys).unwrap();
+        let mut sub = Subscription::new("equipo.json", &first);
+        sub.accept(&first).unwrap();
+        let mut mine = Tree::default();
+        sub.place(&mut mine, None);
+        let local_web = local_id(sub.id, web.id);
+        let local_db = local_id(sub.id, db.id);
+        assert!(!mine.session(local_web).unwrap().favorite);
+        assert_eq!(
+            mine.resolved_session(local_web).unwrap().tags,
+            ["web", "producción", "equipo-a"]
+        );
+        assert_eq!(
+            crate::tags::matching_ids(&mine, "#equipo-a #web"),
+            BTreeSet::from([local_web])
+        );
+        // Hace favorito a uno de sus equipos (eso no cambia la carpeta)…
+        if let Some(Node::Session(s)) = mine.find_mut(local_db) {
+            s.favorite = true;
+        }
+        assert!(!sub.has_strangers(&mine));
+        // …y al llegar una versión nueva lo sigue siendo, y no hereda los
+        // favoritos de quien publica.
+        publish(&tree, &mut publication, "ana", &mut keys).unwrap();
+        let second = fetch(&path, &mut keys).unwrap();
+        let previous = sub.content.clone();
+        sub.accept(&second).unwrap();
+        sub.place(&mut mine, previous.as_ref());
+        assert!(mine.session(local_db).unwrap().favorite);
+        assert!(!mine.session(local_web).unwrap().favorite);
+        assert_eq!(mine.session(local_db).unwrap().tags, ["bbdd"]);
+        assert_eq!(crate::tags::favorites(&mine).len(), 1);
+
+        // Un fichero que no ha escrito GodRemote: favoritos puestos desde
+        // fuera y etiquetas sin medida.
+        let mut pushy = host("empujon");
+        pushy.favorite = true;
+        pushy.tags = (0..300)
+            .map(|i| format!("#etiqueta {i}\ncon salto\u{7} {}", "x".repeat(300)))
+            .collect();
+        let mut hostile = folder("Hostil", vec![Node::Session(pushy)]);
+        hostile.defaults.tags = vec!["a\nb".into(), "A-B".into(), " ".into(), "\u{0}".into()];
+        let forged = dir.path().join("hostil.json");
+        forge(&forged, &published(hostile));
+        let fetched = fetch(&forged, &mut keys).unwrap();
+        let got = find(&fetched.published.folder, "empujon");
+        assert!(!got.favorite);
+        assert_eq!(got.tags.len(), crate::tags::MAX_TAGS);
+        for tag in &got.tags {
+            assert!(tag.chars().count() <= crate::tags::MAX_TAG_LEN, "{tag}");
+            assert!(
+                !tag.chars().any(|c| c.is_control() || c.is_whitespace()),
+                "{tag:?}"
+            );
+            assert!(!tag.starts_with('#'), "{tag}");
+        }
+        assert!(
+            got.tags[0].starts_with("etiqueta-0-con-salto-x"),
+            "{}",
+            got.tags[0]
+        );
+        assert_eq!(fetched.published.folder.defaults.tags, ["a-b"]);
+        let mut theirs = Subscription::new("hostil.json", &fetched);
+        theirs.accept(&fetched).unwrap();
+        let mut tree = Tree::default();
+        theirs.place(&mut tree, None);
+        assert!(crate::tags::favorites(&tree).is_empty());
     }
 
     #[test]

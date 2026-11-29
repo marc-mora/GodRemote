@@ -35,12 +35,19 @@ fn is_abbreviation(needle: &str, text: &str) -> bool {
 /// Puntuación de `text` para lo que se ha escrito, o `None` si no encaja.
 /// Cada palabra de la consulta debe aparecer: mejor al principio del texto o
 /// de una de sus palabras, después en cualquier sitio y, por último, con
-/// sus letras salteadas («prd» encuentra «producción»).
+/// sus letras salteadas («prd» encuentra «producción»). Una palabra que
+/// empieza por «#» pide una etiqueta: debe estar tal cual, entera, entre las
+/// del texto (los equipos las llevan como «#web #producción»).
 pub fn score(query: &str, text: &str) -> Option<i32> {
     let text = normalize(text);
     let mut total = 0;
     for word in normalize(query).split_whitespace() {
-        total += if let Some(position) = text.find(word) {
+        total += if word.len() > 1 && word.starts_with('#') {
+            if !text.split_whitespace().any(|token| token == word) {
+                return None;
+            }
+            100
+        } else if let Some(position) = text.find(word) {
             let at_word_start = position == 0
                 || text[..position]
                     .chars()
@@ -124,5 +131,27 @@ mod tests {
         assert!(score("dir", "Producción / heredero").is_none());
         assert!(score("rdc", "producción").is_none());
         assert!(score("srvd", "Producción / servidor-directo").is_some());
+    }
+
+    #[test]
+    fn hash_words_require_that_whole_tag() {
+        let texts = [
+            "Producción / web-01 SSH · deploy@10.0.3.7:22 · #web #producción",
+            "Pruebas / web-09 SSH · deploy@10.0.9.7:22 · #web #preproducción",
+            "Producción / bd-01 SSH · postgres@10.0.3.9:22 · #bbdd #producción",
+            "Abrir un terminal local",
+        ];
+        assert_eq!(ranked("#producción", &texts), [texts[0], texts[2]]);
+        // Sin mayúsculas ni acentos, y sumando condiciones.
+        assert_eq!(ranked("#PRODUCCION #web", &texts), [texts[0]]);
+        assert_eq!(ranked("#web 09", &texts), [texts[1]]);
+        // La etiqueta entera: ni un trozo ni sus letras salteadas.
+        assert!(ranked("#prod", &texts).is_empty());
+        assert!(ranked("#prd", &texts).is_empty());
+        // Sin «#» se sigue buscando por trozos, también en las etiquetas.
+        assert_eq!(ranked("preprod", &texts), [texts[1]]);
+        // Un «#» a solas (se está escribiendo) es un carácter más: quedan
+        // los que llevan alguna etiqueta.
+        assert_eq!(ranked("#", &texts).len(), 3);
     }
 }

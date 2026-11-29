@@ -1,0 +1,879 @@
+//! Lo que hay sobre el árbol de equipos para tenerlos a mano: el buscador
+//! (por texto y por `#etiqueta`), los favoritos, los recientes y las vistas
+//! guardadas («carpetas dinámicas»). Y el campo con el que la ficha de un
+//! equipo o de una carpeta edita sus etiquetas.
+//!
+//! La lógica está en [`crate::tags`], [`crate::views`] y [`crate::recents`].
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::{App, TreeAction};
+use crate::i18n::tr;
+use crate::model::{Node, Session, Tree};
+use crate::recents::{QuickHost, Recent, Recents};
+use crate::tags::{self, Index, Query};
+use crate::views::{View, ViewStore};
+use crate::{mark, trf};
+
+/// Cómo se busca, para quien pasa el ratón por el buscador.
+const SEARCH_HELP: &str = mark!(
+    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario y las etiquetas.\n\
+     #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
+     Varias condiciones se suman: deben cumplirse todas.\n\
+     Ejemplo: #producción web"
+);
+
+/// Sugerencias de etiquetas que se ofrecen a la vez.
+const MAX_SUGGESTIONS: usize = 10;
+
+// Secciones de arriba del árbol (claves con las que se recuerda si están
+// plegadas; las de las vistas son su identificador).
+const FAVORITES: &str = "favoritos";
+const RECENTS: &str = "recientes";
+
+// ----------------------------------------------------------------------
+// Etiquetas en las fichas
+// ----------------------------------------------------------------------
+
+/// Campo para editar las etiquetas de un equipo o de una carpeta: se
+/// escriben seguidas, y debajo se ofrecen las que ya se usan en el árbol.
+#[derive(Default)]
+pub struct TagsField {
+    text: String,
+    /// Etiquetas a las que corresponde `text`.
+    shown: Option<Vec<String>>,
+}
+
+impl TagsField {
+    /// `parent`: la carpeta de la que hereda (para decir qué recibe de ella).
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        current: &mut Vec<String>,
+        tree: &Tree,
+        parent: Option<Uuid>,
+        salt: &str,
+        width: f32,
+    ) {
+        if self.shown.as_ref() != Some(current) {
+            self.text = tags::join(current);
+            self.shown = Some(current.clone());
+        }
+        ui.vertical(|ui| {
+            ui.set_max_width(width);
+            let id = ui.make_persistent_id((salt, "tags_field"));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.text)
+                    .id(id)
+                    .hint_text(tr("producción, bbdd… (con comas o espacios)"))
+                    .desired_width(width),
+            );
+            if edit.changed() {
+                *current = tags::parse(&self.text);
+                self.shown = Some(current.clone());
+            }
+            if edit.lost_focus() {
+                // Queda escrito como se guarda.
+                self.text = tags::rewrite(&self.text, current);
+            }
+            // Las que ya se usan: las que completan la que se está
+            // escribiendo o, si no, todas las que aún no tiene (tampoco por
+            // sus carpetas).
+            let from_folders = tags::inherited(tree, parent);
+            let mut taken = current.clone();
+            taken.extend(from_folders.iter().map(|(_, tag)| tag.clone()));
+            let known = tags::known(tree);
+            let (offered, replaces) = tags::suggestions(&self.text, &taken, &known);
+            if !offered.is_empty() && current.len() < tags::MAX_TAGS {
+                let mut chosen = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+                    for tag in offered.iter().take(MAX_SUGGESTIONS) {
+                        if ui
+                            .small_button(format!("#{tag}"))
+                            .on_hover_text(tr("Ya se usa en otros equipos: clic para ponérsela"))
+                            .clicked()
+                        {
+                            chosen = Some(tag.to_string());
+                        }
+                    }
+                    if offered.len() > MAX_SUGGESTIONS {
+                        ui.weak("…");
+                    }
+                });
+                if let Some(tag) = chosen {
+                    tags::accept(&self.text, current, &tag, replaces);
+                    self.text = format!("{}, ", tags::join(current));
+                    self.shown = Some(current.clone());
+                    caret_to_end(ui.ctx(), id, &self.text);
+                }
+            }
+            // Lo que le llega de sus carpetas, agrupado por carpeta.
+            let mut inherited: Vec<(String, Vec<String>)> = vec![];
+            for (folder, tag) in from_folders {
+                match inherited.iter_mut().find(|(known, _)| *known == folder) {
+                    Some((_, list)) => list.push(tag),
+                    None => inherited.push((folder, vec![tag])),
+                }
+            }
+            for (folder, list) in inherited {
+                ui.weak(trf!(
+                    "De la carpeta «{folder}»: {tags}",
+                    folder,
+                    tags = tags::label(&list)
+                ));
+            }
+        });
+    }
+}
+
+/// Las filas de la ficha de un equipo: sus etiquetas y si es favorito. Va
+/// dentro de la rejilla de dos columnas del formulario.
+pub fn session_rows(
+    ui: &mut egui::Ui,
+    field: &mut TagsField,
+    session: &mut Session,
+    tree: &Tree,
+    parent: Option<Uuid>,
+    width: f32,
+) {
+    ui.label(tr("Etiquetas")).on_hover_text(tr(
+        "Texto libre para buscar y agrupar equipos: en el buscador del árbol, #etiqueta \
+         encuentra los que la llevan",
+    ));
+    field.ui(ui, &mut session.tags, tree, parent, "session", width);
+    ui.end_row();
+    ui.label("");
+    ui.checkbox(&mut session.favorite, tr("⭐ Favorito"))
+        .on_hover_text(tr(
+            "Los favoritos se enseñan también arriba del árbol, siempre a mano",
+        ));
+    ui.end_row();
+}
+
+/// Lleva el cursor de un campo de texto al final y le da el foco.
+fn caret_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Etiquetas y favorito en las filas del árbol
+// ----------------------------------------------------------------------
+
+type Labels = Arc<HashMap<Uuid, String>>;
+
+fn labels_id() -> egui::Id {
+    egui::Id::unique("godremote_tag_labels")
+}
+
+/// Deja a mano, para este fotograma, las etiquetas de cada equipo (con las
+/// de sus carpetas): las filas del árbol las enseñan al pasar el ratón.
+fn publish_labels(ctx: &egui::Context, tree: &Tree) {
+    let labels: Labels = Arc::new(tags::labels(tree));
+    ctx.data_mut(|data| data.insert_temp(labels_id(), labels));
+}
+
+/// Línea con las etiquetas de un equipo para el texto que sale al pasar el
+/// ratón por su fila; vacía si no tiene.
+pub(super) fn hover_tags(ui: &egui::Ui, id: Uuid) -> String {
+    ui.data(|data| data.get_temp::<Labels>(labels_id()))
+        .and_then(|labels| labels.get(&id).cloned())
+        .map(|tags| format!("\n{}", trf!("Etiquetas: {tags}", tags)))
+        .unwrap_or_default()
+}
+
+/// Al pasar el ratón por una carpeta del árbol, las etiquetas que da a sus
+/// equipos (si da alguna).
+pub(super) fn folder_hover(header: &egui::Response, folder: &crate::model::Folder) {
+    if !folder.defaults.tags.is_empty() {
+        header.clone().on_hover_text(trf!(
+            "Etiquetas para sus equipos: {tags}",
+            tags = tags::label(&folder.defaults.tags)
+        ));
+    }
+}
+
+/// Marca discreta, tras el nombre, de los equipos favoritos.
+pub(super) fn star(session: &Session) -> &'static str {
+    if session.favorite { " ⭐" } else { "" }
+}
+
+/// Las etiquetas de un equipo como remate de su línea en la paleta de
+/// órdenes (« · #web #producción»), donde también se busca por ellas.
+pub(super) fn palette_suffix(labels: &HashMap<Uuid, String>, id: Uuid) -> String {
+    labels
+        .get(&id)
+        .map(|tags| format!(" · {tags}"))
+        .unwrap_or_default()
+}
+
+/// Entrada del menú contextual de un equipo para hacerlo favorito o dejar
+/// de serlo.
+pub(super) fn favorite_entry(ui: &mut egui::Ui, session: &Session, actions: &mut Vec<TreeAction>) {
+    let label = if session.favorite {
+        tr("Quitar de favoritos")
+    } else {
+        tr("⭐ Añadir a favoritos")
+    };
+    if ui.button(label).clicked() {
+        actions.push(TreeAction::Organizer(Action::ToggleFavorite(session.id)));
+        ui.close();
+    }
+}
+
+/// Entrada del menú del hueco libre del árbol para crear una vista.
+pub(super) fn new_view_entry(ui: &mut egui::Ui, actions: &mut Vec<TreeAction>) {
+    if ui
+        .button(tr("🔎 Nueva vista…"))
+        .on_hover_text(tr(
+            "Una búsqueda guardada con nombre: una carpeta virtual que se rellena sola con \
+             los equipos que la cumplan",
+        ))
+        .clicked()
+    {
+        actions.push(TreeAction::Organizer(Action::NewView(String::new())));
+        ui.close();
+    }
+}
+
+// ----------------------------------------------------------------------
+// Estado
+// ----------------------------------------------------------------------
+
+/// Lo que se pide desde las secciones de arriba del árbol o desde el menú
+/// de un equipo.
+pub(super) enum Action {
+    ToggleFavorite(Uuid),
+    /// Crear una vista, partiendo de esta búsqueda.
+    NewView(String),
+    EditView(Uuid),
+    DeleteView(Uuid),
+    /// Ejecutar una orden en los equipos de una vista.
+    RunOnView(Uuid),
+    /// Abrir el panel de estado de los equipos de una vista.
+    DashboardOfView(Uuid),
+    /// Volver a abrir una conexión rápida reciente.
+    ConnectQuick(QuickHost),
+    /// Guardar en el árbol el destino de una conexión rápida.
+    SaveQuick(QuickHost),
+    ForgetRecent(Recent),
+    ClearRecents,
+}
+
+/// Editor de una vista: su nombre y su búsqueda.
+struct ViewEditor {
+    /// Vista que se edita; `None` si es nueva.
+    id: Option<Uuid>,
+    name: String,
+    query: String,
+    focused: bool,
+    error: Option<String>,
+}
+
+/// Vistas guardadas, recientes y lo que está abierto para editarlas.
+pub(super) struct Organizer {
+    views: ViewStore,
+    /// Recientes y secciones plegadas: estado de este equipo.
+    local: Recents,
+    editor: Option<ViewEditor>,
+    confirm_delete: Option<Uuid>,
+    /// Aviso pendiente de enseñar (no se pudo leer `vistas.json`).
+    problem: Option<String>,
+    /// Se están reabriendo las pestañas de la última vez: no cuenta como
+    /// conectarse ahora.
+    pub(super) restoring: bool,
+}
+
+impl Organizer {
+    pub(super) fn load() -> Self {
+        let dir = crate::paths::data_dir();
+        let (views, problem) = match ViewStore::load(&ViewStore::file(&dir)) {
+            Ok(views) => (views, None),
+            Err(e) => (
+                ViewStore::default(),
+                Some(trf!(
+                    "No se pudieron leer las vistas: {error}",
+                    error = format!("{e:#}")
+                )),
+            ),
+        };
+        Self {
+            views,
+            local: Recents::load(&Recents::file(&dir)),
+            editor: None,
+            confirm_delete: None,
+            problem,
+            restoring: false,
+        }
+    }
+
+    /// Vuelve a leer las vistas del disco (las ha cambiado la
+    /// sincronización o se ha restaurado una copia de seguridad).
+    pub(super) fn reload_views(&mut self) {
+        if let Ok(views) = ViewStore::load(&ViewStore::file(&crate::paths::data_dir())) {
+            self.views = views;
+        }
+        self.confirm_delete = None;
+    }
+
+    /// Hay una vista a medio editar.
+    pub(super) fn is_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    fn save_local(&self) {
+        // Es una comodidad: si no se puede guardar, se pierde al salir.
+        let _ = self.local.save(&Recents::file(&crate::paths::data_dir()));
+    }
+
+    fn save_views(&self) -> Result<(), String> {
+        self.views
+            .save(&ViewStore::file(&crate::paths::data_dir()))
+            .map_err(|e| {
+                trf!(
+                    "No se pudieron guardar las vistas: {error}",
+                    error = format!("{e:#}")
+                )
+            })
+    }
+}
+
+// ----------------------------------------------------------------------
+// Secciones de arriba del árbol
+// ----------------------------------------------------------------------
+
+/// Una sección plegable. Si está abierta lo decide quien llama (para
+/// recordarlo): un clic en su cabecera se le devuelve en la respuesta.
+fn section(
+    ui: &mut egui::Ui,
+    key: &str,
+    open: bool,
+    title: impl Into<egui::WidgetText>,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    egui::CollapsingHeader::new(title)
+        .id_salt(("tree_section", key))
+        .open(Some(open))
+        .show(ui, body)
+        .header_response
+}
+
+/// Fila de una conexión rápida reciente (no es un equipo del árbol).
+fn quick_row(ui: &mut egui::Ui, quick: &QuickHost, actions: &mut Vec<TreeAction>) {
+    let label = format!("{} {}", quick.protocol.icon(), quick.target());
+    let response = ui.selectable_label(false, label).on_hover_text(trf!(
+        "Conexión rápida · {protocol}",
+        protocol = quick.protocol.label()
+    ));
+    if response.double_clicked() {
+        actions.push(TreeAction::Organizer(Action::ConnectQuick(quick.clone())));
+    }
+    response.context_menu(|ui| {
+        if ui.button(tr("Conectar")).clicked() {
+            actions.push(TreeAction::Organizer(Action::ConnectQuick(quick.clone())));
+            ui.close();
+        }
+        if ui.button(tr("➕ Guardar como equipo…")).clicked() {
+            actions.push(TreeAction::Organizer(Action::SaveQuick(quick.clone())));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(tr("Quitar de recientes")).clicked() {
+            actions.push(TreeAction::Organizer(Action::ForgetRecent(Recent::Quick(
+                quick.clone(),
+            ))));
+            ui.close();
+        }
+    });
+}
+
+/// Favoritos, recientes y vistas guardadas, encima del árbol. Las filas son
+/// las mismas del árbol (doble clic conecta; el mismo menú).
+pub(super) fn sections(
+    ui: &mut egui::Ui,
+    organizer: &mut Organizer,
+    tree: &Tree,
+    selected: Option<Uuid>,
+    folders: &[(Uuid, String)],
+    actions: &mut Vec<TreeAction>,
+) {
+    let mut changed = false;
+    let mut any = false;
+
+    let favorites = tags::favorites(tree);
+    if !favorites.is_empty() {
+        any = true;
+        let open = organizer.local.is_open(FAVORITES, true);
+        let header = section(ui, FAVORITES, open, tr("⭐ Favoritos"), |ui| {
+            for session in &favorites {
+                super::session_row(ui, session, selected, folders, actions);
+            }
+        });
+        if header.clicked() {
+            changed |= organizer.local.set_open(FAVORITES, !open, true);
+        }
+    }
+
+    // Los que ya no están en el árbol (borrados aquí o en otro equipo) se
+    // olvidan. Con el árbol vacío no se toca nada: puede no haberse leído.
+    if !tree.nodes.is_empty() {
+        changed |= organizer.local.prune(|id| tree.session(id).is_some());
+    }
+    // (Sin el árbol leído, sus equipos no se enseñan: solo lo que queda.)
+    let shown: Vec<&Recent> = organizer
+        .local
+        .entries
+        .iter()
+        .filter(|entry| match entry {
+            Recent::Host(id) => tree.session(*id).is_some(),
+            Recent::Quick(_) => true,
+        })
+        .collect();
+    if !shown.is_empty() {
+        any = true;
+        let open = organizer.local.is_open(RECENTS, true);
+        let header = section(ui, RECENTS, open, tr("🕘 Recientes"), |ui| {
+            for entry in shown {
+                match entry {
+                    Recent::Host(id) => {
+                        if let Some(session) = tree.session(*id) {
+                            super::session_row(ui, session, selected, folders, actions);
+                        }
+                    }
+                    Recent::Quick(quick) => quick_row(ui, quick, actions),
+                }
+            }
+        });
+        header.context_menu(|ui| {
+            if ui.button(tr("Vaciar la lista de recientes")).clicked() {
+                actions.push(TreeAction::Organizer(Action::ClearRecents));
+                ui.close();
+            }
+        });
+        if header.clicked() {
+            changed |= organizer.local.set_open(RECENTS, !open, true);
+        }
+    }
+
+    if !organizer.views.views.is_empty() {
+        any = true;
+        let index = Index::build(tree);
+        for view in &organizer.views.views {
+            let query = Query::parse(&view.query);
+            let hosts: Vec<&Session> = index.matching(&query).map(|entry| entry.session).collect();
+            let key = view.id.to_string();
+            let open = organizer.local.is_open(&key, false);
+            let title = format!("🔎 {} ({})", view.title(), hosts.len());
+            let header = section(ui, &key, open, title, |ui| {
+                if hosts.is_empty() {
+                    ui.weak(tr("Ningún equipo cumple su búsqueda."));
+                }
+                for session in &hosts {
+                    super::session_row(ui, session, selected, folders, actions);
+                }
+            });
+            if header.clicked() {
+                changed |= organizer.local.set_open(&key, !open, false);
+            }
+            header
+                .on_hover_text(trf!(
+                    "Vista guardada: enseña los equipos que cumplen «{query}», estén en la \
+                     carpeta que estén",
+                    query = view.query
+                ))
+                .context_menu(|ui| view_menu(ui, view.id, actions));
+        }
+    }
+
+    if changed {
+        organizer.save_local();
+        ui.ctx().request_repaint();
+    }
+    if any {
+        ui.separator();
+    }
+}
+
+/// Menú de una vista: las acciones de carpeta que tienen sentido en ella.
+fn view_menu(ui: &mut egui::Ui, id: Uuid, actions: &mut Vec<TreeAction>) {
+    let mut push = |ui: &mut egui::Ui, action: Action| {
+        actions.push(TreeAction::Organizer(action));
+        ui.close();
+    };
+    if ui
+        .button(tr("▶ Ejecutar una orden en sus equipos…"))
+        .on_hover_text(tr(
+            "Lanza la misma orden en todos sus equipos SSH y recoge lo que \
+             contesta cada uno",
+        ))
+        .clicked()
+    {
+        push(ui, Action::RunOnView(id));
+    }
+    if ui
+        .button(tr("📊 Panel de estado"))
+        .on_hover_text(tr(
+            "Vigila a la vez todos sus equipos SSH: conexión, CPU, memoria, \
+             disco y alertas",
+        ))
+        .clicked()
+    {
+        push(ui, Action::DashboardOfView(id));
+    }
+    ui.separator();
+    if ui.button(tr("✏ Editar vista…")).clicked() {
+        push(ui, Action::EditView(id));
+    }
+    if ui.button(tr("🗑 Eliminar vista…")).clicked() {
+        push(ui, Action::DeleteView(id));
+    }
+}
+
+// ----------------------------------------------------------------------
+// Enganches con la aplicación
+// ----------------------------------------------------------------------
+
+impl App {
+    /// El buscador del árbol, con su ayuda, las etiquetas que completan la
+    /// que se está escribiendo y el botón para guardar la búsqueda como
+    /// vista. También pinta los diálogos de las vistas.
+    pub(super) fn organizer_top(&mut self, ui: &mut egui::Ui) {
+        if let Some(problem) = self.org.problem.take() {
+            self.notify(problem, true);
+        }
+        publish_labels(ui.ctx(), &self.tree);
+        let id = egui::Id::unique("tree_filter");
+        let searching = !self.filter.trim().is_empty();
+        let mut save = false;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if searching
+                    && ui
+                        .button("💾")
+                        .on_hover_text(tr(
+                            "Guardar esta búsqueda como vista: una carpeta virtual, arriba \
+                             del árbol, que se rellena sola con los equipos que la cumplan",
+                        ))
+                        .clicked()
+                {
+                    save = true;
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(id)
+                        .hint_text(tr("🔍 Buscar equipo…"))
+                        .desired_width(f32::INFINITY),
+                )
+                .on_hover_text(tr(SEARCH_HELP));
+            });
+        });
+        // Etiquetas que completan la que se está escribiendo tras un «#».
+        if tags::fragment(&self.filter).is_some() {
+            let known = tags::known(&self.tree);
+            let mut chosen = None;
+            let offered = tags::completions(&self.filter, &known);
+            if !offered.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+                    for tag in offered.into_iter().take(MAX_SUGGESTIONS) {
+                        if ui.small_button(format!("#{tag}")).clicked() {
+                            chosen = Some(tag.to_string());
+                        }
+                    }
+                });
+            }
+            if let Some(tag) = chosen {
+                self.filter = tags::complete(&self.filter, &tag);
+                caret_to_end(ui.ctx(), id, &self.filter);
+            }
+        }
+        if save {
+            self.organizer_action(Action::NewView(self.filter.trim().to_string()));
+        }
+        self.view_editor_ui(ui.ctx());
+        self.view_delete_ui(ui.ctx());
+    }
+
+    /// Hace lo que se ha pedido desde arriba del árbol o desde el menú de
+    /// un equipo.
+    pub(super) fn organizer_action(&mut self, action: Action) {
+        match action {
+            Action::ToggleFavorite(id) => {
+                if let Some(Node::Session(session)) = self.tree.find_mut(id) {
+                    session.favorite = !session.favorite;
+                    self.save_tree();
+                }
+            }
+            Action::NewView(query) => {
+                self.org.editor = Some(ViewEditor {
+                    id: None,
+                    name: String::new(),
+                    query,
+                    focused: false,
+                    error: None,
+                });
+            }
+            Action::EditView(id) => {
+                if let Some(view) = self.org.views.get(id) {
+                    self.org.editor = Some(ViewEditor {
+                        id: Some(id),
+                        name: view.name.clone(),
+                        query: view.query.clone(),
+                        focused: false,
+                        error: None,
+                    });
+                }
+            }
+            Action::DeleteView(id) => self.org.confirm_delete = Some(id),
+            Action::RunOnView(id) => {
+                if let Some(view) = self.org.views.get(id) {
+                    self.fleet_window = Some(super::FleetWindow::for_view(view.clone()));
+                }
+            }
+            Action::DashboardOfView(id) => {
+                if let Some(view) = self.org.views.get(id) {
+                    self.dashboard_window = Some(super::dashboard_view::DashboardWindow::for_view(
+                        view.clone(),
+                    ));
+                }
+            }
+            Action::ConnectQuick(quick) => self.connect(quick.session(), None),
+            Action::SaveQuick(quick) => {
+                let mut editor = self.new_session(None);
+                editor.session = quick.session();
+                self.editor = Some(editor);
+            }
+            Action::ForgetRecent(entry) => {
+                if self.org.local.remove(&entry) {
+                    self.org.save_local();
+                }
+            }
+            Action::ClearRecents => {
+                if self.org.local.clear() {
+                    self.org.save_local();
+                }
+            }
+        }
+    }
+
+    /// Anota en los recientes el equipo al que se va a conectar: el del
+    /// árbol o, si no está en él, el destino de la conexión rápida.
+    pub(super) fn note_recent(&mut self, session: &Session) {
+        if self.org.restoring {
+            return;
+        }
+        let entry = if self.tree.session(session.id).is_some() {
+            Recent::Host(session.id)
+        } else if let Some(quick) = QuickHost::of(session) {
+            Recent::Quick(quick)
+        } else {
+            return;
+        };
+        if self.org.local.note(entry) {
+            self.org.save_local();
+        }
+    }
+
+    /// Los equipos que se acaban de borrar del árbol dejan de estar entre
+    /// los recientes (de los favoritos salen solos: iba en su ficha).
+    pub(super) fn forget_recents(&mut self, ids: &[Uuid]) {
+        if self.org.local.forget(ids) {
+            self.org.save_local();
+        }
+    }
+
+    fn view_editor_ui(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.org.editor else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+        let title = if editor.id.is_some() {
+            tr("Editar vista")
+        } else {
+            tr("Nueva vista")
+        };
+        let matching = tags::search(&self.tree, &editor.query).len();
+        egui::Modal::new(egui::Id::unique("view_editor")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading(title);
+            ui.add_space(4.0);
+            egui::Grid::new("view_editor_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label(tr("Nombre"));
+                    let name = ui.add(
+                        egui::TextEdit::singleline(&mut editor.name)
+                            .hint_text(tr("p. ej. Todo producción"))
+                            .desired_width(340.0),
+                    );
+                    if !editor.focused {
+                        name.request_focus();
+                        editor.focused = true;
+                    }
+                    ui.end_row();
+                    ui.label(tr("Búsqueda"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut editor.query)
+                            .hint_text(tr("p. ej. #producción web"))
+                            .desired_width(340.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(4.0);
+            ui.weak(tr(SEARCH_HELP));
+            ui.add_space(4.0);
+            if !Query::parse(&editor.query).is_empty() {
+                ui.label(trf!("Ahora la cumplen {n} equipo(s).", n = matching));
+            }
+            ui.weak(tr(
+                "La vista solo enseña los equipos: siguen en sus carpetas, y entran o salen \
+                 de ella solos cuando cambian.",
+            ));
+            if let Some(error) = &editor.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.separator();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                if ui.button(tr("Guardar")).clicked() || enter {
+                    save = true;
+                }
+                if ui.button(tr("Cancelar")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    cancel = true;
+                }
+            });
+        });
+        if save {
+            if Query::parse(&editor.query).is_empty() {
+                editor.error = Some(tr("Escribe qué busca la vista: palabras o #etiquetas").into());
+                return;
+            }
+            let view = View {
+                id: editor.id.unwrap_or_else(Uuid::new_v4),
+                name: editor.name.clone(),
+                query: editor.query.clone(),
+            };
+            let (id, is_new) = (view.id, editor.id.is_none());
+            if !self.org.views.upsert(view) {
+                editor.error = Some(trf!(
+                    "No caben más vistas (máximo {max})",
+                    max = crate::views::MAX_VIEWS
+                ));
+                return;
+            }
+            self.org.editor = None;
+            match self.org.save_views() {
+                Ok(()) => {
+                    let name = self
+                        .org
+                        .views
+                        .get(id)
+                        .map(|view| view.title().to_string())
+                        .unwrap_or_default();
+                    self.notify(trf!("Vista «{name}» guardada", name), false);
+                }
+                Err(e) => self.notify(e, true),
+            }
+            if is_new {
+                // Que se vea: sin búsqueda en curso y con la vista abierta.
+                self.filter.clear();
+                self.org.local.set_open(&id.to_string(), true, false);
+                self.org.save_local();
+            }
+        } else if cancel {
+            self.org.editor = None;
+        }
+    }
+
+    fn view_delete_ui(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.org.confirm_delete else {
+            return;
+        };
+        let Some(view) = self.org.views.get(id) else {
+            self.org.confirm_delete = None;
+            return;
+        };
+        let name = view.title().to_string();
+        let mut delete = false;
+        let mut close = false;
+        egui::Modal::new(egui::Id::unique("confirm_delete_view")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading(tr("Eliminar vista"));
+            ui.label(trf!(
+                "Se eliminará la vista «{name}». Sus equipos no se tocan: la vista solo los \
+                 enseñaba.",
+                name
+            ));
+            ui.horizontal(|ui| {
+                if ui
+                    .button(egui::RichText::new(tr("Eliminar")).color(ui.visuals().error_fg_color))
+                    .clicked()
+                {
+                    delete = true;
+                }
+                if ui.button(tr("Cancelar")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    close = true;
+                }
+            });
+        });
+        if delete {
+            self.org.views.remove(id);
+            self.org.confirm_delete = None;
+            if let Err(e) = self.org.save_views() {
+                self.notify(e, true);
+            }
+            // Ya no hay sección cuyo plegado recordar.
+            if self.org.local.set_open(&id.to_string(), false, false) {
+                self.org.save_local();
+            }
+        } else if close {
+            self.org.confirm_delete = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_lines_carry_the_tags() {
+        let id = Uuid::new_v4();
+        let labels = HashMap::from([(id, "#web #producción".to_string())]);
+        assert_eq!(palette_suffix(&labels, id), " · #web #producción");
+        assert_eq!(palette_suffix(&labels, Uuid::new_v4()), "");
+        // La paleta busca en esa línea: `#etiqueta` exige la etiqueta entera.
+        let line = format!(
+            "Producción / web-01 SSH · u@h:22{}",
+            palette_suffix(&labels, id)
+        );
+        assert!(crate::palette::score("#producción", &line).is_some());
+        assert!(crate::palette::score("#web web-01", &line).is_some());
+        assert!(crate::palette::score("#prod", &line).is_none());
+        assert!(crate::palette::score("produ", &line).is_some());
+    }
+
+    #[test]
+    fn favorites_show_a_discreet_mark() {
+        let mut session = Session::default();
+        assert_eq!(star(&session), "");
+        session.favorite = true;
+        assert_eq!(star(&session), " ⭐");
+    }
+}

@@ -209,6 +209,7 @@ impl App {
         copy.inherit_auth = false;
         copy.inherit_jumps = false;
         copy.secret_owner = None;
+        copy.favorite = false;
         if let Some(vault) = &mut self.vault {
             for (from, to) in [
                 (resolved.password_key(), copy.password_key()),

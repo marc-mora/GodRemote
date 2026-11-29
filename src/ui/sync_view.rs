@@ -313,6 +313,8 @@ impl App {
             Some(tr("la ventana de temas"))
         } else if self.tunnels_window.is_some() {
             Some(tr("el gestor de túneles"))
+        } else if self.org.is_editing() {
+            Some(tr("el editor de vistas"))
         } else if self.confirm_delete.is_some() || self.vault_dialog.is_some() {
             Some(tr("un diálogo"))
         } else {
@@ -432,6 +434,9 @@ impl App {
         }
         if applied.macros {
             self.macros = MacroStore::load(&crate::paths::macros_file()).unwrap_or_default();
+        }
+        if applied.views {
+            self.org.reload_views();
         }
         if applied.tunnels {
             self.tunnel_store = TunnelStore::load(&crate::paths::tunnels_file());

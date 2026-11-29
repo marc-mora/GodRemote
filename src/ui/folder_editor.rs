@@ -28,6 +28,8 @@ pub struct FolderEditor {
     jumps: Vec<Uuid>,
     hide_bar: bool,
     color: Option<crate::theme::Rgb>,
+    tags: Vec<String>,
+    tags_ui: super::tags_view::TagsField,
     define_backdrop: bool,
     backdrop: Backdrop,
     backdrop_ui: BackdropEditor,
@@ -72,6 +74,8 @@ impl FolderEditor {
             jumps: d.jumps.clone().unwrap_or_default(),
             hide_bar: d.server_info == Some(false),
             color: d.color,
+            tags: d.tags.clone(),
+            tags_ui: Default::default(),
             define_backdrop: d.backdrop.is_some(),
             backdrop: d.backdrop.clone().unwrap_or_default(),
             backdrop_ui: BackdropEditor::default(),
@@ -97,6 +101,7 @@ impl FolderEditor {
             backdrop: self.define_backdrop.then_some(backdrop),
             server_info: self.hide_bar.then_some(false),
             color: self.color,
+            tags: self.tags.clone(),
         }
     }
 
@@ -185,6 +190,14 @@ impl FolderEditor {
                                 .hint_text(tr("sin definir"))
                                 .desired_width(FIELD_WIDTH),
                         );
+                        ui.end_row();
+                        ui.label(tr("Etiquetas")).on_hover_text(tr(
+                            "Las llevan todos los equipos de la carpeta y de sus subcarpetas, \
+                             además de las suyas",
+                        ));
+                        let (tags, parent) = (&mut self.tags, self.parent);
+                        self.tags_ui
+                            .ui(ui, tags, tree, parent, "folder", FIELD_WIDTH);
                         ui.end_row();
                     });
                 self.auth_ui(ui, vault);

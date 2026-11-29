@@ -13,13 +13,14 @@ use crate::i18n::tr;
 use crate::trf;
 
 /// Ficheros sueltos de la carpeta de datos que entran en la copia.
-const FILES: [&str; 6] = [
+const FILES: [&str; 7] = [
     "sessions.json",
     "vault.json",
     "settings.json",
     "macros.json",
     "tunnels.json",
     "tls_known_hosts.json",
+    crate::views::FILE,
 ];
 /// Carpetas que entran en la copia (solo sus ficheros, sin subcarpetas).
 const THEMES: &str = "themes";
@@ -249,6 +250,9 @@ impl Backup {
         }
         if has("tunnels.json") {
             parts.push(tr("los túneles").to_string());
+        }
+        if has(crate::views::FILE) {
+            parts.push(tr("las vistas guardadas").to_string());
         }
         if count("themes/") > 0 {
             parts.push(trf!("{n} tema(s)", n = count("themes/")));

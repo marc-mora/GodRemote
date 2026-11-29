@@ -17,7 +17,7 @@ use crate::dashboard::{
     memory_percent, summarize,
 };
 use crate::i18n::tr;
-use crate::model::{Protocol, Tree};
+use crate::model::Tree;
 use crate::monitor::{format_kb, format_uptime};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::{mark, trf};
@@ -51,6 +51,8 @@ type OrderKey = (u64, String, bool, Column, bool);
 pub struct DashboardWindow {
     /// Carpeta cuyos equipos se vigilan; `None` son todos.
     folder: Option<Uuid>,
+    /// Vista guardada cuyos equipos se vigilan, en lugar de una carpeta.
+    saved_view: Option<crate::views::View>,
     /// El panel en marcha.
     run: Option<Dashboard>,
     /// Hay que (volver a) arrancarlo.
@@ -74,6 +76,7 @@ impl DashboardWindow {
     pub fn new(folder: Option<Uuid>) -> Self {
         Self {
             folder,
+            saved_view: None,
             run: None,
             start: true,
             vault_open: false,
@@ -93,16 +96,20 @@ impl DashboardWindow {
         }
     }
 
-    /// Equipos SSH de la carpeta elegida (con sus subcarpetas).
+    /// Para los equipos que cumplen una vista guardada, estén donde estén.
+    pub fn for_view(view: crate::views::View) -> Self {
+        Self {
+            saved_view: Some(view),
+            ..Self::new(None)
+        }
+    }
+
+    /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
+    /// vista.
     fn hosts(&self, tree: &Tree) -> Vec<Uuid> {
-        tree.session_paths()
+        crate::views::ssh_hosts(tree, self.folder, self.saved_view.as_ref())
             .into_iter()
             .map(|(id, _)| id)
-            .filter(|id| {
-                tree.session(*id)
-                    .is_some_and(|s| s.protocol == Protocol::Ssh)
-                    && self.folder.is_none_or(|folder| tree.is_inside(folder, *id))
-            })
             .collect()
     }
 
@@ -122,9 +129,10 @@ impl DashboardWindow {
         }
         let mut clear_history = false;
         let folders = tree.folder_paths();
-        let folder_name = match self.folder {
-            None => tr("todas las carpetas").to_string(),
-            Some(id) => folders
+        let folder_name = match (&self.saved_view, self.folder) {
+            (Some(saved), _) => trf!("la vista «{name}»", name = saved.title()),
+            (None, None) => tr("todas las carpetas").to_string(),
+            (None, Some(id)) => folders
                 .iter()
                 .find(|(fid, _)| *fid == id)
                 .map(|(_, path)| path.clone())
@@ -135,6 +143,7 @@ impl DashboardWindow {
         let state = self.run.as_ref().map(|run| run.state());
         let view = &mut self.view;
         let folder = &mut self.folder;
+        let saved_view = &mut self.saved_view;
         let restart_needed =
             self.run.is_some() && self.started_connections != settings.max_connections;
         let shown = egui::Window::new(tr("📊 Panel de estado"))
@@ -148,19 +157,24 @@ impl DashboardWindow {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
-                    let chosen = *folder;
                     egui::ComboBox::from_id_salt("dashboard_folder")
                         .selected_text(&folder_name)
                         .width(210.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(folder, None, tr("todas las carpetas"));
+                            // Elegir una carpeta deja la vista.
+                            let mut picked = saved_view.is_none().then_some(*folder);
+                            ui.selectable_value(&mut picked, Some(None), tr("todas las carpetas"));
                             for (id, path) in &folders {
-                                ui.selectable_value(folder, Some(*id), path);
+                                ui.selectable_value(&mut picked, Some(Some(*id)), path);
+                            }
+                            if let Some(chosen) = picked
+                                && (saved_view.is_some() || chosen != *folder)
+                            {
+                                *folder = chosen;
+                                *saved_view = None;
+                                request = DashboardRequest::Start;
                             }
                         });
-                    if *folder != chosen {
-                        request = DashboardRequest::Start;
-                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut view.filter)
                             .hint_text(tr("🔍 Filtrar por nombre, dirección o estado…"))
@@ -196,7 +210,11 @@ impl DashboardWindow {
                     return;
                 };
                 if state.hosts.is_empty() {
-                    ui.weak(tr("No hay equipos SSH en esta carpeta."));
+                    ui.weak(if saved_view.is_some() {
+                        tr("Ningún equipo SSH cumple esta vista.")
+                    } else {
+                        tr("No hay equipos SSH en esta carpeta.")
+                    });
                     ui.allocate_space(ui.available_size());
                     return;
                 }

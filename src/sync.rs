@@ -429,6 +429,8 @@ pub fn fingerprint(data: &[u8]) -> String {
 /// - `orden/<id>` (o `orden/raiz`): el orden de los hijos de una carpeta.
 /// - `m/<id>`: un snippet; `t/<id>`: un túnel del gestor; `orden/m` y
 ///   `orden/t`, su orden.
+/// - `v/<id>`: una vista guardada del árbol (se enseñan por orden alfabético:
+///   no tienen un orden que sincronizar).
 /// - `tema/<nombre>`: un tema del usuario.
 /// - `a/<campo>`: un ajuste.
 /// - `baul`: el baúl, tal cual está en disco (cifrado con su contraseña).
@@ -585,6 +587,9 @@ fn roundtrip(key: &str, value: &Value) -> Option<Value> {
     } else if let Some(id) = key_id(key, "t") {
         let item: SavedTunnel = serde_json::from_value(value.clone()).ok()?;
         (item.id == id).then(|| json(&item).ok()).flatten()
+    } else if let Some(id) = key_id(key, "v") {
+        let item: crate::views::View = serde_json::from_value(value.clone()).ok()?;
+        (item.id == id).then(|| json(&item).ok()).flatten()
     } else if let Some(name) = key.strip_prefix("tema/") {
         let theme = Theme::from_json(&value.to_string()).ok()?;
         (theme.name == name).then(|| json(&theme).ok()).flatten()
@@ -712,6 +717,12 @@ fn read_local(dir: &Path) -> Result<LocalRead, SyncError> {
     }
     if !order.is_empty() {
         items.insert(TUNNEL_ORDER.to_string(), to_list(order));
+    }
+
+    let views = crate::views::ViewStore::load(&crate::views::ViewStore::file(dir))
+        .map_err(|e| local_error(crate::views::FILE, e))?;
+    for item in &views.views {
+        items.insert(format!("v/{}", item.id), json(item)?);
     }
 
     let themes = ThemeStore::load(&dir.join("themes"));
@@ -962,11 +973,19 @@ pub struct Applied {
     pub themes: bool,
     pub settings: bool,
     pub vault: bool,
+    /// Las vistas guardadas del árbol (`vistas.json`).
+    pub views: bool,
 }
 
 impl Applied {
     pub fn any(&self) -> bool {
-        self.tree || self.macros || self.tunnels || self.themes || self.settings || self.vault
+        self.tree
+            || self.macros
+            || self.tunnels
+            || self.themes
+            || self.settings
+            || self.vault
+            || self.views
     }
 }
 
@@ -1085,6 +1104,21 @@ fn apply_local(
                 .map_err(|e| io(name, &format!("{e:#}")))?;
             applied.tunnels = true;
         }
+    }
+
+    if differs(before, after, |k| key_id(k, "v").is_some()) {
+        let mut store = crate::views::ViewStore {
+            views: after
+                .iter()
+                .filter(|(key, _)| key_id(key, "v").is_some())
+                .filter_map(|(_, value)| serde_json::from_value(value.clone()).ok())
+                .collect(),
+        };
+        store.sanitize();
+        store
+            .save(&crate::views::ViewStore::file(dir))
+            .map_err(|e| io(crate::views::FILE, &format!("{e:#}")))?;
+        applied.views = true;
     }
 
     if differs(before, after, |k| k.starts_with("a/")) {
@@ -1392,6 +1426,9 @@ fn field_label(field: &str) -> &str {
         "autoarranque" => tr("arranque automático"),
         "backdrop" => tr("fondo"),
         "color" => tr("color"),
+        "etiquetas" => tr("etiquetas"),
+        "favorito" => tr("favorito"),
+        "busqueda" => tr("búsqueda"),
         other => other,
     }
 }
@@ -1432,9 +1469,18 @@ fn setting_label(setting: &str) -> String {
 }
 
 /// Un valor corto de enseñar (texto, número, sí o no), recortado; `None`
-/// si es una lista o un objeto.
+/// si es un objeto o una lista que no sea de textos sueltos (las etiquetas
+/// sí lo son y se enseñan seguidas; los identificadores no dicen nada).
 fn short(value: Option<&Value>) -> Option<Value> {
     match value? {
+        Value::Array(list) if !list.is_empty() => {
+            let words: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
+            let plain =
+                words.len() == list.len() && words.iter().all(|w| Uuid::parse_str(w).is_err());
+            plain
+                .then(|| short(Some(&Value::String(words.join(", ")))))
+                .flatten()
+        }
         Value::String(text) => {
             let clean: String = text
                 .chars()
@@ -1470,6 +1516,8 @@ fn item_name(key: &str, value: Option<&Value>) -> String {
         &["name"]
     } else if key_id(key, "t").is_some() {
         &["nombre"]
+    } else if key_id(key, "v").is_some() {
+        &["nombre", "busqueda"]
     } else {
         &[]
     };
@@ -1497,6 +1545,8 @@ fn conflict_title(key: &str, name: &str) -> String {
         trf!("Snippet «{name}»", name)
     } else if key_id(key, "t").is_some() {
         trf!("Túnel «{name}»", name)
+    } else if key_id(key, "v").is_some() {
+        trf!("Vista «{name}»", name)
     } else if let Some(name) = key.strip_prefix("tema/") {
         trf!("Tema «{name}»", name)
     } else if let Some(setting) = key.strip_prefix("a/") {
@@ -2376,6 +2426,7 @@ pub fn local_stamp(dir: &Path) -> Vec<(String, Stamp)> {
         "tunnels.json",
         "settings.json",
         "vault.json",
+        crate::views::FILE,
     ]
     .iter()
     .map(|name| (name.to_string(), stamp(&dir.join(name))))
@@ -2785,6 +2836,150 @@ mod tests {
         let stale = merge(&b, &l, &items(&remote), &decisions);
         assert_eq!(stale.conflicts.len(), 1);
         assert_ne!(stale.conflicts[0].theirs, conflict.theirs);
+    }
+
+    #[test]
+    fn tags_and_favorites_travel_and_merge_like_any_other_field() {
+        let mut base = Tree::default();
+        let folder = base.add_folder(None, "Producción");
+        let web = host("web-01");
+        base.upsert_session(Some(folder), web.clone());
+        edit(&mut base, web.id, |s| s.tags = vec!["web".into()]);
+
+        // Un lado añade una etiqueta; el otro lo hace favorito y le pone
+        // etiquetas a la carpeta: campos distintos, se quedan los tres.
+        let mut local = base.clone();
+        edit(&mut local, web.id, |s| s.tags.push("nginx".into()));
+        let mut remote = base.clone();
+        edit(&mut remote, web.id, |s| s.favorite = true);
+        if let Some(Node::Folder(f)) = remote.find_mut(folder) {
+            f.defaults.tags = vec!["producción".into()];
+        }
+        let merged = merge(&items(&base), &items(&local), &items(&remote), &none());
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        assert_eq!(merged.local, merged.remote);
+        let tree = build_tree(&merged.local);
+        let s = tree.session(web.id).unwrap();
+        assert_eq!(s.tags, ["web", "nginx"]);
+        assert!(s.favorite);
+        assert_eq!(
+            tree.resolved_session(web.id).unwrap().tags,
+            ["web", "nginx", "producción"]
+        );
+
+        // Quitar todas las etiquetas y dejar de ser favorito también viaja
+        // (el campo desaparece del fichero, no se queda el valor antiguo).
+        let agreed = merged.agreed.clone();
+        let mut local = build_tree(&agreed);
+        edit(&mut local, web.id, |s| {
+            s.tags.clear();
+            s.favorite = false;
+        });
+        let cleared = merge(&agreed, &items(&local), &agreed, &none());
+        assert!(cleared.conflicts.is_empty());
+        let s = build_tree(&cleared.remote).session(web.id).unwrap().clone();
+        assert!(s.tags.is_empty() && !s.favorite);
+
+        // Los dos lados añaden etiquetas DISTINTAS al mismo equipo: las
+        // etiquetas son un solo campo, así que no se mezclan solas ni gana
+        // nadie en silencio. Es un conflicto y se pregunta, enseñando las
+        // dos listas; mientras, cada lado conserva las suyas.
+        let mut local = base.clone();
+        edit(&mut local, web.id, |s| s.tags.push("nginx".into()));
+        let mut remote = base.clone();
+        edit(&mut remote, web.id, |s| s.tags.push("cliente-acme".into()));
+        let (b, l, r) = (items(&base), items(&local), items(&remote));
+        let merged = merge(&b, &l, &r, &none());
+        assert_eq!(merged.conflicts.len(), 1);
+        let conflict = &merged.conflicts[0];
+        assert_eq!(conflict.title, "Equipo «web-01»");
+        assert_eq!(
+            conflict.detail,
+            "etiquetas: aquí «web, nginx», en la carpeta «web, cliente-acme»"
+        );
+        assert_eq!((&merged.local, &merged.remote), (&l, &r));
+        // Con la decisión tomada gana ese lado entero (no se unen).
+        let decisions = BTreeMap::from([(conflict.key.clone(), conflict.decide(Side::Theirs))]);
+        let decided = merge(&b, &l, &r, &decisions);
+        assert!(decided.conflicts.is_empty());
+        let s = build_tree(&decided.local).session(web.id).unwrap().clone();
+        assert_eq!(s.tags, ["web", "cliente-acme"]);
+        assert_eq!(decided.local, decided.remote);
+        // La misma etiqueta añadida en los dos lados no es un conflicto.
+        let mut same = base.clone();
+        edit(&mut same, web.id, |s| s.tags.push("nginx".into()));
+        assert!(merge(&b, &l, &items(&same), &none()).conflicts.is_empty());
+
+        // Lo que llega de la carpeta se acota como lo de cualquier fichero.
+        let mut hostile = l.clone();
+        let key = format!("s/{}", web.id);
+        hostile.get_mut(&key).unwrap()["etiquetas"] = serde_json::json!(
+            (0..500)
+                .map(|i| format!("e{i}\n{}", "x".repeat(500)))
+                .collect::<Vec<_>>()
+        );
+        let s = build_tree(&hostile).session(web.id).unwrap().clone();
+        assert_eq!(s.tags.len(), crate::tags::MAX_TAGS);
+        assert!(
+            s.tags
+                .iter()
+                .all(|t| t.chars().count() <= crate::tags::MAX_TAG_LEN)
+        );
+        assert!(s.tags.iter().all(|t| !t.contains('\n')));
+    }
+
+    #[test]
+    fn saved_views_merge_field_by_field() {
+        use crate::views::View;
+        let view = View::new("Todo producción", "#producción");
+        let key = format!("v/{}", view.id);
+        let as_items = |view: &View| Items::from([(key.clone(), json(view).unwrap())]);
+        let base = as_items(&view);
+        assert_eq!(roundtrip(&key, &base[&key]), Some(base[&key].clone()));
+
+        // Uno la renombra y otro cambia lo que busca: las dos cosas.
+        let renamed = View {
+            name: "Producción".into(),
+            ..view.clone()
+        };
+        let narrowed = View {
+            query: "#producción #web".into(),
+            ..view.clone()
+        };
+        let merged = merge(&base, &as_items(&renamed), &as_items(&narrowed), &none());
+        assert!(merged.conflicts.is_empty());
+        let both: View = serde_json::from_value(merged.local[&key].clone()).unwrap();
+        assert_eq!(
+            (both.name.as_str(), both.query.as_str()),
+            ("Producción", "#producción #web")
+        );
+        assert_eq!(merged.local, merged.remote);
+
+        // Los dos cambian la búsqueda de forma distinta: se pregunta.
+        let other = View {
+            query: "#producción #bbdd".into(),
+            ..view.clone()
+        };
+        let merged = merge(&base, &as_items(&other), &as_items(&narrowed), &none());
+        assert_eq!(merged.conflicts.len(), 1);
+        assert_eq!(merged.conflicts[0].title, "Vista «Todo producción»");
+        assert_eq!(
+            merged.conflicts[0].detail,
+            "búsqueda: aquí «#producción #bbdd», en la carpeta «#producción #web»"
+        );
+
+        // Una vista nueva en cada lado: quedan las dos; borrada en un lado
+        // (sin tocar en el otro): se borra en los dos.
+        let extra = View::new("Bases de datos", "#bbdd");
+        let mut with_extra = base.clone();
+        with_extra.insert(format!("v/{}", extra.id), json(&extra).unwrap());
+        let merged = merge(&base, &with_extra, &base, &none());
+        assert_eq!(merged.remote.len(), 2);
+        let merged = merge(&with_extra, &base, &with_extra, &none());
+        assert_eq!(merged.local, base);
+        assert_eq!((merged.pulled, merged.pushed), (0, 1));
+        // No son parte del árbol: cambiarlas no reescribe sessions.json.
+        assert!(!is_tree_key(&key));
     }
 
     #[test]

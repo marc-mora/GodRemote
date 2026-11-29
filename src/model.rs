@@ -320,6 +320,13 @@ pub struct Session {
     /// Conectar directamente aunque haya un proxy de salida en los ajustes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bypass_proxy: bool,
+    /// Etiquetas de texto libre para buscarlo y agruparlo («producción»,
+    /// «bbdd»…). A las suyas se suman las de sus carpetas.
+    #[serde(rename = "etiquetas", skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Marcado como favorito: se enseña también arriba del árbol.
+    #[serde(rename = "favorito", skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     pub notes: String,
 }
 
@@ -351,6 +358,8 @@ impl Default for Session {
             on_connect: String::new(),
             agent_forwarding: false,
             bypass_proxy: false,
+            tags: vec![],
+            favorite: false,
             notes: String::new(),
         }
     }
@@ -458,6 +467,7 @@ impl Session {
         if let Some(backdrop) = &mut self.backdrop {
             backdrop.sanitize();
         }
+        crate::tags::sanitize(&mut self.tags);
     }
 }
 
@@ -487,6 +497,9 @@ pub struct FolderDefaults {
     /// Color de las pestañas de los equipos que no tengan el suyo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<crate::theme::Rgb>,
+    /// Etiquetas que llevan todos sus equipos, además de las propias.
+    #[serde(rename = "etiquetas", skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl FolderDefaults {
@@ -577,6 +590,7 @@ impl Tree {
                         if let Some(backdrop) = &mut f.defaults.backdrop {
                             backdrop.sanitize();
                         }
+                        crate::tags::sanitize(&mut f.defaults.tags);
                         go(&mut f.children)
                     }
                     Node::Session(s) => s.migrate(),
@@ -733,6 +747,8 @@ impl Tree {
             if d.server_info == Some(false) {
                 out.server_info = false;
             }
+            // Las etiquetas se suman: las suyas y las de todas sus carpetas.
+            crate::tags::merge(&mut out.tags, &d.tags);
         }
         out
     }
@@ -1102,6 +1118,7 @@ mod tests {
                 }),
                 server_info: None,
                 color: Some(crate::theme::Rgb::hex(0xcc3333)),
+                tags: vec![],
             };
         }
         if let Some(Node::Folder(f)) = tree.find_mut(web) {

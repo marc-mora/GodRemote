@@ -18,6 +18,7 @@ pub mod settings_view;
 pub mod sftp_view;
 mod share_view;
 mod sync_view;
+pub mod tags_view;
 mod term_tools;
 pub mod themes_view;
 pub mod transfer_view;
@@ -231,6 +232,8 @@ enum TreeAction {
     /// Abrir el panel de estado de los equipos de una carpeta.
     Dashboard(Uuid),
     Move(Uuid, Option<Uuid>),
+    /// Favoritos, recientes y vistas guardadas (lo de arriba del árbol).
+    Organizer(tags_view::Action),
 }
 
 struct RdpPrompt {
@@ -332,6 +335,8 @@ pub struct App {
     sync: sync_view::SyncUi,
     /// Carpetas de equipos publicadas para compañeros y las que se siguen.
     shares: share_view::ShareUi,
+    /// Favoritos, recientes y vistas guardadas del árbol.
+    org: tags_view::Organizer,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -553,6 +558,7 @@ impl App {
             x_resize: None,
             sync: sync_view::SyncUi::new(),
             shares: share_view::ShareUi::new(),
+            org: tags_view::Organizer::load(),
         }
     }
 
@@ -1078,6 +1084,8 @@ impl App {
                 self.pending_restore = Some(saved);
                 return;
             }
+            // (Reabrirlas no es conectarse ahora: no cambia los recientes.)
+            self.org.restoring = true;
             for tab in &saved.tabs {
                 let before = self.tabs.len();
                 match (
@@ -1098,6 +1106,7 @@ impl App {
                     opened.renamed = true;
                 }
             }
+            self.org.restoring = false;
             if !self.tabs.is_empty() {
                 self.active = saved.active.min(self.tabs.len() - 1);
             }
@@ -1362,6 +1371,7 @@ impl App {
         self.tunnel_store = TunnelStore::load(&crate::paths::tunnels_file());
         self.tunnels_window = None;
         self.dashboard_window = None;
+        self.org.reload_views();
         self.vault = None;
         self.selected = None;
         self.editor = None;
@@ -1385,6 +1395,7 @@ impl App {
 
     /// Abre una sesión con el protocolo indicado (o el suyo propio).
     fn connect(&mut self, session: Session, protocol: Option<Protocol>) {
+        self.note_recent(&session);
         match protocol.unwrap_or(session.protocol) {
             Protocol::Ssh | Protocol::Telnet | Protocol::Serial => self.open_terminal(session),
             Protocol::Sftp => self.open_sftp(session, None),
@@ -1440,6 +1451,8 @@ impl App {
                         let mut copy = original.clone();
                         copy.id = Uuid::new_v4();
                         copy.name = trf!("{name} (copia)", name = original.display_name());
+                        // (Las etiquetas se copian; ser favorito, no.)
+                        copy.favorite = false;
                         if let Some(vault) = &mut self.vault {
                             for (from, to) in [
                                 (original.password_key(), copy.password_key()),
@@ -1477,6 +1490,7 @@ impl App {
                         self.notify(tr("No se puede mover una carpeta dentro de sí misma"), true);
                     }
                 }
+                TreeAction::Organizer(action) => self.organizer_action(action),
             }
         }
     }
@@ -1832,11 +1846,7 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text(tr("🔍 Buscar equipo…"))
-                .desired_width(f32::INFINITY),
-        );
+        self.organizer_top(ui);
         ui.add_space(4.0);
         let mut actions = vec![];
         let folders = self.tree.folder_paths();
@@ -1844,6 +1854,11 @@ impl App {
             .id_salt("tree_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                if self.filter.trim().is_empty() {
+                    // Favoritos, recientes y vistas guardadas.
+                    let (org, tree) = (&mut self.org, &self.tree);
+                    tags_view::sections(ui, org, tree, self.selected, &folders, &mut actions);
+                }
                 if self.tree.nodes.is_empty() {
                     ui.add_space(12.0);
                     ui.weak(tr("Aún no hay equipos."));
@@ -1851,9 +1866,8 @@ impl App {
                 } else if self.filter.trim().is_empty() {
                     tree_ui(ui, &self.tree.nodes, self.selected, &folders, &mut actions);
                 } else {
-                    let needle = self.filter.trim().to_lowercase();
-                    let mut matches = vec![];
-                    collect_matches(&self.tree.nodes, &needle, &mut matches);
+                    // Palabras y `#etiquetas`: todas deben cumplirse.
+                    let matches = crate::tags::search(&self.tree, &self.filter);
                     if matches.is_empty() {
                         ui.weak(tr("Sin resultados."));
                     }
@@ -1872,6 +1886,7 @@ impl App {
                         actions.push(TreeAction::NewFolder(None));
                         ui.close();
                     }
+                    tags_view::new_view_entry(ui, &mut actions);
                 });
             });
         self.apply_tree_actions(actions);
@@ -2424,6 +2439,8 @@ impl App {
                 Command::VaultUnlock,
             );
         }
+        // (Con sus etiquetas: la paleta también busca por ellas.)
+        let tag_labels = crate::tags::labels(&self.tree);
         for (id, path) in self.tree.session_paths() {
             let Some(session) = self.tree.session(id) else {
                 continue;
@@ -2431,7 +2448,12 @@ impl App {
             items.push(PaletteItem {
                 kind: mark!("Equipo"),
                 label: path,
-                detail: format!("{} · {}", session.protocol.label(), session.target()),
+                detail: format!(
+                    "{} · {}{}",
+                    session.protocol.label(),
+                    session.target(),
+                    tags_view::palette_suffix(&tag_labels, id)
+                ),
                 action: PaletteAction::Connect(id),
             });
         }
@@ -4124,6 +4146,7 @@ impl App {
         });
         if delete {
             self.tree.remove(id);
+            self.forget_recents(&session_ids);
             if let Some(vault) = &mut self.vault {
                 for sid in session_ids {
                     let _ = vault.remove_prefix(&format!("{sid}/"));
@@ -4232,22 +4255,6 @@ fn status_dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-fn collect_matches<'a>(nodes: &'a [Node], needle: &str, out: &mut Vec<&'a Session>) {
-    for n in nodes {
-        match n {
-            Node::Folder(f) => collect_matches(&f.children, needle, out),
-            Node::Session(s) => {
-                if s.display_name().to_lowercase().contains(needle)
-                    || s.host.to_lowercase().contains(needle)
-                    || s.username.to_lowercase().contains(needle)
-                {
-                    out.push(s);
-                }
-            }
-        }
-    }
-}
-
 fn move_menu(
     ui: &mut egui::Ui,
     id: Uuid,
@@ -4275,11 +4282,16 @@ fn session_row(
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
 ) {
-    let label = format!("{} {}", s.protocol.icon(), s.display_name());
+    let label = format!(
+        "{} {}{}",
+        s.protocol.icon(),
+        s.display_name(),
+        tags_view::star(s)
+    );
     let resp = ui
         .selectable_label(selected == Some(s.id), label)
         .on_hover_text(format!(
-            "{} · {}{}:{}{}",
+            "{} · {}{}:{}{}{}",
             s.protocol.label(),
             if s.username.is_empty() {
                 String::new()
@@ -4292,7 +4304,8 @@ fn session_row(
                 format!(" · {}", s.auth.label())
             } else {
                 String::new()
-            }
+            },
+            tags_view::hover_tags(ui, s.id)
         ));
     if resp.double_clicked() {
         actions.push(TreeAction::Connect(s.id));
@@ -4339,6 +4352,7 @@ fn session_row(
             actions.push(TreeAction::Duplicate(s.id));
             ui.close();
         }
+        tags_view::favorite_entry(ui, s, actions);
         move_menu(ui, s.id, folders, actions);
         ui.separator();
         if ui.button(tr("🗑 Eliminar…")).clicked() {
@@ -4375,6 +4389,7 @@ fn tree_ui(
                 if header.header_response.clicked() {
                     actions.push(TreeAction::Select(f.id));
                 }
+                tags_view::folder_hover(&header.header_response, f);
                 header.header_response.context_menu(|ui| {
                     if ui.button(tr("➕ Nueva sesión aquí")).clicked() {
                         actions.push(TreeAction::NewSession(Some(f.id)));
