@@ -28,6 +28,7 @@ mod term_tools;
 pub mod text_editor;
 mod text_highlight;
 pub mod themes_view;
+pub mod tmux_view;
 pub mod transfer_view;
 pub mod triggers_view;
 pub mod tunnels_view;
@@ -174,6 +175,15 @@ struct SavedTab {
     /// Nombre que le puso el usuario, si la renombró.
     #[serde(default, rename = "titulo", skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// Un terminal con tmux: la sesión en la que estaba (se vuelve a ella)
+    /// o «no», si se eligió no usarlo.
+    #[serde(
+        default,
+        rename = "tmux",
+        deserialize_with = "crate::tmux::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tmux: Option<crate::tmux::Mode>,
 }
 
 enum VaultDialog {
@@ -716,9 +726,13 @@ impl App {
     /// Vuelve a conectar el terminal de una pestaña, conservando su
     /// historial.
     fn restart_terminal(&mut self, index: usize, message: &str) -> Result<(), String> {
-        let Some(session) = self.tabs.get(index).and_then(|t| t.session.clone()) else {
+        let Some(mut session) = self.tabs.get(index).and_then(|t| t.session.clone()) else {
             return Ok(());
         };
+        // Con tmux, a la misma sesión, sin preguntar.
+        if let Some(TabKind::Terminal(term)) = self.tabs.get(index).map(|t| &t.kind) {
+            term.tmux.resume(&mut session);
+        }
         let backend = self.terminal_backend(&session)?;
         if let Some(TabKind::Terminal(term)) = self.tabs.get_mut(index).map(|t| &mut t.kind) {
             term.restart(backend, message);
@@ -1096,6 +1110,10 @@ impl App {
                 session,
                 kind: kind.to_string(),
                 title: tab.renamed.then(|| tab.title.clone()),
+                tmux: match &tab.kind {
+                    TabKind::Terminal(term) => term.tmux.saved(),
+                    _ => None,
+                },
             });
         }
         SavedTabs { tabs, active }
@@ -1119,7 +1137,9 @@ impl App {
                     tab.kind.as_str(),
                 ) {
                     (None, "terminal") if tab.session.is_none() => self.open_local_terminal(),
-                    (Some(session), "terminal") => self.open_terminal(session),
+                    (Some(session), "terminal") => {
+                        self.open_terminal(crate::tmux::restored(session, tab.tmux.as_ref()))
+                    }
                     (Some(session), "sftp") => self.open_sftp(session, None),
                     (Some(session), "escritorio") => self.connect(session, None),
                     _ => {}
@@ -2316,7 +2336,11 @@ impl App {
                     // La pantalla del servidor X es única.
                     (None, TabKind::Desktop(_)) => {}
                     (None, _) => self.open_local_terminal(),
-                    (Some(session), TabKind::Terminal(_)) => self.open_terminal(session),
+                    // Con tmux, el duplicado pregunta en qué sesión entrar.
+                    (Some(session), TabKind::Terminal(term)) => {
+                        let session = crate::tmux::duplicated(session, &term.tmux);
+                        self.open_terminal(session)
+                    }
                     (Some(session), TabKind::Sftp(_)) => self.open_sftp(session, None),
                     (Some(session), TabKind::Desktop(_)) => self.open_desktop(session),
                     // Un fichero se edita en una sola pestaña.
@@ -3504,6 +3528,7 @@ impl App {
         let mut mirrored: Vec<TermInput> = vec![];
         let mut notice: Option<(String, bool)> = None;
         let mut cancel_reconnect = false;
+        let mut detach_tmux = false;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -3556,6 +3581,7 @@ impl App {
                     }
                     if let Some(s) = &tab.session {
                         ui.weak(s.target());
+                        detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
                             && ui
@@ -3884,6 +3910,12 @@ impl App {
         }
         if open_bar_settings {
             self.server_bar_window = Some(ServerBarWindow::new(&self.settings.server_bar));
+        }
+        // Soltar la sesión de tmux: se cierra la pestaña sin preguntar (la
+        // sesión sigue viva en el servidor).
+        if detach_tmux && let Some(index) = self.tabs.iter().position(|t| t.id == tab_id) {
+            self.close_tab(index);
+            self.notify(tr("Sesión de tmux soltada: sigue en el servidor"), false);
         }
     }
 

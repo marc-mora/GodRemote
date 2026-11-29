@@ -1455,6 +1455,7 @@ fn field_label(field: &str) -> &str {
         "busqueda" => tr("búsqueda"),
         "keepass" => "KeePass",
         "inventario" => tr("inventario"),
+        "tmux" => "tmux",
         other => other,
     }
 }

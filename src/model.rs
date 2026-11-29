@@ -351,6 +351,14 @@ pub struct Session {
     /// Carpetas marcadas en su explorador SFTP (véase [`crate::sftp::bookmarks`]).
     #[serde(rename = "marcadores", skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<crate::sftp::bookmarks::Bookmark>,
+    /// Entrar en una sesión de tmux del servidor en lugar de en una shell
+    /// suelta (solo SSH). Sin valor propio, el de su carpeta; sin ninguno, no.
+    #[serde(
+        rename = "tmux",
+        deserialize_with = "crate::tmux::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tmux: Option<crate::tmux::Mode>,
     pub notes: String,
 }
 
@@ -386,6 +394,7 @@ impl Default for Session {
             favorite: false,
             keepass: None,
             bookmarks: vec![],
+            tmux: None,
             notes: String::new(),
         }
     }
@@ -532,6 +541,13 @@ pub struct FolderDefaults {
     /// Etiquetas que llevan todos sus equipos, además de las propias.
     #[serde(rename = "etiquetas", skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// tmux de los equipos SSH que no definan el suyo.
+    #[serde(
+        rename = "tmux",
+        deserialize_with = "crate::tmux::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tmux: Option<crate::tmux::Mode>,
 }
 
 impl FolderDefaults {
@@ -553,6 +569,8 @@ pub struct Inherited {
     pub server_info_off: Option<String>,
     /// (carpeta, color de las pestañas).
     pub color: Option<(String, crate::theme::Rgb)>,
+    /// (carpeta, tmux de sus equipos).
+    pub tmux: Option<(String, crate::tmux::Mode)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -744,6 +762,11 @@ impl Tree {
             {
                 out.color = Some((name.clone(), color));
             }
+            if out.tmux.is_none()
+                && let Some(tmux) = &d.tmux
+            {
+                out.tmux = Some((name.clone(), tmux.clone()));
+            }
             if out.server_info_off.is_none() && d.server_info == Some(false) {
                 out.server_info_off = Some(name);
             }
@@ -789,6 +812,9 @@ impl Tree {
             }
             if out.color.is_none() {
                 out.color = d.color;
+            }
+            if out.tmux.is_none() {
+                out.tmux = d.tmux.clone();
             }
             if d.server_info == Some(false) {
                 out.server_info = false;
@@ -1167,6 +1193,7 @@ mod tests {
                 color: Some(crate::theme::Rgb::hex(0xcc3333)),
                 tags: vec![],
                 keepass: None,
+                tmux: None,
             };
         }
         if let Some(Node::Folder(f)) = tree.find_mut(web) {

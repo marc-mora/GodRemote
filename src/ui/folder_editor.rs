@@ -33,6 +33,7 @@ pub struct FolderEditor {
     color: Option<crate::theme::Rgb>,
     tags: Vec<String>,
     tags_ui: super::tags_view::TagsField,
+    tmux: Option<crate::tmux::Mode>,
     define_backdrop: bool,
     backdrop: Backdrop,
     backdrop_ui: BackdropEditor,
@@ -81,6 +82,7 @@ impl FolderEditor {
             color: d.color,
             tags: d.tags.clone(),
             tags_ui: Default::default(),
+            tmux: d.tmux.clone(),
             define_backdrop: d.backdrop.is_some(),
             backdrop: d.backdrop.clone().unwrap_or_default(),
             backdrop_ui: BackdropEditor::default(),
@@ -116,6 +118,7 @@ impl FolderEditor {
             server_info: self.hide_bar.then_some(false),
             color: self.color,
             tags: self.tags.clone(),
+            tmux: self.tmux.clone(),
         }
     }
 
@@ -231,6 +234,7 @@ impl FolderEditor {
                     &mut self.hide_bar,
                     tr("Sin barra de información del servidor en estos equipos"),
                 );
+                super::tmux_view::folder_ui(ui, &mut self.tmux);
                 super::util::tab_color_ui(
                     ui,
                     tr("Marcar con un color las pestañas de estos equipos"),
@@ -362,6 +366,7 @@ impl FolderEditor {
         if name.is_empty() {
             return Err(tr("La carpeta necesita un nombre").into());
         }
+        crate::tmux::clean(&mut self.tmux)?;
         let defaults = self.defaults();
         if defaults.auth == Some(AuthMethod::Key) && defaults.key_path.is_empty() {
             return Err(tr("Indica la ruta de la clave privada").into());

@@ -1780,6 +1780,13 @@ async fn run_shell(
         tunnels::start(&handle, &session.tunnels, report).await
     };
 
+    // tmux: antes de la shell, si se entra en una sesión de tmux y en cuál
+    // (puede que preguntando al usuario).
+    let mut size = (cols, rows);
+    let Some(plan) = crate::tmux::prepare(&handle, session, &mut cmd_rx, &mut size, &*emit).await
+    else {
+        return Ok(());
+    };
     let mut channel = handle.channel_open_session().await?;
     if session.agent_forwarding {
         request_agent(&mut channel, &handle, &emit).await?;
@@ -1788,7 +1795,7 @@ async fn run_shell(
         request_x11(&mut channel, &handle, &emit).await?;
     }
     // El tamaño puede haber cambiado mientras se conectaba.
-    let (mut cols, mut rows) = (cols, rows);
+    let (mut cols, mut rows) = size;
     while let Ok(cmd) = cmd_rx.try_recv() {
         match cmd {
             TermCmd::Resize { cols: c, rows: r } => (cols, rows) = (c, r),
@@ -1799,7 +1806,10 @@ async fn run_shell(
     channel
         .request_pty(true, "xterm-256color", cols as u32, rows as u32, 0, 0, &[])
         .await?;
-    channel.request_shell(true).await?;
+    match plan.command(cols, rows) {
+        Some(command) => channel.exec(true, command).await?,
+        None => channel.request_shell(true).await?,
+    }
     emit(TermEvent::Connected(Some(handle.clone())));
 
     let mut exit_status = None;

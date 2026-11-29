@@ -802,8 +802,8 @@ impl SessionEditor {
                 )
                 .on_hover_text(tr(
                     "Se escriben solas en el terminal cuando la shell termina de saludar, \
-                     también al reconectar. Admiten las variables de los snippets: {{host}}, \
-                     {{usuario}}, {{nombre}}, {{fecha}}…",
+                     también al reconectar (con tmux, solo al crear la sesión). Admiten las \
+                     variables de los snippets: {{host}}, {{usuario}}, {{nombre}}, {{fecha}}…",
                 ));
                 ui.checkbox(
                     &mut s.agent_forwarding,
@@ -886,7 +886,8 @@ impl SessionEditor {
     fn terminal_look(&mut self, ui: &mut egui::Ui, tree: &Tree) {
         let inherited = tree.inherited(self.parent);
         let s = &mut self.session;
-        let configured = s.backdrop.is_some() || !s.server_info || s.color.is_some();
+        let configured =
+            s.backdrop.is_some() || !s.server_info || s.color.is_some() || s.tmux.is_some();
         egui::CollapsingHeader::new(tr("Terminal: color de la pestaña, barra y fondo"))
             .id_salt("terminal_look")
             .default_open(configured)
@@ -918,6 +919,9 @@ impl SessionEditor {
                         "La carpeta «{folder}» desactiva la barra en sus equipos.",
                         folder
                     ));
+                }
+                if s.protocol == Protocol::Ssh {
+                    super::tmux_view::session_ui(ui, &mut s.tmux, inherited.tmux.as_ref());
                 }
                 if let Some(folder) = &inherited.backdrop
                     && s.backdrop.is_none()
@@ -959,10 +963,12 @@ impl SessionEditor {
             t.target_host = t.target_host.trim().to_string();
         }
         if s.protocol != Protocol::Ssh {
-            // Túneles y X11 solo tienen sentido en un terminal SSH.
+            // Túneles, X11 y tmux solo tienen sentido en un terminal SSH.
             s.tunnels.clear();
             s.x11_forwarding = false;
+            s.tmux = None;
         }
+        crate::tmux::clean(&mut s.tmux)?;
         if !s.protocol.uses_network() {
             s.jumps.clear();
         }

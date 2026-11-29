@@ -36,6 +36,8 @@ pub enum TermEvent {
         index: usize,
         status: crate::tunnels::TunnelStatus,
     },
+    /// Lo que pasa con tmux al conectar (véase `crate::tmux`).
+    Tmux(crate::tmux::Event),
     /// Fin de la sesión, con el error si lo hubo.
     Closed(Option<String>),
 }
@@ -351,6 +353,9 @@ struct TermCallbacks {
     /// momento en que llegaron y, para el que cierra el indicador, lo que
     /// había delante del cursor: el indicador, exacto.
     marks: Vec<(Mark, std::time::Instant, Option<String>)>,
+    /// Lo que contó la orden de enganche a tmux: si creó la sesión y el
+    /// terminal de su cliente (véase `crate::tmux`).
+    tmux_mark: Option<(bool, String)>,
 }
 
 impl vt100::Callbacks for TermCallbacks {
@@ -408,6 +413,14 @@ impl vt100::Callbacks for TermCallbacks {
             }
             let prompt = (mark == Mark::PromptEnd && !full).then(|| cursor_line(screen).0);
             self.marks.push((mark, std::time::Instant::now(), prompt));
+        }
+        // La orden de enganche a tmux cuenta si ha creado la sesión.
+        if let [mark, kind, created, tty] = params
+            && *mark == crate::tmux::OSC_MARK
+            && *kind == crate::tmux::OSC_KIND
+        {
+            let tty = String::from_utf8_lossy(tty).chars().take(80).collect();
+            self.tmux_mark = Some((*created == b"1", tty));
         }
     }
 }
@@ -753,6 +766,8 @@ pub struct TerminalView {
     /// Seguimiento de lo que se teclea para reconocer las órdenes
     /// ejecutadas, si se recuerdan las de este terminal.
     tracker: Option<crate::cmd_history::Tracker>,
+    /// Su sesión de tmux en el servidor, si la usa.
+    pub tmux: crate::tmux::TabState,
 }
 
 pub const INITIAL_COLS: u16 = 100;
@@ -807,6 +822,7 @@ impl TerminalView {
             cast_offered: false,
             viewer: false,
             tracker: None,
+            tmux: Default::default(),
         }
     }
 
@@ -869,6 +885,7 @@ impl TerminalView {
         let told = self.parser.callbacks_mut();
         told.replies.clear();
         told.marks.clear();
+        told.tmux_mark = None;
         told.bell = false;
     }
 
@@ -930,6 +947,7 @@ impl TerminalView {
         self.mouse_down = None;
         self.shell.reset();
         self.watch = None;
+        self.tmux.restarted();
         if let Some(tracker) = &mut self.tracker {
             tracker.reset();
         }
@@ -1011,6 +1029,7 @@ impl TerminalView {
 
     /// Procesa los eventos pendientes de la shell.
     pub fn poll(&mut self) {
+        let picking = self.tmux.picker.is_some();
         while let Ok(ev) = self.backend.events.try_recv() {
             match ev {
                 TermEvent::Status(s) => self.note(33, &s),
@@ -1018,7 +1037,9 @@ impl TerminalView {
                     self.ssh = handle;
                     self.state = ConnState::Connected;
                     self.was_connected = true;
-                    if !self.on_connect.is_empty() {
+                    // Con tmux, solo si la sesión es nueva: lo dirá la orden
+                    // de enganche.
+                    if !self.on_connect.is_empty() && !self.tmux.awaiting() {
                         self.login_wait = Some((std::time::Instant::now(), None));
                     }
                 }
@@ -1073,6 +1094,11 @@ impl TerminalView {
                             self.command_done(done);
                         }
                     }
+                    if let Some((created, tty)) = self.parser.callbacks_mut().tmux_mark.take()
+                        && self.tmux.marked(created, &tty)
+                    {
+                        self.tmux_happened(vec![crate::tmux::Happened::Created]);
+                    }
                 }
                 TermEvent::SaveSecrets(s) => self.secrets_to_save.extend(s),
                 TermEvent::Tunnel { index, status } => {
@@ -1083,6 +1109,11 @@ impl TerminalView {
                         self.tunnels.resize(index + 1, None);
                     }
                     self.tunnels[index] = Some(status);
+                }
+                TermEvent::Tmux(event) => {
+                    if let Some(note) = self.tmux.event(event) {
+                        self.note(33, &note);
+                    }
                 }
                 TermEvent::Closed(err) => {
                     match &err {
@@ -1099,6 +1130,7 @@ impl TerminalView {
                     self.monitor = None;
                     self.tunnels.clear();
                     self.login_wait = None;
+                    self.tmux.closed();
                     self.shell.reset();
                     if let Some(tracker) = &mut self.tracker {
                         tracker.reset();
@@ -1106,6 +1138,12 @@ impl TerminalView {
                     self.state = ConnState::Closed(err);
                 }
             }
+        }
+        let happened = self.tmux.poll();
+        self.tmux_happened(happened);
+        // El selector de tmux que se acaba de abrir se maneja con el teclado.
+        if !picking && self.tmux.picker.is_some() {
+            self.want_focus = true;
         }
         // Un Intro cuyo eco no ha llegado en un buen rato ya no se espera.
         if let Some(tracker) = &mut self.tracker {
@@ -1142,6 +1180,31 @@ impl TerminalView {
     /// Órdenes que se envían solas cada vez que la sesión conecta.
     pub fn set_on_connect(&mut self, bytes: Vec<u8>) {
         self.on_connect = bytes;
+    }
+
+    /// Hace lo que pide lo ocurrido con tmux.
+    fn tmux_happened(&mut self, happened: Vec<crate::tmux::Happened>) {
+        for what in happened {
+            match what {
+                crate::tmux::Happened::Error(text) => self.notices.push(text),
+                // Una sesión de tmux recién creada: tocan las órdenes al
+                // conectar (en una que ya existía no se envían nunca).
+                crate::tmux::Happened::Created if !self.on_connect.is_empty() => {
+                    self.login_wait = Some((std::time::Instant::now(), None));
+                }
+                crate::tmux::Happened::Created => {}
+            }
+        }
+    }
+
+    /// Contesta al selector de sesiones de tmux (lo usan las pruebas y el
+    /// propio selector).
+    pub fn tmux_choose(&mut self, choice: crate::tmux::Choice) {
+        let happened = self
+            .tmux
+            .answer(choice, self.ssh.as_ref(), self.cols, self.rows);
+        self.tmux_happened(happened);
+        self.want_focus = true;
     }
 
     /// Hay órdenes de conexión a la espera de enviarse: conviene volver a
@@ -1871,8 +1934,9 @@ impl TerminalView {
         }
 
         // --- Teclado ------------------------------------------------------
-        // (Con un pegado por confirmar, las teclas son para su diálogo.)
-        if has_focus && self.pending_paste.is_none() {
+        // (Con un pegado por confirmar o el selector de tmux abierto, las
+        // teclas son para ellos.)
+        if has_focus && self.pending_paste.is_none() && self.tmux.picker.is_none() {
             let events = ui.input(|i| i.events.clone());
             for event in events {
                 match event {
@@ -2181,6 +2245,13 @@ impl TerminalView {
         }
         self.search_bar(ui, rect);
         self.paste_dialog(ui, rect);
+        let picked = crate::ui::tmux_view::picker(ui, rect, &mut self.tmux, has_focus);
+        if let Some(choice) = picked.choice {
+            self.tmux_choose(choice);
+        }
+        if picked.refocus {
+            self.want_focus = true;
+        }
     }
 
     /// Barra de búsqueda, superpuesta en la esquina superior derecha.

@@ -631,8 +631,8 @@ pub(super) const T: super::Table = &[
         "one per line; for example: cd /var/log",
     ),
     (
-        "Se escriben solas en el terminal cuando la shell termina de saludar, también al reconectar. Admiten las variables de los snippets: {{host}}, {{usuario}}, {{nombre}}, {{fecha}}…",
-        "They are typed automatically into the terminal once the shell has finished its greeting, also when reconnecting. They accept the snippet variables: {{host}}, {{user}}, {{name}}, {{date}}…",
+        "Se escriben solas en el terminal cuando la shell termina de saludar, también al reconectar (con tmux, solo al crear la sesión). Admiten las variables de los snippets: {{host}}, {{usuario}}, {{nombre}}, {{fecha}}…",
+        "They are typed automatically into the terminal once the shell has finished its greeting, also when reconnecting (with tmux, only when the session is created). They accept the snippet variables: {{host}}, {{user}}, {{name}}, {{date}}…",
     ),
     (
         "Reenviar el agente SSH (como ssh -A)",

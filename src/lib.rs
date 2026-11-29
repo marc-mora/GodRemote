@@ -44,6 +44,7 @@ pub mod tags;
 pub mod telnet;
 pub mod terminal;
 pub mod theme;
+pub mod tmux;
 pub mod totp;
 pub mod triggers;
 pub mod trust;

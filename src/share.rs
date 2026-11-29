@@ -167,9 +167,12 @@ fn disarm(session: &mut Session) -> bool {
         || session.totp_autofill
         || session.bypass_proxy
         // Abriría un fichero de este equipo por decisión de otro.
-        || session.keepass.is_some();
+        || session.keepass.is_some()
+        // Ejecutaría tmux al conectar.
+        || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off);
     session.on_connect.clear();
     session.keepass = None;
+    session.tmux = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;
     session.tunnels.clear();
@@ -302,6 +305,8 @@ fn clean_folder(
     // Una referencia a KeePass es de quien la tiene: ni se publica ni se
     // acepta (apuntaría a un fichero de este equipo).
     defaults.keepass = None;
+    // tmux al conectar es ejecutar algo en el servidor: tampoco.
+    defaults.tmux = None;
     if let Some(jumps) = &mut defaults.jumps {
         jumps.truncate(MAX_JUMPS);
     }
