@@ -2,9 +2,10 @@
 Type=Application
 Name=@NOMBRE@
 Comment=@RESUMEN@
-Exec=@ID@
+Exec=@ID@ --enlace %u
 Icon=@ID@
 Terminal=false
 Categories=Network;RemoteAccess;System;TerminalEmulator;
 Keywords=ssh;sftp;rdp;vnc;terminal;remote;
 StartupWMClass=godremote
+MimeType=x-scheme-handler/ssh;x-scheme-handler/sftp;x-scheme-handler/rdp;x-scheme-handler/vnc;x-scheme-handler/telnet;

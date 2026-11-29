@@ -11,6 +11,7 @@ pub mod folder_editor;
 pub mod history_view;
 pub mod keepass_view;
 pub mod keys_view;
+mod launch_view;
 pub mod macros_view;
 pub mod os_unlock_view;
 pub mod palette_view;
@@ -349,6 +350,8 @@ pub struct App {
     keepass: keepass_view::KeePassUi,
     /// Desbloquear el baúl con el sistema (llavero, Windows Hello…).
     os_unlock: os_unlock_view::OsUnlockUi,
+    /// Lo que se pide desde fuera (línea de órdenes y enlaces).
+    launch: launch_view::LaunchUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -574,6 +577,7 @@ impl App {
             editors: Default::default(),
             keepass: Default::default(),
             os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
+            launch: Default::default(),
         }
     }
 
@@ -3374,6 +3378,7 @@ impl App {
             || self.pending_quit.is_some()
             || self.vault_dialog.is_some()
             || self.editors.asking()
+            || self.launch.asking()
             || !self.prompts.is_empty();
         if self.settings.app_shortcuts
             && !asking
@@ -4512,6 +4517,7 @@ impl eframe::App for App {
         // También con la ventana minimizada u oculta, que no se pinta.
         self.sync_tick(ctx);
         self.share_tick(ctx);
+        self.launch_poll(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4889,6 +4895,7 @@ impl eframe::App for App {
         self.editor_dialogs_ui(&ctx);
         self.close_confirm_ui(&ctx);
         self.quit_guard(&ctx);
+        self.launch_ui(&ctx);
         self.recorded_macro_ui(&ctx);
         self.snippet_prompt_ui(&ctx);
         if let Some(editor) = &mut self.folder_editor {

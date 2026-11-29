@@ -1295,6 +1295,10 @@ pub struct Settings {
     /// Historial de las órdenes que se ejecutan en cada equipo.
     #[serde(rename = "historial")]
     pub history: crate::cmd_history::HistorySettings,
+    /// Abrir los enlaces y los destinos de la línea de órdenes en la ventana
+    /// que ya esté abierta, en lugar de en una nueva.
+    #[serde(rename = "una_sola_ventana")]
+    pub single_window: bool,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1357,6 +1361,7 @@ impl Default for Settings {
             agent: Default::default(),
             triggers: Default::default(),
             history: Default::default(),
+            single_window: true,
         }
     }
 }
@@ -1719,6 +1724,7 @@ mod tests {
                 max_per_host: 200,
                 excluded: vec!["local".into()],
             },
+            single_window: false,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

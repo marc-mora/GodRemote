@@ -186,6 +186,8 @@ pub struct SftpView {
     /// Fichero remoto que se ha pedido abrir en el editor integrado («📝
     /// Editar aquí»): lo recoge la aplicación, que es quien abre la pestaña.
     pub edit_here: Option<String>,
+    /// Carpeta remota en la que abrir al conectar (la de un enlace sftp://).
+    start_dir: Option<String>,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -440,6 +442,7 @@ impl SftpView {
             follow: true,
             followed: None,
             edit_here: None,
+            start_dir: None,
         };
         view.refresh_local();
         view
@@ -614,6 +617,11 @@ impl SftpView {
             .any(|t| matches!(t.state, TransferState::Running))
     }
 
+    /// Al conectar, ir a esta carpeta remota (`~/…`: en la personal).
+    pub fn open_at(&mut self, dir: String) {
+        self.start_dir = Some(dir);
+    }
+
     pub fn follow_dir(&mut self, dir: &str) {
         if !self.linked || !self.follow || self.state != SftpState::Ready || self.home.is_empty() {
             return;
@@ -696,6 +704,13 @@ impl SftpView {
                     self.remote_path = home.clone();
                     self.remote_edit = home.clone();
                     self.list_remote(home);
+                    if let Some(dir) = self.start_dir.take() {
+                        let dir = match dir.strip_prefix('~') {
+                            Some(rest) => format!("{}{rest}", self.home.trim_end_matches('/')),
+                            None => dir,
+                        };
+                        self.list_remote(if dir.is_empty() { "/".into() } else { dir });
+                    }
                 }
                 SftpEvent::Listing { path, entries } => {
                     self.remote_loading = false;

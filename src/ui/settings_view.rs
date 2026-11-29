@@ -41,6 +41,8 @@ pub struct SettingsWindow {
     proxy_password: String,
     /// Desbloquear el baúl con el sistema.
     os_unlock: super::os_unlock_view::SettingsPart,
+    /// Registro de los enlaces ssh://… en el sistema.
+    links: super::launch_view::LinksState,
 }
 
 impl SettingsWindow {
@@ -103,6 +105,8 @@ impl SettingsWindow {
                      otra, y lleva una campana si la ha hecho sonar",
                         ));
                         super::auth_extras::agent_choice_ui(ui, &mut settings.agent);
+                        ui.separator();
+                        super::launch_view::links_section(ui, settings, &mut self.links);
                         ui.separator();
                         proxy_section(ui, settings, vault, &mut self.proxy_password, &mut request);
                         ui.separator();

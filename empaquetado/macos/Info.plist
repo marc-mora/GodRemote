@@ -26,5 +26,29 @@
     <string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!--
+    Enlaces ssh://, sftp://, rdp://, vnc:// y telnet://: macOS no se los pasa
+    a la aplicación en la línea de órdenes, sino con un evento de Apple
+    (application:openURLs:) que la librería de ventanas (winit 0.30, la de
+    eframe 0.37) no entrega. Declararlos haría que el sistema abriera
+    GodRemote sin la conexión, así que, mientras winit no lo admita, quedan
+    sin declarar. Para activarlos bastará con quitar este comentario:
+
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.github.marc-mora.@ID@.enlaces</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>ssh</string>
+                <string>sftp</string>
+                <string>rdp</string>
+                <string>vnc</string>
+                <string>telnet</string>
+            </array>
+        </dict>
+    </array>
+    -->
 </dict>
 </plist>

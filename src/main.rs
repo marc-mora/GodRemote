@@ -13,9 +13,20 @@ fn main() -> ExitCode {
     let settings = godremote::theme::Settings::load(&godremote::paths::settings_file());
     godremote::i18n::set(godremote::i18n::resolve(settings.language));
 
+    // La línea de órdenes (destinos, --help…) y, si GodRemote ya está
+    // abierto, pasarle a esa ventana los destinos. Un proceso relanzado
+    // aquí abajo trae los mismos argumentos: son suyos.
+    let relaunched = std::env::var_os(ERRORS_ENV).is_some();
+    let startup = match godremote::launch::startup(settings.single_window, relaunched) {
+        godremote::launch::Launch::Window(startup) => startup,
+        godremote::launch::Launch::Done(code) => return code,
+    };
+
     let plan = render::plan(std::env::var(render::ENV).ok().as_deref());
     let backend = plan[0];
-    let error = match run(backend) {
+    // (Si la ventana no se abre, el canal entre ventanas ya se ha soltado
+    // al volver: el proceso relanzado lo vuelve a abrir.)
+    let error = match run(backend, startup) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(error) => format!("{}: {error}", backend.label()),
     };
@@ -56,7 +67,7 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run(backend: Backend) -> eframe::Result {
+fn run(backend: Backend, startup: godremote::launch::Startup) -> eframe::Result {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -85,6 +96,10 @@ fn run(backend: Backend) -> eframe::Result {
     eframe::run_native(
         "GodRemote",
         options,
-        Box::new(move |cc| Ok(Box::new(godremote::ui::App::new(cc, runtime)))),
+        Box::new(move |cc| {
+            Ok(Box::new(
+                godremote::ui::App::new(cc, runtime).with_launch(startup),
+            ))
+        }),
     )
 }

@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod import;
 pub mod keepass;
 pub mod keys;
+pub mod launch;
 pub mod macros;
 pub mod model;
 pub mod monitor;
