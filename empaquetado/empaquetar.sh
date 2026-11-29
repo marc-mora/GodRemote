@@ -121,12 +121,17 @@ macos() {
   # ejecuta. No sustituye a la firma de desarrollador.
   codesign --force --deep --sign - "$app"
   ln -s /Applications "$imagen/Aplicaciones"
-  # A veces falla con «recurso ocupado» en máquinas recién arrancadas.
+  # A veces falla con «recurso ocupado» en máquinas recién arrancadas (lo
+  # tiene abierto un antivirus o el indexador): se reintenta con esperas
+  # crecientes y el error queda en el registro.
   local intento
-  for intento in 1 2 3; do
-    hdiutil create -quiet -volname "${visible//-/ }" -srcfolder "$imagen" -ov -format UDZO \
-      "$salida/$visible-macos-universal.dmg" && break
-    [ "$intento" -lt 3 ] && sleep 5
+  for intento in 1 2 3 4 5 6 7 8; do
+    if hdiutil create -volname "${visible//-/ }" -srcfolder "$imagen" -ov -format UDZO \
+      "$salida/$visible-macos-universal.dmg"; then
+      break
+    fi
+    echo "hdiutil falló (intento $intento); se reintenta" >&2
+    [ "$intento" -lt 8 ] && sleep $((intento * 5))
   done
   [ -s "$salida/$visible-macos-universal.dmg" ]
 }
