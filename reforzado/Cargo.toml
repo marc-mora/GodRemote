@@ -211,6 +211,14 @@ path = "../tests/inventory.rs"
 name = "inventory_proxmox"
 path = "../tests/inventory_proxmox.rs"
 
+[[test]]
+name = "sftp_servers"
+path = "../tests/sftp_servers.rs"
+
+[[test]]
+name = "sftp_bookmarks"
+path = "../tests/sftp_bookmarks.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

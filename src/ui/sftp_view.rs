@@ -1,5 +1,11 @@
 //! Explorador SFTP de dos paneles (local | remoto) con cola de transferencias.
 
+mod bookmarks;
+mod compare;
+mod copy;
+
+pub use copy::{CopyRequest, CopyTarget, TargetKind};
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -7,6 +13,7 @@ use egui::RichText;
 
 use super::util::{format_size, format_time};
 use crate::i18n::tr;
+use crate::sftp::bookmarks::Bookmark;
 use crate::sftp::{
     Conflict, ConflictAnswer, ConflictChoice, ConflictMemory, OnConflict, RemoteEntry, SftpClient,
     SftpCmd, SftpEvent, SyncItem, SyncMode, SyncOp, SyncScan, SyncState, SyncSummary,
@@ -40,6 +47,8 @@ enum TransferKind {
     Upload,
     Download,
     Sync,
+    /// De este servidor a otro.
+    Copy,
 }
 
 struct TransferRow {
@@ -52,6 +61,28 @@ struct TransferRow {
     state: TransferState,
     /// Lote al que pertenece (véase [`Batch`]).
     batch: u64,
+    /// Ficheros que no se han podido copiar, con el motivo.
+    issues: Vec<(String, String)>,
+    /// Pestaña que recibe una copia entre servidores: al acabar se le pide
+    /// que vuelva a leer su carpeta.
+    dest_tab: Option<u64>,
+}
+
+impl TransferRow {
+    fn new(id: u64, kind: TransferKind, label: String, batch: u64) -> Self {
+        Self {
+            id,
+            kind,
+            label,
+            done: 0,
+            total: 0,
+            current: String::new(),
+            state: TransferState::Running,
+            batch,
+            issues: vec![],
+            dest_tab: None,
+        }
+    }
 }
 
 /// Transferencias lanzadas de una vez (una selección, varios ficheros
@@ -139,6 +170,48 @@ enum Dialog {
         recursive: bool,
     },
     Sync(Box<SyncDialog>),
+    /// «Copiar a otro servidor…»: destino y carpeta.
+    Copy(Box<copy::CopyDialog>),
+    /// Marcar la carpeta que se está viendo, o cambiar el nombre de un
+    /// marcador.
+    Bookmark {
+        remote: bool,
+        path: String,
+        name: String,
+        /// Ya estaba marcada: se puede quitar.
+        existing: bool,
+        focused: bool,
+    },
+}
+
+/// Marcadores de las carpetas de los dos paneles. Los pone y los recoge la
+/// aplicación: los del servidor son del equipo (van en el árbol) y los
+/// locales, de esta máquina (van en sus ajustes).
+#[derive(Debug, Default)]
+pub struct Bookmarks {
+    pub remote: Vec<Bookmark>,
+    pub local: Vec<Bookmark>,
+    /// Por qué no se pueden cambiar los del servidor (no es un equipo del
+    /// árbol, es de una carpeta compartida…); `None` si se puede.
+    pub remote_locked: Option<String>,
+    /// La vista los ha cambiado: la aplicación los guarda.
+    pub remote_changed: bool,
+    pub local_changed: bool,
+}
+
+/// Lo que la vista pide a la aplicación (que es quien conoce las demás
+/// pestañas y los equipos guardados).
+#[derive(Debug, Default)]
+pub struct Requests {
+    /// Elegir adónde copiar estas rutas del servidor (con si son
+    /// carpetas): la aplicación contesta con [`SftpView::open_copy_dialog`].
+    pub copy_targets: Option<Vec<(String, bool)>>,
+    /// Copia confirmada: la aplicación pone la conexión de destino con
+    /// [`SftpView::start_remote_copy`].
+    pub copy: Option<CopyRequest>,
+    /// Pestañas (por su identificador) que han recibido una copia y
+    /// conviene que vuelvan a leer su carpeta.
+    pub refresh_tabs: Vec<u64>,
 }
 
 /// Acción diferida al cerrar un diálogo.
@@ -188,6 +261,10 @@ pub struct SftpView {
     pub edit_here: Option<String>,
     /// Carpeta remota en la que abrir al conectar (la de un enlace sftp://).
     start_dir: Option<String>,
+    pub bookmarks: Bookmarks,
+    pub requests: Requests,
+    /// Comparación de carpetas a la vista, en lugar de los dos paneles.
+    compare: Option<Box<compare::CompareView>>,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -250,6 +327,8 @@ enum MenuCmd {
     Edit,
     /// Abrir en el editor integrado, en una pestaña.
     EditHere,
+    /// Copiar la selección a otro servidor.
+    CopyToServer,
     Rename,
     Permissions,
     Delete,
@@ -385,6 +464,7 @@ fn file_list(
                     };
                     if remote {
                         item(ui, tr("⬅ Descargar"), MenuCmd::Transfer);
+                        item(ui, tr("🔀 Copiar a otro servidor…"), MenuCmd::CopyToServer);
                         if !row.is_dir {
                             item(ui, tr("📝 Editar"), MenuCmd::Edit);
                             item(ui, tr("📝 Editar aquí"), MenuCmd::EditHere);
@@ -443,9 +523,22 @@ impl SftpView {
             followed: None,
             edit_here: None,
             start_dir: None,
+            bookmarks: Bookmarks::default(),
+            requests: Requests::default(),
+            compare: None,
         };
         view.refresh_local();
         view
+    }
+
+    /// Carpeta remota que se está viendo (vacía mientras conecta).
+    pub fn remote_folder(&self) -> &str {
+        &self.remote_path
+    }
+
+    /// Un aviso en la barra de mensajes de la vista.
+    pub fn notify(&mut self, message: String, is_error: bool) {
+        self.message = Some((message, is_error));
     }
 
     /// Pide a la tarea SFTP su conexión SSH, para que el editor integrado
@@ -682,7 +775,8 @@ impl SftpView {
         let _ = self.client.cmd.send(SftpCmd::List(path));
     }
 
-    fn refresh_remote(&mut self) {
+    /// Vuelve a leer la carpeta remota que se está viendo.
+    pub fn refresh_remote(&mut self) {
         if self.state == SftpState::Ready {
             self.list_remote(self.remote_path.clone());
         }
@@ -745,17 +839,27 @@ impl SftpView {
                         && sync.id == id
                     {
                         sync.current = current;
+                    } else if let Some(compare) = &mut self.compare {
+                        compare.progress(id, done, total, current);
                     }
                 }
                 SftpEvent::Conflict(conflict) => self.conflict_arrived(conflict),
                 SftpEvent::TransferFinished { id, error, stats } => {
                     // Si quedaba alguna pregunta suya, ya no hace falta.
                     self.conflicts.retain(|c| c.id != id);
+                    if let Some(compare) = &mut self.compare {
+                        compare.transfer_finished(id, error.is_none());
+                    }
                     if self.edit_transfer_finished(id, error.as_deref()) {
                         refresh_remote = true;
                     } else if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
-                        refresh_remote |= t.kind != TransferKind::Download;
-                        refresh_local |= t.kind != TransferKind::Upload;
+                        if t.kind == TransferKind::Copy {
+                            // Lo de aquí no cambia; lo del destino, sí.
+                            self.requests.refresh_tabs.extend(t.dest_tab);
+                        } else {
+                            refresh_remote |= t.kind != TransferKind::Download;
+                            refresh_local |= t.kind != TransferKind::Upload;
+                        }
                         t.state = match error {
                             None => TransferState::Done(stats),
                             Some(e) => TransferState::Failed(e),
@@ -780,6 +884,20 @@ impl SftpView {
                             }
                             Err(e) => sync.error = Some(e),
                         }
+                    } else if let Some(compare) = &mut self.compare
+                        && compare.scan_id == id
+                    {
+                        compare.scanned(result);
+                    }
+                }
+                SftpEvent::FileFailed { id, path, error } => {
+                    if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
+                        t.issues.push((path, error));
+                    }
+                }
+                SftpEvent::Checksummed { id, result } => {
+                    if let Some(compare) = &mut self.compare {
+                        compare.checksummed(id, result);
                     }
                 }
                 SftpEvent::Error(e) => {
@@ -834,16 +952,8 @@ impl SftpView {
                 };
                 (TransferKind::Download, cmd)
             };
-            self.transfers.push(TransferRow {
-                id,
-                kind,
-                label,
-                done: 0,
-                total: 0,
-                current: String::new(),
-                state: TransferState::Running,
-                batch,
-            });
+            self.transfers
+                .push(TransferRow::new(id, kind, label, batch));
             let _ = self.client.cmd.send(cmd);
         }
     }
@@ -1018,23 +1128,29 @@ impl SftpView {
 
     /// Ejecuta un plan de sincronización ya confirmado.
     fn start_sync(&mut self, local: PathBuf, remote: String, items: Vec<SyncItem>) {
+        let label = trf!("Sincronizar {remote}", remote);
+        self.run_sync(label, local, remote, items);
+    }
+
+    /// Lanza las acciones de un plan (de la sincronización o de una
+    /// comparación) y devuelve el identificador de la transferencia.
+    fn run_sync(
+        &mut self,
+        label: String,
+        local: PathBuf,
+        remote: String,
+        items: Vec<SyncItem>,
+    ) -> u64 {
         let id = self.new_id();
-        self.transfers.push(TransferRow {
-            id,
-            kind: TransferKind::Sync,
-            label: trf!("Sincronizar {remote}", remote),
-            done: 0,
-            total: 0,
-            current: String::new(),
-            state: TransferState::Running,
-            batch: id,
-        });
+        self.transfers
+            .push(TransferRow::new(id, TransferKind::Sync, label, id));
         let _ = self.client.cmd.send(SftpCmd::Sync {
             id,
             local,
             remote,
             items,
         });
+        id
     }
 
     fn open_permissions(&mut self, name: &str) {
@@ -1129,10 +1245,14 @@ impl SftpView {
 
         // --- Paneles ------------------------------------------------------
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.columns(2, |cols| {
-                cols[0].push_id("local", |ui| self.local_pane(ui));
-                cols[1].push_id("remote", |ui| self.remote_pane(ui));
-            });
+            if self.compare.is_some() {
+                self.compare_ui(ui);
+            } else {
+                ui.columns(2, |cols| {
+                    cols[0].push_id("local", |ui| self.local_pane(ui));
+                    cols[1].push_id("remote", |ui| self.remote_pane(ui));
+                });
+            }
         });
 
         if self.dialog.is_some() {
@@ -1167,6 +1287,16 @@ impl SftpView {
                 {
                     self.open_sync();
                 }
+                if ui
+                    .button(tr("Comparar…"))
+                    .on_hover_text(tr(
+                        "Solo comparar esta carpeta con la del servidor, con sus subcarpetas: \
+                         qué está en un solo lado, qué es distinto y qué es igual",
+                    ))
+                    .clicked()
+                {
+                    self.open_compare();
+                }
             });
         });
         ui.horizontal(|ui| {
@@ -1192,11 +1322,18 @@ impl SftpView {
                     focused: false,
                 });
             }
-            let resp = ui
-                .add(egui::TextEdit::singleline(&mut self.local_edit).desired_width(f32::INFINITY));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.go_local(crate::paths::expand_tilde(&self.local_edit));
-            }
+            // La ruta ocupa lo que dejan la estrella y el menú de marcadores.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(path) = self.bookmark_buttons(ui, false) {
+                    self.go_local(crate::paths::expand_tilde(&path));
+                }
+                let edit = egui::TextEdit::singleline(&mut self.local_edit)
+                    .desired_width(ui.available_width());
+                let resp = ui.add(edit);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.go_local(crate::paths::expand_tilde(&self.local_edit));
+                }
+            });
         });
         ui.separator();
         if let Some(err) = &self.local_error {
@@ -1243,7 +1380,17 @@ impl SftpView {
                     .on_hover_text(tr("Descargar la selección a la carpeta local"))
                     .clicked()
                 {
-                    self.request_transfer(false, names);
+                    self.request_transfer(false, names.clone());
+                }
+                if ui
+                    .add_enabled(!names.is_empty(), egui::Button::new("🔀"))
+                    .on_hover_text(tr(
+                        "Copiar la selección a otro servidor: a otra pestaña SFTP abierta o a un \
+                         equipo guardado. Los datos pasan por este equipo sin guardarse en el disco",
+                    ))
+                    .clicked()
+                {
+                    self.ask_copy_targets();
                 }
                 ui.checkbox(&mut self.show_hidden, tr("Ocultos"));
                 if self.linked {
@@ -1323,12 +1470,17 @@ impl SftpView {
             {
                 self.confirm_delete();
             }
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.remote_edit).desired_width(f32::INFINITY),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.list_remote(self.remote_edit.trim().to_string());
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(path) = self.bookmark_buttons(ui, true) {
+                    self.list_remote(self.expand_home(&path));
+                }
+                let edit = egui::TextEdit::singleline(&mut self.remote_edit)
+                    .desired_width(ui.available_width());
+                let resp = ui.add(edit);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.list_remote(self.remote_edit.trim().to_string());
+                }
+            });
         });
         ui.separator();
         let show_hidden = self.show_hidden;
@@ -1361,6 +1513,7 @@ impl SftpView {
             Some((name, MenuCmd::EditHere)) => {
                 self.edit_here = Some(join_remote(&self.remote_path, &name));
             }
+            Some((_, MenuCmd::CopyToServer)) => self.ask_copy_targets(),
             Some((old, MenuCmd::Rename)) => {
                 self.dialog = Some(Dialog::Rename {
                     name: old.clone(),
@@ -1437,6 +1590,7 @@ impl SftpView {
                             TransferKind::Upload => "⬆",
                             TransferKind::Download => "⬇",
                             TransferKind::Sync => "⟳",
+                            TransferKind::Copy => "🔀",
                         });
                         ui.allocate_ui_with_layout(
                             egui::vec2(200.0, 18.0),
@@ -1464,10 +1618,16 @@ impl SftpView {
                                 );
                             }
                             TransferState::Done(stats) => {
-                                ui.colored_label(
-                                    crate::theme::ok_color(),
-                                    finished_text(t.kind, t.done, stats),
-                                );
+                                let color = if stats.failed > 0 {
+                                    crate::theme::warn_color()
+                                } else {
+                                    crate::theme::ok_color()
+                                };
+                                let label =
+                                    ui.colored_label(color, finished_text(t.kind, t.done, stats));
+                                if !t.issues.is_empty() {
+                                    label.on_hover_ui(|ui| issues_ui(ui, t, stats));
+                                }
                             }
                             TransferState::Failed(e) => {
                                 ui.colored_label(
@@ -1570,6 +1730,7 @@ impl SftpView {
         egui::Modal::new(egui::Id::unique("sftp_dialog")).show(ctx, |ui| {
             ui.set_width(match dialog {
                 Dialog::Sync(_) => 600.0,
+                Dialog::Copy(_) => 540.0,
                 _ => 380.0,
             });
             match dialog {
@@ -1827,6 +1988,31 @@ impl SftpView {
                         close = true;
                     }
                 }
+                Dialog::Copy(dialog) => match dialog.ui(ui) {
+                    Some(Some(request)) => {
+                        after = Some(Box::new(move |this| this.requests.copy = Some(request)));
+                        close = true;
+                    }
+                    Some(None) => close = true,
+                    None => {}
+                },
+                Dialog::Bookmark {
+                    remote,
+                    path,
+                    name,
+                    existing,
+                    focused,
+                } => {
+                    if let Some(outcome) =
+                        bookmarks::dialog_ui(ui, *remote, path, name, *existing, focused)
+                    {
+                        let (remote, path) = (*remote, path.clone());
+                        after = Some(Box::new(move |this| {
+                            this.bookmark_outcome(remote, &path, outcome)
+                        }));
+                        close = true;
+                    }
+                }
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 close = true;
@@ -1852,7 +2038,10 @@ impl SftpView {
 /// comas, lo que haya que añadir.
 fn finished_text(kind: TransferKind, done: u64, stats: &TransferStats) -> String {
     let mut parts = vec![match kind {
-        TransferKind::Sync => trf!(
+        TransferKind::Copy if stats.copied == 0 && stats.skipped == 0 && stats.failed > 0 => {
+            tr("No se ha copiado nada").to_string()
+        }
+        TransferKind::Sync | TransferKind::Copy => trf!(
             "Completada: {copied} ({size})",
             copied = counted(stats.copied, mark!("{n} copiado"), mark!("{n} copiados")),
             size = format_size(stats.bytes)
@@ -1881,7 +2070,29 @@ fn finished_text(kind: TransferKind, done: u64, stats: &TransferStats) -> String
             mark!("{n} borrados"),
         ));
     }
+    if stats.failed > 0 {
+        parts.push(counted(
+            stats.failed,
+            mark!("{n} con error"),
+            mark!("{n} con errores"),
+        ));
+    }
     parts.join(", ")
+}
+
+/// Ficheros que no se pudieron copiar, al pasar el ratón por el resultado.
+fn issues_ui(ui: &mut egui::Ui, row: &TransferRow, stats: &TransferStats) {
+    ui.set_max_width(560.0);
+    ui.strong(tr("No se han podido copiar:"));
+    const SHOWN: usize = 15;
+    for (path, error) in row.issues.iter().take(SHOWN) {
+        ui.label(RichText::new(path).monospace());
+        ui.label(RichText::new(error).weak());
+    }
+    let more = (stats.failed as usize).saturating_sub(SHOWN.min(row.issues.len()));
+    if more > 0 {
+        ui.label(trf!("…y {n} más", n = more));
+    }
 }
 
 /// «1 fichero», «3 ficheros»: la frase del singular o la del plural (sin
@@ -2163,7 +2374,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-    use crate::sftp::{SyncFile, SyncTree};
+    use crate::sftp::compare::Checksums;
+    use crate::sftp::{RemoteTarget, SyncFile, SyncTree};
 
     #[derive(Debug)]
     struct Dropped(PathBuf);
@@ -2942,6 +3154,7 @@ mod tests {
             resumed,
             skipped,
             deleted,
+            failed: 0,
         };
         let text = |kind, done, stats| finished_text(kind, done, &stats);
         use TransferKind::*;
@@ -2969,5 +3182,433 @@ mod tests {
             text(Sync, 9, stats(9, 1, 0, 0, 1)),
             "Completada: 1 copiado (9 B), 1 borrado"
         );
+    }
+
+    impl Harness {
+        /// Dónde están pintados todos los textos que coinciden enteros, de
+        /// izquierda a derecha.
+        fn rects_of(&self, text: &str) -> Vec<egui::Rect> {
+            let mut rects: Vec<egui::Rect> = self
+                .texts
+                .iter()
+                .filter(|(t, _)| t == text)
+                .map(|(_, rect)| *rect)
+                .collect();
+            rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            rects
+        }
+
+        /// Pulsa el texto de un panel: el de la izquierda (local) o el de
+        /// la derecha (remoto).
+        fn click_in_pane(&mut self, text: &str, remote: bool) {
+            let rects = self.rects_of(text);
+            let rect = if remote { rects.last() } else { rects.first() };
+            let pos = rect
+                .unwrap_or_else(|| panic!("no se ve {text:?} entre {:?}", self.all_texts()))
+                .center();
+            self.click_at(pos, egui::PointerButton::Primary);
+        }
+
+        fn typed(&mut self, text: &str) {
+            self.frame_with(|i| i.events.push(egui::Event::Text(text.to_string())));
+            self.settle();
+        }
+    }
+
+    fn targets() -> Vec<CopyTarget> {
+        vec![
+            CopyTarget {
+                kind: TargetKind::Tab(41),
+                name: "web-02 (SFTP)".into(),
+                detail: "deploy@web-02:22".into(),
+                folder: "/var/www".into(),
+                bookmarks: vec![],
+            },
+            CopyTarget {
+                kind: TargetKind::Session(uuid::Uuid::nil()),
+                name: "copias".into(),
+                detail: "Oficina · backup@copias:22".into(),
+                folder: "~".into(),
+                bookmarks: vec![Bookmark {
+                    path: "/srv/copias/diarias".into(),
+                    name: "Diarias".into(),
+                }],
+            },
+        ]
+    }
+
+    #[test]
+    fn copy_to_another_server_goes_through_the_app_and_the_queue() {
+        let mut h = Harness::new();
+        // Desde el menú de una entrada: se pide a la aplicación adónde.
+        h.right_click("script-remoto.sh");
+        h.click("🔀 Copiar a otro servidor…");
+        let sources = h.view.requests.copy_targets.take().expect("la petición");
+        assert_eq!(
+            sources,
+            [("/srv/datos/script-remoto.sh".to_string(), false)]
+        );
+        // También con el botón, sobre la selección.
+        h.click("🔀");
+        assert!(h.view.requests.copy_targets.take().is_some());
+
+        // La aplicación contesta con los destinos posibles.
+        h.view.open_copy_dialog(sources.clone(), targets());
+        h.settle();
+        assert!(h.sees("Copiar a otro servidor") && h.sees("Pestañas SFTP abiertas"));
+        assert!(h.sees("📂 web-02 (SFTP)") && h.sees("🖧 copias"));
+        assert!(h.sees("Oficina · backup@copias:22"));
+        // Sin destino elegido no se puede copiar.
+        h.click("Copiar");
+        assert!(h.view.requests.copy.is_none() && h.view.dialog.is_some());
+
+        // El buscador filtra los destinos.
+        h.click("Buscar equipo o pestaña…");
+        h.typed("copi");
+        assert!(!h.sees("📂 web-02 (SFTP)") && h.sees("🖧 copias"));
+        h.click("🖧 copias");
+        assert!(h.sees("Se conectará a ese equipo solo para la copia"));
+        // Sus marcadores sirven para elegir la carpeta de destino.
+        h.click("🔖");
+        h.click("Diarias");
+        match &h.view.dialog {
+            Some(Dialog::Copy(dialog)) => assert_eq!(dialog.dest_dir(), "/srv/copias/diarias"),
+            _ => panic!("el diálogo de copia"),
+        }
+        h.click("Copiar");
+        let request = h.view.requests.copy.take().expect("la copia confirmada");
+        assert_eq!(
+            request,
+            CopyRequest {
+                sources: sources.clone(),
+                target: TargetKind::Session(uuid::Uuid::nil()),
+                dest_dir: "/srv/copias/diarias".into(),
+            }
+        );
+        assert!(h.view.dialog.is_none());
+        assert!(h.sent().is_empty());
+
+        // A otra pestaña: se propone la carpeta que está viendo.
+        h.view.open_copy_dialog(sources, targets());
+        h.settle();
+        h.click("📂 web-02 (SFTP)");
+        h.click("Copiar");
+        let request = h.view.requests.copy.take().unwrap();
+        assert_eq!(
+            (request.target, request.dest_dir.as_str()),
+            (TargetKind::Tab(41), "/var/www")
+        );
+
+        // La aplicación pone la conexión y la copia va a la cola.
+        let (_lend, handle) = oneshot::channel();
+        h.view
+            .start_remote_copy(request, RemoteTarget::Shared(handle), "web-02".into());
+        h.settle();
+        let id = match &h.sent()[..] {
+            [
+                SftpCmd::CopyRemote {
+                    id,
+                    sources,
+                    dest_dir,
+                    host,
+                    on_conflict: OnConflict::Ask,
+                    ..
+                },
+            ] => {
+                assert_eq!(sources, &["/srv/datos/script-remoto.sh"]);
+                assert_eq!((dest_dir.as_str(), host.as_str()), ("/var/www", "web-02"));
+                *id
+            }
+            _ => panic!("se esperaba la copia"),
+        };
+        assert!(h.sees("script-remoto.sh ➡ web-02"));
+        h.event(SftpEvent::Progress {
+            id,
+            done: 512,
+            total: 1024,
+            current: "/srv/datos/script-remoto.sh".into(),
+        });
+        h.settle();
+        assert!(h.sees("512 B / 1.0 KB"));
+
+        // Un fichero que falla no la para: se cuenta y se explica.
+        h.event(SftpEvent::FileFailed {
+            id,
+            path: "/srv/datos/otro".into(),
+            error: "Permission denied".into(),
+        });
+        h.event(SftpEvent::TransferFinished {
+            id,
+            error: None,
+            stats: TransferStats {
+                bytes: 1024,
+                copied: 1,
+                failed: 1,
+                ..Default::default()
+            },
+        });
+        h.settle();
+        assert!(h.sees("Completada: 1 copiado (1.0 KB), 1 con error"));
+        let row = h.view.transfers.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(
+            row.issues,
+            [("/srv/datos/otro".into(), "Permission denied".into())]
+        );
+        // La pestaña de destino vuelve a leer su carpeta; esta no.
+        assert_eq!(h.view.requests.refresh_tabs, [41]);
+        assert!(h.sent().is_empty());
+        assert_eq!(
+            finished_text(
+                TransferKind::Copy,
+                0,
+                &TransferStats {
+                    failed: 2,
+                    ..Default::default()
+                }
+            ),
+            "No se ha copiado nada, 2 con errores"
+        );
+    }
+
+    #[test]
+    fn bookmarks_are_marked_listed_renamed_and_removed() {
+        let mut h = Harness::new();
+        assert!(h.view.bookmarks.remote.is_empty());
+        // La estrella del panel remoto marca la carpeta que se ve.
+        h.click_in_pane("⭐", true);
+        assert!(h.sees("Marcar esta carpeta") && h.sees("Carpeta del servidor:"));
+        assert!(h.sees("/srv/datos"));
+        h.typed("Datos del proyecto");
+        h.click("Guardar");
+        let datos = Bookmark {
+            path: "/srv/datos".into(),
+            name: "Datos del proyecto".into(),
+        };
+        assert_eq!(h.view.bookmarks.remote, std::slice::from_ref(&datos));
+        assert!(std::mem::take(&mut h.view.bookmarks.remote_changed));
+        assert!(!h.view.bookmarks.local_changed);
+
+        // El menú los lista y lleva a ellos.
+        h.view.bookmarks.remote.push(Bookmark {
+            path: "/var/log".into(),
+            name: String::new(),
+        });
+        h.click_in_pane("🔖", true);
+        assert!(h.sees("Datos del proyecto"));
+        h.click("/var/log");
+        assert!(matches!(&h.sent()[..], [SftpCmd::List(path)] if path == "/var/log"));
+
+        // Volver a pulsar la estrella de una carpeta marcada deja cambiarle
+        // el nombre o quitarla.
+        h.click_in_pane("⭐", true);
+        assert!(h.sees("Marcador") && h.sees("Quitar el marcador"));
+        h.key(egui::Key::A, egui::Modifiers::COMMAND);
+        h.typed("Datos");
+        h.click("Guardar");
+        assert_eq!(h.view.bookmarks.remote[0].name, "Datos");
+        h.click_in_pane("⭐", true);
+        h.click("Quitar el marcador");
+        assert_eq!(h.view.bookmarks.remote.len(), 1);
+        assert_eq!(h.view.bookmarks.remote[0].path, "/var/log");
+        // Y desde el menú, con su papelera.
+        h.click_in_pane("🔖", true);
+        h.click("🗑");
+        assert!(h.view.bookmarks.remote.is_empty());
+        assert!(h.view.bookmarks.remote_changed);
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+        // Los del panel local van aparte.
+        h.click_in_pane("⭐", false);
+        assert!(h.sees("Carpeta de este equipo:"));
+        h.click("Guardar");
+        let local = h.view.local_path.display().to_string();
+        assert_eq!(h.view.bookmarks.local.len(), 1);
+        assert_eq!(h.view.bookmarks.local[0].path, local);
+        assert!(h.view.bookmarks.local_changed);
+
+        // Con los del equipo bloqueados (equipo compartido o sin guardar),
+        // la estrella no hace nada y el menú solo enseña.
+        h.view.bookmarks.remote = vec![datos];
+        h.view.bookmarks.remote_changed = false;
+        h.view.bookmarks.remote_locked = Some("equipo de una carpeta compartida".into());
+        h.settle();
+        h.click_in_pane("⭐", true);
+        assert!(h.view.dialog.is_none());
+        h.click_in_pane("🔖", true);
+        assert!(h.sees("equipo de una carpeta compartida"));
+        // (La única papelera es la del panel, no la del menú.)
+        assert_eq!(h.rects_of("🗑").len(), 1);
+        h.click("Datos del proyecto");
+        assert!(matches!(&h.sent()[..], [SftpCmd::List(path)] if path == "/srv/datos"));
+        assert!(!h.view.bookmarks.remote_changed);
+    }
+
+    fn compare_scan() -> SyncScan {
+        SyncScan {
+            local: tree(
+                &[
+                    ("igual.txt", 5, 100),
+                    ("nuevo.txt", 2048, 100),
+                    ("tamaño.txt", 3, 100),
+                    ("mismo.txt", 4, 100),
+                    ("sub/hondo.txt", 1, 100),
+                ],
+                &["sub"],
+            ),
+            remote: tree(
+                &[
+                    ("igual.txt", 5, 100),
+                    ("tamaño.txt", 9, 100),
+                    ("mismo.txt", 4, 100),
+                    ("allí/viejo.txt", 7, 100),
+                ],
+                &["allí"],
+            ),
+        }
+    }
+
+    impl Harness {
+        fn open_compare(&mut self) -> u64 {
+            self.click("Comparar…");
+            match &self.sent()[..] {
+                [SftpCmd::SyncScan { id, remote, .. }] => {
+                    assert_eq!(remote, "/srv/datos");
+                    *id
+                }
+                _ => panic!("se esperaba una comparación"),
+            }
+        }
+
+        fn compare(&self) -> &compare::CompareView {
+            self.view.compare.as_deref().expect("la comparación")
+        }
+    }
+
+    #[test]
+    fn comparing_lists_differences_with_filters_and_copies_items() {
+        let mut h = Harness::new();
+        let id = h.open_compare();
+        assert!(h.sees("Comparar carpetas") && h.sees("Comparando las dos carpetas"));
+        h.event(SftpEvent::SyncScanned {
+            id,
+            result: Ok(compare_scan()),
+        });
+        h.settle();
+        // Lo que difiere, a la vista; lo igual, oculto de fábrica.
+        assert!(h.sees("Solo en local (3)"), "{:?}", h.all_texts());
+        assert!(h.sees("Solo en el servidor (2)") && h.sees("Distintos (1)"));
+        assert!(h.sees("Iguales (2)"));
+        assert!(h.sees("📄 nuevo.txt") && h.sees("📄 allí/viejo.txt"));
+        assert!(h.sees("📄 tamaño.txt") && h.sees("misma fecha y distinto tamaño"));
+        assert!(!h.sees("📄 igual.txt") && !h.sees("📄 mismo.txt"));
+        h.click("Iguales (2)");
+        assert!(h.sees("📄 igual.txt"));
+        h.click("Iguales (2)");
+        // Por nombre.
+        h.click("Filtrar por nombre…");
+        h.typed("viejo");
+        assert!(h.sees("📄 allí/viejo.txt") && !h.sees("📄 nuevo.txt"));
+        h.key(egui::Key::A, egui::Modifiers::COMMAND);
+        h.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        assert!(h.sees("📄 nuevo.txt"));
+        // En árbol, cada cosa en su carpeta.
+        h.click("Árbol");
+        assert!(h.sees("📁 sub") && h.sees("📄 hondo.txt") && h.sees("📁 allí"));
+        h.click("Lista");
+
+        // Copiar un elemento hacia el servidor.
+        h.click("📄 nuevo.txt");
+        assert!(h.sees("no está"));
+        h.click("⬆ Copiar al servidor");
+        let copy = match &h.sent()[..] {
+            [
+                SftpCmd::Sync {
+                    id, remote, items, ..
+                },
+            ] => {
+                assert_eq!(remote, "/srv/datos");
+                let ops: Vec<(&str, SyncOp)> =
+                    items.iter().map(|i| (i.path.as_str(), i.op)).collect();
+                assert_eq!(ops, [("nuevo.txt", SyncOp::Upload)]);
+                *id
+            }
+            _ => panic!("se esperaba la copia"),
+        };
+        assert!(h.sees("Copiar nuevo.txt al servidor"));
+        h.event(SftpEvent::TransferFinished {
+            id: copy,
+            error: None,
+            stats: TransferStats::default(),
+        });
+        h.settle();
+        // Ya es igual: sale de la lista y cuenta entre los iguales.
+        assert!(!h.sees("📄 nuevo.txt") && h.sees("Iguales (3)"));
+        h.sent();
+
+        // Una carpeta que solo está en el servidor se baja con lo de dentro.
+        h.click("📁 allí/");
+        h.click("⬇ Copiar a local lo que falta o difiere (2)");
+        match &h.sent()[..] {
+            [SftpCmd::Sync { items, .. }] => {
+                let ops: Vec<(&str, bool, SyncOp)> = items
+                    .iter()
+                    .map(|i| (i.path.as_str(), i.is_dir, i.op))
+                    .collect();
+                assert_eq!(
+                    ops,
+                    [
+                        ("allí", true, SyncOp::Download),
+                        ("allí/viejo.txt", false, SyncOp::Download)
+                    ]
+                );
+            }
+            _ => panic!("se esperaba la copia"),
+        }
+
+        // El contenido: solo de los del mismo tamaño en los dos lados.
+        h.click("Comparar también el contenido (SHA-256)");
+        let (sums_id, files) = match h.sent().pop() {
+            Some(SftpCmd::Checksums { id, files, .. }) => (id, files),
+            _ => panic!("se esperaban las sumas"),
+        };
+        let names: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, ["igual.txt", "mismo.txt", "nuevo.txt"]);
+        let ok = |s: &str| Ok(s.to_string());
+        h.event(SftpEvent::Checksummed {
+            id: sums_id,
+            result: Ok(Checksums {
+                local: [
+                    ("igual.txt", "aa"),
+                    ("mismo.txt", "bb"),
+                    ("nuevo.txt", "cc"),
+                ]
+                .map(|(p, s)| (p.to_string(), ok(s)))
+                .into(),
+                remote: [
+                    ("igual.txt", "aa"),
+                    ("mismo.txt", "b2"),
+                    ("nuevo.txt", "cc"),
+                ]
+                .map(|(p, s)| (p.to_string(), ok(s)))
+                .into(),
+                remote_unavailable: None,
+            }),
+        });
+        h.settle();
+        // Mismo tamaño y fecha, otro contenido: ahora es distinto.
+        assert!(h.sees("Distintos (2)"));
+        assert!(h.sees("mismo tamaño y fecha, distinto contenido"));
+        h.click("📄 mismo.txt");
+        assert!(h.sees("distinto (SHA-256)"));
+        assert!(h.sees("⬆ Sustituir en el servidor") && h.sees("⬇ Sustituir en local"));
+
+        // Volver a comparar y cerrar.
+        h.click("⟳ Volver a comparar");
+        assert!(matches!(h.sent()[..], [SftpCmd::SyncScan { .. }]));
+        assert!(h.compare().running().len() == 1);
+        h.click("✖ Cerrar la comparación");
+        assert!(matches!(h.sent()[..], [SftpCmd::Cancel(_)]));
+        assert!(h.view.compare.is_none());
+        assert!(h.sees("Servidor remoto") && h.sees("Equipo local"));
     }
 }

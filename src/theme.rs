@@ -1299,6 +1299,10 @@ pub struct Settings {
     /// que ya esté abierta, en lugar de en una nueva.
     #[serde(rename = "una_sola_ventana")]
     pub single_window: bool,
+    /// Carpetas marcadas del panel local del explorador SFTP. Son rutas de
+    /// esta máquina: no se sincronizan.
+    #[serde(rename = "marcadores_locales")]
+    pub local_bookmarks: Vec<crate::sftp::bookmarks::Bookmark>,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1362,6 +1366,7 @@ impl Default for Settings {
             triggers: Default::default(),
             history: Default::default(),
             single_window: true,
+            local_bookmarks: vec![],
         }
     }
 }
@@ -1377,6 +1382,7 @@ impl Settings {
         settings.highlight.sanitize();
         settings.triggers.sanitize();
         settings.history.sanitize();
+        crate::sftp::bookmarks::sanitize(&mut settings.local_bookmarks);
         settings.reconnect_attempts = settings.reconnect_attempts.clamp(1, 50);
         settings.vault_autolock = settings.vault_autolock.min(24 * 60);
         settings
@@ -1725,6 +1731,10 @@ mod tests {
                 excluded: vec!["local".into()],
             },
             single_window: false,
+            local_bookmarks: vec![crate::sftp::bookmarks::Bookmark {
+                path: "/home/ana/proyectos".into(),
+                name: "Proyectos".into(),
+            }],
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

@@ -348,6 +348,9 @@ pub struct Session {
     /// KeePass y no del baúl.
     #[serde(rename = "keepass", skip_serializing_if = "Option::is_none")]
     pub keepass: Option<crate::keepass::KeePassRef>,
+    /// Carpetas marcadas en su explorador SFTP (véase [`crate::sftp::bookmarks`]).
+    #[serde(rename = "marcadores", skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<crate::sftp::bookmarks::Bookmark>,
     pub notes: String,
 }
 
@@ -382,6 +385,7 @@ impl Default for Session {
             tags: vec![],
             favorite: false,
             keepass: None,
+            bookmarks: vec![],
             notes: String::new(),
         }
     }
@@ -491,6 +495,7 @@ impl Session {
             backdrop.sanitize();
         }
         crate::tags::sanitize(&mut self.tags);
+        crate::sftp::bookmarks::sanitize(&mut self.bookmarks);
     }
 }
 

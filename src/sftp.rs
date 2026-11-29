@@ -1,5 +1,11 @@
 //! Cliente SFTP en segundo plano: listado, operaciones y transferencias.
 
+pub mod bookmarks;
+pub mod compare;
+mod copy;
+
+pub use copy::RemoteTarget;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
@@ -129,6 +135,9 @@ pub struct TransferStats {
     pub resumed: u32,
     pub skipped: u32,
     pub deleted: u32,
+    /// Ficheros que no se han podido copiar (la copia sigue con el resto:
+    /// véase [`SftpEvent::FileFailed`]).
+    pub failed: u32,
 }
 
 pub enum SftpCmd {
@@ -179,6 +188,32 @@ pub enum SftpCmd {
     /// Entrega la conexión SSH sobre la que va esta sesión, para quien
     /// quiera abrir otro canal sobre ella (el editor de ficheros).
     Share(oneshot::Sender<SshHandle>),
+    /// Copia ficheros o carpetas de este servidor a otro. Los datos pasan
+    /// por este equipo en flujo (se leen de aquí y se escriben allí, sin
+    /// fichero temporal). Un fichero que falle no detiene la copia: se
+    /// anota con [`SftpEvent::FileFailed`] y se sigue con el resto.
+    CopyRemote {
+        id: u64,
+        /// Rutas de este servidor.
+        sources: Vec<String>,
+        /// Adónde: la conexión de otra pestaña o un equipo al que conectar.
+        target: RemoteTarget,
+        /// Carpeta del destino (puede empezar por `~`).
+        dest_dir: String,
+        /// Cómo se nombra el destino al preguntar (`usuario@equipo`).
+        host: String,
+        on_conflict: OnConflict,
+    },
+    /// Calcula la suma SHA-256 de ficheros que están en las dos carpetas
+    /// (rutas relativas, con su tamaño): aquí, leyéndolos, y en el servidor,
+    /// con `sha256sum` por un canal de ejecución. El resultado llega en
+    /// [`SftpEvent::Checksummed`].
+    Checksums {
+        id: u64,
+        local: PathBuf,
+        remote: String,
+        files: Vec<(String, u64)>,
+    },
 }
 
 pub enum SftpEvent {
@@ -209,6 +244,18 @@ pub enum SftpEvent {
     SyncScanned {
         id: u64,
         result: Result<SyncScan, String>,
+    },
+    /// Un fichero de una copia entre servidores no se ha podido copiar; la
+    /// copia sigue con los demás.
+    FileFailed {
+        id: u64,
+        path: String,
+        error: String,
+    },
+    /// Resultado de [`SftpCmd::Checksums`].
+    Checksummed {
+        id: u64,
+        result: Result<compare::Checksums, String>,
     },
     Error(String),
     SaveSecrets(Vec<(String, String)>),
@@ -675,16 +722,7 @@ async fn run(
     };
 
     emit(SftpEvent::Status(tr("Iniciando SFTP…").into()));
-    let channel = handle.channel_open_session().await?;
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .context(tr("El servidor no ofrece el subsistema SFTP"))?;
-    let sftp = Arc::new(
-        SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| anyhow!("{}", trf!("No se pudo iniciar SFTP: {e}", e)))?,
-    );
+    let sftp = Arc::new(open_session(&handle).await?);
     let home = sftp
         .canonicalize(".")
         .await
@@ -813,6 +851,45 @@ async fn run(
                     transfer.finish(res, &cancels, &emit);
                 });
             }
+            SftpCmd::CopyRemote {
+                id,
+                sources,
+                target,
+                dest_dir,
+                host,
+                on_conflict,
+            } => {
+                let (transfer, sftp, cancels, emit) = start(id, on_conflict);
+                let (source, prompter) = (handle.clone(), prompter.clone());
+                tokio::spawn(async move {
+                    let copy = copy::Copier {
+                        source: &sftp,
+                        source_handle: &source,
+                        host: &host,
+                        t: &transfer,
+                    };
+                    let res = copy.run(&sources, target, &dest_dir, &prompter).await;
+                    transfer.finish(res, &cancels, &emit);
+                });
+            }
+            SftpCmd::Checksums {
+                id,
+                local,
+                remote,
+                files,
+            } => {
+                let (transfer, _, cancels, emit) = start(id, OnConflict::Replace);
+                let handle = handle.clone();
+                tokio::spawn(async move {
+                    let result =
+                        compare::checksums(&handle, &local, &remote, &files, &transfer).await;
+                    cancels.lock().unwrap().remove(&id);
+                    emit(SftpEvent::Checksummed {
+                        id,
+                        result: result.map_err(|e| format!("{e:#}")),
+                    });
+                });
+            }
         }
     }
 
@@ -825,6 +902,18 @@ async fn run(
         let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
     }
     Ok(())
+}
+
+/// Abre una sesión SFTP sobre una conexión SSH ya autenticada.
+async fn open_session(handle: &SshHandle) -> Result<SftpSession> {
+    let channel = handle.channel_open_session().await?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .context(tr("El servidor no ofrece el subsistema SFTP"))?;
+    SftpSession::new(channel.into_stream())
+        .await
+        .map_err(|e| anyhow!("{}", trf!("No se pudo iniciar SFTP: {e}", e)))
 }
 
 async fn list(sftp: &SftpSession, path: &str) -> Result<(String, Vec<RemoteEntry>)> {
@@ -952,6 +1041,9 @@ async fn chmod(sftp: &SftpSession, path: &str, mode: u32, recursive: bool) -> Re
 
 type Cancels = Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>;
 
+/// Ficheros fallidos de una transferencia que se detallan uno a uno.
+pub const MAX_REPORTED_FAILURES: usize = 100;
+
 struct Transfer {
     id: u64,
     cancel: Arc<AtomicBool>,
@@ -996,6 +1088,32 @@ impl Transfer {
             bail!("{}", tr("Cancelado"));
         }
         Ok(())
+    }
+
+    /// Espera a que se cancele (para usarlo en un `select!` mientras se
+    /// espera otra cosa que no sabe de cancelaciones).
+    async fn cancelled(&self) {
+        while !self.cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
+    /// Anota que un fichero no se ha podido copiar. Se cuentan todos, pero
+    /// solo se detallan los primeros: con un destino sin permisos fallaría
+    /// cada fichero de un árbol enorme.
+    fn fail(&self, path: &str, error: &anyhow::Error) {
+        let failed = {
+            let mut stats = self.stats.lock().unwrap();
+            stats.failed += 1;
+            stats.failed
+        };
+        if failed as usize <= MAX_REPORTED_FAILURES {
+            (self.emit)(SftpEvent::FileFailed {
+                id: self.id,
+                path: path.to_string(),
+                error: format!("{error:#}"),
+            });
+        }
     }
 
     fn add_total(&self, bytes: u64) {

@@ -260,6 +260,10 @@ fn clean_session(session: &mut Session) -> bool {
     // favorito es cosa de cada uno: ni se publica ni se acepta.
     crate::tags::sanitize(&mut session.tags);
     session.favorite = false;
+    // Los marcadores del explorador SFTP se publican: son rutas del equipo,
+    // útiles para todos, y solo sirven para ir a esa carpeta al pedirlo.
+    // Acotados y de una línea, como el resto del texto.
+    crate::sftp::bookmarks::sanitize(&mut session.bookmarks);
     // Un puerto serie es de cada equipo; y sin dirección no hay a dónde ir.
     session.protocol != Protocol::Serial
         && !session.host.is_empty()

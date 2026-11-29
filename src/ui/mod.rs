@@ -19,6 +19,7 @@ pub mod palette_view;
 pub mod probe;
 pub mod server_bar;
 pub mod settings_view;
+mod sftp_link;
 pub mod sftp_view;
 mod share_view;
 mod sync_view;
@@ -4692,6 +4693,7 @@ impl eframe::App for App {
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();
         self.sync_sftp_views();
+        self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
         self.sync_saved_tabs();
 
