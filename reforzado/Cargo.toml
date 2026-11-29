@@ -203,6 +203,14 @@ path = "../tests/os_unlock.rs"
 name = "launch_instances"
 path = "../tests/launch_instances.rs"
 
+[[test]]
+name = "inventory"
+path = "../tests/inventory.rs"
+
+[[test]]
+name = "inventory_proxmox"
+path = "../tests/inventory_proxmox.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

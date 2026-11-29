@@ -500,6 +500,13 @@ struct FolderItem {
     name: String,
     #[serde(default, skip_serializing_if = "FolderDefaults::is_empty")]
     defaults: FolderDefaults,
+    /// La definición de una carpeta de inventario (su contenido no viaja).
+    #[serde(
+        default,
+        rename = "inventario",
+        skip_serializing_if = "Option::is_none"
+    )]
+    inventory: Option<Box<crate::inventory::Inventory>>,
 }
 
 fn order_key(parent: Option<Uuid>) -> String {
@@ -653,6 +660,7 @@ fn tree_items(tree: &Tree, excluded: &BTreeSet<Uuid>, items: &mut Items) -> Resu
                         id: f.id,
                         name: f.name.clone(),
                         defaults: f.defaults.clone(),
+                        inventory: f.inventory.clone(),
                     })?,
                 ),
                 Node::Session(s) => (format!("s/{}", s.id), json(s)?),
@@ -669,7 +677,12 @@ fn tree_items(tree: &Tree, excluded: &BTreeSet<Uuid>, items: &mut Items) -> Resu
             items.insert(key, value);
             order.push(id.to_string());
             if let Node::Folder(f) = node {
-                go(&f.children, Some(f.id), excluded, items)?;
+                // De una carpeta de inventario viaja la definición, no lo
+                // que ha puesto su fuente: cada equipo la rellena.
+                match crate::inventory::strangers(f) {
+                    Some(own) => go(&own, Some(f.id), excluded, items)?,
+                    None => go(&f.children, Some(f.id), excluded, items)?,
+                }
             }
         }
         if !order.is_empty() {
@@ -948,6 +961,7 @@ fn build_tree(items: &Items) -> Tree {
                         id: item.id,
                         name: item.name,
                         defaults: item.defaults,
+                        inventory: item.inventory,
                         children: children(items, Some(item.id), depth + 1),
                     }));
                 }
@@ -1058,6 +1072,11 @@ fn apply_local(
     if differs(before, after, is_tree_key) {
         let file = dir.join("sessions.json");
         let mut tree = build_tree(after);
+        // Lo que las fuentes de las carpetas de inventario pusieron aquí
+        // sigue en ellas.
+        if let Ok(current) = Tree::load(&file) {
+            crate::inventory::keep_contents(&mut tree, &current);
+        }
         // Las carpetas compartidas no se sincronizan: siguen donde estaban.
         let excluded = excluded_roots(dir);
         if !excluded.is_empty() {
@@ -1432,6 +1451,7 @@ fn field_label(field: &str) -> &str {
         "favorito" => tr("favorito"),
         "busqueda" => tr("búsqueda"),
         "keepass" => "KeePass",
+        "inventario" => tr("inventario"),
         other => other,
     }
 }
@@ -2702,6 +2722,7 @@ mod tests {
                 id: *id,
                 name: format!("n{index}"),
                 defaults: Default::default(),
+                inventory: None,
             })
             .unwrap();
             set_parent(&mut value, index.checked_sub(1).map(|i| ids[i]));

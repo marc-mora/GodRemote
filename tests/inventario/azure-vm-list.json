@@ -1,0 +1,67 @@
+[
+  {
+    "additionalCapabilities": null,
+    "availabilitySet": null,
+    "fqdns": "web-azure.westeurope.cloudapp.azure.com",
+    "hardwareProfile": {
+      "vmSize": "Standard_B2s"
+    },
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/RG-WEB/providers/Microsoft.Compute/virtualMachines/web-azure",
+    "location": "westeurope",
+    "macAddresses": "00-0D-3A-00-00-01",
+    "name": "web-azure",
+    "osProfile": {
+      "adminUsername": "azureuser",
+      "computerName": "web-azure",
+      "linuxConfiguration": {
+        "disablePasswordAuthentication": true
+      }
+    },
+    "powerState": "VM running",
+    "privateIps": "10.1.0.4",
+    "provisioningState": "Succeeded",
+    "publicIps": "20.50.1.2",
+    "resourceGroup": "RG-WEB",
+    "storageProfile": {
+      "osDisk": {
+        "osType": "Linux"
+      }
+    },
+    "tags": {
+      "entorno": "producción",
+      "app": "tienda"
+    },
+    "type": "Microsoft.Compute/virtualMachines",
+    "vmId": "11111111-2222-3333-4444-555555555555"
+  },
+  {
+    "fqdns": "",
+    "hardwareProfile": {
+      "vmSize": "Standard_D2s_v3"
+    },
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/RG-OFICINA/providers/Microsoft.Compute/virtualMachines/win-oficina",
+    "location": "westeurope",
+    "macAddresses": "00-0D-3A-00-00-02",
+    "name": "win-oficina",
+    "osProfile": {
+      "adminUsername": "admin-oficina",
+      "computerName": "win-oficina",
+      "windowsConfiguration": {
+        "provisionVmAgent": true
+      }
+    },
+    "powerState": "VM deallocated",
+    "privateIps": "10.2.0.5,10.2.0.6",
+    "provisioningState": "Succeeded",
+    "publicIps": "",
+    "resourceGroup": "RG-OFICINA",
+    "storageProfile": {
+      "osDisk": {
+        "osType": "Windows"
+      }
+    },
+    "tags": null,
+    "type": "Microsoft.Compute/virtualMachines",
+    "vmId": "66666666-7777-8888-9999-000000000000"
+  }
+]

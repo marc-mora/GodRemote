@@ -159,8 +159,11 @@ impl App {
     }
 
     /// Las carpetas compartidas son de solo lectura: lo que las cambiaría
-    /// no se hace (y se explica). Devuelve la acción si puede seguir.
+    /// no se hace (y se explica). Lo mismo, con sus matices, para lo que
+    /// generan las carpetas de inventario. Devuelve la acción si puede
+    /// seguir.
     pub(super) fn share_guard(&mut self, action: TreeAction) -> Option<TreeAction> {
+        let action = self.inventory_guard(action)?;
         const READ_ONLY: &str = mark!(
             "Es de una carpeta compartida, de solo lectura. Duplícalo para tener una copia tuya \
              que puedas cambiar."
@@ -191,15 +194,20 @@ impl App {
                     true,
                 );
             }
-            TreeAction::Duplicate(id) if share::is_shared(id) => self.share_duplicate(id),
+            TreeAction::Duplicate(id) if share::is_shared(id) => self.share_duplicate(
+                id,
+                None,
+                tr("Copia creada fuera de la carpeta compartida: ya es tuya y la puedes cambiar"),
+            ),
             other => return Some(other),
         }
         None
     }
 
-    /// Copia propia de un equipo compartido: fuera de la carpeta, con lo que
+    /// Copia propia de un equipo de solo lectura (de una carpeta compartida
+    /// o de inventario): en `parent`, fuera de su carpeta, con lo que
     /// heredaba de ella ya resuelto y con sus credenciales guardadas.
-    fn share_duplicate(&mut self, id: Uuid) {
+    pub(super) fn share_duplicate(&mut self, id: Uuid, parent: Option<Uuid>, notice: &str) {
         let Some(resolved) = self.tree.resolved_session(id) else {
             return;
         };
@@ -214,6 +222,7 @@ impl App {
             for (from, to) in [
                 (resolved.password_key(), copy.password_key()),
                 (resolved.passphrase_key(), copy.passphrase_key()),
+                (resolved.totp_key(), copy.totp_key()),
             ] {
                 if let Some(secret) = vault.get(&from).map(str::to_string) {
                     let _ = vault.set(&to, &secret);
@@ -221,12 +230,9 @@ impl App {
             }
         }
         self.selected = Some(copy.id);
-        self.tree.upsert_session(None, copy);
+        self.tree.upsert_session(parent, copy);
         self.save_tree();
-        self.notify(
-            tr("Copia creada fuera de la carpeta compartida: ya es tuya y la puedes cambiar"),
-            false,
-        );
+        self.notify(notice, false);
     }
 
     fn share_spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
@@ -599,6 +605,13 @@ impl App {
                             parts.push(trf!(
                                 "{n} equipo(s) no se publican (puerto serie o sin dirección)",
                                 n = export.report.dropped
+                            ));
+                        }
+                        if export.report.inventories > 0 {
+                            parts.push(trf!(
+                                "{n} carpeta(s) de inventario no se publican: cada uno rellena \
+                                 las suyas con su propia fuente",
+                                n = export.report.inventories
                             ));
                         }
                         let text = parts.join(" · ");

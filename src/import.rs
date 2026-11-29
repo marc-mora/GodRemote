@@ -84,6 +84,7 @@ impl Imported {
             id: Uuid::new_v4(),
             name: name.to_string(),
             defaults: FolderDefaults::default(),
+            inventory: None,
             children: self.nodes,
         }
     }
@@ -576,6 +577,7 @@ fn insert_at(nodes: &mut Vec<Node>, path: &[&str], node: Node) {
             id: Uuid::new_v4(),
             name: first.to_string(),
             defaults: FolderDefaults::default(),
+            inventory: None,
             children: vec![],
         }));
         nodes.len() - 1

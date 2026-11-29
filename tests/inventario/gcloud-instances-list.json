@@ -1,0 +1,90 @@
+[
+  {
+    "canIpForward": false,
+    "cpuPlatform": "Intel Broadwell",
+    "creationTimestamp": "2024-03-01T02:03:04.567-08:00",
+    "deletionProtection": false,
+    "disks": [
+      {
+        "autoDelete": true,
+        "boot": true,
+        "deviceName": "web-gcp",
+        "guestOsFeatures": [
+          {
+            "type": "VIRTIO_SCSI_MULTIQUEUE"
+          },
+          {
+            "type": "UEFI_COMPATIBLE"
+          }
+        ],
+        "licenses": [
+          "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/licenses/debian-12-bookworm"
+        ],
+        "type": "PERSISTENT"
+      }
+    ],
+    "id": "4917391275329473822",
+    "kind": "compute#instance",
+    "labels": {
+      "entorno": "pre",
+      "equipo": "web"
+    },
+    "machineType": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/zones/europe-west1-b/machineTypes/e2-medium",
+    "name": "web-gcp",
+    "networkInterfaces": [
+      {
+        "accessConfigs": [
+          {
+            "kind": "compute#accessConfig",
+            "name": "External NAT",
+            "natIP": "34.76.10.20",
+            "networkTier": "PREMIUM",
+            "type": "ONE_TO_ONE_NAT"
+          }
+        ],
+        "kind": "compute#networkInterface",
+        "name": "nic0",
+        "network": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/global/networks/default",
+        "networkIP": "10.132.0.2",
+        "stackType": "IPV4_ONLY",
+        "subnetwork": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/regions/europe-west1/subnetworks/default"
+      }
+    ],
+    "selfLink": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/zones/europe-west1-b/instances/web-gcp",
+    "status": "RUNNING",
+    "tags": {
+      "fingerprint": "6smc4R4d39I=",
+      "items": [
+        "http-server",
+        "https-server"
+      ]
+    },
+    "zone": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/zones/europe-west1-b"
+  },
+  {
+    "disks": [
+      {
+        "boot": true,
+        "guestOsFeatures": [
+          {
+            "type": "WINDOWS"
+          }
+        ],
+        "licenses": [
+          "https://www.googleapis.com/compute/v1/projects/windows-cloud/global/licenses/windows-server-2022-dc"
+        ]
+      }
+    ],
+    "id": "1234567890123456789",
+    "machineType": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/zones/europe-west1-c/machineTypes/n2-standard-2",
+    "name": "win-gcp",
+    "networkInterfaces": [
+      {
+        "name": "nic0",
+        "networkIP": "10.132.0.9"
+      }
+    ],
+    "status": "TERMINATED",
+    "zone": "https://www.googleapis.com/compute/v1/projects/mi-proyecto-123/zones/europe-west1-c"
+  }
+]

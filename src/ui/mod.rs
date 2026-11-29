@@ -9,6 +9,7 @@ pub mod editor;
 pub mod fleet_view;
 pub mod folder_editor;
 pub mod history_view;
+mod inventory_view;
 pub mod keepass_view;
 pub mod keys_view;
 mod launch_view;
@@ -241,6 +242,8 @@ enum TreeAction {
     Move(Uuid, Option<Uuid>),
     /// Favoritos, recientes y vistas guardadas (lo de arriba del árbol).
     Organizer(tags_view::Action),
+    /// Carpetas de inventario: crearlas, cambiar su fuente, actualizarlas.
+    Inventory(inventory_view::Action),
 }
 
 struct RdpPrompt {
@@ -352,6 +355,8 @@ pub struct App {
     os_unlock: os_unlock_view::OsUnlockUi,
     /// Lo que se pide desde fuera (línea de órdenes y enlaces).
     launch: launch_view::LaunchUi,
+    /// Carpetas de inventario: su estado y lo que se les está preguntando.
+    inventory: inventory_view::InventoryUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -578,6 +583,7 @@ impl App {
             keepass: Default::default(),
             os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
             launch: Default::default(),
+            inventory: inventory_view::InventoryUi::new(),
         }
     }
 
@@ -1517,6 +1523,7 @@ impl App {
                     }
                 }
                 TreeAction::Organizer(action) => self.organizer_action(action),
+                TreeAction::Inventory(action) => self.inventory_action(action),
             }
         }
     }
@@ -1528,8 +1535,10 @@ impl App {
             Node::Folder(f) => Some(f.id),
             Node::Session(_) => self.tree.parent_of(id),
         }
-        // (En una carpeta compartida no se crea nada.)
-        .filter(|folder| !crate::share::is_shared(*folder))
+        // (En una carpeta compartida o de inventario no se crea nada.)
+        .filter(|folder| {
+            !crate::share::is_shared(*folder) && !crate::inventory::is_closed(&self.tree, *folder)
+        })
     }
 
     // ------------------------------------------------------------------
@@ -1554,6 +1563,7 @@ impl App {
             {
                 self.folder_editor = Some(FolderEditor::new(self.target_folder()));
             }
+            self.inventory_toolbar(ui);
             if ui.button(tr("💻 Terminal local")).clicked() {
                 self.open_local_terminal();
             }
@@ -1913,6 +1923,7 @@ impl App {
                         actions.push(TreeAction::NewFolder(None));
                         ui.close();
                     }
+                    inventory_view::new_entry(ui, None, &mut actions);
                     tags_view::new_view_entry(ui, &mut actions);
                 });
             });
@@ -2455,6 +2466,16 @@ impl App {
             tr("publicar una carpeta de equipos o seguir la de otro"),
             Command::Shares,
         );
+        command(
+            tr("Nueva carpeta de inventario"),
+            tr("Ansible, AWS, Azure, Google Cloud o Proxmox"),
+            Command::NewInventory,
+        );
+        command(
+            tr("Actualizar las carpetas de inventario"),
+            tr("volver a preguntar a sus fuentes"),
+            Command::RefreshInventories,
+        );
         if self.settings.x_server.embedded {
             command(
                 tr("Servidor X: abrir su pestaña"),
@@ -2596,6 +2617,12 @@ impl App {
             Command::Transfer => self.transfer_window = Some(TransferWindow::default()),
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
+            Command::NewInventory => {
+                self.inventory_action(inventory_view::Action::New(self.target_folder()));
+            }
+            Command::RefreshInventories => {
+                self.inventory_action(inventory_view::Action::RefreshAll)
+            }
             Command::VaultLock => self.vault = None,
             Command::VaultUnlock => {
                 self.vault_dialog = Some(VaultDialog::Unlock {
@@ -4361,10 +4388,12 @@ fn session_row(
         s.display_name(),
         tags_view::star(s)
     );
+    // (Tenue si es de una máquina parada, según su inventario.)
+    let label = inventory_view::row_label(ui, s.id, label);
     let resp = ui
         .selectable_label(selected == Some(s.id), label)
         .on_hover_text(format!(
-            "{} · {}{}:{}{}{}",
+            "{} · {}{}:{}{}{}{}",
             s.protocol.label(),
             if s.username.is_empty() {
                 String::new()
@@ -4378,7 +4407,8 @@ fn session_row(
             } else {
                 String::new()
             },
-            tags_view::hover_tags(ui, s.id)
+            tags_view::hover_tags(ui, s.id),
+            inventory_view::hover_state(ui, s.id)
         ));
     if resp.double_clicked() {
         actions.push(TreeAction::Connect(s.id));
@@ -4386,6 +4416,10 @@ fn session_row(
         actions.push(TreeAction::Select(s.id));
     }
     resp.context_menu(|ui| {
+        // Los de una carpeta de inventario no se editan, mueven ni borran.
+        if inventory_view::session_menu(ui, s, actions) {
+            return;
+        }
         if ui.button(tr("Conectar")).clicked() {
             actions.push(TreeAction::Connect(s.id));
             ui.close();
@@ -4446,14 +4480,15 @@ fn tree_ui(
         match node {
             Node::Folder(f) => {
                 let title = if selected == Some(f.id) {
-                    RichText::new(crate::share::folder_label(f.id, &f.name)).strong()
+                    RichText::new(inventory_view::folder_label(ui, f)).strong()
                 } else {
-                    RichText::new(crate::share::folder_label(f.id, &f.name))
+                    RichText::new(inventory_view::folder_label(ui, f))
                 };
                 let header = egui::CollapsingHeader::new(title)
                     .id_salt(f.id)
                     .default_open(true)
                     .show(ui, |ui| {
+                        inventory_view::folder_status(ui, f, actions);
                         if f.children.is_empty() {
                             ui.weak(tr("(vacía)"));
                         }
@@ -4463,7 +4498,12 @@ fn tree_ui(
                     actions.push(TreeAction::Select(f.id));
                 }
                 tags_view::folder_hover(&header.header_response, f);
+                inventory_view::folder_hover(&header.header_response, f);
                 header.header_response.context_menu(|ui| {
+                    // Las de inventario (y lo que generan) llevan el suyo.
+                    if inventory_view::folder_menu(ui, f, folders, actions) {
+                        return;
+                    }
                     if ui.button(tr("➕ Nueva sesión aquí")).clicked() {
                         actions.push(TreeAction::NewSession(Some(f.id)));
                         ui.close();
@@ -4472,6 +4512,7 @@ fn tree_ui(
                         actions.push(TreeAction::NewFolder(Some(f.id)));
                         ui.close();
                     }
+                    inventory_view::new_entry(ui, Some(f.id), actions);
                     ui.separator();
                     if ui.button(tr("✏ Editar carpeta…")).clicked() {
                         actions.push(TreeAction::RenameFolder(f.id));
@@ -4518,6 +4559,7 @@ impl eframe::App for App {
         self.sync_tick(ctx);
         self.share_tick(ctx);
         self.launch_poll(ctx);
+        self.inventory_tick(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -4891,6 +4933,7 @@ impl eframe::App for App {
         self.dashboard_ui(&ctx);
         self.sync_window_ui(&ctx);
         self.share_window_ui(&ctx);
+        self.inventory_window_ui(&ctx);
         self.palette_ui(&ctx);
         self.editor_dialogs_ui(&ctx);
         self.close_confirm_ui(&ctx);

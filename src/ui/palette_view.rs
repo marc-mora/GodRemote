@@ -37,6 +37,8 @@ pub enum Command {
     Shares,
     /// Abrir un fichero del equipo de la pestaña activa en el editor.
     EditRemoteFile,
+    NewInventory,
+    RefreshInventories,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

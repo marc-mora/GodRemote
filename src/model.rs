@@ -556,6 +556,14 @@ pub struct Folder {
     pub name: String,
     #[serde(default, skip_serializing_if = "FolderDefaults::is_empty")]
     pub defaults: FolderDefaults,
+    /// Carpeta de inventario: sus equipos salen de esta fuente (véase
+    /// [`crate::inventory`]).
+    #[serde(
+        default,
+        rename = "inventario",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub inventory: Option<Box<crate::inventory::Inventory>>,
     #[serde(default)]
     pub children: Vec<Node>,
 }
@@ -618,6 +626,9 @@ impl Tree {
                             backdrop.sanitize();
                         }
                         crate::tags::sanitize(&mut f.defaults.tags);
+                        if let Some(inventory) = &mut f.inventory {
+                            inventory.sanitize();
+                        }
                         go(&mut f.children)
                     }
                     Node::Session(s) => s.migrate(),
@@ -835,6 +846,7 @@ impl Tree {
                 defaults: FolderDefaults::default(),
                 id,
                 name: name.to_string(),
+                inventory: None,
                 children: vec![],
             }),
         );

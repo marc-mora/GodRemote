@@ -1,0 +1,127 @@
+{
+    "Reservations": [
+        {
+            "Groups": [],
+            "Instances": [
+                {
+                    "AmiLaunchIndex": 0,
+                    "ImageId": "ami-0abcdef1234567890",
+                    "InstanceId": "i-1234567890abcdef0",
+                    "InstanceType": "t3.nano",
+                    "KeyName": "my-key-pair",
+                    "LaunchTime": "2022-11-15T10:48:59+00:00",
+                    "Monitoring": {
+                        "State": "disabled"
+                    },
+                    "Placement": {
+                        "AvailabilityZone": "us-west-2a",
+                        "GroupName": "",
+                        "Tenancy": "default"
+                    },
+                    "PrivateDnsName": "ip-10-0-0-157.us-west-2.compute.internal",
+                    "PrivateIpAddress": "10.0.0.157",
+                    "ProductCodes": [],
+                    "PublicDnsName": "ec2-34-253-223-13.us-west-2.compute.amazonaws.com",
+                    "PublicIpAddress": "34.253.223.13",
+                    "State": {
+                        "Code": 16,
+                        "Name": "running"
+                    },
+                    "StateTransitionReason": "",
+                    "SubnetId": "subnet-04a636d18e83cfacb",
+                    "VpcId": "vpc-1234567890abcdef0",
+                    "Architecture": "x86_64",
+                    "Hypervisor": "xen",
+                    "NetworkInterfaces": [
+                        {
+                            "Association": {
+                                "IpOwnerId": "amazon",
+                                "PublicDnsName": "ec2-34-253-223-13.us-west-2.compute.amazonaws.com",
+                                "PublicIp": "34.253.223.13"
+                            },
+                            "MacAddress": "00:11:22:33:44:55",
+                            "NetworkInterfaceId": "eni-1234567890abcdefg",
+                            "PrivateDnsName": "ip-10-0-0-157.us-west-2.compute.internal",
+                            "PrivateIpAddress": "10.0.0.157",
+                            "Status": "in-use",
+                            "InterfaceType": "interface"
+                        }
+                    ],
+                    "RootDeviceName": "/dev/xvda",
+                    "RootDeviceType": "ebs",
+                    "SecurityGroups": [
+                        {
+                            "GroupName": "launch-wizard-146",
+                            "GroupId": "sg-1234567890abcdefg"
+                        }
+                    ],
+                    "Tags": [
+                        {
+                            "Key": "Name",
+                            "Value": "my-instance"
+                        },
+                        {
+                            "Key": "env",
+                            "Value": "prod"
+                        },
+                        {
+                            "Key": "aws:cloudformation:stack-name",
+                            "Value": "web-stack"
+                        }
+                    ],
+                    "VirtualizationType": "hvm",
+                    "PlatformDetails": "Linux/UNIX",
+                    "UsageOperation": "RunInstances"
+                }
+            ],
+            "OwnerId": "123456789012",
+            "ReservationId": "r-1234567890abcdefg"
+        },
+        {
+            "Groups": [],
+            "Instances": [
+                {
+                    "InstanceId": "i-0fedcba9876543210",
+                    "InstanceType": "t3.large",
+                    "Placement": {
+                        "AvailabilityZone": "us-west-2b",
+                        "GroupName": "",
+                        "Tenancy": "default"
+                    },
+                    "Platform": "windows",
+                    "PlatformDetails": "Windows",
+                    "PrivateDnsName": "ip-10-0-1-20.us-west-2.compute.internal",
+                    "PrivateIpAddress": "10.0.1.20",
+                    "PublicDnsName": "",
+                    "State": {
+                        "Code": 80,
+                        "Name": "stopped"
+                    },
+                    "StateTransitionReason": "User initiated (2022-11-16 08:00:00 GMT)",
+                    "Tags": [
+                        {
+                            "Key": "Name",
+                            "Value": "Escritorio\nde pruebas"
+                        },
+                        {
+                            "Key": "equipo",
+                            "Value": "soporte técnico"
+                        }
+                    ]
+                },
+                {
+                    "InstanceId": "i-0aaaaaaaaaaaaaaaa",
+                    "InstanceType": "t3.micro",
+                    "PrivateIpAddress": "10.0.1.30",
+                    "State": {
+                        "Code": 48,
+                        "Name": "terminated"
+                    },
+                    "Tags": []
+                }
+            ],
+            "OwnerId": "123456789012",
+            "ReservationId": "r-0abcdef1234567890"
+        }
+    ]
+}

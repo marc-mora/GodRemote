@@ -70,6 +70,8 @@ pub enum ShareError {
     },
     /// Hay otra cosa en la ruta donde se quiere publicar.
     Occupied(String),
+    /// Lo que se quiere publicar no se publica (una carpeta de inventario).
+    NotPublishable(String),
     Io(String),
 }
 
@@ -102,7 +104,7 @@ impl std::fmt::Display for ShareError {
                 found,
                 seen
             )),
-            ShareError::Occupied(e) => write!(f, "{e}"),
+            ShareError::Occupied(e) | ShareError::NotPublishable(e) => write!(f, "{e}"),
             ShareError::Io(e) => {
                 f.write_str(&trf!("No se pudo escribir el fichero compartido ({e})", e))
             }
@@ -194,6 +196,10 @@ pub struct Cleaning {
     /// Saltos que apuntan a equipos de fuera de la carpeta.
     #[serde(rename = "saltos_fuera")]
     pub outside_jumps: usize,
+    /// Carpetas de inventario que se han dejado fuera: cada uno rellena las
+    /// suyas con su propia fuente (véase [`crate::inventory`]).
+    #[serde(rename = "inventarios")]
+    pub inventories: usize,
 }
 
 impl Cleaning {
@@ -218,6 +224,12 @@ impl Cleaning {
                 "{n} salto(s) pasan por equipos que no están en la carpeta: esos equipos no \
                  conectarán hasta que los dupliques y les pongas tu salto",
                 n = self.outside_jumps
+            ));
+        }
+        if self.inventories > 0 {
+            out.push(trf!(
+                "{n} carpeta(s) de inventario se han dejado fuera: GodRemote no las publica",
+                n = self.inventories
             ));
         }
         out
@@ -275,6 +287,11 @@ fn clean_folder(
     if folder.name.is_empty() {
         folder.name = "Carpeta".to_string();
     }
+    // Una carpeta de inventario haría preguntar a una fuente de quien la
+    // recibe: no viaja (y si llega, no se obedece).
+    if folder.inventory.take().is_some() {
+        report.inventories += 1;
+    }
     let defaults = &mut folder.defaults;
     single_line(&mut defaults.username, MAX_NAME);
     single_line(&mut defaults.key_path, MAX_PATH);
@@ -312,6 +329,10 @@ fn clean_folder(
             continue;
         }
         match &mut node {
+            Node::Folder(child) if child.inventory.is_some() => {
+                report.inventories += 1;
+                continue;
+            }
             Node::Folder(child) => {
                 clean_folder(child, depth + 1, password_here, seen, report)?;
             }
@@ -420,6 +441,14 @@ pub fn export(tree: &Tree, folder: Uuid) -> Option<Result<Export, ShareError>> {
     let Some(Node::Folder(original)) = tree.find(folder) else {
         return None;
     };
+    if original.inventory.is_some() {
+        return Some(Err(ShareError::NotPublishable(trf!(
+            "«{name}» es una carpeta de inventario y no se publica: sus equipos salen de una \
+             fuente de este equipo (Ansible, una nube o Proxmox) y cada compañero tendría que \
+             preguntar a la suya. Crea en su lugar una carpeta de inventario igual en cada equipo.",
+            name = original.name
+        ))));
+    }
     let mut folder = original.clone();
     Some(clean(&mut folder).and_then(|report| {
         let data = serde_json::to_vec(&folder).map_err(|e| ShareError::Io(e.to_string()))?;
@@ -863,6 +892,7 @@ impl Subscription {
             id: published.folder.id,
             name: String::new(),
             defaults: Default::default(),
+            inventory: None,
             children: vec![],
         };
         let before = self.content.as_ref().unwrap_or(&empty);
@@ -1183,6 +1213,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: name.into(),
             defaults: Default::default(),
+            inventory: None,
             children,
         }
     }
@@ -1198,6 +1229,7 @@ mod tests {
                 dropped: 1,
                 disarmed: 1,
                 outside_jumps: 1,
+                inventories: 0,
             }
         );
         let shared = find(&export.folder, "web");
@@ -1835,6 +1867,7 @@ mod tests {
                     dropped: 1,
                     disarmed: 3,
                     outside_jumps: 4,
+                    inventories: 0,
                 },
                 ..Default::default()
             }],

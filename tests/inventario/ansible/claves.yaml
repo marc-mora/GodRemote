@@ -1,0 +1,26 @@
+# Comillas, alias, valores sin tipo y un salto que no se entiende.
+base: &base
+  vars:
+    ansible_user: "ops"
+    ansible_port: 22
+produccion:
+  <<: *base
+  hosts:
+    'pro-[a:b].example.com':
+      ansible_ssh_common_args: >-
+        -o ProxyCommand="ssh -W %h:%p bastion"
+    pro-c.example.com: {ansible_host: "203.0.113.5", ansible_port: 2022}
+  children:
+    bbdd:
+      hosts:
+        pg.example.com:
+          ansible_user: postgres
+          ansible_ssh_private_key_file: ~/.ssh/pg
+          opciones: [uno, "dos", {tres: 3}]
+          activo: yes
+          vacio:
+preproduccion:
+  hosts:
+    pre.example.com:
+  vars:
+    ansible_user: pre

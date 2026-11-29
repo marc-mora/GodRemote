@@ -1,0 +1,39 @@
+---
+# Inventario YAML de ejemplo
+all:
+  vars:
+    ansible_user: todos
+  hosts:
+    mail.example.com:
+      ansible_port: 2200
+    "suelto.example.com": ~
+  children:
+    webservers:
+      hosts:
+        web[01:02].example.com:
+        foo.example.com: { ansible_host: 192.0.2.10, ansible_port: "2222" }
+      vars:
+        ansible_user: www
+        lista: [1, 2, 3]
+        texto: |
+          varias
+          líneas
+    dbservers:
+      children:
+        primary:
+          hosts:
+            db1.example.com:
+              ansible_ssh_private_key_file: ~/.ssh/db
+              ansible_ssh_common_args: "-o ProxyJump=deploy@bastion.example.com:2222"
+        replicas:
+          hosts:
+            db[2:3].example.com:
+      vars:
+        ansible_user: postgres
+    prod:
+      children:
+        webservers:
+        dbservers:
+      vars:
+        entorno: prod
+        ansible_group_priority: 10
