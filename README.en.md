@@ -1641,9 +1641,10 @@ recovered; the rest of the configuration remains intact.
   many arrive at once (text sent in one go now travels at about 650
   characters per second), that `Ctrl+V` could paste the previous content,
   and that after resizing it was worth asking for the whole desktop to be
-  repainted. All three are fixed; against Windows, non-ASCII text, the
-  clipboard from this computer to the remote one, files through the
-  clipboard and sound are still not verified.
+  repainted. All three are fixed, and with them the CI test also verifies
+  against Windows non-ASCII text, keyboard bursts, the clipboard in both
+  directions, files in both directions, the full repaint after resizing and
+  sound (a tone that arrives and is decoded).
 - **SSH library version**: the full edition uses russh 0.65.1 instead of
   0.65.4 (see "Two editions"); the "hardened SSH" edition uses 0.65.4 and
   does not come with built-in RDP.

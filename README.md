@@ -1632,9 +1632,10 @@ recuperar; el resto de la configuración sigue intacta.
   (el texto que se envía de una vez va ahora a unos 650 caracteres por
   segundo), que `Ctrl+V` podía pegar lo anterior y que, tras cambiar el
   tamaño, convenía pedir que se repinte el escritorio entero. Las tres cosas
-  están corregidas; contra Windows siguen sin estar verificados el texto no
-  ASCII, el portapapeles de este equipo al remoto, los ficheros por el
-  portapapeles y el sonido.
+  están corregidas, y con ellas la prueba del CI verifica también contra
+  Windows el texto no ASCII, ráfagas de teclado, el portapapeles en los dos
+  sentidos, los ficheros en los dos sentidos, el repintado completo tras
+  cambiar de tamaño y el sonido (un tono que llega y se decodifica).
 - **Versión de la librería SSH**: la edición completa usa russh 0.65.1 en
   lugar de 0.65.4 (véase «Dos ediciones»); la edición «SSH reforzada» usa la
   0.65.4 y no trae RDP integrado.
