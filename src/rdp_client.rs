@@ -299,6 +299,20 @@ async fn connect(
     // Primero la cadena de saltos SSH (si la hay); se reutiliza en cada
     // intento de conexión con el servidor RDP.
     let status = |text: String| emit.status(text);
+    // La contraseña (y el usuario, si falta) pueden salir de KeePass.
+    let (keepass, password) =
+        crate::keepass::fill_password(session, password, &emit.prompter, &status).await;
+    let noticed;
+    let (session, emit) = match &keepass {
+        Some(filled) => {
+            noticed = Emitter {
+                tx: emit.tx.clone(),
+                prompter: filled.prompter.clone(),
+            };
+            (&filled.session, &noticed)
+        }
+        None => (session, emit),
+    };
     let (route, hop_secrets) = Route::establish(via, &emit.prompter, &status).await?;
     let route = route.without_proxy(session.bypass_proxy);
     if !hop_secrets.is_empty() {

@@ -1259,6 +1259,11 @@ pub struct Settings {
     /// (0 = nunca).
     #[serde(rename = "bloqueo_baul")]
     pub vault_autolock: u32,
+    /// Desbloquear el baúl con el sistema (llavero, Windows Hello, Touch
+    /// ID): su contraseña maestra está guardada en el almacén seguro de este
+    /// equipo. Es de cada máquina: no se sincroniza.
+    #[serde(rename = "desbloqueo_con_sistema")]
+    pub vault_os_unlock: bool,
     /// Atajos de teclado de la aplicación (paleta, cambiar de pestaña…).
     #[serde(rename = "atajos")]
     pub app_shortcuts: bool,
@@ -1342,6 +1347,7 @@ impl Default for Settings {
             proxy: Default::default(),
             local_shell: String::new(),
             vault_autolock: 15,
+            vault_os_unlock: false,
             app_shortcuts: true,
             confirm_paste: true,
             confirm_close: true,
@@ -1646,6 +1652,7 @@ mod tests {
             },
             local_shell: "pwsh.exe -NoLogo".into(),
             vault_autolock: 0,
+            vault_os_unlock: true,
             app_shortcuts: false,
             confirm_paste: false,
             confirm_close: false,

@@ -43,6 +43,9 @@ flate2 = "1.1.11"
 # HMAC y SHA-1 para los códigos TOTP (ya los traía russh).
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+# Lectura de bases de KeePass (KDBX 3 y 4, Rust puro, licencia MIT), de solo
+# lectura: la escritura (`save_kdbx4`) solo se activa en las pruebas.
+keepass = "0.17"
 portable-pty = "0.9"
 rand = "0.10"
 rfd = "0.18.0"
@@ -65,14 +68,30 @@ zeroize = "1"
 # OpenGL, que falta en máquinas virtuales y servidores sin tarjeta gráfica.
 eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30", default-features = false, features = ["dx12", "wgsl", "std", "parking_lot"] }
-# Para leer del registro de Windows si el sistema está en modo oscuro.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry"] }
+# Para leer del registro de Windows si el sistema está en modo oscuro, y
+# DPAPI para desbloquear el baúl con el sistema.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_Security_Cryptography"] }
+# Windows Hello para desbloquear el baúl con el sistema (WinRT). Ya los
+# traen wgpu y russh: solo se activan más partes.
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
+windows-future = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Touch ID (LocalAuthentication) y el llavero, para desbloquear el baúl con
+# el sistema. objc2 y block2 ya los trae eframe.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+security-framework = { version = "3", default-features = false }
 
 [build-dependencies]
 # Icono y datos del ejecutable de Windows.
 winresource = "0.1"
 
 [dev-dependencies]
+# Para generar en las pruebas bases de KeePass de ejemplo.
+keepass = { version = "0.17", features = ["save_kdbx4"] }
 tempfile = "3"
 
 [features]
@@ -171,6 +190,14 @@ path = "../tests/view_fleet.rs"
 [[test]]
 name = "remote_edit"
 path = "../tests/remote_edit.rs"
+
+[[test]]
+name = "keepass"
+path = "../tests/keepass.rs"
+
+[[test]]
+name = "os_unlock"
+path = "../tests/os_unlock.rs"
 
 [profile.release]
 opt-level = 3

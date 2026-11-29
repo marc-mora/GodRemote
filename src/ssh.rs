@@ -90,11 +90,29 @@ pub enum PromptRequest {
 pub struct Prompter {
     tx: std::sync::mpsc::Sender<PromptRequest>,
     waker: Waker,
+    /// Aviso que se antepone, una sola vez, a la siguiente pregunta de un
+    /// secreto (véase [`Prompter::with_preface`]).
+    preface: Option<Arc<Mutex<Option<String>>>>,
 }
 
 impl Prompter {
     pub fn new(tx: std::sync::mpsc::Sender<PromptRequest>, waker: Waker) -> Self {
-        Self { tx, waker }
+        Self {
+            tx,
+            waker,
+            preface: None,
+        }
+    }
+
+    /// El mismo canal, pero la siguiente pregunta de un secreto empezará
+    /// con `notice`: para explicar por qué se pregunta algo que no se
+    /// esperaba (la contraseña no ha podido salir de KeePass, por ejemplo).
+    pub fn with_preface(&self, notice: String) -> Self {
+        Self {
+            tx: self.tx.clone(),
+            waker: self.waker.clone(),
+            preface: Some(Arc::new(Mutex::new(Some(notice)))),
+        }
     }
 
     pub fn wake(&self) {
@@ -139,10 +157,18 @@ impl Prompter {
         allow_save: bool,
     ) -> Option<SecretAnswer> {
         let (reply, rx) = oneshot::channel();
+        let preface = self
+            .preface
+            .as_ref()
+            .and_then(|pending| pending.lock().ok()?.take());
+        let message = match preface {
+            Some(notice) => format!("{notice}\n\n{message}"),
+            None => message.to_string(),
+        };
         self.tx
             .send(PromptRequest::Secret {
                 title: title.to_string(),
-                message: message.to_string(),
+                message,
                 echo,
                 allow_save,
                 reply,
@@ -650,6 +676,13 @@ async fn connect_via(
     prompter: &Prompter,
     status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<Connected> {
+    // La contraseña, el usuario y el TOTP pueden salir de KeePass.
+    let mut creds = creds;
+    let keepass = crate::keepass::fill(session, &mut creds, prompter, status).await;
+    let (session, prompter) = match &keepass {
+        Some(filled) => (&filled.session, &filled.prompter),
+        None => (session, prompter),
+    };
     let host = session.host.trim().to_string();
     let user = session.username.trim().to_string();
 

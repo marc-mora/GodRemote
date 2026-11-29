@@ -31,6 +31,8 @@ pub struct SessionEditor {
     totp: super::auth_extras::TotpField,
     /// Etiquetas, con las sugerencias de las que ya se usan.
     tags: super::tags_view::TagsField,
+    /// Contraseña sacada de KeePass en vez del baúl.
+    keepass: super::keepass_view::KeePassField,
     /// El cliente RDP integrado está disponible (lo incluye la edición y
     /// no está desactivado en los ajustes). Lo fija la aplicación.
     pub embedded_rdp: bool,
@@ -186,6 +188,7 @@ impl SessionEditor {
             cert: Default::default(),
             totp: Default::default(),
             tags: Default::default(),
+            keepass: Default::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
         }
     }
@@ -378,6 +381,18 @@ impl SessionEditor {
                 } else if uses_password(s) {
                     ui.label(tr("Contraseña"));
                     ui.vertical(|ui| {
+                        // Del baúl (lo que sigue) o de una entrada de KeePass.
+                        let ssh = s.protocol.is_ssh();
+                        if self.keepass.ui(
+                            ui,
+                            &mut s.keepass,
+                            super::keepass_view::Purpose::Password,
+                            ssh,
+                            vault.is_some(),
+                            FIELD_WIDTH,
+                        ) {
+                            return;
+                        }
                         let stored = vault.is_some_and(|v| v.contains(&s.password_key()));
                         let hint = if stored && !self.forget_password {
                             tr("guardada en el baúl (escribe para cambiarla)")
@@ -442,6 +457,17 @@ impl SessionEditor {
                             }
                         });
                         self.cert.ui(ui, &s.key_path, &mut s.cert_path, FIELD_WIDTH);
+                        // La passphrase: del baúl o de una entrada de KeePass.
+                        if self.keepass.ui(
+                            ui,
+                            &mut s.keepass,
+                            super::keepass_view::Purpose::Passphrase,
+                            true,
+                            vault.is_some(),
+                            FIELD_WIDTH,
+                        ) {
+                            return;
+                        }
                         let stored = vault.is_some_and(|v| v.contains(&s.passphrase_key()));
                         let hint = if stored && !self.forget_passphrase {
                             tr("passphrase guardada en el baúl")
@@ -927,16 +953,20 @@ impl SessionEditor {
         // Los saltos deben formar un camino válido (sin bucles, todos SSH).
         tree.jump_path(&resolved)?;
         let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
+        super::keepass_view::commit(&mut s, own_auth)?;
+        // Lo que sale de KeePass no se guarda (ni se conserva) en el baúl.
+        let in_vault = s.keepass.is_none();
 
         if let Some(vault) = vault {
-            let with_password = uses_password(&s) && own_auth;
+            let with_password = uses_password(&s) && own_auth && in_vault;
             let res = (|| -> anyhow::Result<()> {
                 if with_password && !self.password.is_empty() && self.save_password {
                     vault.set(&s.password_key(), &self.password)?;
                 } else if self.forget_password || !with_password {
                     vault.remove(&s.password_key())?;
                 }
-                let uses_key = s.protocol.is_ssh() && s.auth == AuthMethod::Key && own_auth;
+                let uses_key =
+                    s.protocol.is_ssh() && s.auth == AuthMethod::Key && own_auth && in_vault;
                 if uses_key && !self.passphrase.is_empty() {
                     vault.set(&s.passphrase_key(), &self.passphrase)?;
                 } else if self.forget_passphrase || !uses_key {

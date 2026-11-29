@@ -38,6 +38,15 @@ struct Entry {
 }
 
 fn describe(key: &str, tree: &Tree, paths: &[(Uuid, String)]) -> Entry {
+    // La contraseña maestra de una base de KeePass.
+    if let Some((owner, kind)) = super::keepass_view::vault_entry(key) {
+        return Entry {
+            key: key.to_string(),
+            owner,
+            orphan: false,
+            kind,
+        };
+    }
     let (owner_id, what) = key.split_once('/').unwrap_or((key, ""));
     let kind = match what {
         "password" => mark!("Contraseña"),

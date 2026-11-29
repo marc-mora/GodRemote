@@ -514,6 +514,10 @@ impl App {
                             false,
                         );
                     }
+                    // Y las de las bases de KeePass, igual.
+                    if let Some(note) = super::keepass_view::missing_note(&self.tree) {
+                        self.sync.note(note, false);
+                    }
                 }
                 if outcome.pulled + outcome.pushed > 0 || rewrite {
                     self.sync.note(

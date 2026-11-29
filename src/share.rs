@@ -163,8 +163,11 @@ fn disarm(session: &mut Session) -> bool {
         || session.x11_forwarding
         || !session.tunnels.is_empty()
         || session.totp_autofill
-        || session.bypass_proxy;
+        || session.bypass_proxy
+        // Abriría un fichero de este equipo por decisión de otro.
+        || session.keepass.is_some();
     session.on_connect.clear();
+    session.keepass = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;
     session.tunnels.clear();
@@ -275,6 +278,9 @@ fn clean_folder(
     let defaults = &mut folder.defaults;
     single_line(&mut defaults.username, MAX_NAME);
     single_line(&mut defaults.key_path, MAX_PATH);
+    // Una referencia a KeePass es de quien la tiene: ni se publica ni se
+    // acepta (apuntaría a un fichero de este equipo).
+    defaults.keepass = None;
     if let Some(jumps) = &mut defaults.jumps {
         jumps.truncate(MAX_JUMPS);
     }

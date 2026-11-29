@@ -22,6 +22,8 @@ pub struct SettingsRequest {
     pub open_x_server: bool,
     /// Guardar en el baúl esta contraseña del proxy (vacía: borrarla).
     pub proxy_password: Option<String>,
+    /// Activar u olvidar el desbloqueo del baúl con el sistema.
+    pub os_unlock: Option<super::os_unlock_view::Order>,
 }
 
 /// Lo que la ventana necesita saber del baúl para la contraseña del proxy.
@@ -37,6 +39,8 @@ pub struct ProxyVault {
 pub struct SettingsWindow {
     /// Contraseña del proxy que se está escribiendo.
     proxy_password: String,
+    /// Desbloquear el baúl con el sistema.
+    os_unlock: super::os_unlock_view::SettingsPart,
 }
 
 impl SettingsWindow {
@@ -165,6 +169,8 @@ impl SettingsWindow {
                                     .suffix(tr(" min sin actividad")),
                             );
                         });
+                        request.os_unlock =
+                            self.os_unlock.ui(ui, settings.vault_os_unlock, vault.open);
                         ui.separator();
                         ui.strong("SFTP");
                         ui.horizontal(|ui| {

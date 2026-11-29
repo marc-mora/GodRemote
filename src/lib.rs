@@ -14,10 +14,12 @@ pub mod fonts;
 pub mod highlight;
 pub mod i18n;
 pub mod import;
+pub mod keepass;
 pub mod keys;
 pub mod macros;
 pub mod model;
 pub mod monitor;
+pub mod os_unlock;
 pub mod palette;
 pub mod paths;
 pub mod proxy;
@@ -120,14 +122,18 @@ mod tests {
             "reforzado/Cargo.toml no coincide con Cargo.toml"
         );
 
-        // También las que solo se usan en Windows.
-        let windows = "[target.'cfg(windows)'.dependencies]";
-        assert_eq!(
-            section(&hardened, windows),
-            section(&full, windows),
-            "las dependencias de Windows no coinciden"
-        );
-        assert!(!section(&full, windows).is_empty());
+        // También las que solo se usan en Windows o en macOS.
+        for system in [
+            "[target.'cfg(windows)'.dependencies]",
+            "[target.'cfg(target_os = \"macos\")'.dependencies]",
+        ] {
+            assert_eq!(
+                section(&hardened, system),
+                section(&full, system),
+                "las dependencias de {system} no coinciden"
+            );
+            assert!(!section(&full, system).is_empty(), "falta {system}");
+        }
 
         // Y su Cargo.lock no arrastra nada del RDP integrado.
         let lock = std::fs::read_to_string(root.join("reforzado/Cargo.lock")).unwrap();

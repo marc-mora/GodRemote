@@ -327,6 +327,10 @@ pub struct Session {
     /// Marcado como favorito: se enseña también arriba del árbol.
     #[serde(rename = "favorito", skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
+    /// La contraseña (o la passphrase de la clave) sale de esta entrada de
+    /// KeePass y no del baúl.
+    #[serde(rename = "keepass", skip_serializing_if = "Option::is_none")]
+    pub keepass: Option<crate::keepass::KeePassRef>,
     pub notes: String,
 }
 
@@ -360,6 +364,7 @@ impl Default for Session {
             bypass_proxy: false,
             tags: vec![],
             favorite: false,
+            keepass: None,
             notes: String::new(),
         }
     }
@@ -435,7 +440,8 @@ impl Session {
             return Err(tr("El puerto no es válido").into());
         }
         if self.protocol.is_ssh() {
-            if self.username.trim().is_empty() {
+            // (Con KeePass, el usuario puede ser el de la entrada.)
+            if self.username.trim().is_empty() && self.keepass.is_none() {
                 return Err(tr("El usuario no puede estar vacío").into());
             }
             if self.auth == AuthMethod::Key && self.key_path.trim().is_empty() {
@@ -485,6 +491,10 @@ pub struct FolderDefaults {
     /// Clave privada, si la autenticación es por clave.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key_path: String,
+    /// Entrada de KeePass de la que sale la contraseña (o la passphrase) de
+    /// esa autenticación.
+    #[serde(rename = "keepass", skip_serializing_if = "Option::is_none")]
+    pub keepass: Option<crate::keepass::KeePassRef>,
     /// Saltos de los equipos que los hereden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jumps: Option<Vec<Uuid>>,
@@ -725,6 +735,9 @@ impl Tree {
             if !auth_done && let Some(auth) = d.auth {
                 out.auth = auth;
                 out.key_path = d.key_path.clone();
+                if out.protocol.is_ssh() {
+                    out.keepass = d.keepass.clone();
+                }
                 // El certificado propio era de la clave propia.
                 out.cert_path.clear();
                 // Sus secretos son los de la carpeta, comunes a todos los
@@ -1119,6 +1132,7 @@ mod tests {
                 server_info: None,
                 color: Some(crate::theme::Rgb::hex(0xcc3333)),
                 tags: vec![],
+                keepass: None,
             };
         }
         if let Some(Node::Folder(f)) = tree.find_mut(web) {

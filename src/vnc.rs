@@ -361,6 +361,13 @@ async fn connect_and_run(
         let emit = emit.clone();
         move |s: String| emit(DesktopEvent::Status(s))
     };
+    // La contraseña puede salir de KeePass.
+    let (keepass, password) =
+        crate::keepass::fill_password(session, password, prompter, &status).await;
+    let (session, prompter) = match &keepass {
+        Some(filled) => (&filled.session, &filled.prompter),
+        None => (session, prompter),
+    };
     let (route, to_save) = Route::establish(via.as_ref(), prompter, &status).await?;
     let route = route.without_proxy(session.bypass_proxy);
     if !to_save.is_empty() {

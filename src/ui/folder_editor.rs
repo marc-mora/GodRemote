@@ -24,6 +24,9 @@ pub struct FolderEditor {
     key_path: String,
     password: String,
     passphrase: String,
+    /// Entrada de KeePass de la que sale la contraseña o la passphrase.
+    keepass: Option<crate::keepass::KeePassRef>,
+    keepass_ui: super::keepass_view::KeePassField,
     define_jumps: bool,
     jumps: Vec<Uuid>,
     hide_bar: bool,
@@ -70,6 +73,8 @@ impl FolderEditor {
             key_path: d.key_path.clone(),
             password: String::new(),
             passphrase: String::new(),
+            keepass: d.keepass.clone(),
+            keepass_ui: Default::default(),
             define_jumps: d.jumps.is_some(),
             jumps: d.jumps.clone().unwrap_or_default(),
             hide_bar: d.server_info == Some(false),
@@ -89,7 +94,16 @@ impl FolderEditor {
     fn defaults(&self) -> FolderDefaults {
         let mut backdrop = self.backdrop.clone();
         backdrop.sanitize();
+        // (Con el agente no hay contraseña que leer de KeePass.)
+        let mut keepass = self
+            .keepass
+            .clone()
+            .filter(|_| self.define_auth && self.auth != AuthMethod::Agent);
+        if let Some(reference) = &mut keepass {
+            reference.clean();
+        }
         FolderDefaults {
+            keepass,
             username: self.username.trim().to_string(),
             auth: self.define_auth.then_some(self.auth),
             key_path: if self.define_auth && self.auth == AuthMethod::Key {
@@ -253,6 +267,16 @@ impl FolderEditor {
             };
             match self.auth {
                 AuthMethod::Password => {
+                    if self.keepass_ui.ui(
+                        ui,
+                        &mut self.keepass,
+                        super::keepass_view::Purpose::Password,
+                        true,
+                        vault.is_some(),
+                        FIELD_WIDTH,
+                    ) {
+                        return;
+                    }
                     let hint = if stored("password") {
                         tr("guardada en el baúl (escribe para cambiarla)")
                     } else {
@@ -300,6 +324,16 @@ impl FolderEditor {
                             self.key_path = path.display().to_string();
                         }
                     });
+                    if self.keepass_ui.ui(
+                        ui,
+                        &mut self.keepass,
+                        super::keepass_view::Purpose::Passphrase,
+                        true,
+                        vault.is_some(),
+                        FIELD_WIDTH,
+                    ) {
+                        return;
+                    }
                     let hint = if stored("passphrase") {
                         tr("passphrase guardada en el baúl")
                     } else {
@@ -332,6 +366,9 @@ impl FolderEditor {
         if defaults.auth == Some(AuthMethod::Key) && defaults.key_path.is_empty() {
             return Err(tr("Indica la ruta de la clave privada").into());
         }
+        if let Some(reference) = &defaults.keepass {
+            reference.validate()?;
+        }
         if let Some(jumps) = &defaults.jumps {
             for id in jumps {
                 match tree.session(*id) {
@@ -361,7 +398,8 @@ impl FolderEditor {
             let password = format!("{id}/password");
             let passphrase = format!("{id}/passphrase");
             let result = (|| -> anyhow::Result<()> {
-                match defaults.auth {
+                // (Lo que sale de KeePass no se guarda en el baúl.)
+                match defaults.auth.filter(|_| defaults.keepass.is_none()) {
                     Some(AuthMethod::Password) => {
                         if !self.password.is_empty() {
                             vault.set(&password, &self.password)?;

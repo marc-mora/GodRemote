@@ -9,8 +9,10 @@ pub mod editor;
 pub mod fleet_view;
 pub mod folder_editor;
 pub mod history_view;
+pub mod keepass_view;
 pub mod keys_view;
 pub mod macros_view;
+pub mod os_unlock_view;
 pub mod palette_view;
 pub mod probe;
 pub mod server_bar;
@@ -343,6 +345,10 @@ pub struct App {
     org: tags_view::Organizer,
     /// Preguntas de los editores de ficheros remotos.
     editors: text_editor::EditorUi,
+    /// Bases de KeePass de las que salen contraseñas.
+    keepass: keepass_view::KeePassUi,
+    /// Desbloquear el baúl con el sistema (llavero, Windows Hello…).
+    os_unlock: os_unlock_view::OsUnlockUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -566,6 +572,8 @@ impl App {
             shares: share_view::ShareUi::new(),
             org: tags_view::Organizer::load(),
             editors: Default::default(),
+            keepass: Default::default(),
+            os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
         }
     }
 
@@ -1296,6 +1304,10 @@ impl App {
                      ábrelo integrado o quita los saltos de la sesión"),
                 true,
             );
+        }
+        // (mstsc no admite que se le dé la contraseña: ahí no se consulta.)
+        if session.keepass.is_some() && !cfg!(windows) {
+            return self.open_rdp_keepass(session);
         }
         let stored = self
             .vault
@@ -3890,10 +3902,17 @@ impl App {
                     if let Some(e) = error {
                         ui.colored_label(ui.visuals().error_fg_color, e.as_str());
                     }
+                    // Con el sistema (si está activado): en qué está.
+                    self.os_unlock
+                        .unlock_dialog_ui(ui, self.settings.vault_os_unlock);
                     ui.horizontal(|ui| {
                         if ui.button(tr("Desbloquear")).clicked() || enter {
                             match Vault::unlock(&path, password) {
-                                Ok(v) => opened = Some(v),
+                                Ok(v) => {
+                                    self.os_unlock
+                                        .typed(self.settings.vault_os_unlock, password);
+                                    opened = Some(v)
+                                }
                                 Err(e) => {
                                     *error = Some(format!("{e:#}"));
                                     password.clear();
@@ -3982,7 +4001,14 @@ impl App {
                                 *error = Some(tr("Las contraseñas no coinciden").into());
                             } else {
                                 match self.vault.as_mut().map(|v| v.change_master(password)) {
-                                    Some(Ok(())) => changed = true,
+                                    Some(Ok(())) => {
+                                        // Y lo guardado en el sistema, si lo hay.
+                                        self.os_unlock.master_changed(
+                                            self.settings.vault_os_unlock,
+                                            password,
+                                        );
+                                        changed = true
+                                    }
                                     Some(Err(e)) => *error = Some(format!("{e:#}")),
                                     None => *error = Some(tr("El baúl está bloqueado").into()),
                                 }
@@ -4608,6 +4634,8 @@ impl eframe::App for App {
                 .is_some_and(|id| self.tree.find(id).is_some())
         });
         self.store_secrets(secrets);
+        self.keepass_poll(ui.ctx());
+        self.os_unlock_poll();
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();
         self.sync_sftp_views();
@@ -4717,7 +4745,10 @@ impl eframe::App for App {
                     .as_ref()
                     .is_some_and(|v| v.contains(crate::proxy::PASSWORD_KEY)),
             };
-            let (open, changed, request) = win.show(&ctx, &mut self.settings, proxy_vault);
+            let (open, changed, mut request) = win.show(&ctx, &mut self.settings, proxy_vault);
+            if let Some(order) = request.os_unlock.take() {
+                self.os_unlock_order(order);
+            }
             if let Some(password) = &request.proxy_password
                 && let Some(vault) = &mut self.vault
             {
