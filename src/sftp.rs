@@ -176,6 +176,9 @@ pub enum SftpCmd {
         items: Vec<SyncItem>,
     },
     Cancel(u64),
+    /// Entrega la conexión SSH sobre la que va esta sesión, para quien
+    /// quiera abrir otro canal sobre ella (el editor de ficheros).
+    Share(oneshot::Sender<SshHandle>),
 }
 
 pub enum SftpEvent {
@@ -759,6 +762,9 @@ async fn run(
                 if let Some(flag) = cancels.lock().unwrap().get(&id) {
                     flag.store(true, Ordering::Relaxed);
                 }
+            }
+            SftpCmd::Share(reply) => {
+                let _ = reply.send(handle.clone());
             }
             SftpCmd::Download {
                 id,

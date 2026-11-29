@@ -35,6 +35,8 @@ pub enum Command {
     History,
     Sync,
     Shares,
+    /// Abrir un fichero del equipo de la pestaña activa en el editor.
+    EditRemoteFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

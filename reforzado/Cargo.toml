@@ -164,6 +164,10 @@ path = "../tests/tags_sync.rs"
 name = "view_fleet"
 path = "../tests/view_fleet.rs"
 
+[[test]]
+name = "remote_edit"
+path = "../tests/remote_edit.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

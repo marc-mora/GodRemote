@@ -20,6 +20,8 @@ mod share_view;
 mod sync_view;
 pub mod tags_view;
 mod term_tools;
+pub mod text_editor;
+mod text_highlight;
 pub mod themes_view;
 pub mod transfer_view;
 pub mod triggers_view;
@@ -71,6 +73,8 @@ enum TabKind {
     Sftp(Box<SftpView>),
     /// Escritorio remoto integrado (RDP o VNC).
     Desktop(Box<DesktopView>),
+    /// Editor de un fichero remoto.
+    Editor(Box<text_editor::TextEditorView>),
 }
 
 struct Tab {
@@ -337,6 +341,8 @@ pub struct App {
     shares: share_view::ShareUi,
     /// Favoritos, recientes y vistas guardadas del árbol.
     org: tags_view::Organizer,
+    /// Preguntas de los editores de ficheros remotos.
+    editors: text_editor::EditorUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -559,6 +565,7 @@ impl App {
             sync: sync_view::SyncUi::new(),
             shares: share_view::ShareUi::new(),
             org: tags_view::Organizer::load(),
+            editors: Default::default(),
         }
     }
 
@@ -2036,6 +2043,7 @@ impl App {
                                     DesktopState::Closed(_) => ui.visuals().error_fg_color,
                                 },
                             ),
+                            TabKind::Editor(e) => (e.tab_icon(), e.tab_color(ui.visuals())),
                         };
                         let scope = ui.scope(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -2279,6 +2287,8 @@ impl App {
                     (Some(session), TabKind::Terminal(_)) => self.open_terminal(session),
                     (Some(session), TabKind::Sftp(_)) => self.open_sftp(session, None),
                     (Some(session), TabKind::Desktop(_)) => self.open_desktop(session),
+                    // Un fichero se edita en una sola pestaña.
+                    (Some(_), TabKind::Editor(_)) => {}
                 }
             }
             TabAction::MoveFirst(i) => self.move_tab(i, 0),
@@ -2360,6 +2370,13 @@ impl App {
             "",
             Command::ToggleSplit,
         );
+        if self.can_edit_remote() {
+            command(
+                tr("Editar un fichero remoto…"),
+                tr("en una pestaña, sin editor local"),
+                Command::EditRemoteFile,
+            );
+        }
         command(tr("Nuevo equipo…"), "", Command::NewSession);
         command(tr("Nueva carpeta…"), "", Command::NewFolder);
         command(
@@ -2536,6 +2553,7 @@ impl App {
     fn run_command(&mut self, command: Command) {
         match command {
             Command::LocalTerminal => self.open_local_terminal(),
+            Command::EditRemoteFile => self.ask_remote_file(),
             Command::NewSession => self.editor = Some(self.new_session(self.target_folder())),
             Command::NewFolder => {
                 self.folder_editor = Some(FolderEditor::new(self.target_folder()));
@@ -2787,12 +2805,17 @@ impl App {
                 .is_some_and(|server| server.client_count() > 0),
             TabKind::Desktop(view) => view.state == DesktopState::Connected,
             TabKind::Sftp(view) => view.is_transferring(),
+            // (Los cambios sin guardar tienen su propia pregunta.)
+            TabKind::Editor(view) => view.is_saving(),
         }
     }
 
     /// Cierra las pestañas indicadas; si alguna tiene una sesión viva y los
     /// ajustes lo piden, pregunta antes.
     fn request_close(&mut self, indices: &[usize]) {
+        if self.unsaved_guard(indices) {
+            return;
+        }
         let tabs: Vec<&Tab> = indices.iter().filter_map(|i| self.tabs.get(*i)).collect();
         let ids: Vec<u64> = tabs.iter().map(|t| t.id).collect();
         let live: Vec<String> = tabs
@@ -2889,6 +2912,9 @@ impl App {
 
     /// Al pedir el cierre de la ventana con sesiones vivas, pregunta antes.
     fn quit_guard(&mut self, ctx: &egui::Context) {
+        if self.unsaved_quit_guard(ctx) {
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quit_confirmed
             && self.settings.confirm_close
@@ -3174,6 +3200,7 @@ impl App {
         match self.tabs.get_mut(self.active).map(|t| &mut t.kind) {
             Some(TabKind::Terminal(t)) => t.request_focus(),
             Some(TabKind::Desktop(d)) => d.request_focus(),
+            Some(TabKind::Editor(e)) => e.request_focus(),
             _ => {}
         }
     }
@@ -3330,6 +3357,7 @@ impl App {
             || self.pending_close.is_some()
             || self.pending_quit.is_some()
             || self.vault_dialog.is_some()
+            || self.editors.asking()
             || !self.prompts.is_empty();
         if self.settings.app_shortcuts
             && !asking
@@ -3404,6 +3432,7 @@ impl App {
 
     fn active_tab_ui(&mut self, ui: &mut egui::Ui) {
         let mut open_sftp: Option<(Session, Option<SshHandle>)> = None;
+        let mut edit_here: Option<String> = None;
         let mut reconnect = false;
         let mut recorded: Option<Vec<u8>> = None;
         let mut open_bar_settings = false;
@@ -3674,7 +3703,11 @@ impl App {
                     });
                 }
             }
-            TabKind::Sftp(view) => view.ui(ui),
+            TabKind::Sftp(view) => {
+                view.ui(ui);
+                edit_here = view.edit_here.take();
+            }
+            TabKind::Editor(view) => view.ui(ui),
             TabKind::Desktop(view) if tab.x_server => {
                 ui.horizontal(|ui| {
                     status_dot(ui, ok_color());
@@ -3791,6 +3824,9 @@ impl App {
         }
         if let Some((session, handle)) = open_sftp {
             self.open_sftp_for_terminal(session, handle, tab_id);
+        }
+        if let Some(path) = edit_here {
+            self.open_remote_editor(tab_id, path);
         }
         if let Some(bytes) = recorded {
             self.finish_recording(bytes);
@@ -4544,6 +4580,10 @@ impl eframe::App for App {
                     d.poll();
                     secrets.append(&mut d.secrets_to_save);
                 }
+                TabKind::Editor(e) => {
+                    e.poll();
+                    secrets.append(&mut e.secrets_to_save);
+                }
             }
         }
         if let Some(notice) = notices.pop() {
@@ -4809,6 +4849,7 @@ impl eframe::App for App {
         self.sync_window_ui(&ctx);
         self.share_window_ui(&ctx);
         self.palette_ui(&ctx);
+        self.editor_dialogs_ui(&ctx);
         self.close_confirm_ui(&ctx);
         self.quit_guard(&ctx);
         self.recorded_macro_ui(&ctx);

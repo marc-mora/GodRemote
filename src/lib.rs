@@ -23,6 +23,7 @@ pub mod rdp;
 #[cfg(feature = "rdp-integrado")]
 pub mod rdp_client;
 pub mod recents;
+pub mod remote_edit;
 pub mod render;
 pub mod serial;
 pub mod session_log;

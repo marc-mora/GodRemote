@@ -183,6 +183,9 @@ pub struct SftpView {
     pub follow: bool,
     /// Última carpeta del terminal a la que se ha ido.
     followed: Option<String>,
+    /// Fichero remoto que se ha pedido abrir en el editor integrado («📝
+    /// Editar aquí»): lo recoge la aplicación, que es quien abre la pestaña.
+    pub edit_here: Option<String>,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -243,6 +246,8 @@ enum MenuCmd {
     /// Subir o descargar la selección.
     Transfer,
     Edit,
+    /// Abrir en el editor integrado, en una pestaña.
+    EditHere,
     Rename,
     Permissions,
     Delete,
@@ -380,6 +385,7 @@ fn file_list(
                         item(ui, tr("⬅ Descargar"), MenuCmd::Transfer);
                         if !row.is_dir {
                             item(ui, tr("📝 Editar"), MenuCmd::Edit);
+                            item(ui, tr("📝 Editar aquí"), MenuCmd::EditHere);
                         }
                         item(ui, tr("✏ Renombrar…"), MenuCmd::Rename);
                         item(ui, tr("🔒 Permisos…"), MenuCmd::Permissions);
@@ -433,9 +439,20 @@ impl SftpView {
             linked: false,
             follow: true,
             followed: None,
+            edit_here: None,
         };
         view.refresh_local();
         view
+    }
+
+    /// Pide a la tarea SFTP su conexión SSH, para que el editor integrado
+    /// abra otro canal sobre ella en vez de conectar de nuevo.
+    pub fn share_connection(
+        &self,
+    ) -> Option<tokio::sync::oneshot::Receiver<crate::ssh::SshHandle>> {
+        let (reply, handle) = tokio::sync::oneshot::channel();
+        self.client.cmd.send(SftpCmd::Share(reply)).ok()?;
+        Some(handle)
     }
 
     fn new_id(&mut self) -> u64 {
@@ -1326,6 +1343,9 @@ impl SftpView {
                 self.request_transfer(false, self.remote_sel.iter().cloned().collect());
             }
             Some((name, MenuCmd::Edit)) => self.edit_remote(&name),
+            Some((name, MenuCmd::EditHere)) => {
+                self.edit_here = Some(join_remote(&self.remote_path, &name));
+            }
             Some((old, MenuCmd::Rename)) => {
                 self.dialog = Some(Dialog::Rename {
                     name: old.clone(),
