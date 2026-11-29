@@ -12,6 +12,7 @@ argon2 = "0.6"
 base64 = "0.23"
 chacha20poly1305 = "0.11"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+cpal = { version = "0.18", optional = true }
 des = "0.9.0"
 dirs = "7"
 eframe = { version = "0.37", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "clipboard"] }
@@ -25,8 +26,17 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ironrdp-cliprdr = { version = "0.9", optional = true }
 ironrdp-connector = { version = "0.12", optional = true }
 ironrdp-core = { version = "0.3", optional = true }
+# Canales dinámicos y «Display Control» (cambio de tamaño en caliente). Ya
+# venían en el árbol, arrastradas por ironrdp-session.
+ironrdp-displaycontrol = { version = "0.10", optional = true }
+ironrdp-dvc = { version = "0.10", optional = true }
 ironrdp-graphics = { version = "0.11", optional = true }
 ironrdp-pdu = { version = "0.11", optional = true }
+# Sonido del equipo remoto: el canal RDPSND (y RDPDR, sin dispositivos, que
+# Windows quiere junto a él) y la salida de audio de este equipo (cpal; en
+# Linux necesita ALSA: libasound2-dev para compilar, libasound2 para usarlo).
+ironrdp-rdpdr = { version = "0.9", optional = true }
+ironrdp-rdpsnd = { version = "0.11", optional = true }
 ironrdp-session = { version = "0.13", optional = true }
 ironrdp-svc = { version = "0.10", optional = true }
 ironrdp-tokio = { version = "0.12", optional = true }
@@ -111,11 +121,16 @@ aviso-versiones = ["dep:tokio-rustls", "dep:webpki-roots"]
 # Cliente RDP integrado en una pestaña. Sin él, RDP se abre siempre con el
 # cliente externo del sistema.
 rdp-integrado = [
+    "dep:cpal",
     "dep:ironrdp-cliprdr",
     "dep:ironrdp-connector",
     "dep:ironrdp-core",
+    "dep:ironrdp-displaycontrol",
+    "dep:ironrdp-dvc",
     "dep:ironrdp-graphics",
     "dep:ironrdp-pdu",
+    "dep:ironrdp-rdpdr",
+    "dep:ironrdp-rdpsnd",
     "dep:ironrdp-session",
     "dep:ironrdp-svc",
     "dep:ironrdp-tokio",

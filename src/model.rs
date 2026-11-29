@@ -113,6 +113,21 @@ pub struct RdpOptions {
     pub embedded: bool,
     /// Con el cliente integrado: usar el tamaño de la pestaña al conectar.
     pub fit_window: bool,
+    /// Con el cliente integrado y el tamaño de la pestaña: pedir al servidor
+    /// otro tamaño de escritorio cada vez que cambie el de la pestaña, sin
+    /// reconectar (si el servidor lo admite).
+    #[serde(rename = "ajustar_escritorio")]
+    pub dynamic_resize: bool,
+    /// Con el cliente integrado: reproducir aquí el sonido del equipo remoto.
+    #[serde(rename = "sonido")]
+    pub audio: bool,
+}
+
+impl RdpOptions {
+    /// ¿Debe el escritorio remoto seguir al tamaño de la pestaña?
+    pub fn follows_tab_size(&self) -> bool {
+        self.fit_window && self.dynamic_resize
+    }
 }
 
 impl Default for RdpOptions {
@@ -125,6 +140,8 @@ impl Default for RdpOptions {
             clipboard: true,
             embedded: true,
             fit_window: true,
+            dynamic_resize: true,
+            audio: false,
         }
     }
 }

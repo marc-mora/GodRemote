@@ -538,6 +538,21 @@ impl SessionEditor {
                     ui.vertical(|ui| {
                         let fixed_size = if s.rdp.embedded && embedded_rdp {
                             ui.checkbox(&mut s.rdp.fit_window, tr("Usar el tamaño de la pestaña"));
+                            // (Depende de la anterior: va sangrada debajo.)
+                            ui.add_enabled_ui(s.rdp.fit_window, |ui| {
+                                ui.indent("rdp_ajustar_escritorio", |ui| {
+                                    ui.checkbox(
+                                        &mut s.rdp.dynamic_resize,
+                                        tr("Ajustar el escritorio al tamaño de la pestaña"),
+                                    )
+                                    .on_hover_text(tr(
+                                        "Cuando cambia el tamaño de la pestaña se pide al \
+                                         servidor otro tamaño de escritorio, sin reconectar. Si \
+                                         el servidor no lo admite, la imagen se escala como \
+                                         hasta ahora.",
+                                    ));
+                                });
+                            });
                             !s.rdp.fit_window
                         } else {
                             ui.checkbox(&mut s.rdp.fullscreen, tr("Pantalla completa"));
@@ -551,6 +566,16 @@ impl SessionEditor {
                             });
                         });
                         ui.checkbox(&mut s.rdp.clipboard, tr("Compartir portapapeles"));
+                        if s.rdp.embedded && embedded_rdp {
+                            ui.checkbox(
+                                &mut s.rdp.audio,
+                                tr("Reproducir el sonido del equipo remoto"),
+                            )
+                            .on_hover_text(tr(
+                                "Se oye por la salida de audio de este equipo. Si no hay \
+                                 ninguna, se avisa y la sesión sigue sin sonido.",
+                            ));
+                        }
                     });
                     ui.end_row();
                 }

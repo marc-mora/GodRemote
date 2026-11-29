@@ -67,6 +67,11 @@ COPYRIGHT
     "$raiz/empaquetado/linux/aplicacion.desktop" > "$deb/usr/share/applications/$id.desktop"
   local instalado
   instalado="$(du -sk "$deb/usr" | cut -f1)"
+  # La edición completa reproduce el sonido de RDP: necesita ALSA.
+  local sonido=""
+  if [ "$id" = "godremote" ]; then
+    sonido=", libasound2t64 | libasound2"
+  fi
   cat > "$deb/DEBIAN/control" <<CONTROL
 Package: $id
 Version: $version
@@ -74,7 +79,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Installed-Size: $instalado
-Depends: libc6 (>= 2.35), libgl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0
+Depends: libc6 (>= 2.35), libgl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0$sonido
 Recommends: xdg-utils
 Maintainer: marc-mora <marc-mora@users.noreply.github.com>
 Homepage: https://github.com/marc-mora/GodRemote

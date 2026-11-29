@@ -251,7 +251,10 @@ fn wait_outcome(backend: &DesktopBackend) -> Seen {
                 seen.closed = Some(error);
                 return seen;
             }
-            DesktopEvent::ClipboardText(_) | DesktopEvent::Cursor(_) => {}
+            DesktopEvent::ClipboardText(_)
+            | DesktopEvent::Cursor(_)
+            | DesktopEvent::Files(_)
+            | DesktopEvent::Notice { .. } => {}
         }
     }
 }
@@ -328,10 +331,14 @@ fn rdp_embedded_client_end_to_end() {
     }
 
     let dir = tempfile::tempdir().unwrap();
+    // El sonido del remoto, en las sesiones que lo activen, a un WAV (aquí no
+    // hay altavoces).
+    let sound = dir.path().join("sonido.wav");
     // SAFETY: único test de este binario; aún no hay otros hilos.
     unsafe {
         std::env::set_var("GODREMOTE_HOME", dir.path().join("godremote"));
         std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts"));
+        std::env::set_var("GODREMOTE_RDP_SONIDO_WAV", &sound);
     }
     let known = paths::tls_known_hosts_file();
 
@@ -580,6 +587,36 @@ fn rdp_embedded_client_end_to_end() {
 
     // 8. Cierre pedido por la interfaz.
     close(&backend);
+
+    // 8b. Con el sonido del remoto activado: los canales RDPSND y RDPDR se
+    //     anuncian y la sesión va igual (llega el escritorio, se cierra
+    //     limpia). El sonido va al WAV, que queda con su cabecera.
+    let mut with_sound = rig.session.clone();
+    with_sound.rdp.audio = true;
+    let a = answers(false, &[]);
+    let backend = rdp_client::spawn(
+        rig.rt.handle(),
+        with_sound,
+        Some(PASSWORD.into()),
+        (800, 600),
+        prompter(a.clone()),
+    );
+    let seen = wait_outcome(&backend);
+    assert!(
+        seen.connected,
+        "con sonido, cierre inesperado: {:?}",
+        seen.closed
+    );
+    eventually("imagen del escritorio remoto, con sonido", || {
+        share_of(&backend, BACKGROUND) > 0.5
+    });
+    close(&backend);
+    let wav = std::fs::read(&sound).expect("WAV del sonido");
+    assert!(
+        wav.len() >= 44 && &wav[..4] == b"RIFF" && &wav[8..16] == b"WAVEfmt ",
+        "{:?}",
+        &wav[..wav.len().min(44)]
+    );
 
     // 9. Segunda conexión: el certificado ya es de confianza. Sin contraseña
     //    en el baúl se pregunta una vez y, como se pidió guardarla, se avisa

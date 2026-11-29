@@ -66,6 +66,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             openssh-server xvfb xauth x11-apps x11-utils xterm x11vnc socat telnetd procps
+          # ALSA, para compilar el sonido del RDP integrado (cpal).
+          sudo apt-get install -y --no-install-recommends libasound2-dev
           # El servidor RDP de pruebas no está en todas las versiones de Ubuntu:
           # sin él, su prueba se omite sola.
           sudo apt-get install -y --no-install-recommends freerdp3-shadow-x11 || true
@@ -160,6 +162,145 @@ jobs:
           if-no-files-found: ignore
       - name: Compila la edición SSH reforzada
         run: cargo check --locked --all-targets --manifest-path reforzado/Cargo.toml --target-dir target
+      # El cliente RDP integrado contra un Windows de verdad: el servicio de
+      # Escritorio remoto del propio ejecutor (es un Windows Server), por
+      # 127.0.0.1:3389 (tests/rdp_windows.rs). Dos desenlaces distintos:
+      #  - no se pudo preparar el servidor (no hay servicio, no deja poner la
+      #    contraseña, no escucha…): se avisa y la prueba se omite, en verde;
+      #  - el servidor está listo y el cliente falla: el paso falla, en rojo.
+      # Va el último del trabajo: la sesión RDP de la prueba es de la misma
+      # cuenta que corre el ejecutor y no debe estorbar a ningún otro paso
+      # (como el arranque de la aplicación, que necesita su escritorio).
+      # Se usa Windows PowerShell 5.1 (trae de serie todo lo que hace falta),
+      # que lee los guiones sin marca BOM como ANSI: por eso el texto del
+      # guion va SOLO EN ASCII (sin tildes ni eñes).
+      - name: Cliente RDP integrado contra el Escritorio remoto de Windows
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 20
+        run: |
+          function Omitir([string]$motivo) {
+            Write-Host "::endgroup::"
+            Write-Host "::warning title=Prueba RDP contra Windows OMITIDA::No se pudo preparar el Escritorio remoto del ejecutor: $motivo"
+            exit 0
+          }
+          # Diagnostico que no decide nada: si falla, se anota y se sigue.
+          function Diagnostico([string]$titulo, [scriptblock]$orden) {
+            $ErrorActionPreference = 'Continue'
+            Write-Host $titulo
+            try { & $orden 2>&1 | ForEach-Object { Write-Host "  $_" } } catch { Write-Host "  (no disponible: $($_.Exception.Message))" }
+          }
+          function PuertoAbierto {
+            $cliente = New-Object System.Net.Sockets.TcpClient
+            try {
+              $espera = $cliente.BeginConnect('127.0.0.1', 3389, $null, $null)
+              if ($espera.AsyncWaitHandle.WaitOne(2000) -and $cliente.Connected) { return $true }
+              return $false
+            } catch { return $false } finally { $cliente.Close() }
+          }
+          Write-Host "::group::Preparando el Escritorio remoto"
+          try {
+            $sistema = Get-CimInstance Win32_OperatingSystem
+            Write-Host "Sistema: $($sistema.Caption) $($sistema.Version)"
+            # La cuenta con la que corre el ejecutor (no se crea ninguna).
+            $usuario = $env:USERNAME
+            if (-not $usuario) { throw 'no se sabe con que cuenta corre el ejecutor' }
+            Write-Host "Cuenta del ejecutor: $usuario"
+
+            # Clave aleatoria, generada aqui y enmascarada en el registro antes
+            # de usarla. Con mayusculas, minusculas, cifras y simbolos, como
+            # exige la directiva de Windows.
+            $bytes = New-Object byte[] 18
+            [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $clave = 'Gr-' + ([Convert]::ToBase64String($bytes) -replace '[+/=]', 'x') + '-7z'
+            Write-Host "::add-mask::$clave"
+            try {
+              Set-LocalUser -Name $usuario -Password (ConvertTo-SecureString $clave -AsPlainText -Force) -ErrorAction Stop
+            } catch {
+              Write-Host "Set-LocalUser no pudo ($($_.Exception.Message)); se intenta por ADSI"
+              ([ADSI]"WinNT://$env:COMPUTERNAME/$usuario,user").SetPassword($clave)
+            }
+            # Vale de verdad la clave nueva? Asi un fallo posterior del cliente
+            # no se puede achacar a esto.
+            Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+            $contexto = New-Object System.DirectoryServices.AccountManagement.PrincipalContext([System.DirectoryServices.AccountManagement.ContextType]::Machine)
+            if (-not $contexto.ValidateCredentials($usuario, $clave)) {
+              throw 'la clave recien puesta a la cuenta no vale para entrar'
+            }
+            Write-Host "Clave puesta y comprobada."
+
+            # Escritorio remoto activado, con NLA obligatoria.
+            $ts = 'HKLM:\System\CurrentControlSet\Control\Terminal Server'
+            Set-ItemProperty -Path $ts -Name fDenyTSConnections -Value 0
+            Set-ItemProperty -Path "$ts\WinStations\RDP-Tcp" -Name UserAuthentication -Value 1
+            # Que la prueba tenga una sesion propia en vez de quedarse con la
+            # de la cuenta del ejecutor (si la tiene abierta en la consola).
+            try {
+              Set-ItemProperty -Path $ts -Name fSingleSessionPerUser -Value 0 -ErrorAction Stop
+            } catch {
+              Write-Host "fSingleSessionPerUser sin cambiar: $($_.Exception.Message)"
+            }
+            # El cortafuegos no se abre: la prueba entra por 127.0.0.1, que no
+            # pasa por el, y asi el puerto no queda expuesto fuera del ejecutor.
+            # El servicio de audio de Windows (en Windows Server viene parado):
+            # sin el, el sonido no se redirige a la sesion. No es obligatorio:
+            # sin sonido solo falla una comprobacion extra de la prueba.
+            foreach ($audio in 'AudioEndpointBuilder', 'Audiosrv') {
+              try {
+                Set-Service -Name $audio -StartupType Automatic -ErrorAction Stop
+                Start-Service -Name $audio -ErrorAction Stop
+                Write-Host "Servicio ${audio}: $((Get-Service -Name $audio).Status)"
+              } catch {
+                Write-Host "Servicio $audio sin arrancar: $($_.Exception.Message)"
+              }
+            }
+            $servicio = Get-Service -Name TermService
+            Write-Host "Servicio TermService: $($servicio.Status), arranque $($servicio.StartType)"
+            if ($servicio.StartType -eq 'Disabled') { Set-Service -Name TermService -StartupType Manual }
+            if ($servicio.Status -ne 'Running') { Start-Service -Name TermService }
+
+            # A esperar a que escuche; a medio camino se reinicia el servicio.
+            $abierto = $false
+            for ($i = 1; $i -le 30 -and -not $abierto; $i++) {
+              $abierto = PuertoAbierto
+              if (-not $abierto) {
+                if ($i -eq 10) {
+                  Write-Host "Sigue sin escuchar: se reinicia TermService"
+                  Restart-Service -Name TermService -Force
+                }
+                Start-Sleep -Seconds 2
+              }
+            }
+            if (-not $abierto) { throw 'el servicio de Escritorio remoto no escucha en 127.0.0.1:3389' }
+            Write-Host "El Escritorio remoto escucha en 127.0.0.1:3389."
+          } catch {
+            Omitir "$($_.Exception.Message)"
+          }
+          Diagnostico "Grupos de la cuenta (S-1-5-32-544 = Administradores; S-1-5-32-555 = Usuarios de escritorio remoto):" {
+            whoami /groups | Select-String -Pattern 'S-1-5-32-544', 'S-1-5-32-555' | ForEach-Object { $_.Line.Trim() }
+          }
+          Diagnostico "Sesiones antes de la prueba:" { qwinsta }
+          Write-Host "::endgroup::"
+
+          # A partir de aqui el servidor esta listo: si la prueba falla, es
+          # cosa del cliente y el paso debe salir en rojo.
+          $ErrorActionPreference = 'Continue'
+          $env:GODREMOTE_RDP_WINDOWS_USER = $usuario
+          $env:GODREMOTE_RDP_WINDOWS_PASSWORD = $clave
+          $env:GODREMOTE_RDP_WINDOWS_CAPTURAS = Join-Path $PWD 'rdp-windows'
+          cargo test --locked --test rdp_windows -- --nocapture
+          $resultado = $LASTEXITCODE
+          Write-Host "::group::Sesiones despues de la prueba"
+          Diagnostico "Sesiones:" { qwinsta }
+          Write-Host "::endgroup::"
+          exit $resultado
+      # Capturas del escritorio remoto en cada fase de la prueba anterior.
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: rdp-windows
+          path: rdp-windows/*.png
+          if-no-files-found: ignore
 
   # Ejecutables nativos de las dos ediciones y sus paquetes. Solo al etiquetar
   # una versión o al pedirlo a mano.
@@ -211,6 +352,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb libgl1 libegl1 libgl1-mesa-dri \
             libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+          # ALSA, para compilar el sonido del RDP integrado (cpal).
+          sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Compila las dos ediciones
         shell: bash
         run: |

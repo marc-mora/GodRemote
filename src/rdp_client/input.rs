@@ -119,8 +119,12 @@ impl InputEncoder {
                     ));
                 }
             }
-            // El portapapeles y el cierre se atienden en el bucle de sesión.
-            DesktopInput::ClipboardText(_) | DesktopInput::Close => {}
+            // El portapapeles (texto y ficheros), el cambio de tamaño y el
+            // cierre se atienden en el bucle de sesión.
+            DesktopInput::ClipboardText(_)
+            | DesktopInput::Files(_)
+            | DesktopInput::Resize { .. }
+            | DesktopInput::Close => {}
         }
     }
 

@@ -1283,7 +1283,10 @@ impl App {
             }
         };
         let clipboard = session.protocol == Protocol::Vnc || session.rdp.clipboard;
-        Ok(DesktopView::new(backend, clipboard))
+        let mut view = DesktopView::new(backend, clipboard);
+        // El escritorio RDP sigue al tamaño de la pestaña, si así se quiere.
+        view.follow_size = session.protocol == Protocol::Rdp && session.rdp.follows_tab_size();
+        Ok(view)
     }
 
     fn open_desktop(&mut self, session: Session) {
@@ -3800,6 +3803,8 @@ impl App {
                             view.send_combo(&[KeyCode::Meta]);
                             view.request_focus();
                         }
+                        // Ficheros por el portapapeles (RDP) y avisos.
+                        view.header_extras(ui);
                     }
                 });
                 egui::Frame::NONE.show(ui, |ui| view.ui(ui));

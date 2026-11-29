@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
+pub mod files;
+
 /// Rectángulo modificado desde la última vez que se consultó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DirtyRect {
@@ -360,6 +362,15 @@ pub enum DesktopInput {
     },
     /// El portapapeles local contiene este texto.
     ClipboardText(String),
+    /// La pestaña ofrece ahora este espacio a la imagen (en píxeles): el
+    /// escritorio remoto puede adaptarse a él si sabe (hoy, RDP con el canal
+    /// «Display Control»). Quien no sepa lo ignora y la imagen se escala.
+    Resize {
+        width: u32,
+        height: u32,
+    },
+    /// Ficheros por el portapapeles (hoy, solo RDP): quien no sepa lo ignora.
+    Files(files::FileOrder),
     Close,
 }
 
@@ -449,6 +460,11 @@ pub enum DesktopEvent {
     Cursor(DesktopCursor),
     /// Secretos validados que el usuario pidió guardar en el baúl.
     SaveSecrets(Vec<(String, String)>),
+    /// Ficheros por el portapapeles (hoy, solo RDP).
+    Files(files::FileEvent),
+    /// Aviso para el usuario durante la sesión, ya traducido (p. ej. que no
+    /// hay salida de audio).
+    Notice { text: String, error: bool },
     /// Fin de la sesión, con el error si lo hubo.
     Closed(Option<String>),
 }

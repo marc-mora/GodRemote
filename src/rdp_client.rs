@@ -9,20 +9,31 @@
 //! RDP lo habitual son certificados autofirmados): la confianza es «a la
 //! primera» (TOFU) por huella, con [`crate::trust`], y se decide siempre
 //! antes de enviar ninguna credencial.
+//!
+//! Para depurar, con la variable de entorno `GODREMOTE_RDP_TRACE` se anotan
+//! en la salida de errores los pasos del protocolo (qué seguridad se negocia,
+//! tamaños, canales, reactivaciones…). Nunca se anotan credenciales. Con
+//! `GODREMOTE_RDP_SONIDO_WAV=fichero.wav`, el sonido del remoto (si está
+//! activado en la sesión) se guarda en ese fichero en vez de sonar.
 
-use std::sync::MutexGuard;
+use std::collections::VecDeque;
+use std::sync::{Arc, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ironrdp_cliprdr::CliprdrClient;
-use ironrdp_connector::connection_activation::ConnectionActivationState;
+use ironrdp_connector::connection_activation::{
+    ConnectionActivationSequence, ConnectionActivationState,
+};
 use ironrdp_connector::credssp::CredsspSequence;
 use ironrdp_connector::sspi::generator::NetworkRequest;
 use ironrdp_connector::{
     BitmapConfig, ClientConnector, ClientConnectorState, Config, ConnectionResult, ConnectorError,
-    ConnectorErrorKind, ConnectorResult, Credentials, DesktopSize, ServerName,
+    ConnectorErrorKind, ConnectorResult, Credentials, DesktopSize, Sequence as _, ServerName,
 };
 use ironrdp_core::WriteBuf;
+use ironrdp_displaycontrol::client::DisplayControlClient;
+use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::geometry::InclusiveRectangle;
@@ -34,9 +45,10 @@ use ironrdp_pdu::rdp::capability_sets::{
 use ironrdp_pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{
-    ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason, SessionError,
+    ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason, SessionError,
 };
-use ironrdp_tokio::{FramedWrite as _, TokioFramed, single_sequence_step_read, split_tokio_framed};
+use ironrdp_tokio::{FramedWrite as _, TokioFramed, split_tokio_framed};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_rustls::client::TlsStream;
 
@@ -47,12 +59,16 @@ use crate::ssh::{Endpoint, NetStream, Prompter, Route};
 use crate::trf;
 use crate::trust::{self, TrustStatus};
 
+mod audio;
 mod clipboard;
+mod files;
 mod input;
+mod resize;
 mod tls;
 
-use self::clipboard::{ClipSignal, Clipboard, TextClipboard, with_cliprdr};
+use self::clipboard::{ClipChannel, ClipSignal, Clipboard, with_cliprdr};
 use self::input::InputEncoder;
+use self::resize::ResizeTracker;
 
 /// Límite de cada fase posterior a la conexión TCP (negociación, TLS,
 /// autenticación, reactivación).
@@ -69,6 +85,22 @@ const MAX_INPUT_BATCH: usize = 128;
 const KEYBOARD_LAYOUT_EN_US: u32 = 0x0409;
 
 type TlsFramed = TokioFramed<TlsStream<NetStream>>;
+
+/// ¿Se ha pedido la traza del protocolo (`GODREMOTE_RDP_TRACE`)?
+fn tracing() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("GODREMOTE_RDP_TRACE").is_some_and(|v| !v.is_empty()))
+}
+
+/// Anota un paso del protocolo en la salida de errores, si se ha pedido la
+/// traza. Es un registro para depurar: no se traduce.
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        if tracing() {
+            eprintln!("[rdp] {}", format_args!($($arg)*));
+        }
+    };
+}
 
 /// Envía avisos a la interfaz y la despierta.
 #[derive(Clone)]
@@ -190,24 +222,48 @@ async fn run(
     let mut clipboard = Clipboard::new(session.rdp.clipboard);
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel();
     let clip_tx = session.rdp.clipboard.then_some(clip_tx);
+    let sound = open_sound(&session, &emit).await;
 
     // Mientras se conecta se atiende ya la entrada: cerrar la pestaña cancela
-    // la conexión y el portapapeles local se recuerda para anunciarlo luego.
+    // la conexión, y el portapapeles local y el tamaño de la pestaña se
+    // recuerdan para atenderlos luego.
+    let mut tab_size = None;
     let established = tokio::select! {
-        result = connect(&session, password, size, via.as_ref(), &emit, clip_tx) => result?,
-        () = wait_close(&mut input_rx, &mut clipboard) => return Ok(()),
+        result = connect(&session, password, size, via.as_ref(), &emit, clip_tx, sound) => result?,
+        () = wait_close(&mut input_rx, &mut clipboard, &mut tab_size) => return Ok(()),
     };
 
     let desktop = checked_size(established.result.desktop_size)?;
+    trace!(
+        "sesión establecida: escritorio {}×{} (pedido {}×{}), canal E/S {}, canal de usuario {}, \
+         compresión {:?}, entrada {:?}",
+        desktop.width,
+        desktop.height,
+        size.0,
+        size.1,
+        established.result.io_channel_id,
+        established.result.user_channel_id,
+        established.result.compression_type,
+        established.result.input_flags,
+    );
     lock(&frame).resize(u32::from(desktop.width), u32::from(desktop.height));
     if !established.to_save.is_empty() {
         emit.emit(DesktopEvent::SaveSecrets(established.to_save.clone()));
     }
     emit.emit(DesktopEvent::Connected);
 
+    // (La cadena de saltos, si la hay, debe vivir mientras dure la sesión.)
+    let Established {
+        framed,
+        result,
+        _route,
+        ..
+    } = established;
     let mut close_requested = false;
     let result = active_session(
-        established,
+        framed,
+        result,
+        tab_size,
         &mut input_rx,
         &mut clip_rx,
         &mut clipboard,
@@ -216,20 +272,71 @@ async fn run(
         &mut close_requested,
     )
     .await;
+    match &result {
+        Ok(()) => trace!("fin de la sesión (cierre pedido: {close_requested})"),
+        Err(e) => trace!("fin de la sesión con error (cierre pedido: {close_requested}): {e:#}"),
+    }
     // Una vez pedido el cierre, da igual cómo termine la conexión (lo normal
     // es que el servidor la corte sin más).
     if close_requested { Ok(()) } else { result }
 }
 
+/// La salida de audio para el sonido del remoto, si se quiere y se puede
+/// abrir (una sola vez por sesión: vale para todos los intentos de conexión).
+/// Si no se puede, se avisa una vez y la sesión sigue sin sonido.
+async fn open_sound(session: &Session, emit: &Emitter) -> Option<Arc<dyn audio::Sink>> {
+    if !session.rdp.audio {
+        return None;
+    }
+    // (Para depurar: el sonido a un fichero WAV en vez de a los altavoces.)
+    if let Some(path) = std::env::var_os(audio::WAV_ENV).filter(|p| !p.is_empty()) {
+        let path = std::path::PathBuf::from(path);
+        match audio::WavFile::create(&path) {
+            Ok(wav) => {
+                trace!("sonido: se guarda en {}", path.display());
+                return Some(Arc::new(wav));
+            }
+            Err(error) => trace!("sonido: no se pudo crear {}: {error}", path.display()),
+        }
+    }
+    let opened = tokio::task::spawn_blocking(audio::Output::open)
+        .await
+        .unwrap_or_else(|_| Err(tr("error interno").to_string()));
+    match opened {
+        Ok(output) => {
+            trace!(
+                "sonido: salida de audio abierta ({:?})",
+                audio::Sink::layout(&output)
+            );
+            Some(Arc::new(output))
+        }
+        Err(error) => {
+            trace!("sonido: no se pudo abrir la salida de audio: {error}");
+            emit.emit(DesktopEvent::Notice {
+                text: trf!(
+                    "🔇 Sin sonido: no se pudo abrir la salida de audio de este equipo ({error})",
+                    error
+                ),
+                error: false,
+            });
+            None
+        }
+    }
+}
+
 /// Espera a que la interfaz pida cerrar (o suelte el canal de entrada).
+/// Entretanto recuerda el portapapeles local y el último espacio que ofreció
+/// la pestaña (`tab_size`).
 async fn wait_close(
     input_rx: &mut mpsc::UnboundedReceiver<DesktopInput>,
     clipboard: &mut Clipboard,
+    tab_size: &mut Option<(u32, u32)>,
 ) {
     loop {
         match input_rx.recv().await {
             None | Some(DesktopInput::Close) => return,
             Some(DesktopInput::ClipboardText(text)) => clipboard.remember_local(text),
+            Some(DesktopInput::Resize { width, height }) => *tab_size = Some((width, height)),
             Some(_) => {}
         }
     }
@@ -276,6 +383,8 @@ struct Target<'a> {
     size: (u16, u16),
     emit: &'a Emitter,
     clip_tx: Option<mpsc::UnboundedSender<ClipSignal>>,
+    /// Salida para el sonido del remoto (si se quiere y se pudo abrir).
+    sound: Option<Arc<dyn audio::Sink>>,
     /// Camino hasta el servidor: directo o por una cadena de saltos SSH.
     route: Route,
 }
@@ -295,6 +404,7 @@ async fn connect(
     via: Option<&Endpoint>,
     emit: &Emitter,
     clip_tx: Option<mpsc::UnboundedSender<ClipSignal>>,
+    sound: Option<Arc<dyn audio::Sink>>,
 ) -> Result<Established> {
     // Primero la cadena de saltos SSH (si la hay); se reutiliza en cada
     // intento de conexión con el servidor RDP.
@@ -329,6 +439,7 @@ async fn connect(
         size,
         emit,
         clip_tx,
+        sound,
         route,
     };
     let mut secret = Secret {
@@ -347,6 +458,10 @@ async fn connect(
             Attempt::Retry => {}
             Attempt::AuthRejected(detail) => {
                 secret.rejected += 1;
+                trace!(
+                    "credenciales rechazadas ({} de {MAX_PASSWORD_ATTEMPTS}): {detail}",
+                    secret.rejected
+                );
                 if secret.rejected >= MAX_PASSWORD_ATTEMPTS {
                     bail!(
                         "{}",
@@ -407,6 +522,10 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
 
     emit.status(trf!("Conectando a {host}:{port}…", host, port));
     let connection = target.route.connect_with_addr(host, port).await?;
+    trace!(
+        "TCP con {host}:{port} abierto (local {:?}, remoto {:?})",
+        connection.local_addr, connection.peer_addr
+    );
     let stream = connection.stream;
     // A través de un salto no hay socket propio: se usan direcciones neutras.
     let client_addr = connection
@@ -422,10 +541,32 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
     // La negociación va en claro y antes de saber con quién se habla: el
     // conector se crea sin credenciales (ni siquiera el usuario, que si no
     // viajaría en la petición inicial) y se le dan al confiar en el servidor.
-    let mut connector = ClientConnector::new(build_config(target)?, client_addr);
+    let mut connector = ClientConnector::new(
+        build_config(target.size, target.domain.clone(), target.sound.is_some())?,
+        client_addr,
+    );
     if let Some(tx) = &target.clip_tx {
-        connector
-            .attach_static_channel(CliprdrClient::new(Box::new(TextClipboard::new(tx.clone()))));
+        connector.attach_static_channel(CliprdrClient::new(Box::new(ClipChannel::new(tx.clone()))));
+    }
+    if let Some(sink) = &target.sound {
+        // El sonido llega por RDPSND. Windows lo quiere junto a RDPDR (aquí
+        // sin dispositivos que compartir), como hacen mstsc y FreeRDP.
+        connector.attach_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(
+            audio::RemoteSound::new(sink.clone()),
+        )));
+        connector.attach_static_channel(ironrdp_rdpdr::Rdpdr::new(
+            Box::new(ironrdp_rdpdr::NoopRdpdrBackend),
+            "GodRemote".into(),
+        ));
+    }
+    if target.session.rdp.follows_tab_size() {
+        // Canales dinámicos, con el de «Display Control»: por él se pide
+        // otro tamaño de escritorio sin reconectar. Si el servidor no lo
+        // abre, todo sigue como siempre (la imagen se escala).
+        connector.attach_static_channel(
+            DrdynvcClient::new()
+                .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))),
+        );
     }
     let mut framed = TokioFramed::new(stream);
     let should_upgrade = phase(
@@ -433,13 +574,26 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
         ironrdp_tokio::connect_begin(&mut framed, &mut connector),
     )
     .await?
-    .map_err(|e| connector_error(tr("Fallo al negociar la conexión"), &e))?;
+    .map_err(|e| {
+        trace!(
+            "la negociación X.224 falló: {} [{:?}]",
+            e.report(),
+            e.kind()
+        );
+        connector_error(tr("Fallo al negociar la conexión"), &e)
+    })?;
     // ¿Ha elegido el servidor autenticación de red (NLA/CredSSP)?
     let nla = matches!(
         connector.state,
         ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol }
             if selected_protocol.intersects(SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX)
     );
+    if let ClientConnectorState::EnhancedSecurityUpgrade { selected_protocol } = connector.state {
+        trace!(
+            "negociación X.224: el servidor elige {selected_protocol:?} (autenticación de red: {})",
+            if nla { "sí" } else { "no" }
+        );
+    }
     let (stream, leftover) = framed.into_inner();
     if !leftover.is_empty() {
         bail!(
@@ -463,11 +617,21 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
 
     // Confianza en el certificado: siempre antes de enviar credenciales.
     let fingerprint = trust::fingerprint(&certificate);
+    trace!(
+        "TLS establecido: {:?}, {:?}; certificado de {} bytes, huella {fingerprint}",
+        tls.get_ref().1.protocol_version(),
+        tls.get_ref()
+            .1
+            .negotiated_cipher_suite()
+            .map(|suite| suite.suite()),
+        certificate.len()
+    );
     let known_hosts = crate::paths::tls_known_hosts_file();
     let mut asked = false;
     match trust::check(&known_hosts, host, port, &fingerprint)? {
-        TrustStatus::Trusted => {}
+        TrustStatus::Trusted => trace!("certificado ya de confianza"),
         TrustStatus::Unknown => {
+            trace!("certificado desconocido: se pregunta al usuario");
             // («certificado TLS» no se enseña: es la marca por la que la
             // interfaz distingue esta pregunta de la de una clave SSH.)
             let accepted = emit
@@ -515,6 +679,7 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
     }
     if asked {
         // El usuario puede haber tardado más de lo que el servidor espera.
+        trace!("se preguntó al usuario: se reconecta con una conexión nueva");
         return Ok(Attempt::Retry);
     }
     let password = secret.password.clone().unwrap_or_default();
@@ -544,6 +709,13 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
             );
         };
         public_key = tls::server_public_key(&certificate)?;
+        trace!(
+            "CredSSP (NTLM) con {selected_protocol:?}: usuario de {} caracteres, dominio {:?}, \
+             clave pública de {} bytes",
+            user.chars().count(),
+            connector.config.domain,
+            public_key.len()
+        );
         let (sequence, ts_request) = CredsspSequence::init(
             connector.config.credentials.clone(),
             connector.config.domain.as_deref(),
@@ -566,11 +738,13 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
         )
         .await?;
         if let Err(e) = outcome {
+            trace!("CredSSP falló: {} [{:?}]", e.report(), e.kind());
             return match credssp_rejection(&e) {
                 Some(detail) => Ok(Attempt::AuthRejected(detail)),
                 None => Err(connector_error(tr("Fallo en la autenticación (NLA)"), &e)),
             };
         }
+        trace!("CredSSP completado: el servidor acepta las credenciales");
         connector.mark_credssp_as_done();
     }
 
@@ -587,7 +761,14 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
         ),
     )
     .await?
-    .map_err(|e| connector_error(tr("No se pudo establecer la sesión"), &e))?;
+    .map_err(|e| {
+        trace!(
+            "el establecimiento de la sesión falló: {} [{:?}]",
+            e.report(),
+            e.kind()
+        );
+        connector_error(tr("No se pudo establecer la sesión"), &e)
+    })?;
     let result = outcome.into_connected().map_err(|_| {
         anyhow!(
             "{}",
@@ -610,7 +791,7 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
 
 /// Configuración del conector, aún sin credenciales (se añaden al confiar
 /// en el servidor).
-fn build_config(target: &Target<'_>) -> Result<Config> {
+fn build_config(size: (u16, u16), domain: Option<String>, audio: bool) -> Result<Config> {
     let codecs = client_codecs_capabilities(&[]).map_err(|e| {
         anyhow!(
             "{}",
@@ -626,8 +807,8 @@ fn build_config(target: &Target<'_>) -> Result<Config> {
     };
     Ok(Config {
         desktop_size: DesktopSize {
-            width: target.size.0,
-            height: target.size.1,
+            width: size.0,
+            height: size.1,
         },
         monitor_layout: None,
         desktop_scale_factor: 0,
@@ -646,7 +827,7 @@ fn build_config(target: &Target<'_>) -> Result<Config> {
             username: String::new(),
             password: String::new(),
         },
-        domain: target.domain.clone(),
+        domain,
         client_build: 0,
         client_name: "GodRemote".into(),
         keyboard_type: KeyboardType::IBM_ENHANCED,
@@ -671,7 +852,8 @@ fn build_config(target: &Target<'_>) -> Result<Config> {
         platform,
         hardware_id: None,
         request_data: None,
-        enable_audio_playback: false,
+        // Sin el sonido del remoto aquí, tampoco suena allí.
+        enable_audio_playback: audio,
         enable_audio_capture: false,
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
@@ -776,15 +958,60 @@ fn session_error(error: SessionError) -> anyhow::Error {
 // Sesión activa
 // ---------------------------------------------------------------------------
 
-async fn active_session(
-    established: Established,
+/// Cómo interpretar el fin de la sesión que anuncia el servidor.
+fn termination(reason: GracefulDisconnectReason) -> Result<()> {
+    trace!("el servidor termina la sesión: {reason:?}");
+    match reason {
+        GracefulDisconnectReason::UserInitiated | GracefulDisconnectReason::ServerInitiated => {
+            Ok(())
+        }
+        // IronRDP solo da el texto del motivo. El más común, que el usuario
+        // cierre su sesión en el remoto, no es un error.
+        GracefulDisconnectReason::Other(description)
+            if description.contains("user logging off") =>
+        {
+            Ok(())
+        }
+        GracefulDisconnectReason::Other(description) => Err(anyhow!(
+            "{}",
+            trf!("El servidor cerró la sesión: {description}", description)
+        )),
+    }
+}
+
+/// Espera hasta el instante dado; sin él, para siempre.
+async fn wait_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn connection_lost_error(error: std::io::Error) -> anyhow::Error {
+    if error.kind() == std::io::ErrorKind::UnexpectedEof {
+        anyhow!("{}", tr("El servidor cerró la conexión"))
+    } else {
+        anyhow!(error).context(tr("Se perdió la conexión con el servidor"))
+    }
+}
+
+/// Fase activa de la sesión, hasta que termina. `tab_size` es el espacio que
+/// ofreció la pestaña mientras se conectaba, si lo hizo.
+#[allow(clippy::too_many_arguments)]
+async fn active_session<S>(
+    framed: TokioFramed<S>,
+    result: ConnectionResult,
+    tab_size: Option<(u32, u32)>,
     input_rx: &mut mpsc::UnboundedReceiver<DesktopInput>,
     clip_rx: &mut mpsc::UnboundedReceiver<ClipSignal>,
     clipboard: &mut Clipboard,
     frame: &SharedFrame,
     emit: &Emitter,
     close_requested: &mut bool,
-) -> Result<()> {
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + Sync + Unpin,
+{
     let ConnectionResult {
         io_channel_id,
         user_channel_id,
@@ -798,8 +1025,8 @@ async fn active_session(
         activation_factory,
         compression_type,
         ..
-    } = established.result;
-    let (mut reader, mut writer) = split_tokio_framed(established.framed);
+    } = result;
+    let (mut reader, mut writer) = split_tokio_framed(framed);
     let mut image = DecodedImage::new(PixelFormat::RgbA32, desktop_size.width, desktop_size.height);
     let mut stage = ActiveStageBuilder {
         static_channels,
@@ -813,6 +1040,15 @@ async fn active_session(
     }
     .build();
     let mut encoder = InputEncoder::new(desktop_size, input_flags);
+    // Tamaño que quiere la pestaña frente al que tiene el escritorio.
+    let mut resize = ResizeTracker::new((desktop_size.width, desktop_size.height));
+    if let Some((width, height)) = tab_size {
+        resize.want(width, height, std::time::Instant::now());
+    }
+    // ¿Se ha anotado ya en la traza que el canal «Display Control» está listo?
+    let mut display_control_traced = false;
+    // Actualizaciones recibidas durante una reactivación, por atender.
+    let mut backlog: VecDeque<Vec<u8>> = VecDeque::new();
 
     // Vencimientos internos del canal de portapapeles.
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -835,85 +1071,110 @@ async fn active_session(
     }
 
     loop {
-        let grace = async {
-            match closing {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                None => std::future::pending().await,
-            }
-        };
-        let outputs = tokio::select! {
-            pdu = reader.read_pdu() => match pdu {
-                Ok((action, payload)) => stage
-                    .process(&mut image, action, &payload, reader.last_read_at())
-                    .map_err(session_error)?,
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    bail!("{}", tr("El servidor cerró la conexión"))
-                }
-                Err(e) => {
-                    return Err(anyhow!(e).context(tr("Se perdió la conexión con el servidor")));
-                }
-            },
-            input = input_rx.recv(), if closing.is_none() => {
-                let mut events = Vec::new();
-                let mut outputs = Vec::new();
-                let mut close = false;
-                let mut next = input;
-                // Se agrupa lo que haya pendiente (ráfagas de movimiento…).
-                loop {
-                    match next {
-                        None | Some(DesktopInput::Close) => {
-                            close = true;
+        let outputs = if let Some(update) = backlog.pop_front() {
+            stage
+                .process(&mut image, ironrdp_pdu::Action::FastPath, &update, None)
+                .map_err(session_error)?
+        } else {
+            // Hasta cuándo se espera al servidor tras pedir el cierre.
+            let grace = wait_until(closing);
+            // Cuándo llevará quieto lo suficiente el tamaño de la pestaña.
+            let settled = wait_until(
+                resize
+                    .deadline(std::time::Instant::now())
+                    .filter(|_| closing.is_none())
+                    .map(tokio::time::Instant::from_std),
+            );
+            tokio::select! {
+                pdu = reader.read_pdu() => {
+                    let (action, payload) = pdu.map_err(connection_lost_error)?;
+                    stage
+                        .process(&mut image, action, &payload, reader.last_read_at())
+                        .map_err(session_error)?
+                },
+                input = input_rx.recv(), if closing.is_none() => {
+                    let mut events = Vec::new();
+                    let mut outputs = Vec::new();
+                    let mut file_events = Vec::new();
+                    let mut close = false;
+                    let mut next = input;
+                    // Se agrupa lo que haya pendiente (ráfagas de movimiento…).
+                    loop {
+                        match next {
+                            None | Some(DesktopInput::Close) => {
+                                close = true;
+                                break;
+                            }
+                            Some(DesktopInput::ClipboardText(text)) => {
+                                outputs.extend(with_cliprdr(&mut stage, |cliprdr| {
+                                    clipboard.local_copy(text, cliprdr)
+                                }));
+                            }
+                            Some(DesktopInput::Resize { width, height }) => {
+                                resize.want(width, height, std::time::Instant::now());
+                            }
+                            Some(DesktopInput::Files(order)) => {
+                                outputs.extend(with_cliprdr(&mut stage, |cliprdr| {
+                                    let reply = clipboard.file_order(order, cliprdr);
+                                    file_events.extend(reply.events);
+                                    reply.messages
+                                }));
+                            }
+                            Some(other) => encoder.push(other, &mut events),
+                        }
+                        if events.len() >= MAX_INPUT_BATCH {
                             break;
                         }
-                        Some(DesktopInput::ClipboardText(text)) => {
-                            outputs.extend(with_cliprdr(&mut stage, |cliprdr| {
-                                clipboard.local_copy(text, cliprdr)
-                            }));
+                        match input_rx.try_recv() {
+                            Ok(more) => next = Some(more),
+                            Err(_) => break,
                         }
-                        Some(other) => encoder.push(other, &mut events),
                     }
-                    if events.len() >= MAX_INPUT_BATCH {
-                        break;
+                    if !events.is_empty() {
+                        let mut sent = stage
+                            .process_fastpath_input(&mut image, &events)
+                            .map_err(session_error)?;
+                        sent.append(&mut outputs);
+                        outputs = sent;
                     }
-                    match input_rx.try_recv() {
-                        Ok(more) => next = Some(more),
-                        Err(_) => break,
+                    for event in file_events {
+                        emit.emit(DesktopEvent::Files(event));
                     }
-                }
-                if !events.is_empty() {
-                    let mut sent = stage
-                        .process_fastpath_input(&mut image, &events)
-                        .map_err(session_error)?;
-                    sent.append(&mut outputs);
-                    outputs = sent;
-                }
-                if close {
-                    *close_requested = true;
-                    closing = Some(tokio::time::Instant::now() + CLOSE_GRACE);
-                    outputs.extend(stage.graceful_shutdown().map_err(session_error)?);
-                }
-                outputs
-            },
-            signal = clip_rx.recv(), if clipboard.enabled => match signal {
-                Some(signal) => {
-                    let mut text = None;
-                    let outputs = with_cliprdr(&mut stage, |cliprdr| {
-                        let reply = clipboard.on_signal(signal, cliprdr);
-                        text = reply.text;
-                        reply.messages
-                    });
-                    if let Some(text) = text {
-                        emit.emit(DesktopEvent::ClipboardText(text));
+                    if close {
+                        trace!("la interfaz pide cerrar: cierre ordenado");
+                        *close_requested = true;
+                        closing = Some(tokio::time::Instant::now() + CLOSE_GRACE);
+                        outputs.extend(stage.graceful_shutdown().map_err(session_error)?);
                     }
                     outputs
-                }
-                None => {
-                    clipboard.enabled = false;
-                    Vec::new()
-                }
-            },
-            _ = ticker.tick() => with_cliprdr(&mut stage, |cliprdr| cliprdr.drive_timeouts().ok()),
-            () = grace => return Ok(()),
+                },
+                signal = clip_rx.recv(), if clipboard.enabled => match signal {
+                    Some(signal) => {
+                        let mut text = None;
+                        let mut file_events = Vec::new();
+                        let outputs = with_cliprdr(&mut stage, |cliprdr| {
+                            let reply = clipboard.on_signal(signal, cliprdr);
+                            text = reply.text;
+                            file_events = reply.events;
+                            reply.messages
+                        });
+                        if let Some(text) = text {
+                            emit.emit(DesktopEvent::ClipboardText(text));
+                        }
+                        for event in file_events {
+                            emit.emit(DesktopEvent::Files(event));
+                        }
+                        outputs
+                    }
+                    None => {
+                        clipboard.enabled = false;
+                        Vec::new()
+                    }
+                },
+                _ = ticker.tick() => with_cliprdr(&mut stage, |cliprdr| cliprdr.drive_timeouts().ok()),
+                () = settled => Vec::new(),
+                () = grace => return Ok(()),
+            }
         };
 
         let mut painted = false;
@@ -931,79 +1192,41 @@ async fn active_session(
                     blit(frame, &image, &region);
                     painted = true;
                 }
-                ActiveStageOutput::Terminate(reason) => {
-                    return match reason {
-                        GracefulDisconnectReason::UserInitiated
-                        | GracefulDisconnectReason::ServerInitiated => Ok(()),
-                        // IronRDP solo da el texto del motivo. El más común,
-                        // que el usuario cierre su sesión en el remoto, no es
-                        // un error.
-                        GracefulDisconnectReason::Other(description)
-                            if description.contains("user logging off") =>
-                        {
-                            Ok(())
-                        }
-                        GracefulDisconnectReason::Other(description) => Err(anyhow!(
-                            "{}",
-                            trf!("El servidor cerró la sesión: {description}", description)
-                        )),
-                    };
+                ActiveStageOutput::Terminate(reason) => return termination(reason),
+                ActiveStageOutput::DeactivateAll if closing.is_some() => {
+                    // Ya se ha pedido el cierre: no hay sesión que reactivar.
+                    trace!("el servidor desactiva la sesión mientras se cierra: fin");
+                    return Ok(());
                 }
                 ActiveStageOutput::DeactivateAll => {
                     // Secuencia de desactivación-reactivación: el servidor
                     // renegocia capacidades (p. ej. al cambiar de resolución).
-                    let mut sequence = activation_factory.create();
-                    let mut buf = WriteBuf::new();
-                    let size = loop {
-                        let written = phase(
-                            tr("reactivando la sesión"),
-                            single_sequence_step_read(&mut reader, &mut sequence, &mut buf),
-                        )
-                        .await?
-                        .map_err(|e| connector_error(tr("Fallo al reactivar la sesión"), &e))?;
-                        if written.size().is_some() {
-                            writer
-                                .write_all(buf.filled())
-                                .await
-                                .context(tr("Se perdió la conexión con el servidor"))?;
+                    trace!("el servidor desactiva la sesión: se renegocian las capacidades");
+                    let size = match reactivate(
+                        &mut reader,
+                        &mut writer,
+                        &mut stage,
+                        &mut image,
+                        &mut encoder,
+                        activation_factory.create(),
+                    )
+                    .await?
+                    {
+                        Reactivation::Done { size, early } => {
+                            // Lo que el servidor pintó ya para el escritorio
+                            // nuevo se atiende en cuanto exista su imagen.
+                            backlog = early.into();
+                            size
                         }
-                        match sequence.connection_activation_state() {
-                            ConnectionActivationState::Finalized {
-                                desktop_size,
-                                share_id,
-                                input_flags,
-                                static_channel_chunk_size,
-                                enable_server_pointer,
-                                pointer_software_rendering,
-                                ..
-                            } => {
-                                if !stage.reactivate(
-                                    sequence.io_channel_id(),
-                                    sequence.user_channel_id(),
-                                    share_id,
-                                    enable_server_pointer,
-                                    pointer_software_rendering,
-                                    static_channel_chunk_size,
-                                ) {
-                                    bail!(
-                                        "{}",
-                                        tr(
-                                            "El servidor negoció parámetros no válidos al reactivar"
-                                        )
-                                    );
-                                }
-                                encoder.set_capabilities(input_flags);
-                                break checked_size(desktop_size)?;
-                            }
-                            ConnectionActivationState::Redirected { .. } => bail!(
-                                "{}",
-                                tr("El servidor pidió una redirección a otro equipo, no soportada")
-                            ),
-                            _ => {}
-                        }
+                        Reactivation::Terminated(reason) => return termination(reason),
                     };
+                    trace!(
+                        "sesión reactivada: escritorio {}×{}",
+                        size.width, size.height
+                    );
                     image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
                     encoder.set_size(size);
+                    resize.applied((size.width, size.height));
                     lock(frame).resize(u32::from(size.width), u32::from(size.height));
                     painted = true;
                 }
@@ -1014,6 +1237,184 @@ async fn active_session(
         }
         if painted {
             emit.prompter.wake();
+        }
+
+        // ¿Toca pedir otro tamaño de escritorio?
+        if closing.is_none() {
+            let ready = stage.display_control_ready() == Some(true);
+            if ready && !display_control_traced {
+                display_control_traced = true;
+                trace!(
+                    "canal «Display Control» listo; el servidor anuncia {:?}",
+                    stage.display_control_capabilities()
+                );
+            }
+            if let Some((width, height)) = resize.due(std::time::Instant::now(), ready) {
+                trace!("se pide al servidor un escritorio de {width}×{height}");
+                match stage.encode_resize(u32::from(width), u32::from(height), None, None) {
+                    Some(Ok(request)) => writer
+                        .write_all(&request)
+                        .await
+                        .context(tr("Se perdió la conexión con el servidor"))?,
+                    // No poder pedirlo no es motivo para perder la sesión:
+                    // la imagen se seguirá escalando.
+                    Some(Err(e)) => trace!("no se pudo pedir el cambio de tamaño: {}", e.report()),
+                    None => trace!("el canal «Display Control» ya no está disponible"),
+                }
+            }
+        }
+    }
+}
+
+/// Actualizaciones gráficas que se guardan, como mucho, mientras dura una
+/// reactivación (el resto se descarta: el servidor repinta al terminar).
+const MAX_EARLY_UPDATES: usize = 512;
+
+/// Resultado de una secuencia de desactivación-reactivación.
+enum Reactivation {
+    /// Sesión reactivada.
+    Done {
+        /// Tamaño nuevo del escritorio.
+        size: DesktopSize,
+        /// Actualizaciones gráficas (de vía rápida) que el servidor envió
+        /// antes de terminar la secuencia, ya para el escritorio nuevo.
+        early: Vec<Vec<u8>>,
+    },
+    /// El servidor ha terminado la sesión en lugar de reactivarla.
+    Terminated(GracefulDisconnectReason),
+}
+
+/// ¿Es `payload` un PDU del canal de E/S (el que lleva la reactivación)?
+fn for_io_channel(action: ironrdp_pdu::Action, payload: &[u8], io_channel_id: u16) -> bool {
+    action == ironrdp_pdu::Action::X224
+        && ironrdp_pdu::mcs::decode_send_data_indication(payload)
+            .is_ok_and(|data| data.channel_id == io_channel_id)
+}
+
+/// Atiende la secuencia de desactivación-reactivación que inicia el servidor
+/// (p. ej. al cambiar el tamaño del escritorio) hasta que la sesión vuelve a
+/// estar activa.
+///
+/// Entretanto el servidor puede seguir hablando por los demás canales
+/// (portapapeles, canales dinámicos…): eso se atiende como siempre, sin
+/// confundirlo con la reactivación. Las actualizaciones gráficas que lleguen
+/// antes de conocerse el escritorio nuevo se descartan (son del viejo); las
+/// posteriores se devuelven para atenderlas cuando exista la imagen nueva.
+async fn reactivate<R, W>(
+    reader: &mut TokioFramed<R>,
+    writer: &mut TokioFramed<W>,
+    stage: &mut ActiveStage,
+    image: &mut DecodedImage,
+    encoder: &mut InputEncoder,
+    mut sequence: ConnectionActivationSequence,
+) -> Result<Reactivation>
+where
+    R: AsyncRead + Send + Sync + Unpin,
+    W: AsyncWrite + Send + Sync + Unpin,
+{
+    let io_channel_id = sequence.io_channel_id();
+    let mut buf = WriteBuf::new();
+    let mut early = Vec::new();
+    loop {
+        buf.clear();
+        let step = if sequence.next_pdu_hint().is_some() {
+            let (action, payload) = phase(tr("reactivando la sesión"), reader.read_pdu())
+                .await?
+                .map_err(connection_lost_error)?;
+            if action == ironrdp_pdu::Action::FastPath {
+                // Ya se sabe cómo es el escritorio nuevo cuando el servidor
+                // ha enviado sus capacidades (lo que sigue es el remate).
+                let known = matches!(
+                    sequence.connection_activation_state(),
+                    ConnectionActivationState::ConnectionFinalization { .. }
+                );
+                if known && early.len() < MAX_EARLY_UPDATES {
+                    early.push(payload.to_vec());
+                } else {
+                    trace!(
+                        "reactivación: se descarta una actualización de {} bytes llegada a \
+                         destiempo",
+                        payload.len()
+                    );
+                }
+                continue;
+            }
+            if !for_io_channel(action, &payload, io_channel_id) {
+                trace!(
+                    "reactivación: {} bytes de otro canal, se atienden aparte",
+                    payload.len()
+                );
+                let outputs = stage
+                    .process(image, action, &payload, reader.last_read_at())
+                    .map_err(session_error)?;
+                for output in outputs {
+                    match output {
+                        ActiveStageOutput::ResponseFrame(data) if !data.is_empty() => writer
+                            .write_all(&data)
+                            .await
+                            .context(tr("Se perdió la conexión con el servidor"))?,
+                        ActiveStageOutput::Terminate(reason) => {
+                            return Ok(Reactivation::Terminated(reason));
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            sequence.step(&payload, reader.last_read_at(), &mut buf)
+        } else {
+            sequence.step_no_input(&mut buf)
+        };
+        let written = step.map_err(|e| {
+            trace!("la reactivación falló: {} [{:?}]", e.report(), e.kind());
+            connector_error(tr("Fallo al reactivar la sesión"), &e)
+        })?;
+        if written.size().is_some() {
+            writer
+                .write_all(buf.filled())
+                .await
+                .context(tr("Se perdió la conexión con el servidor"))?;
+        }
+        match sequence.connection_activation_state() {
+            ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                input_flags,
+                static_channel_chunk_size,
+                enable_server_pointer,
+                pointer_software_rendering,
+                ..
+            } => {
+                if !stage.reactivate(
+                    sequence.io_channel_id(),
+                    sequence.user_channel_id(),
+                    share_id,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    static_channel_chunk_size,
+                ) {
+                    bail!(
+                        "{}",
+                        tr("El servidor negoció parámetros no válidos al reactivar")
+                    );
+                }
+                encoder.set_capabilities(input_flags);
+                if !early.is_empty() {
+                    trace!(
+                        "reactivación: {} actualizaciones llegaron antes de terminar",
+                        early.len()
+                    );
+                }
+                return Ok(Reactivation::Done {
+                    size: checked_size(desktop_size)?,
+                    early,
+                });
+            }
+            ConnectionActivationState::Redirected { .. } => bail!(
+                "{}",
+                tr("El servidor pidió una redirección a otro equipo, no soportada")
+            ),
+            _ => {}
         }
     }
 }
@@ -1060,8 +1461,26 @@ fn blit(frame: &SharedFrame, image: &DecodedImage, region: &InclusiveRectangle) 
 }
 
 #[cfg(test)]
+mod session_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_tab_size_announced_while_connecting_is_kept() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for width in [900, 1000, 1100] {
+            tx.send(DesktopInput::Resize { width, height: 700 })
+                .unwrap();
+        }
+        tx.send(DesktopInput::PointerMove { x: 1, y: 1 }).unwrap();
+        tx.send(DesktopInput::Close).unwrap();
+        let mut clipboard = Clipboard::new(true);
+        let mut tab_size = None;
+        wait_close(&mut rx, &mut clipboard, &mut tab_size).await;
+        assert_eq!(tab_size, Some((1100, 700)));
+    }
 
     #[test]
     fn sizes_are_clamped() {

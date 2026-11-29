@@ -733,7 +733,9 @@ fn apply_input(st: &mut Server, input: DesktopInput) {
             st.input_wheel(delta, horizontal);
         }
         DesktopInput::ClipboardText(text) => st.offer_clipboard(text),
-        DesktopInput::Close => {}
+        // (La pantalla X cambia de tamaño por otro camino: `XServer::resize`;
+        // y no pasa ficheros por el portapapeles.)
+        DesktopInput::Resize { .. } | DesktopInput::Files(_) | DesktopInput::Close => {}
     }
 }
 

@@ -11,6 +11,8 @@ use crate::desktop::{
 use crate::i18n::tr;
 use crate::trf;
 
+mod files;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DesktopState {
     Connecting(String),
@@ -400,6 +402,11 @@ pub struct DesktopView {
     want_focus: bool,
     /// Espacio que tuvo la imagen la última vez que se dibujó (en puntos).
     pub last_area: egui::Vec2,
+    /// Avisar al escritorio remoto del espacio de la pestaña cada vez que
+    /// cambie, para que se adapte a él si sabe (RDP con «Display Control»).
+    pub follow_size: bool,
+    /// Último espacio del que se avisó.
+    announced_area: Option<(u32, u32)>,
     /// Entregar el portapapeles local al recibir el foco, sin esperar a
     /// Ctrl+V (las aplicaciones X pegan con el botón central o
     /// Mayús+Insert, no con Ctrl+V).
@@ -410,6 +417,8 @@ pub struct DesktopView {
     last_frame: u64,
     /// Puntero que pide el escritorio remoto.
     cursor: CursorPainter,
+    /// Ficheros por el portapapeles (RDP).
+    files: files::FileTransfers,
 }
 
 impl DesktopView {
@@ -429,10 +438,13 @@ impl DesktopView {
             remote_clipboard: None,
             want_focus: true,
             last_area: egui::Vec2::ZERO,
+            follow_size: false,
+            announced_area: None,
             clipboard_on_focus: false,
             was_focused: false,
             last_frame: 0,
             cursor: CursorPainter::default(),
+            files: files::FileTransfers::default(),
         }
     }
 
@@ -524,7 +536,13 @@ impl DesktopView {
                 }
                 DesktopEvent::Cursor(cursor) => self.cursor.set(cursor),
                 DesktopEvent::SaveSecrets(s) => self.secrets_to_save.extend(s),
+                DesktopEvent::Files(event) => self.files.on_event(event),
+                DesktopEvent::Notice { text, error } => {
+                    self.files
+                        .on_event(crate::desktop::files::FileEvent::Notice { text, error });
+                }
                 DesktopEvent::Closed(err) => {
+                    self.files.closed();
                     self.keys.clear();
                     self.buttons = [false; 3];
                     self.state = DesktopState::Closed(err);
@@ -602,6 +620,20 @@ impl DesktopView {
 
         let avail = ui.available_size();
         self.last_area = avail;
+        if self.follow_size {
+            // (Con la ventana minimizada o la pestaña casi sin sitio no hay
+            // tamaño que merezca pedirse.)
+            let area = (avail.x.round() as u32, avail.y.round() as u32);
+            if area.0 >= 64 && area.1 >= 64 && self.announced_area != Some(area) {
+                self.announced_area = Some(area);
+                self.send(DesktopInput::Resize {
+                    width: area.0,
+                    height: area.1,
+                });
+            }
+        }
+        // Ficheros que se arrastran desde el sistema hasta la pestaña.
+        let dragging_files = self.accept_dropped_files(ui);
         let (area, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
         let (rw, rh) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
         // Se reduce para caber, pero nunca se amplía (se vería borroso).
@@ -617,6 +649,9 @@ impl DesktopView {
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+        if dragging_files {
+            Self::drop_hint(ui, area);
         }
         let size = self.size;
         let to_remote = |pos: Pos2| -> (u16, u16) {
@@ -733,6 +768,7 @@ impl DesktopView {
             let mut send = self.sender();
             self.keys.sync_modifiers(modifiers, &mut send);
         }
+        self.flush_pending_offer(ui);
         // El puntero que pide el escritorio remoto, mientras esté encima (o
         // se esté arrastrando algo que empezó en él).
         if let Some(pos) = ui.input(|i| i.pointer.latest_pos())

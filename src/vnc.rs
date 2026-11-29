@@ -668,6 +668,9 @@ where
                         wr.write_all(&m).await?;
                     }
                 }
+                // El tamaño lo decide el servidor VNC (la imagen se escala) y
+                // VNC no pasa ficheros por el portapapeles.
+                Some(DesktopInput::Resize { .. } | DesktopInput::Files(_)) => {}
             },
             n = rd.read(&mut kind) => {
                 if n? == 0 {
