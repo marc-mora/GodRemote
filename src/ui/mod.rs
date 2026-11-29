@@ -3,6 +3,7 @@
 pub mod auth_extras;
 pub mod backdrop_view;
 pub mod cast_view;
+mod containers_view;
 pub mod dashboard_view;
 pub mod desktop_view;
 pub mod editor;
@@ -250,6 +251,8 @@ enum TreeAction {
     RunOnFolder(Uuid),
     /// Abrir el panel de estado de los equipos de una carpeta.
     Dashboard(Uuid),
+    /// Abrir los contenedores de un equipo SSH.
+    Containers(Uuid),
     Move(Uuid, Option<Uuid>),
     /// Favoritos, recientes y vistas guardadas (lo de arriba del árbol).
     Organizer(tags_view::Action),
@@ -368,6 +371,8 @@ pub struct App {
     launch: launch_view::LaunchUi,
     /// Carpetas de inventario: su estado y lo que se les está preguntando.
     inventory: inventory_view::InventoryUi,
+    /// Ventanas de contenedores y las pestañas abiertas dentro de ellos.
+    containers: containers_view::ContainersUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -595,6 +600,7 @@ impl App {
             os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
             launch: Default::default(),
             inventory: inventory_view::InventoryUi::new(),
+            containers: Default::default(),
         }
     }
 
@@ -726,6 +732,10 @@ impl App {
     /// Vuelve a conectar el terminal de una pestaña, conservando su
     /// historial.
     fn restart_terminal(&mut self, index: usize, message: &str) -> Result<(), String> {
+        // Una shell o un registro de un contenedor vuelve a abrir lo suyo.
+        if let Some(restarted) = self.restart_container_tab(index, message) {
+            return restarted;
+        }
         let Some(mut session) = self.tabs.get(index).and_then(|t| t.session.clone()) else {
             return Ok(());
         };
@@ -1092,6 +1102,10 @@ impl App {
         let mut active = 0;
         let mut tabs = vec![];
         for (index, tab) in self.tabs.iter().enumerate() {
+            // (Las de un contenedor no se reabren: serían la shell del equipo.)
+            if self.containers.owns_tab(tab.id) {
+                continue;
+            }
             let session = match &tab.session {
                 Some(s) if self.tree.session(s.id).is_some() => Some(s.id),
                 Some(_) => continue,
@@ -1536,6 +1550,7 @@ impl App {
                     self.fleet_window = Some(FleetWindow::new(Some(id)));
                 }
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
+                TreeAction::Containers(id) => self.open_containers(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
                         self.save_tree();
@@ -1590,6 +1605,7 @@ impl App {
             }
             // Las demás shells del equipo, para una sola pestaña.
             let mut chosen = None;
+            let mut local_containers = false;
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let menu = ui.menu_button("   ", |ui| {
@@ -1602,6 +1618,11 @@ impl App {
                             chosen = Some(shell);
                             ui.close();
                         }
+                    }
+                    ui.separator();
+                    if ui.button(tr("🐳 Contenedores de este equipo…")).clicked() {
+                        local_containers = true;
+                        ui.close();
                     }
                 });
                 // La flecha se dibuja: no todas las fuentes traen el signo.
@@ -1620,6 +1641,9 @@ impl App {
             });
             if let Some(shell) = chosen {
                 self.open_local_shell(&shell.name, &shell.command);
+            }
+            if local_containers {
+                self.open_local_containers();
             }
             if ui
                 .button(tr("🔑 Claves"))
@@ -2329,6 +2353,9 @@ impl App {
                 }
             }
             TabAction::Duplicate(i) => {
+                if self.duplicate_container_tab(i) {
+                    return;
+                }
                 let Some(tab) = self.tabs.get(i) else {
                     return;
                 };
@@ -4463,6 +4490,17 @@ fn session_row(
                     actions.push(TreeAction::OpenAs(s.id, Protocol::Sftp));
                     ui.close();
                 }
+                if ui
+                    .button(tr("🐳 Contenedores…"))
+                    .on_hover_text(tr(
+                        "Docker, Podman y Kubernetes de este equipo: shell, registro, arrancar y \
+                         parar",
+                    ))
+                    .clicked()
+                {
+                    actions.push(TreeAction::Containers(s.id));
+                    ui.close();
+                }
             }
             Protocol::Sftp => {
                 if ui.button(tr("💻 Abrir terminal SSH")).clicked() {
@@ -4965,6 +5003,7 @@ impl eframe::App for App {
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);
         self.dashboard_ui(&ctx);
+        self.containers_ui(&ctx);
         self.sync_window_ui(&ctx);
         self.share_window_ui(&ctx);
         self.inventory_window_ui(&ctx);

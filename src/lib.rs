@@ -6,6 +6,7 @@ pub mod backup;
 pub mod cast;
 pub mod checks;
 pub mod cmd_history;
+pub mod containers;
 pub mod dashboard;
 pub mod desktop;
 pub mod fleet;

@@ -818,6 +818,14 @@ impl SessionEditor {
                     &mut s.bypass_proxy,
                     tr("Conectar directamente, sin el proxy de salida de los ajustes"),
                 );
+                ui.checkbox(
+                    &mut s.containers_sudo,
+                    tr("Usar sudo para docker/podman (en «🐳 Contenedores…»)"),
+                )
+                .on_hover_text(tr(
+                    "Para equipos donde el usuario no está en el grupo docker. Se usa «sudo -n»: \
+                     si sudo pide contraseña, se dice y no se espera",
+                ));
                 ui.add_space(4.0);
                 ui.checkbox(
                     &mut s.x11_forwarding,

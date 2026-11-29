@@ -659,6 +659,7 @@ impl App {
             PickCast,
             Play(PathBuf),
             Folder,
+            Containers,
         }
         let rules = self
             .settings
@@ -668,6 +669,7 @@ impl App {
             .filter(|rule| rule.enabled)
             .count();
         let recording = self.active_cast();
+        let containers = self.active_tab_has_containers();
         let mut chosen = None;
         let menu = ui.menu_button(tr("🛠 Herramientas"), |ui| {
             ui.set_min_width(300.0);
@@ -695,6 +697,17 @@ impl App {
                 .clicked()
             {
                 chosen = Some(Chosen::History);
+            }
+            if ui
+                .add_enabled(containers, egui::Button::new(tr("🐳 Contenedores…")))
+                .on_hover_text(tr(
+                    "Docker, Podman y Kubernetes del equipo de este terminal: shell, registro, \
+                     arrancar y parar",
+                ))
+                .on_disabled_hover_text(tr("Abre un terminal SSH o local"))
+                .clicked()
+            {
+                chosen = Some(Chosen::Containers);
             }
             ui.separator();
             let label = if recording == Some(true) {
@@ -764,6 +777,7 @@ impl App {
             Some(Chosen::ToggleCast) => self.toggle_active_cast(),
             Some(Chosen::PickCast) => self.pick_cast(),
             Some(Chosen::Play(path)) => self.open_cast(&path),
+            Some(Chosen::Containers) => self.open_containers_for_active_tab(),
             Some(Chosen::Folder) => {
                 let dir = self.settings.log.dir();
                 let _ = std::fs::create_dir_all(&dir);

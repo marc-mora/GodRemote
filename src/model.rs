@@ -337,6 +337,14 @@ pub struct Session {
     /// Conectar directamente aunque haya un proxy de salida en los ajustes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bypass_proxy: bool,
+    /// En «🐳 Contenedores…», llamar a docker y podman con `sudo -n` (para
+    /// equipos donde el usuario no está en su grupo). No viaja en las
+    /// carpetas compartidas.
+    #[serde(
+        rename = "sudo_contenedores",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub containers_sudo: bool,
     /// Etiquetas de texto libre para buscarlo y agruparlo («producción»,
     /// «bbdd»…). A las suyas se suman las de sus carpetas.
     #[serde(rename = "etiquetas", skip_serializing_if = "Vec::is_empty")]
@@ -390,6 +398,7 @@ impl Default for Session {
             on_connect: String::new(),
             agent_forwarding: false,
             bypass_proxy: false,
+            containers_sudo: false,
             tags: vec![],
             favorite: false,
             keepass: None,

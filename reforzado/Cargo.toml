@@ -223,6 +223,10 @@ path = "../tests/sftp_bookmarks.rs"
 name = "tmux"
 path = "../tests/tmux.rs"
 
+[[test]]
+name = "containers"
+path = "../tests/containers.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
