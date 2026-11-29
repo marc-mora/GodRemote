@@ -121,13 +121,17 @@ macos() {
   # ejecuta. No sustituye a la firma de desarrollador.
   codesign --force --deep --sign - "$app"
   ln -s /Applications "$imagen/Aplicaciones"
-  # A veces falla con «recurso ocupado» en máquinas recién arrancadas (lo
-  # tiene abierto un antivirus o el indexador): se reintenta con esperas
-  # crecientes y el error queda en el registro.
-  local intento
+  # Con -srcfolder, hdiutil calcula él solo el tamaño de la imagen y a veces
+  # se queda corto («No space left on device»): se le da el de la carpeta
+  # con margen. Si aun así falla (también pasa con «recurso ocupado» en
+  # máquinas recién arrancadas), se reintenta con esperas crecientes y el
+  # error queda en el registro.
+  local kib tamano intento
+  kib=$(du -sk "$imagen" | cut -f1)
+  tamano=$(( kib * 3 / 2 + 20480 ))
   for intento in 1 2 3 4 5 6 7 8; do
-    if hdiutil create -volname "${visible//-/ }" -srcfolder "$imagen" -ov -format UDZO \
-      "$salida/$visible-macos-universal.dmg"; then
+    if hdiutil create -volname "${visible//-/ }" -srcfolder "$imagen" -size "${tamano}k" \
+      -ov -format UDZO "$salida/$visible-macos-universal.dmg"; then
       break
     fi
     echo "hdiutil falló (intento $intento); se reintenta" >&2
