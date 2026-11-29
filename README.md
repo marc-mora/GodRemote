@@ -25,7 +25,7 @@ hay, para cada una de las dos ediciones, instalador y `.zip` portátil para
 Windows, aplicación universal (`.dmg`, Intel y Apple Silicon) para macOS y
 paquete `.deb` y `.tar.gz` para Linux, con sus sumas en `SHA256SUMS.txt`. Los
 ejecutables no están firmados: Windows y macOS avisan la primera vez (véase
-la [política de firma de código](#política-de-firma-de-código-code-signing-policy)).
+[cómo abrirlos](#ejecutables-sin-firmar)).
 GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 
 ![Terminal SSH](docs/terminal.png)
@@ -2391,29 +2391,34 @@ instalar y la edición «SSH reforzada» no hace esa consulta. Esa petición la
 recibe GitHub, que aplica su propia
 [declaración de privacidad](https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement).
 
-## Política de firma de código (Code signing policy)
+## Ejecutables sin firmar
 
-Los ejecutables publicados hasta ahora **no están firmados**. Para Windows
-está previsto firmarlos con el programa para proyectos de código abierto de
-SignPath Foundation; cuando esté en marcha:
+Los ejecutables **no están firmados** con un certificado de desarrollador, y
+por ahora no está previsto hacerlo. Todos los compila la integración
+continua pública (GitHub Actions) a partir del código de este repositorio,
+con la receta que hay en `.github/workflows/ci.yml` y `empaquetado/`.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
+- **Windows**: la primera vez, SmartScreen avisa de que ha protegido el
+  equipo. Pulsa **Más información** y luego **Ejecutar de todas formas**.
+- **macOS**: la aplicación lleva solo una firma «ad hoc», sin identidad
+  (sin ella un Mac con Apple Silicon no la ejecuta), y Gatekeeper no la deja
+  abrir la primera vez. Inténtalo una vez, ve a **Ajustes del Sistema →
+  Privacidad y seguridad** y pulsa **Abrir igualmente**; en versiones
+  anteriores a macOS 15 basta con clic derecho sobre la aplicación →
+  **Abrir**. El desbloqueo del baúl con Touch ID sigue siendo experimental
+  (véase [Desbloquear el baúl con este equipo](#desbloquear-el-baúl-con-este-equipo)).
+- **Linux**: no hay aviso.
 
-- **Qué se firma**: solo los ejecutables e instaladores de Windows de este
-  proyecto, compilados por la integración continua pública (GitHub Actions)
-  a partir del código de este repositorio; la receta de compilación
-  (`.github/workflows/ci.yml` y `empaquetado/`) forma parte de ese código.
-- **Equipo**:
-  - Autores y revisores (*committers and reviewers*):
-    [marc-mora](https://github.com/marc-mora).
-  - Quien aprueba cada firma (*approvers*):
-    [marc-mora](https://github.com/marc-mora).
-- **Cada versión** se aprueba a mano antes de firmarse.
-- **Privacidad**: la de la sección [Privacidad](#privacidad).
+Para comprobar que la descarga está entera, compara su suma con la de
+`SHA256SUMS.txt`:
 
-Para avisar de un ejecutable firmado que no corresponda a este código, abre
-una incidencia en el repositorio.
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+En macOS, `shasum -a 256 <fichero>`; en Windows (PowerShell),
+`Get-FileHash <fichero>`. Las sumas vienen de la misma página que los
+ejecutables: detectan una descarga dañada, pero no sustituyen a una firma.
 
 ## Licencia
 

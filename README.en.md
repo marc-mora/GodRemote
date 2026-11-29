@@ -25,7 +25,7 @@ has, for each of the two editions, an installer and a portable `.zip` for
 Windows, a universal application (`.dmg`, Intel and Apple Silicon) for macOS
 and a `.deb` package and a `.tar.gz` for Linux, with their checksums in
 `SHA256SUMS.txt`. The executables are not signed: Windows and macOS warn you
-the first time (see the [code signing policy](#code-signing-policy)).
+the first time (see [how to open them](#unsigned-executables)).
 GodRemote is free software, under the [GPL version 3 or later](#license).
 
 ![SSH terminal](docs/terminal.png)
@@ -2387,27 +2387,35 @@ before installing, and the hardened SSH edition does not make that query.
 That request is received by GitHub, which applies its own
 [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
-## Code signing policy
+## Unsigned executables
 
-The executables published so far are **not signed**. For Windows, the plan
-is to sign them through SignPath Foundation's program for open source
-projects; once that is in place:
+The executables are **not signed** with a developer certificate, and there
+are no plans to do so for now. All of them are built by the public
+continuous integration (GitHub Actions) from the code in this repository,
+with the recipe in `.github/workflows/ci.yml` and `empaquetado/`.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
+- **Windows**: the first time, SmartScreen says it protected your PC.
+  Click **More info** and then **Run anyway**.
+- **macOS**: the application only carries an "ad hoc" signature, with no
+  identity (without it an Apple Silicon Mac will not run it), and
+  Gatekeeper will not open it the first time. Try once, go to **System
+  Settings → Privacy & Security** and click **Open Anyway**; on versions
+  before macOS 15, right-clicking the application → **Open** is enough.
+  Unlocking the vault with Touch ID is still experimental (see
+  [Unlocking the vault with this computer](#unlocking-the-vault-with-this-computer)).
+- **Linux**: there is no warning.
 
-- **What is signed**: only this project's Windows executables and
-  installers, built by the public continuous integration (GitHub Actions)
-  from the code in this repository; the build recipe
-  (`.github/workflows/ci.yml` and `empaquetado/`) is part of that code.
-- **Team**:
-  - Committers and reviewers: [marc-mora](https://github.com/marc-mora).
-  - Approvers: [marc-mora](https://github.com/marc-mora).
-- **Every release** is approved by hand before it is signed.
-- **Privacy policy**: the one in the [Privacy](#privacy) section.
+To check that a download is complete, compare its checksum with the one in
+`SHA256SUMS.txt`:
 
-To report a signed executable that does not match this code, open an issue
-in the repository.
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+On macOS, `shasum -a 256 <file>`; on Windows (PowerShell),
+`Get-FileHash <file>`. The checksums come from the same page as the
+executables: they detect a damaged download, but they are no substitute for
+a signature.
 
 ## License
 
