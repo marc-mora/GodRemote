@@ -336,15 +336,15 @@ significar y qué probar. No abre ninguna pestaña. Está en tres sitios:
   inventario);
 - su ficha, que prueba lo que haya escrito sin guardarlo;
 - **🩺 Diagnosticar**, junto al mensaje de error de una pestaña (terminal,
-  SFTP o escritorio remoto) que no pudo conectar.
+  explorador SFTP o FTP, o escritorio remoto) que no pudo conectar.
 
 **▶ Empezar** lo lanza, **⟳ Repetir** lo vuelve a lanzar y **⏹ Detener** lo
 para. Cada paso lleva su resultado (✔, ⚠ o ✖), lo que ha tardado y lo que se
 ha visto:
 
 - **Configuración resuelta**: dirección, puerto, usuario, autenticación (si
-  la contraseña o la passphrase están en el baúl o salen de KeePass), saltos
-  y proxy de salida. Lo heredado dice de qué carpeta sale.
+  la contraseña o la passphrase están en el baúl o salen de KeePass o de
+  Bitwarden), saltos y proxy de salida. Lo heredado dice de qué carpeta sale.
 - **DNS**: todas las direcciones del nombre.
 - **TCP**: cada dirección por orden hasta que una conteste. Distingue
   *rechazada* (nadie escucha en ese puerto), *sin respuesta* (no hay camino)
@@ -367,14 +367,29 @@ ha visto:
   NLA, si aún admite la seguridad estándar sin TLS) y, con el cliente
   integrado, el certificado TLS y su huella frente a lo guardado.
 - **Serie**: que el puerto exista y se pueda abrir.
+- **FTP y FTPS** (solo en la edición completa; en la reforzada, un paso dice
+  que no tiene FTP):
+  - el saludo del servidor;
+  - el cifrado: **Cifrado (AUTH TLS)** en FTPS explícito (si el servidor no
+    lo admite, falla con el consejo de no pasar a «Sin cifrar») o **TLS
+    (FTPS implícito)**; sin cifrar, un aviso;
+  - el **Certificado TLS**: si lo firma una autoridad conocida para ese
+    nombre, vale; si no, su huella frente a la guardada (nueva, coincide o
+    CAMBIADA);
+  - el cifrado de los canales de datos y las **Funciones del servidor
+    (FEAT)**, con lo que supone lo que falte;
+  - con la autenticación: la entrada (o la anónima), la **Carpeta inicial**
+    y un listado en modo pasivo, también a través de saltos.
 
-**Probar también la autenticación** (en SSH, SFTP y los equipos con saltos)
+**Probar también la autenticación** (en SSH, SFTP, FTP y los equipos con saltos)
 viene desmarcada, porque puede pedir un segundo factor o contar como un
 intento fallido en el servidor.
 
 - **Marcada**: usa las credenciales como una conexión normal (baúl, agente,
-  KeePass, TOTP) y hace un solo intento. Si la clave del servidor es nueva,
-  se pregunta y se guarda, como al conectar.
+  KeePass, Bitwarden, TOTP) y hace un solo intento. Si la clave del servidor
+  (o el certificado FTPS) es nuevo, se pregunta y se guarda, como al
+  conectar. En FTP sin cifrar, la contraseña solo se envía si al conectar se
+  eligió **No volver a avisar para este equipo**.
 - **Sin marcar**: una clave nueva se acepta solo para la prueba, sin
   guardarla, y no se envía más que el usuario. Para pasar por un salto hay
   que autenticarse en él: sin la casilla solo se llega al primero.
@@ -383,6 +398,7 @@ intento fallido en el servidor.
 versión de GodRemote, la edición, el sistema operativo y todos los pasos.
 
 - Nunca lleva contraseñas, claves, passphrases ni códigos, ni nada del baúl.
+  De una entrada de Bitwarden, solo su nombre (y al ocultar, ni eso).
 - **Ocultar nombres y direcciones** (marcada de inicio) cambia los nombres de
   equipos, las direcciones IP, los usuarios, las carpetas y las rutas
   personales por marcadores (`equipo-1`, `ip-1`, `usuario-1`, `carpeta-1`,
@@ -1587,7 +1603,11 @@ los ajustes también se puede escribir cualquier orden, por ejemplo
   - **Sin cifrar (la contraseña viaja en claro)**.
 - **Contraseña**: en el baúl, **De KeePass** o **De Bitwarden**, como en los
   demás equipos. Si no hay ninguna, se pregunta al conectar y se puede
-  guardar; si el servidor la rechaza, se vuelve a preguntar.
+  guardar; si el servidor la rechaza, se vuelve a preguntar. Con una entrada
+  de KeePass o Bitwarden, **Usuario** puede quedar vacío: se usa el de la
+  entrada (si no trae, se pregunta). La autenticación que define una carpeta
+  es la de SSH: un equipo FTP hereda de su carpeta el usuario, no la
+  contraseña.
 - **Sin cifrar**: antes de enviar la contraseña aparece **FTP sin cifrar**,
   con **Conectar sin cifrar**, **Cancelar** y **No volver a avisar para este
   equipo** (esa elección no se publica en las carpetas compartidas). Con
@@ -2389,9 +2409,13 @@ recuperar; el resto de la configuración sigue intacta.
     pregunta.
   - El tiempo de un paso en el que se pregunta algo (contraseña, segundo
     factor) incluye lo que se tarde en contestar.
-  - Sin probar: «Exportar informe…» a mano; el proxy de salida, Telnet y
-    serie con un servidor o un dispositivo reales (solo con servidores
-    falsos); KeePass y el segundo factor dentro del diagnóstico.
+  - FTP: el canal de datos se prueba con `LIST` aunque el servidor tenga
+    MLSD, y no se sube ni se baja nada. Si el servidor solo contesta a
+    `FEAT` tras entrar, sin probar la autenticación no se ven sus funciones.
+    Sin cifrar y sin «No volver a avisar», la autenticación no se prueba.
+  - Sin probar: «Exportar informe…» a mano; el proxy de salida (también con
+    FTP), Telnet y serie con un servidor o un dispositivo reales (solo con
+    servidores falsos); KeePass y el segundo factor dentro del diagnóstico.
 - **Paleta y atajos**: los atajos son fijos (se pueden desactivar, no
   cambiar). En un escritorio remoto también los captura GodRemote: no
   llegan al equipo remoto.
@@ -2908,6 +2932,13 @@ de FTP) con la edición «SSH reforzada», es decir, contra russh 0.65.4.
   nombre que no resuelve, clave de host cambiada, contraseña incorrecta y a
   través de un salto; el informe no lleva la contraseña ni, al ocultar,
   direcciones, usuarios ni rutas.
+- `tests/diagnostics_ftp.rs`: diagnóstico de FTP contra un vsftpd real
+  (FTPS explícito con certificado nuevo, guardado, igual y cambiado;
+  contraseña incorrecta con un solo intento; FTPS implícito; sin cifrar con
+  y sin permiso para enviar la contraseña; anónimo; `AUTH TLS` rechazado sin
+  bajar a claro; algo que no es FTP; a través de un salto SSH), y con el `bw`
+  de mentira, que el diagnóstico de SSH y de FTP y la conexión FTP usan la
+  entrada de Bitwarden y que el informe no lleva nada de ella.
 - `tests/ftp_servers.rs`: explorador FTP contra un vsftpd real que arranca
   cada prueba: FTPS explícito (con `require_ssl_reuse`) e implícito, sin
   cifrar, anónimo, contraseña equivocada, certificado cambiado, rechazo de

@@ -341,14 +341,14 @@ It is in three places:
 - the host's context menu in the tree (also in inventory folders);
 - its settings, which tests whatever is typed there without saving it;
 - **🩺 Diagnose**, next to the error message of a tab (terminal, SFTP or
-  remote desktop) that could not connect.
+  FTP browser, or remote desktop) that could not connect.
 
 **▶ Start** runs it, **⟳ Run again** runs it again and **⏹ Stop** stops it.
 Each step shows its result (✔, ⚠ or ✖), how long it took and what was seen:
 
 - **Resolved configuration**: address, port, user, authentication (whether
-  the password or the passphrase is in the vault or comes from KeePass),
-  jump hosts and outbound proxy. Inherited values say which folder they come
+  the password or the passphrase is in the vault or comes from KeePass or
+  Bitwarden), jump hosts and outbound proxy. Inherited values say which folder they come
   from.
 - **DNS**: all the addresses of the name.
 - **TCP**: each address in order until one answers. It tells *refused*
@@ -374,14 +374,29 @@ Each step shows its result (✔, ⚠ or ✖), how long it took and what was seen
   and, with the built-in client, the TLS certificate and its fingerprint
   against the saved one.
 - **Serial**: that the port exists and can be opened.
+- **FTP and FTPS** (full edition only; in the hardened one, a step says it
+  has no FTP):
+  - the server's greeting;
+  - encryption: **Encryption (AUTH TLS)** in explicit FTPS (if the server
+    does not support it, it fails with the advice not to switch to
+    "Unencrypted") or **TLS (implicit FTPS)**; unencrypted, a warning;
+  - the **TLS certificate**: if it is signed by a known authority for that
+    name, it is fine; if not, its fingerprint against the saved one (new,
+    matches or CHANGED);
+  - encryption of the data channels and the **Server features (FEAT)**,
+    with what anything missing means;
+  - with authentication: the login (or the anonymous one), the **Initial
+    folder** and a listing in passive mode, also through jump hosts.
 
-**Test authentication too** (in SSH, SFTP and hosts with jump hosts) starts
+**Test authentication too** (in SSH, SFTP, FTP and hosts with jump hosts) starts
 unchecked, because it may ask for a second factor or count as a failed
 attempt on the server.
 
 - **Checked**: it uses the credentials like a normal connection (vault,
-  agent, KeePass, TOTP) and makes a single attempt. If the server's key is
-  new, you are asked and it is saved, as when connecting.
+  agent, KeePass, Bitwarden, TOTP) and makes a single attempt. If the
+  server's key (or the FTPS certificate) is new, you are asked and it is
+  saved, as when connecting. With unencrypted FTP, the password is only sent
+  if **Don't warn again for this host** was chosen when connecting.
 - **Unchecked**: a new key is accepted for the test only, without saving
   it, and nothing but the user is sent. To get through a jump host you have
   to authenticate on it: without the checkbox only the first one is reached.
@@ -390,7 +405,8 @@ attempt on the server.
 GodRemote version, the edition, the operating system and all the steps.
 
 - It never carries passwords, keys, passphrases or codes, nor anything from
-  the vault.
+  the vault. Of a Bitwarden entry, only its name (and when hiding, not even
+  that).
 - **Hide names and addresses** (checked to begin with) replaces host names,
   IP addresses, users, folders and personal paths with placeholders
   (`host-1`, `ip-1`, `user-1`, `folder-1`, `path-1`), always the same one for
@@ -1585,7 +1601,11 @@ settings you can also type any command, for example `wsl.exe -d Ubuntu`.
   - **Unencrypted (the password travels in clear text)**.
 - **Password**: in the vault, **From KeePass** or **From Bitwarden**, as
   with the other hosts. If there is none, it is asked for when connecting
-  and can be saved; if the server rejects it, it is asked for again.
+  and can be saved; if the server rejects it, it is asked for again. With a
+  KeePass or Bitwarden entry, **User** can be left empty: the entry's one is
+  used (if it has none, it is asked for). The authentication a folder
+  defines is the SSH one: an FTP host inherits the user from its folder, not
+  the password.
 - **Unencrypted**: before the password is sent, **Unencrypted FTP** appears,
   with **Connect unencrypted**, **Cancel** and **Don't warn again for this
   host** (that choice is not published in shared folders). With
@@ -2391,9 +2411,14 @@ recovered; the rest of the configuration remains intact.
     used: it is asked for.
   - The time of a step in which something is asked (password, second
     factor) includes how long you take to answer.
-  - Untested: "Export report…" by hand; the outbound proxy, Telnet and
-    serial with a real server or device (only with fake servers); KeePass and
-    the second factor inside the diagnostics.
+  - FTP: the data channel is tested with `LIST` even if the server has
+    MLSD, and nothing is uploaded or downloaded. If the server only answers
+    `FEAT` after logging in, its features are not seen without testing
+    authentication. Unencrypted and without "Don't warn again", the
+    authentication is not tested.
+  - Untested: "Export report…" by hand; the outbound proxy (also with FTP),
+    Telnet and serial with a real server or device (only with fake servers);
+    KeePass and the second factor inside the diagnostics.
 - **Palette and shortcuts**: the shortcuts are fixed (they can be turned
   off, not changed). In a remote desktop GodRemote captures them too: they
   do not reach the remote host.
@@ -2897,6 +2922,14 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   a name that does not resolve, changed host key, wrong password and through
   a jump host; the report does not carry the password nor, when hiding,
   addresses, users or paths.
+- `tests/diagnostics_ftp.rs`: FTP diagnostics against a real vsftpd
+  (explicit FTPS with a new, saved, matching and changed certificate; wrong
+  password with a single attempt; implicit FTPS; unencrypted with and
+  without permission to send the password; anonymous; `AUTH TLS` refused
+  without dropping to the clear; something that is not FTP; through an SSH
+  jump host), and with the fake `bw`, that the SSH and FTP diagnostics and
+  the FTP connection use the Bitwarden entry and that the report carries
+  nothing of it.
 - `tests/ftp_servers.rs`: the FTP browser against a real vsftpd that each
   test starts: explicit FTPS (with `require_ssl_reuse`) and implicit,
   unencrypted, anonymous, wrong password, changed certificate, refusing to
