@@ -65,7 +65,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Import and backup** | Imports hosts from `~/.ssh/config`, PuTTY and MobaXterm. Backup of the whole configuration in a single file. |
 | **Sync** | The configuration (hosts, views, snippets, tunnels, workspaces, themes, settings and the vault) is kept the same on all your computers through a folder you already replicate (Dropbox, Syncthing, a network drive…), in a single encrypted file. Item-by-item merge; clashing changes are asked about. |
 | **Shared folders** | Publish a folder of hosts in an encrypted file for your teammates (without passwords or commands) or subscribe to someone else's: it appears in the tree, read-only, and updates itself. |
-| **SSH** | Built-in terminal (xterm-256color, 10,000-line scrollback, selecting words and lines with a double and triple click, copy/paste also with `Ctrl+Shift+C/V` or the right button, mouse for `htop`, `mc`, `vim`…). Configurable keepalive, per host or per folder. |
+| **SSH** | Built-in terminal (xterm-256color, 10,000-line scrollback, selecting words and lines with a double and triple click, scrolling the scrollback when dragging outside, copy/paste also with `Ctrl+Shift+C/V` or the right button, mouse for `htop`, `mc`, `vim`…). Configurable keepalive, per host or per folder. |
 | **SSH authentication** | Password, keyboard-interactive (PAM, OTP codes), private key (OpenSSH, PEM, PuTTY `.ppk`), OpenSSH certificates, SSH agent (the OpenSSH one, Pageant on Windows, or a password manager's such as Bitwarden or 1Password) and FIDO2 security keys through the agent. The second-factor code (TOTP) can be filled in automatically when connecting. |
 | **Jump hosts (bastions)** | Each host has its own ordered list of SSH jump hosts, like `ProxyJump a,b,c`. Works for SSH, SFTP, Telnet, VNC and built-in RDP. |
 | **Tunnels** | Local (`-L`), remote (`-R`) and dynamic SOCKS5 (`-D`) forwarding. Tied to a session (they open and close with its terminal) or saved in the **tunnel manager**, which starts and stops them without opening a terminal. |
@@ -92,12 +92,12 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Telnet and serial** | Terminals for Telnet and for serial ports (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Named texts and commands that are sent to the terminal from the menu or with their own keyboard shortcut (`Ctrl+Alt+D`, `F6`…). They are written by hand or recorded by typing, and accept variables (`{{host}}`, `{{?Question}}`). |
 | **Broadcast** | What you type in one terminal is sent at the same time to all the open terminals or only to the ones you choose. |
-| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated. Clicking a value opens its detail: all the disks, the processes that use the most, CPU, memory and network graphs, logged-in users and the system sheet. |
+| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated, for all hosts or for each host or folder, and whatever goes over the threshold is summarised at the start ("⚠ /home:95% /:80% +2"). Clicking a value opens its detail: all the disks, the processes that use the most, CPU, memory and network graphs, logged-in users and the system sheet. |
 | **Status dashboard** | All the SSH hosts in a folder at once: connection, latency, CPU, load, memory, fullest disk, uptime and a trend sparkline; threshold alerts with history. Scheduled checks of your own (a command and when it passes), also with the window closed. |
 | **Themes** | Light or dark according to the operating system, changing along with it. Five built-in themes (the light one with measured contrast) and a live editor for colors, fonts and font sizes, line spacing, spacing and borders. Import and export as JSON. |
 | **Terminal background** | A text, an ASCII drawing or an image behind the text, with whatever opacity you want. Per theme or per host. |
 | **Keys** | Lists the keys in `~/.ssh` and its own, with their certificates, and what is loaded in the agent; generates Ed25519 / ECDSA pairs (with an optional passphrase), imports keys and copies the public key. |
-| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. Named credentials used at the same time by several hosts and folders. It locks itself after a while without activity (or only when GodRemote closes) and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. |
+| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. Named credentials used at the same time by several hosts and folders, which can be created from the password already saved for another host. It locks itself after a while without activity (or only when GodRemote closes) and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. |
 | **KeePass** | A host's password, user and TOTP can come from an entry in a KeePass database (`.kdbx`). GodRemote only reads it. |
 | **Bitwarden** | The same from a Bitwarden entry (or from your own server, such as Vaultwarden), with its official `bw` tool. The master password is asked for when connecting and is not saved. |
 | **Language** | Spanish or English: the operating system's, or the one you choose in the settings. |
@@ -241,6 +241,21 @@ no longer be needed.
     even if it is wrapped over several rows. Dragging afterwards extends the
     selection word by word or line by line.
   - `Shift+PgUp/PgDn` or the wheel scroll through the scrollback.
+  - **Selecting while scrolling the scrollback**: when you drag above the
+    first row or below the last one, the scrollback scrolls by itself and
+    the selection grows. The further the mouse is, the faster it goes, and
+    it keeps going even if the mouse stays still outside the window.
+    Downwards it goes as far as the end.
+  - The selection is tied to its text: the wheel, `Shift+PgUp/PgDn`,
+    searching or new output no longer clear it. With the wheel halfway
+    through a selection you can keep dragging to extend it.
+  - `Shift+click` extends the selection up to the clicked point (word by
+    word or line by line if it started with a double or triple click).
+  - Copying gives everything selected, even the part that is not visible.
+  - In a full-screen program (less, vim…) there is no scrollback, so the
+    screen does not scroll by itself.
+  - In a connected SSH terminal, the right-click menu offers
+    **📂 Open SFTP** (also in detached windows).
   - When a remote application uses the mouse, `Shift` gives the mouse back
     to local selection, also for the double-click. What is selected that way
     stays selected after releasing `Shift`, until you click in the
@@ -251,7 +266,10 @@ no longer be needed.
   saves, Escape cancels), middle-click to close it and **right-click** to
   duplicate it, move it to the beginning or the end, and close the others or
   the ones to its right. The name you give it is kept when the tabs are
-  reopened.
+  reopened. On an SSH terminal tab, the right-click also offers
+  **📂 Open SFTP**, like the **📂 SFTP** button: if the connection is still
+  alive it reuses it and follows the terminal's folder; if not, it opens a
+  new one.
 - In SFTP: a double-click enters a folder or transfers a file; `Ctrl+click`
   selects several; dragging the selection to the other pane takes it there.
 - In a remote desktop: the keyboard and the mouse go to the remote host
@@ -406,6 +424,26 @@ The same **⚙ Settings → Keyboard** section has three more options:
   Terminal's plus the colon (Windows Terminal does the opposite and breaks
   at `/ . :`). A `.`, `,`, `:` or `?` at the end of a word is left out
   unless you click on it: `fichero.rs:42:` gives `fichero.rs:42`.
+
+**The Option key on macOS.** By default it types the layout's characters,
+like Terminal.app and iTerm2. On a Spanish Mac: Option+2 = @, Option+3 = #,
+Option+1 = |, Option+º = \, Option+ç = }…
+
+- It works in the terminal, in text fields and in RDP and VNC remote
+  desktops. In those, the character arrives as text and the remote host
+  types it with its own layout.
+- Meanwhile, no shortcut with Alt (the application's, the terminal's or the
+  snippets') acts on Option+letter, digit, sign or space. If you assign one
+  like that in **⚙ Settings → Keyboard**, a ⚠ warning appears.
+- The **Option key (macOS)** setting, shown only on macOS, offers **Types
+  characters (@, #, €…)** (the default) or **Works as Meta (Esc+key)**, for
+  Emacs and bash shortcuts: Option+b sends `Esc b` and Option+. sends
+  `Esc .`. It belongs to each computer and is not synced (key
+  `tecla_opcion`).
+
+On Windows and Linux, **AltGr** types its characters (`@ # € [ ] { } \ |`)
+in the terminal without any default shortcut intercepting it, and **Alt** is
+Meta: Alt+letter, Alt+. and Alt+digit send Esc and the key.
 
 ### Top bar menu
 
@@ -1056,6 +1094,50 @@ the bar itself (or **⚙ Settings → Server info bar**) opens its settings:
 - **Disks**: the paths whose free space you care about (`/, /home, /var`).
 - **Update every** so many seconds, small usage bars, and from what
   percentage a value is painted in the warning or error color.
+
+**Settings per host.** What you change from the **⚙** on a host's bar
+applies to that host only. Hosts without their own use their folder's, and
+if there is none either, the general settings from **⚙ Settings**. That
+window warns that it holds the general settings and counts how many hosts
+and folders have their own.
+
+- At the bottom of the window opened by the bar's **⚙**:
+  - **Save for this host only** (the usual).
+  - **Save for the folder “X”**: for the hosts in the folder and its
+    subfolders that do not have their own.
+  - **Apply to all hosts**: writes it into the general settings, and this
+    host drops its own.
+  - **Back to the general settings** (or **Back to the settings of the
+    folder “X”**) and **Cancel**.
+- Right-click on the **⚙**: **Configure this host's bar…**, **Back to the
+  general settings** and **General settings…**.
+- When a bar does not use the general settings, its **⚙** is shown in the
+  link color with a dot. Its tooltip says whether they are its own or which
+  folder they come from.
+- In the host's settings, the **Server info bar** section chooses between
+  **Use the general settings** (or **Use the settings of the folder “X”**)
+  and **This host's own**. In the folder's settings, the **Server info bar
+  settings for these hosts** checkbox.
+- Changes reach the open bars at once: the query is restarted without
+  reconnecting the terminal.
+
+**Warnings at a glance.** Whatever goes over the warning (orange) or error
+(red) color shows up at the start of the bar, for example
+"⚠ /home:95% /:80% Mem:85% +2".
+
+- Red comes first, then from highest to lowest. What does not fit is
+  counted in "+N". The triangle and the "+N" have a tooltip listing all of
+  them.
+- Clicking a warning opens its detail panel (disks, CPU, memory…).
+- It covers the CPU (if it has been above for about 15 seconds), memory,
+  swap, load and the disks in the list, as long as the bar shows them.
+- With **Also for the other mounted disks**, it also warns about disks that
+  are not in the list. All of them are checked roughly once a minute,
+  leaving out what is not a disk (tmpfs, overlay, squashfs, read-only…).
+- Both options are on the **Warnings at a glance** row of the bar's window.
+- The summary does not shrink while it warns about the same things, so the
+  bar does not jump in width with every sample. Long mount points are cut
+  at the front ("…/lib/mysql:95%").
 
 The data is requested over a separate channel of the same SSH connection:
 nothing is typed in your terminal and no other connection is opened. The
@@ -1788,6 +1870,37 @@ example, "Domain administrator" or "production root".
 - **From a host's settings**: **Save as a vault credential…** creates a
   credential with the host's password (typed or already saved), and the host
   starts using it.
+- **Reusing the password already saved for another host**: the **Vault
+  credential** drop-down shows the **Named credentials** at the top and
+  **Saved for other hosts** below, with the password or passphrase that each
+  host or folder has saved in the vault.
+  - Each one shows its name and `user@host`; a folder's, with how many hosts
+    inherit it. With repeated names, with its path in the tree ("Client A /
+    web"). The secret is never shown.
+  - With 8 or more, the drop-down has a search box (by name, `user@host`,
+    path or the hosts that inherit from a folder).
+  - KeePass master passwords, TOTP secrets and the passwords of the proxy,
+    the sync or the shared folders are left out. Hosts that already use a
+    credential show up as that credential.
+  - When you pick one, a **Credential name** (the host's or the folder's)
+    and a **User** (the source host's) are proposed, with two buttons:
+    - **Turn into a shared credential** (the usual): creates the credential
+      right away, the source host starts using it and its own copy is
+      deleted, so that there are not two that drift apart. Changing it later
+      changes it for both. Picking the same one twice does not create
+      another.
+    - **Copy the password only**: this host keeps its own, independent copy.
+  - From hosts in a folder shared with you or in an inventory folder you can
+    only copy.
+- **In the vault viewer** (**🔐 Vault → View stored secrets…**), each host's
+  or folder's password has **Turn into a credential…**: you are asked for a
+  name and a user and the host starts using the credential, which can then
+  be picked for other hosts.
+- Converting follows a safe order: the credential is created first, then
+  the tree is saved with the source host pointing to it, and only then is
+  its own copy deleted. If something fails halfway, the host is never left
+  without a password (at worst there are two identical copies, and you are
+  warned).
 - The host's settings only store the identifier, so changing the credential
   changes it for everyone that uses it. If the host has no user, the
   credential's is used.
@@ -2529,7 +2642,13 @@ recovered; the rest of the configuration remains intact.
   encrypted in the vault; the host's settings only store the identifier.
   Shared folders never carry that reference, neither when publishing nor
   when receiving: whoever publishes cannot make your hosts use one of your
-  credentials with another server.
+  credentials with another server. Reusing another host's password never
+  shows it, and turning it into a credential deletes the host's own copy
+  only after saving the tree that points to the credential.
+- **Server info bar per host**: the disk paths go inside a command that runs
+  on the server, so each host's or folder's paths are validated (only
+  absolute paths with harmless characters) when typed, when loading, when
+  syncing and when publishing or receiving a shared folder.
 - **Detail panels of the info bar**: the commands run on the server are
   always the same, without `sudo` and with bounded output, and only while
   the panel is open. What they return is treated as untrusted input: lists
@@ -3023,9 +3142,22 @@ recovered; the rest of the configuration remains intact.
   - There is no shortcut to go to a tab by its number.
   - Untested on Windows and macOS (only the reasoning about how egui
     delivers them and the Windows build), and on Wayland.
-- **Selection in the terminal**: it works by positions on the visible
-  screen. If output arrives and the screen scrolls, the selection does not
-  follow it.
+- **Selection in the terminal**:
+  - It is dropped when the terminal is resized.
+  - What is rewritten inside a line (a progress bar, the prompt) does not
+    drop the selection: whatever is now in those positions stays selected.
+- **Option key (macOS)**: tested only with automated tests (there is no Mac
+  for this in the manual tests or in CI).
+  - As Meta, Option's dead keys are still handled by the system, and
+    Option+Shift+digit sends Esc and the digit, without Shift.
+  - In a remote desktop, Option with a key that does not type (F4, arrows,
+    Tab) carries Alt, but it is released after each press: a repeated
+    Alt+Tab while holding Option is not kept pressed between keys.
+  - The snippet editor does not warn that an Option+key shortcut will not
+    act on macOS; only **⚙ Settings → Keyboard** does.
+- **AltGr on Windows**: if Windows presents AltGr as Ctrl+Alt (Ctrl and Alt
+  really pressed, or a layout where AltGr is not detected), the windowing
+  system does not deliver the character and nothing is typed.
 - **Opening from outside**:
   - On macOS links do not reach GodRemote: the system delivers them with an
     event (`application:openURLs:`) that winit 0.30 does not pass on to the
@@ -3121,6 +3253,19 @@ recovered; the rest of the configuration remains intact.
   - If a credential is deleted on another synced computer, the host's
     settings show "(credential deleted: choose another)" and you are asked
     when connecting.
+  - Converting another host's password happens when you press the button,
+    not when saving the settings: cancelling the settings afterwards does
+    not undo it (the source host keeps the same password, now as a
+    credential).
+  - Identical passwords of different hosts are not merged by themselves,
+    nor one identical to an existing credential.
+  - If the source host's password was changed at the same time on another
+    of your computers, the sync asks about the vault; if that side wins, the
+    new password stays as an unused own copy and has to be changed in the
+    credential.
+  - If the source host's settings were open with another password typed,
+    saving them keeps that one and drops the credential.
+  - **Copy the password only** does not copy the user.
 - **Unlocking the vault with the system**:
   - On Linux it needs `secret-tool` (`libsecret-tools` package). If the
     keyring is locked, it is the desktop that asks for its password. KWallet
@@ -3289,6 +3434,20 @@ recovered; the rest of the configuration remains intact.
   terminal) and designed for Linux servers; on Windows it gives no data. A
   server that limits sessions per connection to one (`MaxSessions 1`) does
   not allow the channel it needs to be opened.
+- **Server info bar per host and warnings**:
+  - The host's own settings travel with it (sync and shared folders), with
+    the paths validated the same way as when typed. Those of hosts from
+    shared or inventory folders cannot be changed, but the general ones
+    can.
+  - **Apply to all hosts** does not touch the hosts that already have their
+    own.
+  - A disk that was not asked for can take up to a minute to warn when it
+    fills up; the CPU warns after about 15 seconds above the threshold.
+  - On macOS or BSD servers, the check of the other disks uses `mount`
+    instead of `/proc/mounts`, and it has not been tested against a real
+    one.
+  - If the host's settings and the bar's window are open at the same time,
+    whatever is saved last wins.
 - **Detail panels of the info bar**:
   - Each process's % CPU is the one `ps` gives. On Linux it is the average
     since the process started, not the current usage as in `top`.
@@ -3459,6 +3618,17 @@ SSH" edition, that is, against russh 0.65.4.
   and future `version.json` files); and parsing for the detail panels with
   real and hostile output from `ps`, `who`, `ip`, `ifconfig` and `mount`
   (impossible numbers, control characters, 5000 lines of 2000 characters).
+  And from 0.12: the selection tied to its text (scrolling by itself up and
+  down with its speed, text copied across the scrollback, new output and
+  the wheel while dragging, scrollback trimming, clearing the screen, the
+  alternate screen, `Shift+click`); the Option key, AltGr and Alt with the
+  system as a parameter (macOS by default and as Meta, Windows and Linux),
+  also in the remote desktop; the server info bar per host (own, folder's or
+  general, old and new JSON, paths arriving synced or shared) and the
+  warnings summary (order, "+N", trimming, the command that checks the
+  disks run in `sh`); and reusing other hosts' passwords (what goes in the
+  list, converting, copying, inheriting folders, failure when saving the
+  tree, shared folders and sync).
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
   in-process SSH server.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
@@ -3592,7 +3762,10 @@ SSH" edition, that is, against russh 0.65.4.
 - `tests/credentials.rs`: saved vault credentials against a real `sshd`: a
   key's passphrase comes from a credential used by several hosts and a
   folder, changing it changes it for all of them, the user can come from it
-  and what is typed after a failure is not offered for saving.
+  and what is typed after a failure is not offered for saving. And another
+  host's password reused: turned into a credential, both hosts log in
+  without asking; copied, it still works even if the other one changes;
+  and what was converted reaches another synced computer the same way.
 - `tests/terminal_osc.rs`: real bash and zsh with the snippets from "Moving
   between commands" read twice (exit codes, output of the last command and
   `$?` untouched); OSC 52 and OSC 8 through tmux over SSH against a real
@@ -3662,7 +3835,9 @@ SSH" edition, that is, against russh 0.65.4.
   data over the real connection, when switching from one to another or
   closing it its query disappears from the server (only that `sshd`'s
   processes count), and without a connection the panel says so instead of
-  waiting.
+  waiting. With two `sshd`s, a host's own path is only queried on its
+  server, changing it restarts only that query, and a full ext4 mounted on
+  a loop device shows up as a warning even though it is not in the list.
 - `tests/vnc_integration.rs`: VNC client against `x11vnc`, direct and
   through an SSH jump host.
 - `tests/rdp_integration.rs`: built-in RDP client against
@@ -3711,7 +3886,9 @@ src/
   launch/         opening from outside: command line, links, registering
                   the schemes and a single window
   vault.rs        encrypted vault
-  credentials.rs  saved vault credentials, used by several hosts
+  credentials.rs  saved vault credentials, used by several hosts;
+                  credentials/reuse.rs, reusing the passwords already saved
+                  for other hosts
   os_unlock/      unlocking the vault with the system (desktop keyring,
                   Windows Hello, Touch ID)
   keepass.rs      credentials read from KeePass databases (.kdbx)
@@ -3749,15 +3926,18 @@ src/
   terminal.rs     terminal emulator and local shell
   terminal/       sequences intercepted before vt100: server clipboard
                   (OSC 52), OSC 8 links, commands (OSC 133) and images
-                  (sixel, kitty, iTerm2); and the copy and paste keys and
-                  selecting by words and lines
+                  (sixel, kitty, iTerm2); the copy and paste keys,
+                  selecting by words and lines, and the selection tied to
+                  its text that scrolls the scrollback (selection.rs)
   tmux.rs         tmux sessions when connecting and reconnecting
   containers.rs   a host's containers (Docker, Podman, Kubernetes)
   theme.rs        themes and settings
   fonts.rs        system fonts
   backdrop.rs     terminal background (text, ASCII, image)
   monitor.rs      server status query
-  monitor/        detail of each value on the bar: commands and parsing
+  monitor/        detail of each value on the bar (commands and parsing),
+                  the settings of each host or folder (hosts.rs) and the
+                  warnings summary (alerts.rs)
   dashboard.rs    status dashboard: persistent connections, alerts and trend
   checks.rs       scheduled checks in the status dashboard
   session_log.rs  session logging to files
@@ -3768,7 +3948,8 @@ src/
   cmd_history.rs  command history per host
   macros.rs       terminal snippets, shortcuts and variables
   keymap.rs       the application's and the terminal's keyboard shortcuts,
-                  which can be changed
+                  which can be changed; keymap/alt.rs, Alt, AltGr and the
+                  macOS Option key
   menu_layout.rs  layout of the top bar (order, groups, hidden items)
   palette.rs      command palette search
   fleet.rs        one command on several hosts at once
