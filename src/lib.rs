@@ -10,6 +10,7 @@ pub mod cmd_history;
 pub mod containers;
 pub mod dashboard;
 pub mod desktop;
+pub mod diagnostics;
 pub mod fleet;
 pub mod fleet_groups;
 pub mod fonts;

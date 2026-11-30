@@ -7,6 +7,7 @@ pub mod cast_view;
 mod containers_view;
 pub mod dashboard_view;
 pub mod desktop_view;
+mod diagnostics_view;
 pub mod editor;
 pub mod fleet_view;
 pub mod folder_editor;
@@ -258,6 +259,8 @@ enum TreeAction {
     Dashboard(Uuid),
     /// Abrir los contenedores de un equipo SSH.
     Containers(Uuid),
+    /// Diagnóstico de conexión de un equipo.
+    Diagnose(Uuid),
     Move(Uuid, Option<Uuid>),
     /// Favoritos, recientes y vistas guardadas (lo de arriba del árbol).
     Organizer(tags_view::Action),
@@ -383,6 +386,8 @@ pub struct App {
     containers: containers_view::ContainersUi,
     /// Espacios de trabajo: conjuntos de pestañas con nombre.
     workspaces: workspaces_view::WorkspacesUi,
+    /// Diagnósticos de conexión abiertos.
+    diagnostics: diagnostics_view::DiagnosticsUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -614,6 +619,7 @@ impl App {
             inventory: inventory_view::InventoryUi::new(),
             containers: Default::default(),
             workspaces: workspaces_view::WorkspacesUi::load(),
+            diagnostics: Default::default(),
         }
     }
 
@@ -1585,6 +1591,7 @@ impl App {
                 }
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
                 TreeAction::Containers(id) => self.open_containers(id),
+                TreeAction::Diagnose(id) => self.diagnose_tree_session(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
                         self.save_tree();
@@ -3603,6 +3610,7 @@ impl App {
         let mut notice: Option<(String, bool)> = None;
         let mut cancel_reconnect = false;
         let mut detach_tmux = false;
+        let mut diagnose: Option<String> = None;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -3650,6 +3658,12 @@ impl App {
                             }
                             if tab.session.is_some() && ui.button(tr("⟳ Reconectar")).clicked() {
                                 reconnect = true;
+                            }
+                            if let ConnState::Closed(Some(error)) = &term.state
+                                && tab.session.is_some()
+                                && diagnostics_view::diagnose_button(ui)
+                            {
+                                diagnose = Some(error.clone());
                             }
                         }
                     }
@@ -3855,6 +3869,17 @@ impl App {
             TabKind::Sftp(view) => {
                 view.ui(ui);
                 edit_here = view.edit_here.take();
+                // Bajo el mensaje de error de la conexión.
+                if let SftpState::Closed(Some(error)) = &view.state
+                    && tab.session.is_some()
+                {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        if diagnostics_view::diagnose_button(ui) {
+                            diagnose = Some(error.clone());
+                        }
+                    });
+                }
             }
             TabKind::Editor(view) => view.ui(ui),
             TabKind::Desktop(view) if tab.x_server => {
@@ -3913,6 +3938,12 @@ impl App {
                             if tab.session.is_some() && ui.button(tr("⟳ Reconectar")).clicked() {
                                 reconnect = true;
                             }
+                            if let DesktopState::Closed(Some(error)) = &view.state
+                                && tab.session.is_some()
+                                && diagnostics_view::diagnose_button(ui)
+                            {
+                                diagnose = Some(error.clone());
+                            }
                         }
                     }
                     if let Some(s) = &tab.session {
@@ -3947,6 +3978,9 @@ impl App {
         self.mirror_to_group(tab_id, &mirrored);
         if let Some((message, is_error)) = notice {
             self.notify(message, is_error);
+        }
+        if let Some(error) = diagnose {
+            self.diagnose_active_tab(error);
         }
 
         if reconnect && let Some(session) = self.tabs[self.active].session.clone() {
@@ -4568,6 +4602,7 @@ fn session_row(
             }
             Protocol::Vnc | Protocol::Telnet | Protocol::Serial => {}
         }
+        diagnostics_view::menu_entry(ui, s, actions);
         ui.separator();
         if ui.button(tr("✏ Editar…")).clicked() {
             actions.push(TreeAction::Edit(s.id));
@@ -4875,6 +4910,11 @@ impl eframe::App for App {
         if let Some(editor) = &mut self.editor {
             editor.embedded_rdp = crate::HAS_EMBEDDED_RDP && self.settings.rdp_embedded;
             match editor.show(&ctx, &mut self.tree, &mut self.vault) {
+                // «🩺 Probar conexión…» desde la ficha, con lo que tenga.
+                EditorResult::Open if std::mem::take(&mut editor.diagnose) => {
+                    let (raw, parent) = (editor.session.clone(), editor.parent);
+                    self.open_diagnostics(raw, parent, None);
+                }
                 EditorResult::Open => {}
                 EditorResult::Cancelled => self.editor = None,
                 EditorResult::Saved { connect } => {
@@ -5064,6 +5104,7 @@ impl eframe::App for App {
         self.fleet_window_ui(&ctx);
         self.dashboard_ui(&ctx);
         self.containers_ui(&ctx);
+        self.diagnostics_ui(&ctx);
         self.sync_window_ui(&ctx);
         self.share_window_ui(&ctx);
         self.inventory_window_ui(&ctx);

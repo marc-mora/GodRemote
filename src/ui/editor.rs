@@ -36,6 +36,8 @@ pub struct SessionEditor {
     /// El cliente RDP integrado está disponible (lo incluye la edición y
     /// no está desactivado en los ajustes). Lo fija la aplicación.
     pub embedded_rdp: bool,
+    /// Se ha pulsado «🩺 Probar conexión…» (lo atiende la aplicación).
+    pub diagnose: bool,
 }
 
 pub enum EditorResult {
@@ -190,6 +192,7 @@ impl SessionEditor {
             tags: Default::default(),
             keepass: Default::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
+            diagnose: false,
         }
     }
 
@@ -243,6 +246,14 @@ impl SessionEditor {
                     }
                     if ui.button(tr("Cancelar")).clicked() {
                         result = EditorResult::Cancelled;
+                    }
+                    if super::diagnostics_view::icon_button(ui, tr("🩺 Probar conexión…"))
+                        .on_hover_text(tr(
+                            "Prueba la conexión con lo que hay en la ficha, sin guardarla",
+                        ))
+                        .clicked()
+                    {
+                        self.diagnose = true;
                     }
                     if let Some(connect) = save {
                         match self.commit(tree, vault) {

@@ -426,6 +426,8 @@ pub struct ClientHandler {
     known_hosts: PathBuf,
     prompter: Prompter,
     shared: Arc<ConnShared>,
+    /// Diagnóstico de conexión: anota lo que se ve del saludo.
+    probe: Option<Arc<crate::diagnostics::Probe>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -444,12 +446,20 @@ impl client::Handler for ClientHandler {
                 )
             }
         };
-        match russh::keys::known_hosts::check_known_hosts_path(
+        let known = russh::keys::known_hosts::check_known_hosts_path(
             &self.host,
             self.port,
             key,
             &self.known_hosts,
-        ) {
+        );
+        // El diagnóstico anota la clave y puede aceptar una desconocida
+        // solo para esa conexión, sin preguntar ni guardarla.
+        if let Some(probe) = &self.probe
+            && probe.note_host_key(key, &known)
+        {
+            return Ok(true);
+        }
+        match known {
             Ok(true) => Ok(true),
             Ok(false) => {
                 let accepted = self
@@ -487,6 +497,18 @@ impl client::Handler for ClientHandler {
             ),
             Err(e) => Err(anyhow!("{}", trf!("error leyendo known_hosts: {e}", e))),
         }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(probe) = &self.probe {
+            probe.note_algorithms(names);
+        }
+        Ok(())
     }
 
     /// Conexión entrante por un reenvío remoto (`-R`).
@@ -684,23 +706,8 @@ async fn connect_via(
         None => (session, prompter),
     };
     let host = session.host.trim().to_string();
-    let user = session.username.trim().to_string();
 
-    let config = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 4,
-        ..Default::default()
-    });
-    let shared = Arc::new(ConnShared::default());
-    let handler = ClientHandler {
-        host: host.clone(),
-        port: session.port,
-        known_hosts: crate::paths::known_hosts_file(),
-        prompter: prompter.clone(),
-        shared: shared.clone(),
-    };
-
-    let mut handle = match &jump {
+    let (mut handle, shared) = match &jump {
         // A través del bastión: un canal TCP directo hace de transporte.
         Some(jump) => {
             status(trf!("Saltando hacia {host}…", host = describe(session)));
@@ -718,7 +725,7 @@ async fn connect_via(
                         )
                     )
                 })?;
-            client::connect_stream(config, channel.into_stream(), handler).await?
+            handshake(session, channel.into_stream(), prompter, None).await?
         }
         None => {
             status(trf!("Conectando a {host}…", host = describe(session)));
@@ -726,10 +733,66 @@ async fn connect_via(
             let stream =
                 crate::proxy::dial(&host, session.port, session.bypass_proxy, CONNECT_TIMEOUT)
                     .await?;
-            client::connect_stream(config, stream, handler).await?
+            handshake(session, stream, prompter, None).await?
         }
     };
 
+    let to_save = authenticate(&mut handle, session, creds, prompter, status, 3).await?;
+
+    Ok(Connected {
+        handle: Arc::new(SshConnection {
+            handle,
+            shared,
+            _jump: jump,
+        }),
+        to_save,
+    })
+}
+
+/// Saludo SSH sobre un flujo ya abierto (TCP directo, a través del proxy o
+/// un canal desde un salto): versiones, intercambio de claves y verificación
+/// de la clave del servidor contra `known_hosts`. `probe` solo lo da el
+/// diagnóstico de conexión, para anotar lo que se ve.
+pub async fn handshake<S>(
+    session: &Session,
+    stream: S,
+    prompter: &Prompter,
+    probe: Option<Arc<crate::diagnostics::Probe>>,
+) -> Result<(client::Handle<ClientHandler>, Arc<ConnShared>)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_max: 4,
+        ..Default::default()
+    });
+    let shared = Arc::new(ConnShared::default());
+    let handler = ClientHandler {
+        host: session.host.trim().to_string(),
+        port: session.port,
+        known_hosts: crate::paths::known_hosts_file(),
+        prompter: prompter.clone(),
+        shared: shared.clone(),
+        probe,
+    };
+    let handle = client::connect_stream(config, stream, handler).await?;
+    Ok((handle, shared))
+}
+
+/// Autentica una conexión ya saludada con el método del equipo y, si el
+/// servidor lo exige, el paso siguiente (segundo factor). `attempts` es
+/// cuántas veces se prueba una contraseña o un código antes de rendirse.
+/// Devuelve los secretos que el usuario pidió guardar y han valido.
+pub async fn authenticate(
+    handle: &mut client::Handle<ClientHandler>,
+    session: &Session,
+    creds: Credentials,
+    prompter: &Prompter,
+    status: &(dyn Fn(String) + Send + Sync),
+    attempts: usize,
+) -> Result<Vec<(String, String)>> {
+    let user = session.username.trim().to_string();
     status(trf!("Autenticando como {user}…", user));
     let mut to_save = vec![];
     let mut asker = Asker {
@@ -742,27 +805,18 @@ async fn connect_via(
         totp_sent: false,
         code_typed: false,
         code_rejected: false,
+        attempts: attempts.max(1),
     };
     let outcome = match session.auth {
-        AuthMethod::Password => auth_password(&mut handle, &mut asker, &mut to_save).await?,
-        AuthMethod::Key => {
-            auth_key(&mut handle, &mut asker, creds.passphrase, &mut to_save).await?
-        }
-        AuthMethod::Agent => auth_agent(&mut handle, &mut asker).await?,
+        AuthMethod::Password => auth_password(handle, &mut asker, &mut to_save).await?,
+        AuthMethod::Key => auth_key(handle, &mut asker, creds.passphrase, &mut to_save).await?,
+        AuthMethod::Agent => auth_agent(handle, &mut asker).await?,
     };
     // El servidor dio por bueno el primer paso y exige otro más.
     if let Outcome::Partial(remaining) = outcome {
-        second_factor(&mut handle, &mut asker, remaining, &mut to_save).await?;
+        second_factor(handle, &mut asker, remaining, &mut to_save).await?;
     }
-
-    Ok(Connected {
-        handle: Arc::new(SshConnection {
-            handle,
-            shared,
-            _jump: jump,
-        }),
-        to_save,
-    })
+    Ok(to_save)
 }
 
 /// Cómo termina un intento de autenticación con un método.
@@ -805,6 +859,9 @@ struct Asker<'a> {
     code_typed: bool,
     /// El servidor acaba de rechazar un código de verificación.
     code_rejected: bool,
+    /// Intentos con una contraseña o un código rechazados (el diagnóstico
+    /// de conexión solo hace uno).
+    attempts: usize,
 }
 
 impl Asker<'_> {
@@ -921,7 +978,7 @@ async fn auth_password(
     // En el último intento fallido el servidor pidió también un código: no
     // se puede saber cuál de las dos cosas estaba mal.
     let mut code_involved = false;
-    for attempt in 0..3 {
+    for attempt in 0..asker.attempts {
         let (password, save, from_vault) = match stored.take() {
             Some(p) => (p, false, true),
             None => {
@@ -1059,7 +1116,7 @@ async fn second_factor(
             }
             Outcome::Rejected(more) => {
                 failures += 1;
-                if failures >= 3 {
+                if failures >= asker.attempts {
                     bail!(
                         "{}",
                         trf!("Autenticación fallida: el servidor rechazó {what}", what)

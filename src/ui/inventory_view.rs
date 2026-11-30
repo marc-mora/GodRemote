@@ -969,6 +969,7 @@ pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Tre
         }
         _ => {}
     }
+    super::diagnostics_view::menu_entry(ui, s, actions);
     ui.separator();
     if ui
         .button(tr("Duplicar"))

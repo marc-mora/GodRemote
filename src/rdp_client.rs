@@ -517,6 +517,31 @@ async fn phase<T>(what: &'static str, fut: impl Future<Output = T>) -> Result<T>
         .map_err(|_| anyhow!("{}", trf!("Tiempo de espera agotado {what}", what)))
 }
 
+/// La negociación TLS de una conexión, para el diagnóstico de conexión
+/// (tras la negociación X.224, ya hecha): el certificado del servidor, en
+/// DER, y qué versión y qué cifrado se han acordado.
+pub async fn tls_certificate(
+    stream: NetStream,
+    host: String,
+    peer_ip: std::net::IpAddr,
+) -> Result<(Vec<u8>, String)> {
+    let tls = tls::upgrade(stream, host, peer_ip).await?;
+    let connection = tls.get_ref().1;
+    let certificate = connection
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .map(|cert| cert.as_ref().to_vec())
+        .ok_or_else(|| anyhow!("{}", tr("El servidor no presentó ningún certificado TLS")))?;
+    let mut agreed = vec![];
+    if let Some(version) = connection.protocol_version() {
+        agreed.push(format!("{version:?}"));
+    }
+    if let Some(suite) = connection.negotiated_cipher_suite() {
+        agreed.push(format!("{:?}", suite.suite()));
+    }
+    Ok((certificate, agreed.join(", ")))
+}
+
 async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
     let Target {
         host, port, emit, ..

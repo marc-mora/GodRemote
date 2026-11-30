@@ -130,7 +130,7 @@ fn is_exception(host: &str, exceptions: &str) -> bool {
 }
 
 /// A través de qué proxy hay que ir a `host`, si de alguno.
-fn proxy_for(host: &str, bypass: bool) -> Option<Arc<ProxyConfig>> {
+pub fn proxy_for(host: &str, bypass: bool) -> Option<Arc<ProxyConfig>> {
     if bypass || is_loopback(host) {
         return None;
     }
@@ -170,15 +170,29 @@ pub async fn through(config: &ProxyConfig, host: &str, port: u16) -> Result<TcpS
     let mut stream = TcpStream::connect((settings.host.trim(), settings.port))
         .await
         .with_context(|| trf!("No se pudo conectar con el proxy {proxy}", proxy))?;
+    negotiate(&mut stream, config, host, port)
+        .await
+        .with_context(|| trf!("a través del proxy {proxy}", proxy))?;
+    Ok(stream)
+}
+
+/// Sobre una conexión ya abierta con el proxy, le pide el camino hasta
+/// `host:port` (el diagnóstico de conexión abre esa conexión por su cuenta,
+/// para ver cada paso).
+pub async fn negotiate(
+    stream: &mut TcpStream,
+    config: &ProxyConfig,
+    host: &str,
+    port: u16,
+) -> Result<()> {
+    let settings = &config.settings;
     let user = settings.username.trim();
     let password = config.password.as_deref().unwrap_or("");
-    let result = match settings.kind {
-        ProxyKind::Http => http_connect(&mut stream, host, port, user, password).await,
-        ProxyKind::Socks5 => socks5_connect(&mut stream, host, port, user, password).await,
+    match settings.kind {
+        ProxyKind::Http => http_connect(stream, host, port, user, password).await,
+        ProxyKind::Socks5 => socks5_connect(stream, host, port, user, password).await,
         ProxyKind::None => Ok(()),
-    };
-    result.with_context(|| trf!("a través del proxy {proxy}", proxy))?;
-    Ok(stream)
+    }
 }
 
 async fn http_connect<S>(

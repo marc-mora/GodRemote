@@ -19,7 +19,9 @@ pub fn available_ports() -> Vec<String> {
     ports
 }
 
-fn open(options: &SerialOptions) -> Result<Box<dyn serialport::SerialPort>> {
+/// Abre el puerto con sus parámetros (también lo usa el diagnóstico de
+/// conexión, para ver si se puede abrir).
+pub fn open(options: &SerialOptions) -> Result<Box<dyn serialport::SerialPort>> {
     use serialport::{DataBits, FlowControl, Parity, StopBits};
     let data_bits = match options.data_bits {
         5 => DataBits::Five,
