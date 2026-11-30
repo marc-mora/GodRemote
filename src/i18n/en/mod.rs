@@ -16,6 +16,7 @@ mod ftp;
 mod images;
 mod inventory;
 mod launch;
+mod menu_editor;
 mod rdp;
 mod rdp_extra;
 mod remote_editor;
@@ -53,6 +54,7 @@ pub(super) fn tables() -> &'static [Table] {
         images::T,
         inventory::T,
         launch::T,
+        menu_editor::T,
         rdp::T,
         rdp_extra::T,
         remote_editor::T,

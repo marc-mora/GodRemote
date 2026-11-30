@@ -47,6 +47,8 @@ pub struct SettingsWindow {
     bitwarden: super::bitwarden_view::SettingsPart,
     /// Teclado: el editor de los atajos.
     keymap: super::keymap_view::KeymapEditor,
+    /// Menú: el editor de la barra superior.
+    menu: super::menu_editor::MenuEditor,
     /// Minutos del bloqueo del baúl mientras está elegido «solo al cerrar».
     vault_minutes: u32,
 }
@@ -136,6 +138,8 @@ impl SettingsWindow {
                         self.bitwarden.ui(ui, settings);
                         ui.separator();
                         self.keymap.ui(ui, settings);
+                        ui.separator();
+                        self.menu.ui(ui, &mut settings.top_bar);
                         ui.separator();
                         ui.strong(tr("Protecciones"));
                         ui.checkbox(

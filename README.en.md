@@ -300,7 +300,34 @@ changed on the fly, without restarting. With it on:
 bar first gets more compact, then stops showing the name "GodRemote" and,
 if it still does not fit, wraps onto two rows: no button is ever hidden.
 
-<!-- 0.11: desacoplar -->
+### Tabs in their own windows
+
+Any tab (SSH, Telnet, serial or local terminal, SFTP/FTP browser, built-in
+remote desktop, remote file editor) can be moved to a window of its own,
+with the same connection and without reconnecting:
+
+- **Detach**: right-click the tab → **Detach into a window**, the palette
+  command **Detach the tab into a window**, or drag the tab out of the bar
+  ("Drop it to open it in a window of its own" appears and the window opens
+  where you drop it).
+- Everything in the tab works inside: keyboard, clipboard, shortcuts and
+  snippets, the right-click menu, search, the server bar, broadcast,
+  recording and logging. When the window is resized, the terminal and the
+  remote desktop adapt.
+- The title is the tab's, with 🔔 or ❗ if there is a notice, and the folder's
+  or host's colour goes under its bar. If the integrated title bar is on,
+  they use it too.
+- **⬅ Back to the main window** (in its bar or in the palette) puts it back
+  at the end of the tab bar. **Closing the window closes the tab**, with the
+  usual question if a session is connected.
+- In the main window, detached tabs are not shown in the row or in the split
+  view; in **All tabs** they appear as "(in another window)" and clicking
+  them brings their window to the front.
+- "Reopen the tabs on startup" and workspaces remember which tabs were
+  detached, and where each host's window was is remembered
+  (`ventanas.json`).
+- The "X server" tab cannot be detached: to have each application in its
+  own window there is "each in its own window" in the X server settings.
 
 ### Command palette and shortcuts
 
@@ -380,7 +407,33 @@ The same **⚙ Settings → Keyboard** section has three more options:
   at `/ . :`). A `.`, `,`, `:` or `?` at the end of a word is left out
   unless you click on it: `fichero.rs:42:` gives `fichero.rs:42`.
 
-<!-- 0.11: menú -->
+### Top bar menu
+
+In **⚙ Settings → Menu**, **Arrange the top bar** shows the top bar as a tree
+you can change; the bar updates at once.
+
+- **Dragging** an item moves it (a line marks where it lands); dropping it
+  on a group puts it inside and dragging it out takes it out.
+- Each row's checkbox shows or hides it. What is hidden is still in the
+  command palette (Ctrl+Shift+P).
+- **➕ New group…** creates a menu with a name and, optionally, an icon. A
+  group inside another is a submenu (up to 4 levels). For example, a
+  "Settings" group with Themes, Settings and Tools inside.
+- **➕ Action…** adds any palette action (split view, lock the vault,
+  **ℹ About**, new snippet…), with a search box; **➕ Separator** adds a
+  line.
+- Right-click a row to move it up or down, take it out of its group, put it
+  in another, hide it, change its name or icon and delete it. Built-in
+  buttons cannot be deleted, only hidden.
+- **Reset** goes back to the default bar.
+- **⚙ Settings** cannot be hidden: if it ends up in a hidden group, it shows
+  at the end of the bar.
+- Inside a group, buttons with a drop-down (Folder, Local terminal,
+  Snippets, Tools, Workspaces, Vault) open as submenus, and actions show
+  their shortcut.
+- Group names are yours and are not translated. It is saved in the settings
+  and travels with sync; as long as it is not touched, each version's
+  default bar is used.
 
 ### Opening from outside: ssh:// links and the command line
 
@@ -2295,6 +2348,7 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `instancia.sock` | Only while a window is open, on Linux and macOS: the channel through which another invocation hands it its targets (if the path is too long, it goes in `$XDG_RUNTIME_DIR`). On Windows, `instancia` holds the name of the pipe. |
 | `state.json` | Tabs open on exit (to reopen them, with their tmux session if they had one and, in the file browser, the left pane's host). |
 | `version.json` | When it last checked successfully whether there is a new version, the highest published version seen and, if the last query failed, when, how many times in a row and a code for the reason (no data of yours). Instances that use the same folder share it. |
+| `ventanas.json` | Position and size of the last detached window of each host and tab type. It belongs to this computer: it is not synced and is not included in the backup. |
 | `logs/` | Terminal session logs and `.cast` recordings. |
 | `command_history.json` | Command history per host. Not included in the backup. |
 | `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). |
@@ -2638,8 +2692,18 @@ recovered; the rest of the configuration remains intact.
 - **Light theme**: black on the terminal's colored backgrounds (htop's
   headers and bar) stays at about 3.4:1; if those colors were made lighter,
   they would no longer read as text on a background.
-<!-- 0.11: desacoplar -->
-<!-- 0.11: menú -->
+- **Tabs in their own windows**: each detached window is repainted along
+  with the main one, so with many open everything is somewhat slower. A
+  detached tab cannot be renamed or duplicated (put it back first).
+  Questions that are not the tab's (unsaved files, link warnings,
+  diagnostics) appear in the main window, which is brought to the front. On
+  Wayland the system places the windows its own way. Only tested on Linux
+  with X11.
+- **Top bar menu**: the other shells under the "Local terminal" arrow and
+  the latest recordings under "Tools" have no palette command: if those
+  menus are hidden, they have to be shown again. Up to 4 levels of groups,
+  256 items and names of 40 characters. What a newer version adds is kept
+  but not drawn. Moving without dragging needs the right button.
 - **Split view**: terminals only (no SFTP or desktops), 16 at most; in the
   tiled layout each terminal has a reduced header.
 - **Workspaces**:
@@ -3705,6 +3769,7 @@ src/
   macros.rs       terminal snippets, shortcuts and variables
   keymap.rs       the application's and the terminal's keyboard shortcuts,
                   which can be changed
+  menu_layout.rs  layout of the top bar (order, groups, hidden items)
   palette.rs      command palette search
   fleet.rs        one command on several hosts at once
   fleet_groups.rs identical outputs grouped and their differences
@@ -3728,7 +3793,9 @@ src/
                   sftp_view/panes.rs (another server on the left;
                   sftp_view/copy.rs is gone), text_editor/area.rs (the
                   editor's text area), server_bar/panels.rs (detail
-                  panels), update_view.rs and about_view.rs ("About")
+                  panels), update_view.rs and about_view.rs ("About"),
+                  detach.rs (tabs in their own windows), menu_bar.rs and
+                  menu_editor.rs (the top bar and its editor)
 ```
 
 ## Privacy

@@ -301,7 +301,34 @@ caliente, sin reiniciar. Con él activado:
 primero se compacta, luego deja de mostrar el nombre «GodRemote» y, si aun
 así no cabe, pasa a dos filas: no queda ningún botón oculto.
 
-<!-- 0.11: desacoplar -->
+### Pestañas en ventanas propias
+
+Cualquier pestaña (terminal SSH, Telnet, serie o local, explorador SFTP/FTP,
+escritorio remoto integrado, editor de ficheros remotos) se puede llevar a
+una ventana propia del sistema, con la misma conexión y sin reconectar:
+
+- **Desacoplar**: clic derecho en la pestaña → **Desacoplar en una
+  ventana**, la orden **Desacoplar la pestaña en una ventana** de la paleta,
+  o arrastrando la pestaña fuera de la barra (sale «Suéltala para abrirla en
+  su propia ventana» y la ventana se abre donde se suelta).
+- Dentro funciona todo lo de la pestaña: teclado, portapapeles, atajos y
+  snippets, menú del botón derecho, búsqueda, barra del servidor, difusión,
+  grabar y registrar. Al cambiar el tamaño de la ventana, el terminal y el
+  escritorio remoto se adaptan.
+- El título es el de la pestaña, con 🔔 o ❗ si hay un aviso, y debajo de su
+  barra va el color de la carpeta o del equipo. Si la barra de título
+  integrada está activada, también la usan.
+- **⬅ Volver a la ventana principal** (en su barra o en la paleta) la
+  devuelve al final de la barra de pestañas. **Cerrar la ventana cierra la
+  pestaña**, con la misma pregunta de siempre si hay sesión conectada.
+- En la principal, las sueltas no salen en la fila ni en la vista dividida;
+  en **Todas las pestañas** salen como «(en otra ventana)» y al pulsarlas se
+  trae su ventana al frente.
+- «Reabrir las pestañas al arrancar» y los espacios de trabajo recuerdan qué
+  pestañas iban sueltas, y se recuerda dónde quedó la ventana de cada equipo
+  (`ventanas.json`).
+- La pestaña «Servidor X» no se desacopla: para tener cada aplicación en su
+  ventana está «cada una en su ventana» en los ajustes del servidor X.
 
 ### Paleta de órdenes y atajos
 
@@ -383,7 +410,33 @@ En el mismo apartado de **⚙ Ajustes → Teclado** hay tres opciones más:
   palabra no entran salvo que se pulse sobre ellos: `fichero.rs:42:` da
   `fichero.rs:42`.
 
-<!-- 0.11: menú -->
+### Menú de la barra superior
+
+En **⚙ Ajustes → Menú**, **Organizar la barra de arriba** enseña la barra de
+arriba como un árbol que se puede cambiar; la barra se actualiza al momento.
+
+- **Arrastrar** un elemento lo cambia de sitio (una línea marca dónde cae);
+  soltarlo sobre un grupo lo mete dentro y sacarlo lo saca.
+- La casilla de cada fila lo muestra u oculta. Lo oculto sigue en la paleta
+  de órdenes (Ctrl+Mayús+P).
+- **➕ Nuevo grupo…** crea un menú con nombre y, si se quiere, un icono. Un
+  grupo dentro de otro es un submenú (hasta 4 niveles). Por ejemplo, un
+  grupo «Configuraciones» con Temas, Ajustes y Herramientas dentro.
+- **➕ Acción…** añade cualquier acción de la paleta (vista dividida,
+  bloquear el baúl, **ℹ Acerca de**, nuevo snippet…), con buscador; **➕
+  Separador** pone una raya.
+- Con el botón derecho sobre una fila: mover arriba o abajo, sacar del
+  grupo, meter en otro, ocultar, cambiar el nombre o el icono y borrar. Los
+  botones de fábrica no se borran, solo se ocultan.
+- **Restablecer** vuelve a la barra de fábrica.
+- **⚙ Ajustes** no se puede ocultar: si queda dentro de un grupo oculto, sale
+  al final de la barra.
+- Dentro de un grupo, los botones con desplegable (Carpeta, Terminal local,
+  Snippets, Herramientas, Espacios, Baúl) se abren como submenús, y las
+  acciones enseñan su atajo.
+- Los nombres de los grupos son tuyos y no se traducen. Se guarda en los
+  ajustes y viaja con la sincronización; mientras no se toque, se usa la
+  barra de fábrica de cada versión.
 
 ### Abrir desde fuera: enlaces ssh:// y línea de órdenes
 
@@ -2300,6 +2353,7 @@ Linux, `%APPDATA%\godremote` en Windows; se puede cambiar con la variable
 | `instancia.sock` | Solo mientras hay una ventana abierta, en Linux y macOS: el canal por el que otra invocación le pasa sus destinos (si la ruta es demasiado larga, va en `$XDG_RUNTIME_DIR`). En Windows, `instancia` guarda el nombre de la tubería. |
 | `state.json` | Pestañas abiertas al cerrar (para reabrirlas, con su sesión de tmux si la tenían y, en el explorador, el equipo del panel izquierdo). |
 | `version.json` | Cuándo se consultó bien por última vez si hay versión nueva, la mayor versión publicada que se ha visto y, si la última consulta falló, cuándo, cuántas veces seguidas y un código del motivo (sin datos tuyos). Lo comparten las instancias que usan la misma carpeta. |
+| `ventanas.json` | Posición y tamaño de la última ventana suelta de cada equipo y tipo de pestaña. Es de este equipo: no se sincroniza ni entra en la copia de seguridad. |
 | `logs/` | Registros de las sesiones de terminal y grabaciones `.cast`. |
 | `command_history.json` | Historial de órdenes por equipo. No entra en la copia de seguridad. |
 | `edit/` | Copias temporales de los ficheros remotos abiertos con el editor de este equipo (**📝 Editar**). |
@@ -2645,8 +2699,19 @@ recuperar; el resto de la configuración sigue intacta.
 - **Tema claro**: el negro sobre los fondos de color del terminal (cabeceras
   y barra de htop) queda en unos 3,4:1; si esos colores se aclaran más,
   dejan de leerse como texto sobre el fondo.
-<!-- 0.11: desacoplar -->
-<!-- 0.11: menú -->
+- **Pestañas en ventanas propias**: cada ventana suelta se repinta junto con
+  la principal, así que con muchas abiertas todo va algo más despacio. Una
+  pestaña suelta no se renombra ni se duplica (hay que devolverla antes).
+  Las preguntas que no son de la pestaña (ficheros sin guardar, avisos de
+  enlaces, diagnóstico) salen en la principal, que se trae al frente. En
+  Wayland el sistema coloca las ventanas a su manera. Solo se ha probado en
+  Linux con X11.
+- **Menú de la barra superior**: las otras shells de la flecha de «Terminal
+  local» y las últimas grabaciones de «Herramientas» no tienen orden en la
+  paleta: si se ocultan esos menús, hay que volver a mostrarlos. Hasta 4
+  niveles de grupos, 256 elementos y nombres de 40 caracteres. Lo que añada
+  una versión más nueva se conserva pero no se pinta. Mover sin arrastrar
+  requiere el botón derecho.
 - **Vista dividida**: solo terminales (no SFTP ni escritorios), 16 como
   máximo; en el mosaico cada terminal lleva una cabecera reducida.
 - **Espacios de trabajo**:
@@ -3726,6 +3791,7 @@ src/
   macros.rs       snippets de terminal, atajos y variables
   keymap.rs       atajos de teclado de la aplicación y del terminal, que se
                   pueden cambiar
+  menu_layout.rs  disposición de la barra de arriba (orden, grupos, ocultos)
   palette.rs      búsqueda de la paleta de órdenes
   fleet.rs        una orden en varios equipos a la vez
   fleet_groups.rs salidas iguales agrupadas y sus diferencias
@@ -3749,7 +3815,9 @@ src/
                   sftp_view/panes.rs (otro servidor a la izquierda; ya no
                   hay sftp_view/copy.rs), text_editor/area.rs (área de texto
                   del editor), server_bar/panels.rs (paneles de detalle),
-                  update_view.rs y about_view.rs («Acerca de»)
+                  update_view.rs y about_view.rs («Acerca de»), detach.rs
+                  (pestañas en ventanas propias), menu_bar.rs y
+                  menu_editor.rs (barra de arriba y su editor)
 ```
 
 ## Privacidad

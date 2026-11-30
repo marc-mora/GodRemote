@@ -1372,6 +1372,10 @@ pub struct Settings {
     /// suyo): véase [`crate::keepalive`].
     #[serde(rename = "keepalive")]
     pub keepalive: crate::keepalive::Keepalive,
+    /// Disposición de la barra superior: orden, grupos y botones ocultos
+    /// (véase [`crate::menu_layout`]). Sin elementos, la de fábrica.
+    #[serde(rename = "barra_superior")]
+    pub top_bar: crate::menu_layout::MenuLayout,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1446,6 +1450,7 @@ impl Default for Settings {
             tree_marks: true,
             integrated_titlebar: cfg!(windows),
             keepalive: Default::default(),
+            top_bar: Default::default(),
         }
     }
 }
@@ -1840,6 +1845,17 @@ mod tests {
             keepalive: crate::keepalive::Keepalive {
                 interval: 15,
                 max: 0,
+            },
+            top_bar: {
+                use crate::menu_layout::{Entry, MenuLayout};
+                let mut layout = MenuLayout::default();
+                let group = layout
+                    .add(&[], Entry::group("Configuraciones", "⚙", vec![]))
+                    .unwrap();
+                layout.move_entry(&[8], &group, 0).unwrap();
+                layout.add(&[10], Entry::action("bloquear_baul")).unwrap();
+                layout.set_hidden(&[3], true).unwrap();
+                layout
             },
         };
         s.save(&path).unwrap();

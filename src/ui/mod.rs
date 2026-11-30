@@ -24,6 +24,8 @@ mod keymap_view;
 pub mod keys_view;
 mod launch_view;
 pub mod macros_view;
+mod menu_bar;
+mod menu_editor;
 pub mod os_unlock_view;
 pub mod palette_view;
 pub mod probe;
@@ -1757,146 +1759,9 @@ impl App {
                 ui.label(RichText::new("GodRemote").strong().size(16.0));
                 ui.separator();
             }
-            if ui
-                .button(tr("➕ Sesión"))
-                .on_hover_text(tr("Nueva sesión SSH / SFTP / RDP"))
-                .clicked()
-            {
-                self.editor = Some(self.new_session(self.target_folder()));
-            }
-            if ui
-                .add(chrome::split_main(ui, tr("📁 Carpeta")))
-                .on_hover_text(tr("Nueva carpeta de equipos"))
-                .clicked()
-            {
-                self.folder_editor = Some(FolderEditor::new(self.target_folder()));
-            }
-            self.inventory_toolbar(ui);
-            if ui
-                .add(chrome::split_main(ui, tr("💻 Terminal local")))
-                .clicked()
-            {
-                self.open_local_terminal();
-            }
-            // Las demás shells del equipo, para una sola pestaña.
-            let mut chosen = None;
-            let mut local_containers = false;
-            {
-                let (menu, _) = chrome::split_arrow(ui, |ui| {
-                    for shell in crate::shells::detect() {
-                        if ui
-                            .button(&shell.name)
-                            .on_hover_text(&shell.command)
-                            .clicked()
-                        {
-                            chosen = Some(shell);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button(tr("🐳 Contenedores de este equipo…")).clicked() {
-                        local_containers = true;
-                        ui.close();
-                    }
-                });
-                menu.on_hover_text(tr("Abrir un terminal local con otra shell"));
-            }
-            if let Some(shell) = chosen {
-                self.open_local_shell(&shell.name, &shell.command);
-            }
-            if local_containers {
-                self.open_local_containers();
-            }
-            if ui
-                .button(tr("🔑 Claves"))
-                .on_hover_text(tr("Gestionar claves SSH"))
-                .clicked()
-            {
-                self.keys_window = Some(KeysWindow::default());
-            }
-            self.macros_menu(ui);
-            self.term_tools_menu(ui);
-            let active = self
-                .tunnel_runs
-                .values()
-                .filter(|run| run.running.state == RunState::Active)
-                .count();
-            let failed = self
-                .tunnel_runs
-                .values()
-                .any(|run| matches!(run.running.state, RunState::Failed(_)));
-            let mut label = RichText::new(match active {
-                0 => tr("🔀 Túneles").to_string(),
-                n => trf!("🔀 Túneles ({n})", n),
-            });
-            if failed {
-                label = label.color(ui.visuals().error_fg_color);
-            } else if active > 0 {
-                label = label.color(ok_color());
-            }
-            if ui
-                .button(label)
-                .on_hover_text(tr(
-                    "Túneles SSH que se inician y se detienen sin abrir un terminal",
-                ))
-                .clicked()
-            {
-                self.tunnels_window = Some(TunnelsWindow::new(&self.tunnel_store));
-            }
-            self.workspaces_menu(ui);
-            if ui
-                .button(tr("🎨 Temas"))
-                .on_hover_text(tr("Cambiar o personalizar el aspecto"))
-                .clicked()
-            {
-                self.open_themes_window();
-            }
-            if ui
-                .button(tr("⚙ Ajustes"))
-                .on_hover_text(tr(
-                    "Cliente RDP, barra de información del servidor y otras preferencias",
-                ))
-                .clicked()
-            {
-                self.settings_window = Some(SettingsWindow::default());
-            }
-            let vault_exists = Vault::exists(&crate::paths::vault_file());
-            ui.menu_button(tr("🔐 Baúl"), |ui| {
-                if self.vault.is_some() {
-                    if ui.button(tr("Bloquear")).clicked() {
-                        self.vault = None;
-                        ui.close();
-                    }
-                    if ui.button(tr("Ver lo guardado…")).clicked() {
-                        self.vault_window = Some(Default::default());
-                        ui.close();
-                    }
-                    if ui.button(tr("Cambiar contraseña maestra…")).clicked() {
-                        self.vault_dialog = Some(VaultDialog::Change {
-                            password: String::new(),
-                            confirm: String::new(),
-                            error: None,
-                        });
-                        ui.close();
-                    }
-                } else if vault_exists {
-                    if ui.button(tr("Desbloquear…")).clicked() {
-                        self.vault_dialog = Some(VaultDialog::Unlock {
-                            password: String::new(),
-                            error: None,
-                            focus: true,
-                        });
-                        ui.close();
-                    }
-                } else if ui.button(tr("Crear baúl…")).clicked() {
-                    self.vault_dialog = Some(VaultDialog::Create {
-                        password: String::new(),
-                        confirm: String::new(),
-                        error: None,
-                    });
-                    ui.close();
-                }
-            });
+            // Los botones y menús, en el orden y con los grupos elegidos en
+            // ⚙ Ajustes → Menú (véase `menu_bar`).
+            self.menu_bar(ui);
         });
     }
 
@@ -2777,6 +2642,7 @@ impl App {
                 Command::VaultUnlock,
             );
         }
+        self.bar_palette_items(&mut items);
         self.workspace_palette_items(&mut items);
         self.detach_palette_items(&mut items);
         // (Con sus etiquetas: la paleta también busca por ellas.)
@@ -2926,6 +2792,13 @@ impl App {
                     self.vault_window = Some(Default::default());
                 }
             }
+            Command::NewSnippet
+            | Command::RecordSnippet
+            | Command::LocalContainers
+            | Command::Containers
+            | Command::RecordingsFolder
+            | Command::VaultPassword
+            | Command::VaultCreate => self.run_bar_command(command),
             Command::ToggleSplit => self.split.enabled = !self.split.enabled,
             Command::ToggleBroadcast => self.broadcast.enabled = !self.broadcast.enabled,
             Command::PreviousPrompt | Command::NextPrompt | Command::CopyLastOutput => {

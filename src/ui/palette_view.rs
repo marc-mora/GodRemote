@@ -33,6 +33,15 @@ pub enum Command {
     XServer,
     RunOnFolder,
     VaultContents,
+    /// Lo que antes solo estaba en los menús de la barra superior, para
+    /// que la paleta llegue a todo aunque se oculten (véase `menu_bar`).
+    NewSnippet,
+    RecordSnippet,
+    LocalContainers,
+    Containers,
+    RecordingsFolder,
+    VaultPassword,
+    VaultCreate,
     Dashboard,
     Triggers,
     ToggleCast,
