@@ -772,7 +772,10 @@ disk=/dev/root 1000 500 500 50% /mnt/con espacio
         let loopback = |d: &Detail| {
             d.addresses
                 .iter()
-                .any(|a| a.interface == "lo" && a.address.starts_with("127.0.0.1") && !a.ipv6)
+                // (En Linux «lo»; en macOS y los BSD, «lo0».)
+                .any(|a| {
+                    a.interface.starts_with("lo") && a.address.starts_with("127.0.0.1") && !a.ipv6
+                })
         };
         if !std::path::Path::new("/bin/sh").exists() {
             return;

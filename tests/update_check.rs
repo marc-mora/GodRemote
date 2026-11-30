@@ -180,8 +180,15 @@ fn the_query_trusts_the_system_authorities() {
         .block_on(query("localhost", port))
         .expect_err("sin la autoridad no debe pasar");
     assert_eq!(failed.reason, Reason::UnknownIssuer, "{failed:?}");
+    // (En Windows se leen además las del almacén del equipo, que
+    // `SSL_CERT_FILE` no sustituye: allí son más de una.)
+    let counted = if cfg!(windows) {
+        " del sistema"
+    } else {
+        "1 del sistema"
+    };
     assert!(
-        failed.detail.contains("1 del sistema"),
+        failed.detail.contains(counted),
         "se dice cuántas del sistema se probaron: {failed:?}"
     );
     assert!(
