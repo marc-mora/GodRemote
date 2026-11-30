@@ -6,7 +6,8 @@ A remote connection manager written in Rust, in the style of MobaXterm: a
 hierarchical tree of hosts (with tags, favorites, saved views and folders
 that fill themselves from Ansible, the cloud or Proxmox), tabbed terminals
 (SSH, Telnet, serial port) with built-in tmux, which take the server's
-clipboard and links (OSC 52 and OSC 8) and jump between commands (OSC 133),
+clipboard, links and images (OSC 52, OSC 8, sixel, kitty and iTerm2) and
+jump between commands (OSC 133),
 an SFTP browser (also from one server to another) and FTP/FTPS, and a
 remote file editor, built-in remote desktops (RDP and VNC), its own X
 server for remote graphical applications, tunnels with their own manager, a
@@ -69,7 +70,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **X11** | Its own X server, written in Rust and built in: remote graphical applications (classic, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) are shown in a tab without installing VcXsrv, Xming or XQuartz, with their windows (move, resize, minimize, maximize) and the pointer each application asks for; experimentally, each one in its own system window. The system X server can also be used. Forwarding over SSH with an authentication cookie. |
 | **Agent and proxy** | Forwarding the SSH agent to a host (like `ssh -A`) and going out through a corporate HTTP or SOCKS5 proxy. |
 | **Host verification** | Uses `~/.ssh/known_hosts`, shared with OpenSSH. Asks the first time and **rejects** the connection if the server's key changes. |
-| **Terminal** | Search on screen and in the scrollback, logging the session to a file, automatic reconnection if the network drops and reopening the tabs on startup. Links that open with `Ctrl+click` (also those with their own text, OSC 8, with a warning if the text looks like another address) and highlighted words (errors in red, warnings in yellow…) with custom rules. Programs on the server can copy to the clipboard (OSC 52), never read it. If the shell marks its commands (OSC 133), you can jump from one to another, copy their output, and a mark in the margin says how each one finished. |
+| **Terminal** | Search on screen and in the scrollback, logging the session to a file, automatic reconnection if the network drops and reopening the tabs on startup. Links that open with `Ctrl+click` (also those with their own text, OSC 8, with a warning if the text looks like another address) and highlighted words (errors in red, warnings in yellow…) with custom rules. Programs on the server can copy to the clipboard (OSC 52), never read it. If the shell marks its commands (OSC 133), you can jump from one to another, copy their output, and a mark in the margin says how each one finished. Images inside the terminal with sixel, kitty and iTerm2 (chafa, img2sixel, timg…), also inside tmux. |
 | **Containers** | Docker, Podman and Kubernetes on a host (over SSH) or on this computer: list them, open a shell in a tab, follow the log, and start, stop or restart. |
 | **tmux** | If the server has tmux, the session is chosen or created when connecting, and after a drop you go back to it with whatever it had running. |
 | **Triggers, recording and history** | Rules that notify you (or, if explicitly asked to, answer) when some text appears in a terminal's output, and a notice when a long command finishes in a tab you are not looking at. Session recording with its timing (asciicast, `.cast`) and a built-in player. History of the commands run on each host, with search. |
@@ -125,7 +126,8 @@ Every change that is pushed goes through GitHub Actions
 
 - **Linux**: formatting, all the tests of both editions (including the ones
   that need real servers: `sshd`, `telnetd`, `x11vnc`, FreeRDP, vsftpd, a
-  Vaultwarden with `bw`, X clients) and `clippy` with no warnings.
+  Vaultwarden with `bw`, chafa and img2sixel, X clients) and `clippy` with
+  no warnings.
 - **Windows and macOS**: native build and the tests that do not depend on
   Unix servers.
 - **On Windows**, in addition, the built-in RDP client against the Remote
@@ -1221,7 +1223,49 @@ With these marks the command-finished notice and the command history are
 exact too (see "Triggers and command-finished notice" and "Command
 history").
 
-<!-- 0.10: imágenes -->
+### Images in the terminal (sixel, kitty and iTerm2)
+
+Programs on the server or in the local shell can show images inside the
+terminal with any of the three usual protocols: **sixel**, the **kitty
+graphics protocol** and **iTerm2**'s. It works over SSH, Telnet, the local
+terminal and serial ports; in the split view, each pane shows its own.
+
+- The image stays in the cell where the cursor was. The cursor moves as in
+  xterm with sixel (to the line below) and as in kitty or iTerm2 with the
+  other two (to the right of its last row).
+- It scrolls with the text and the scrollback. When the font size changes it
+  keeps the cells it covers.
+- It goes away when its whole visible area is erased (`clear`, Ctrl+L…),
+  when it falls off the scrollback, with **Clear scrollback** (the ones in
+  the scrollback), with `reset` and when leaving the alternate screen (vim,
+  less… have their own). If a program erases just one line, the image stays;
+  text written over it is shown on top.
+- Right-click on an image: **Copy image** (to the clipboard, as an image)
+  and **Save image…** (as PNG).
+- Recordings (`.cast`) keep the images and the player shows them.
+- Turn them off in **⚙ Settings → Terminal: images → Show images in the
+  terminal (sixel, kitty, iTerm2)** (on by default). When off, images are
+  dropped and the terminal doesn't announce sixel support. It is synced.
+
+The terminal reports its size in pixels to the local pseudo-terminal and to
+the SSH server, like xterm or kitty, so tools know how big a cell is; it also
+answers `CSI 14 t`, `CSI 16 t`, `CSI 18 t` and XTSMGRAPHICS, and announces
+sixel in DA1. With `TERM=xterm-256color` no tool guesses the protocol, so you
+have to tell it:
+
+```bash
+chafa -f sixel photo.jpg     # or -f kitty, -f iterm; -s 40x20 sets the size in cells
+img2sixel photo.jpg          # libsixel-bin package; -w 400 sets the width in pixels
+timg -ps photo.jpg           # sixel; -pk kitty, -pi iTerm2
+```
+
+Inside tmux:
+- **sixel** works with tmux 3.4 or later built with sixel (like Ubuntu
+  24.04's): tmux redraws the image itself.
+- **kitty and iTerm2** need `set -g allow-passthrough on` in the server's
+  `~/.tmux.conf`; tmux doesn't know about those images, so it may cover them
+  when it redraws. `chafa -f kitty` inside tmux uses Unicode placeholders,
+  which GodRemote doesn't understand: there, use `chafa -f sixel`.
 
 ### Triggers and command-finished notice
 
@@ -1882,6 +1926,13 @@ recovered; the rest of the configuration remains intact.
   is discarded, and replaying a recording copies nothing. What the server
   copies is what you will paste next: with servers you do not trust, choose
   "Ask" or "Don't allow".
+- **Images in the terminal**: what comes from the server is bounded before
+  any memory is reserved (size of each sequence, pixels and dimensions
+  announced by the headers, decompression, number of images and memory per
+  terminal) and decoded off the interface thread. The server can never make
+  GodRemote read a file or memory on this computer (the kitty protocol
+  allows it, and it is refused) or save anything to disk (an iTerm2 file to
+  download is ignored).
 - A tunnel in the manager set to start automatically opens an SSH connection
   every time you start GodRemote: set it only on trusted hosts.
 - **Second factor (TOTP)**: the secret is stored encrypted in the vault,
@@ -2522,7 +2573,38 @@ recovered; the rest of the configuration remains intact.
     commands are forgotten. 2000 commands are remembered.
   - There is only a mark in the margin if the shell said where the output
     started and with what code it finished; an empty Enter leaves no mark.
-<!-- 0.10: imágenes -->
+- **Images in the terminal**:
+  - kitty: no animation, no Unicode placeholders (`U=1`, what chafa uses
+    inside tmux) and no relative placements. Only direct transmission is
+    accepted: reading a file, a temporary file or shared memory on this
+    computer (`t=f`, `t=t`, `t=s`) is refused. All images are drawn below
+    the text.
+  - iTerm2: inline images only (`inline=1`); a file to download is not
+    saved. No `MultipartFile`. Formats: PNG, JPEG, GIF (first frame only),
+    BMP, WebP and TIFF.
+  - sixel: the P1 aspect ratio is ignored (the raster attributes' one is
+    honoured); 1024 colour registers; redefining a register doesn't change
+    what's already drawn.
+  - What moves text without erasing it (inserting or deleting lines,
+    scrolling a region that doesn't start at the top) removes the image if
+    it moves its whole visible area, and leaves it where it was if it moves
+    only part of it.
+  - Limits: each image is kept at 4096 pixels a side and 8.4 megapixels at
+    most (and never at more than twice its displayed size); "Copy image" and
+    "Save image…" give that version, not the original. Per terminal, 256
+    images and 64 MiB (the oldest are dropped). Each sequence at most 16 MiB
+    (sixel), 48 MiB (kitty and the tmux passthrough) or 32 MiB (iTerm2).
+  - The size in pixels reported to the server is that of the font of the
+    last terminal painted (with different fonts in the split view it may be
+    off); it isn't reported over Telnet or serial.
+  - When a recording is played, the image takes the cells it needs with the
+    player's font; a recording started mid-session doesn't include the
+    images already on screen.
+  - Turning the setting off removes the images shown, and they don't come
+    back when it's turned on again.
+  - Not tested: serial ports, Windows and macOS at run time, Wayland without
+    XWayland ("Copy image"), `kitten icat`, iTerm2's `imgcat`, mpv and
+    terminal file managers (ranger, yazi, lf).
 - **Highlighted words**: the rules are lists of words or phrases, not
   regular expressions, and they are the same for all terminals.
 - **Activity notice**: terminal tabs only; a program that writes non-stop
@@ -2666,7 +2748,11 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   `bw` answers (also malformed, huge or deeply nested) and its real errors;
   OSC 52, OSC 8 and OSC 133 with real byte streams (split byte by byte,
   oversized, with scrolling, scrollback and resizing, and recorded bash 5.2
-  and zsh 5.9 sessions); workspaces (old, damaged or hostile files,
+  and zsh 5.9 sessions); sixel, kitty and iTerm2 images with the real bytes
+  from chafa, img2sixel and timg (split, malformed, with giant headers,
+  decompression bombs, `t=f` refused, erasing, scrolling, scrollback,
+  alternate screen, limits and answers to DA1, `CSI 14/16/18 t` and
+  XTSMGRAPHICS); workspaces (old, damaged or hostile files,
   `--workspace` and their merge in sync, and their windows with an egui
   harness); the hiding and format of the diagnostics report, and Telnet,
   VNC, RDP (X.224) and serial against fake servers; and FTP (Unix and
@@ -2795,6 +2881,11 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   `sshd` (without `set-clipboard on` nothing arrives), OSC 52 over SSH
   without tmux and over Telnet against a `telnetd`, and that the read
   request is not answered.
+- `tests/terminal_images.rs`: real `chafa` and `img2sixel`, and kitty and
+  iTerm2 from `printf`, in a local bash and over SSH against a real `sshd`
+  (it checks that the server gets the size in pixels); sixel forwarded by
+  tmux 3.4, kitty through the tmux passthrough and sixel over Telnet.
+  Whatever is missing (chafa, libsixel-bin, timg, tmux) is skipped.
 - `tests/workspaces.rs`: workspaces between two configuration folders that
   sync and in the backup; and with the real application under Xvfb and an
   `sshd`: two tiled terminals are saved as a workspace, everything is
@@ -2908,7 +2999,8 @@ src/
   trust.rs        trust in TLS certificates
   terminal.rs     terminal emulator and local shell
   terminal/       sequences intercepted before vt100: server clipboard
-                  (OSC 52), OSC 8 links and commands (OSC 133)
+                  (OSC 52), OSC 8 links, commands (OSC 133) and images
+                  (sixel, kitty, iTerm2)
   tmux.rs         tmux sessions when connecting and reconnecting
   containers.rs   a host's containers (Docker, Podman, Kubernetes)
   theme.rs        themes and settings

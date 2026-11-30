@@ -6,8 +6,8 @@ Gestor de conexiones remotas escrito en Rust, al estilo de MobaXterm: un árbol
 jerárquico de equipos (con etiquetas, favoritos, vistas guardadas y carpetas
 que se rellenan solas desde Ansible, la nube o Proxmox), terminales con
 pestañas (SSH, Telnet, puerto serie) y tmux integrado, que reciben el
-portapapeles y los enlaces del servidor (OSC 52 y OSC 8) y saltan entre
-órdenes (OSC 133), explorador SFTP (también de un servidor a otro) y FTP/FTPS
+portapapeles, los enlaces y las imágenes del servidor (OSC 52, OSC 8,
+sixel, kitty e iTerm2) y saltan entre órdenes (OSC 133), explorador SFTP (también de un servidor a otro) y FTP/FTPS
 y editor de ficheros remotos, escritorios remotos integrados (RDP y VNC),
 servidor X propio para las aplicaciones gráficas remotas, túneles con su
 gestor, gestor de claves, autenticación SSH con certificados, segundo factor
@@ -67,7 +67,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **X11** | Servidor X propio, escrito en Rust e integrado: las aplicaciones gráficas remotas (clásicas, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) se ven en una pestaña sin instalar VcXsrv, Xming ni XQuartz, con sus ventanas (mover, redimensionar, minimizar, maximizar) y el puntero que pide cada aplicación; de forma experimental, cada una en su propia ventana del sistema. También puede usarse el servidor X del sistema. Reenvío por SSH con cookie de autenticación. |
 | **Agente y proxy** | Reenvío del agente SSH a un equipo (como `ssh -A`) y salida a través de un proxy HTTP o SOCKS5 de empresa. |
 | **Verificación de host** | Usa `~/.ssh/known_hosts`, compartido con OpenSSH. Pregunta la primera vez y **rechaza** la conexión si la clave del servidor cambia. |
-| **Terminal** | Búsqueda en pantalla e historial, registro de la sesión en un fichero, reconexión automática si se cae la red y reapertura de las pestañas al arrancar. Enlaces que se abren con `Ctrl+clic` (también los de texto propio, OSC 8, con aviso si el texto aparenta otra dirección) y palabras resaltadas (errores en rojo, avisos en amarillo…) con reglas propias. Los programas del servidor pueden copiar al portapapeles (OSC 52), nunca leerlo. Si la shell marca sus órdenes (OSC 133), se salta de una a otra, se copia su salida y una marca en el margen dice cómo terminó cada una. |
+| **Terminal** | Búsqueda en pantalla e historial, registro de la sesión en un fichero, reconexión automática si se cae la red y reapertura de las pestañas al arrancar. Enlaces que se abren con `Ctrl+clic` (también los de texto propio, OSC 8, con aviso si el texto aparenta otra dirección) y palabras resaltadas (errores en rojo, avisos en amarillo…) con reglas propias. Los programas del servidor pueden copiar al portapapeles (OSC 52), nunca leerlo. Si la shell marca sus órdenes (OSC 133), se salta de una a otra, se copia su salida y una marca en el margen dice cómo terminó cada una. Imágenes dentro del terminal con sixel, kitty e iTerm2 (chafa, img2sixel, timg…), también dentro de tmux. |
 | **Contenedores** | Docker, Podman y Kubernetes de un equipo (por SSH) o de este: listar, entrar con una shell en una pestaña, seguir el registro y arrancar, parar o reiniciar. |
 | **tmux** | Si el servidor tiene tmux, al conectar se elige o se crea la sesión, y tras un corte se vuelve a ella con lo que tuviera en marcha. |
 | **Disparadores, grabación e historial** | Reglas que avisan —o, si se pide expresamente, contestan— cuando en la salida de un terminal aparece un texto, y aviso cuando termina una orden larga en una pestaña que no estás mirando. Grabación de la sesión con sus tiempos (asciicast, `.cast`) y reproductor integrado. Historial de las órdenes ejecutadas en cada equipo, con buscador. |
@@ -123,7 +123,8 @@ Cada cambio que se sube pasa por GitHub Actions (`.github/workflows/ci.yml`):
 
 - **Linux**: formato, todas las pruebas de las dos ediciones —incluidas las
   que necesitan servidores reales (`sshd`, `telnetd`, `x11vnc`, FreeRDP,
-  vsftpd, un Vaultwarden con `bw`, clientes X)— y `clippy` sin avisos.
+  vsftpd, un Vaultwarden con `bw`, chafa e img2sixel, clientes X)— y
+  `clippy` sin avisos.
 - **Windows y macOS**: compilación nativa y las pruebas que no dependen de
   servidores de Unix.
 - **En Windows**, además, el cliente RDP integrado contra el Escritorio
@@ -1220,7 +1221,52 @@ Con estas marcas también son exactos el aviso de fin de orden y el historial
 de órdenes (véanse «Disparadores y aviso de fin de orden» e «Historial de
 órdenes»).
 
-<!-- 0.10: imágenes -->
+### Imágenes en el terminal (sixel, kitty e iTerm2)
+
+Los programas del servidor o de la shell local pueden mostrar imágenes
+dentro del terminal con cualquiera de los tres protocolos habituales:
+**sixel**, el **protocolo gráfico de kitty** y el de **iTerm2**. Vale para
+SSH, Telnet, terminal local y puerto serie; en la vista dividida, cada panel
+muestra las suyas.
+
+- La imagen se queda en la celda donde estaba el cursor. El cursor avanza
+  como en xterm con sixel (a la línea de debajo) y como en kitty o iTerm2
+  con los otros dos (a la derecha de su última fila).
+- Se desplaza con el texto y con el historial. Al cambiar el tamaño de letra
+  conserva las celdas que ocupa.
+- Desaparece al borrarse toda su zona visible (`clear`, Ctrl+L…), al caerse
+  del historial, con **Limpiar historial** (las que estaban en el
+  historial), con `reset` y al salir de la pantalla alternativa (vim, less…
+  tienen las suyas). Si un programa borra solo una línea, la imagen sigue;
+  el texto escrito encima se ve por encima de ella.
+- Con el botón derecho sobre una imagen: **Copiar imagen** (al portapapeles,
+  como imagen) y **Guardar imagen…** (en PNG).
+- Las grabaciones (`.cast`) guardan las imágenes y el reproductor las
+  muestra.
+- Se quitan en **⚙ Ajustes → Terminal: imágenes → Mostrar imágenes en el
+  terminal (sixel, kitty, iTerm2)** (activado de fábrica). Desactivado, las
+  imágenes se descartan y el terminal no anuncia que entiende sixel. Se
+  sincroniza.
+
+El terminal cuenta su tamaño en píxeles al pseudoterminal local y al
+servidor SSH, como xterm o kitty, para que las herramientas sepan cuánto
+mide una celda; también contesta a `CSI 14 t`, `CSI 16 t`, `CSI 18 t` y
+XTSMGRAPHICS, y anuncia sixel en DA1. Con `TERM=xterm-256color` ninguna
+herramienta adivina el protocolo, así que hay que decírselo:
+
+```bash
+chafa -f sixel foto.jpg      # o -f kitty, -f iterm; -s 40x20 fija el tamaño en celdas
+img2sixel foto.jpg           # paquete libsixel-bin; -w 400 fija el ancho en píxeles
+timg -ps foto.jpg            # sixel; -pk kitty, -pi iTerm2
+```
+
+Dentro de tmux:
+- **sixel** funciona con tmux 3.4 o posterior compilado con sixel (como el
+  de Ubuntu 24.04): tmux redibuja la imagen él mismo.
+- **kitty e iTerm2** necesitan `set -g allow-passthrough on` en el
+  `~/.tmux.conf` del servidor; tmux no sabe de esas imágenes, así que al
+  redibujar puede taparlas. `chafa -f kitty` dentro de tmux usa marcadores
+  Unicode, que GodRemote no entiende: ahí, mejor `chafa -f sixel`.
 
 ### Disparadores y aviso de fin de orden
 
@@ -1872,6 +1918,13 @@ recuperar; el resto de la configuración sigue intacta.
   Más de 1 MiB se descarta, y la reproducción de una grabación no copia nada.
   Lo que copia el servidor es lo que pegarás después: con servidores en los
   que no confíes, elige «Preguntar» o «No permitir».
+- **Imágenes en el terminal**: lo que llega del servidor se acota antes de
+  reservar memoria (tamaño de cada secuencia, píxeles y dimensiones que
+  anuncian las cabeceras, descompresión, número de imágenes y memoria por
+  terminal) y se decodifica fuera del hilo de la interfaz. El servidor nunca
+  puede hacer que GodRemote lea un fichero o memoria de este equipo (el
+  protocolo de kitty lo permite y se rechaza) ni que guarde nada en disco
+  (un fichero de iTerm2 para descargar se ignora).
 - Un túnel del gestor marcado para iniciarse solo abre una conexión SSH cada
   vez que arrancas GodRemote: márcalo solo en equipos de confianza.
 - **Segundo factor (TOTP)**: el secreto se guarda cifrado en el baúl, nunca
@@ -2526,7 +2579,38 @@ recuperar; el resto de la configuración sigue intacta.
     órdenes anteriores se olvidan. Se recuerdan 2000 órdenes.
   - Solo hay marca en el margen si la shell dijo dónde empezaba la salida y
     con qué código terminó; un Intro en vacío no deja marca.
-<!-- 0.10: imágenes -->
+- **Imágenes en el terminal**:
+  - kitty: sin animación, sin marcadores Unicode (`U=1`, lo que usa chafa
+    dentro de tmux) ni colocaciones relativas. Solo se acepta la
+    transmisión directa: leer un fichero, un fichero temporal o memoria
+    compartida de este equipo (`t=f`, `t=t`, `t=s`) se rechaza. Todas las
+    imágenes se pintan por debajo del texto.
+  - iTerm2: solo imágenes en línea (`inline=1`); un fichero para descargar
+    no se guarda. Sin `MultipartFile`. Formatos: PNG, JPEG, GIF (solo el
+    primer fotograma), BMP, WebP y TIFF.
+  - sixel: se ignora la proporción de P1 (la de los atributos raster sí se
+    respeta); 1024 registros de color; redefinir un registro no cambia lo
+    ya pintado.
+  - Lo que mueve el texto sin borrarlo (insertar o borrar líneas, desplazar
+    una zona que no empieza arriba) quita la imagen si mueve toda su zona
+    visible, y si mueve solo una parte la deja donde estaba.
+  - Límites: cada imagen se guarda con 4096 píxeles de lado y 8,4
+    megapíxeles como mucho (y nunca a más del doble de lo que se ve);
+    «Copiar imagen» y «Guardar imagen…» dan esa versión, no el original. Por
+    terminal, 256 imágenes y 64 MiB (se sueltan las más antiguas). Cada
+    secuencia, como mucho 16 MiB (sixel), 48 MiB (kitty y el paso de tmux) o
+    32 MiB (iTerm2).
+  - El tamaño en píxeles que se cuenta al servidor es el de la letra del
+    último terminal pintado (con letras distintas en la vista dividida
+    puede no ser exacto); por Telnet y serie no se cuenta.
+  - Al reproducir una grabación, la imagen ocupa las celdas que le tocan con
+    la letra del reproductor; una grabación empezada a mitad de sesión no
+    incluye las imágenes que ya estaban en pantalla.
+  - Al desactivar el ajuste, las imágenes que se veían se quitan y no
+    vuelven al activarlo.
+  - Sin probar: puerto serie, Windows y macOS en ejecución, Wayland sin
+    XWayland («Copiar imagen»), `kitten icat`, el `imgcat` de iTerm2, mpv y
+    los exploradores de ficheros de terminal (ranger, yazi, lf).
 - **Palabras resaltadas**: las reglas son listas de palabras o frases, no
   expresiones regulares, y son las mismas para todos los terminales.
 - **Aviso de actividad**: solo en pestañas de terminal; un programa que
@@ -2675,7 +2759,11 @@ de FTP) con la edición «SSH reforzada», es decir, contra russh 0.65.4.
   contesta `bw` (también malformado, enorme o muy anidado) y sus errores
   reales; OSC 52, OSC 8 y OSC 133 con flujos de bytes reales (troceados byte
   a byte, desmedidos, con desplazamiento, historial y cambio de tamaño, y
-  sesiones grabadas de bash 5.2 y zsh 5.9); los espacios de trabajo
+  sesiones grabadas de bash 5.2 y zsh 5.9); las imágenes sixel, kitty e
+  iTerm2 con los bytes reales de chafa, img2sixel y timg (troceadas,
+  malformadas, con cabeceras gigantes, bombas de descompresión, `t=f`
+  rechazado, borrado, desplazamiento, historial, pantalla alternativa,
+  límites y respuestas a DA1, `CSI 14/16/18 t` y XTSMGRAPHICS); los espacios de trabajo
   (ficheros viejos, dañados u hostiles, `--espacio` y su fusión en la
   sincronización, y sus ventanas con un arnés de egui); el ocultado y el
   formato del informe de diagnóstico, y Telnet, VNC, RDP (X.224) y serie
@@ -2804,6 +2892,11 @@ de FTP) con la edición «SSH reforzada», es decir, contra russh 0.65.4.
   `sshd` real (sin `set-clipboard on` no llega nada), OSC 52 por SSH sin
   tmux y por Telnet contra un `telnetd`, y que la petición de lectura no se
   contesta.
+- `tests/terminal_images.rs`: `chafa` e `img2sixel` reales, y kitty e iTerm2
+  desde `printf`, en bash local y por SSH contra un `sshd` real (comprueba
+  que el servidor recibe el tamaño en píxeles); sixel reenviado por tmux 3.4,
+  kitty por el paso de tmux y sixel por Telnet. Lo que falte (chafa,
+  libsixel-bin, timg, tmux) se omite.
 - `tests/workspaces.rs`: espacios de trabajo entre dos carpetas de
   configuración que sincronizan y en la copia de seguridad; y con la
   aplicación de verdad bajo Xvfb y un `sshd`: dos terminales en mosaico se
@@ -2917,7 +3010,8 @@ src/
   trust.rs        confianza en certificados TLS
   terminal.rs     emulador de terminal y shell local
   terminal/       secuencias que se interceptan antes de vt100: portapapeles
-                  del servidor (OSC 52), enlaces OSC 8 y órdenes (OSC 133)
+                  del servidor (OSC 52), enlaces OSC 8, órdenes (OSC 133) e
+                  imágenes (sixel, kitty, iTerm2)
   tmux.rs         sesiones de tmux al conectar y al reconectar
   containers.rs   contenedores (Docker, Podman, Kubernetes) de un equipo
   theme.rs        temas y ajustes
