@@ -1254,6 +1254,10 @@ pub struct Settings {
     /// sesión lo pide) o siempre con el cliente externo del sistema.
     #[serde(rename = "rdp_integrado")]
     pub rdp_embedded: bool,
+    /// Distribución de teclado que anuncia el cliente RDP integrado (véase
+    /// `rdp::keyboard`). Vacía: la de este equipo.
+    #[serde(rename = "teclado_rdp")]
+    pub rdp_keyboard: String,
     /// Registro de las sesiones de terminal en ficheros.
     #[serde(rename = "registro")]
     pub log: crate::session_log::LogSettings,
@@ -1401,6 +1405,7 @@ impl Default for Settings {
             theme_dark: BASE_NAME.into(),
             server_bar: ServerBar::default(),
             rdp_embedded: true,
+            rdp_keyboard: String::new(),
             log: Default::default(),
             reconnect: true,
             reconnect_attempts: 6,
@@ -1708,6 +1713,7 @@ mod tests {
                 ..Default::default()
             },
             rdp_embedded: false,
+            rdp_keyboard: "es".into(),
             log: crate::session_log::LogSettings {
                 always: true,
                 folder: "~/registros".into(),

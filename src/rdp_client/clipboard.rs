@@ -27,7 +27,7 @@ use ironrdp_session::{ActiveStage, ActiveStageOutput};
 use ironrdp_svc::SvcMessage;
 use tokio::sync::mpsc;
 
-use super::files::{self, Download, Offer, RemoteList, Step};
+use super::files::{self, Download, Offer, RemoteList, Served, Step};
 use crate::desktop::files::{FileEvent, FileOrder};
 use crate::i18n::tr;
 use crate::trf;
@@ -283,9 +283,9 @@ pub(super) struct Clipboard {
     remote: Option<String>,
     /// Peticiones de datos enviadas al remoto y aún sin respuesta.
     asked: VecDeque<Asked>,
-    /// Listas de formatos enviadas al remoto y aún sin respuesta: si cada
-    /// una ofrecía ficheros.
-    advertised: VecDeque<bool>,
+    /// Listas de formatos enviadas al remoto y aún sin respuesta: la oferta
+    /// de ficheros de cada una, si lo era.
+    advertised: VecDeque<Option<u64>>,
     /// El servidor admite ficheros.
     files_available: bool,
     /// Lo último copiado en el remoto, si eran ficheros.
@@ -293,13 +293,19 @@ pub(super) struct Clipboard {
     next_list_id: u64,
     /// Descarga en curso.
     download: Option<Download>,
-    /// Ficheros de este equipo ofrecidos ahora al remoto…
+    /// Los últimos ficheros de este equipo ofrecidos al remoto: con ellos
+    /// se atienden las peticiones sin bloqueo, mientras no se anuncie otra
+    /// cosa desde aquí (aunque en el remoto se copie algo entretanto: puede
+    /// estar pegándolos aún)…
     offer: Option<Arc<Offer>>,
+    /// …si siguen en el portapapeles remoto…
+    offer_live: bool,
     /// …el texto local que había al ofrecerlos (un «pegar» con ese mismo
     /// texto no debe sustituirlos: es el Ctrl+V con el que se pegan)…
     offer_text: Option<String>,
     /// …y las ofertas que el remoto ha bloqueado para seguir leyéndolas.
     locked: HashMap<u32, Arc<Offer>>,
+    next_offer_id: u64,
     /// Listas de formatos enviadas al remoto y contestadas por él, desde el
     /// principio (para que la entrada espere a la respuesta: véase
     /// `pacing`).
@@ -320,8 +326,10 @@ impl Clipboard {
             next_list_id: 1,
             download: None,
             offer: None,
+            offer_live: false,
             offer_text: None,
             locked: HashMap::new(),
+            next_offer_id: 1,
             lists_sent: 0,
             lists_answered: 0,
         }
@@ -359,7 +367,7 @@ impl Clipboard {
         cliprdr: &mut CliprdrClient,
     ) -> ironrdp_pdu::PduResult<ClipMessages> {
         let messages = cliprdr.initiate_copy(&self.formats())?;
-        self.advertised.push_back(false);
+        self.advertised.push_back(None);
         self.lists_sent += 1;
         trace(format_args!(
             "se anuncia al remoto {} (lista de formatos {})",
@@ -369,9 +377,15 @@ impl Clipboard {
             },
             self.lists_sent
         ));
-        // Anunciar otra cosa retira los ficheros ofrecidos (los bloqueados
-        // por el remoto se siguen sirviendo).
-        self.offer = None;
+        // Anunciar otra cosa retira los ficheros ofrecidos (IronRDP ya no
+        // los atiende sin bloqueo; los bloqueados se siguen sirviendo).
+        if let Some(offer) = self.offer.take() {
+            trace(format_args!(
+                "la oferta {} deja de estar en el portapapeles remoto (se anuncia otra cosa)",
+                offer.id
+            ));
+        }
+        self.offer_live = false;
         self.offer_text = None;
         Ok(messages)
     }
@@ -411,11 +425,17 @@ impl Clipboard {
         }
         // Es el texto que ya había al ofrecer ficheros: no ha cambiado nada
         // (es el Ctrl+V con el que se pegan en el remoto).
-        if self.offer.is_some() && self.offer_text.as_deref() == Some(text.as_str()) {
+        if self.offer_live && self.offer_text.as_deref() == Some(text.as_str()) {
             trace(format_args!(
                 "el texto local no ha cambiado desde que se ofrecieron ficheros: siguen ofrecidos"
             ));
             return None;
+        }
+        if self.offer_live {
+            trace(format_args!(
+                "el texto local ha cambiado desde que se ofrecieron ficheros: se anuncia el texto \
+                 y los ficheros dejan de estar en el portapapeles remoto"
+            ));
         }
         self.local = Some(text);
         self.remote = None;
@@ -461,9 +481,19 @@ impl Clipboard {
                     }
                 ));
                 let mut reply = ClipReply::default();
-                // Lo ofrecido desde aquí ya no está en el portapapeles remoto
-                // (lo que el remoto bloqueó se sigue sirviendo).
-                self.offer = None;
+                // Lo ofrecido desde aquí ya no está en el portapapeles remoto,
+                // pero se sigue sirviendo: el remoto puede estar pegándolo aún
+                // (con bloqueo o sin él).
+                if self.offer_live
+                    && let Some(offer) = &self.offer
+                {
+                    trace(format_args!(
+                        "la oferta {} deja de estar en el portapapeles remoto (allí se ha copiado \
+                         otra cosa); se sigue sirviendo",
+                        offer.id
+                    ));
+                }
+                self.offer_live = false;
                 self.offer_text = None;
                 // Lo de antes ya no está en el portapapeles remoto (la
                 // descarga en curso sigue: su bloqueo lo mantiene).
@@ -590,51 +620,41 @@ impl Clipboard {
                 }
             }
             ClipSignal::FileRequest(request) => {
-                // Con bloqueo, de lo que se ofrecía al bloquear; si no, de lo
-                // que se ofrece ahora.
-                let offer = request
-                    .data_id
-                    .and_then(|id| self.locked.get(&id))
-                    .or(self.offer.as_ref());
-                let response = match offer {
+                // Con bloqueo, de lo que se ofrecía al bloquear; si no (o si
+                // el bloqueo ya no se conoce), de lo último que se ofreció.
+                let locked = request.data_id.and_then(|id| self.locked.get(&id));
+                let offer = locked.or(self.offer.as_ref());
+                let (response, served) = match offer {
                     Some(offer) => offer.serve(&request),
-                    None => FileContentsResponse::new_error(request.stream_id),
+                    None => (
+                        FileContentsResponse::new_error(request.stream_id),
+                        Served::Error("no hay ficheros ofrecidos"),
+                    ),
                 };
-                // (De cada fichero solo la primera petición: un fichero
-                // grande se pide a trozos.)
-                if request.position == 0 || offer.is_none() {
-                    trace(format_args!(
-                        "el remoto pide {} del fichero ofrecido {}{}: {}",
-                        if request.flags.contains(FileContentsFlags::SIZE) {
-                            "el tamaño".to_string()
-                        } else {
-                            format!("{} bytes", request.requested_size)
-                        },
-                        request.index,
-                        match request.data_id {
-                            Some(id) => format!(" (bloqueo {id})"),
-                            None => String::new(),
-                        },
-                        if response.is_error() {
-                            "se contesta con un error"
-                        } else {
-                            "se le sirve"
-                        }
-                    ));
-                }
+                trace_request(&request, offer.map(|o| o.id), locked.is_some(), served);
                 ClipReply::send(cliprdr.submit_file_contents(response))
             }
             ClipSignal::FormatListAnswer(ok) => {
                 self.lists_answered += 1;
+                let offered = self.advertised.pop_front().flatten();
                 trace(format_args!(
-                    "el remoto {} nuestra lista de formatos {}",
+                    "el remoto {} nuestra lista de formatos {}{}",
                     if ok { "acepta" } else { "RECHAZA" },
-                    self.lists_answered
+                    self.lists_answered,
+                    match offered {
+                        Some(id) => format!(" (la de la oferta {id})"),
+                        None => String::new(),
+                    }
                 ));
-                let offered_files = self.advertised.pop_front().unwrap_or(false);
-                if offered_files && !ok {
-                    self.offer = None;
-                    self.offer_text = None;
+                let current = self.offer.as_ref().map(|offer| offer.id);
+                if offered.is_some() && !ok {
+                    // (IronRDP ya ha retirado su lista: la de la oferta en
+                    // curso, si era esa.)
+                    if offered == current {
+                        self.offer = None;
+                        self.offer_live = false;
+                        self.offer_text = None;
+                    }
                     return ClipReply::notice(
                         tr("El equipo remoto no aceptó los ficheros ofrecidos"),
                         true,
@@ -643,19 +663,32 @@ impl Clipboard {
                 ClipReply::default()
             }
             ClipSignal::Lock(id) => {
-                trace(format_args!(
-                    "el remoto bloquea lo ofrecido (bloqueo {id}; ficheros ofrecidos: {})",
-                    if self.offer.is_some() { "sí" } else { "no" }
-                ));
-                if let Some(offer) = &self.offer
-                    && self.locked.len() < ironrdp_cliprdr::MAX_LOCKED_FILE_LISTS
-                {
-                    self.locked.insert(id, offer.clone());
+                match &self.offer {
+                    Some(offer) if self.locked.len() < ironrdp_cliprdr::MAX_LOCKED_FILE_LISTS => {
+                        trace(format_args!(
+                            "el remoto bloquea lo ofrecido: bloqueo {id} → oferta {}",
+                            offer.id
+                        ));
+                        self.locked.insert(id, offer.clone());
+                    }
+                    Some(_) => trace(format_args!(
+                        "el remoto bloquea lo ofrecido (bloqueo {id}), pero ya hay {} bloqueos: \
+                         se atenderá con la oferta en curso",
+                        self.locked.len()
+                    )),
+                    None => trace(format_args!(
+                        "el remoto bloquea (bloqueo {id}) sin que haya ficheros ofrecidos"
+                    )),
                 }
                 ClipReply::default()
             }
             ClipSignal::Unlock(id) => {
-                self.locked.remove(&id);
+                if let Some(offer) = self.locked.remove(&id) {
+                    trace(format_args!(
+                        "el remoto desbloquea lo ofrecido: bloqueo {id} (oferta {})",
+                        offer.id
+                    ));
+                }
                 ClipReply::default()
             }
         }
@@ -667,9 +700,18 @@ impl Clipboard {
         order: FileOrder,
         cliprdr: &mut CliprdrClient,
     ) -> ClipReply {
-        if !self.enabled || !self.files_available || !cliprdr.is_ready() {
+        if !self.enabled || !self.files_available {
             return ClipReply::notice(
                 tr("Este servidor no admite ficheros en el portapapeles"),
+                true,
+            );
+        }
+        if !cliprdr.is_ready() {
+            return ClipReply::notice(
+                tr(
+                    "El portapapeles del equipo remoto aún no está listo: vuelve a intentarlo en \
+                     unos segundos",
+                ),
                 true,
             );
         }
@@ -705,11 +747,16 @@ impl Clipboard {
                 }
                 None => ClipReply::default(),
             },
-            FileOrder::Offer(paths) => {
-                let (offer, descriptors) = match Offer::new(&paths) {
+            FileOrder::Offer { paths, local_text } => {
+                let (mut offer, descriptors) = match Offer::new(&paths) {
                     Ok(pair) => pair,
-                    Err(text) => return ClipReply::notice(text, true),
+                    Err(text) => {
+                        trace(format_args!("no se pueden ofrecer los ficheros: {text}"));
+                        return ClipReply::notice(text, true);
+                    }
                 };
+                offer.id = self.next_offer_id;
+                self.next_offer_id += 1;
                 let messages = match cliprdr.initiate_file_copy(descriptors) {
                     Ok(messages) => messages,
                     Err(e) => {
@@ -722,17 +769,32 @@ impl Clipboard {
                         );
                     }
                 };
-                self.advertised.push_back(true);
+                self.advertised.push_back(Some(offer.id));
                 self.lists_sent += 1;
                 let count = offer.file_count();
                 trace(format_args!(
-                    "se ofrecen al remoto {count} ficheros (lista de formatos {})",
-                    self.lists_sent
+                    "oferta {}: se ofrecen al remoto {count} ficheros y {} carpetas, {} bytes en \
+                     total (lista de formatos {}); {} fuera, {} renombrados; texto local al \
+                     ofrecerlos: {}; bloqueos del remoto aún vivos: {}",
+                    offer.id,
+                    offer.folder_count(),
+                    offer.total_bytes,
+                    self.lists_sent,
+                    offer.skipped,
+                    offer.renamed,
+                    match &local_text {
+                        Some(text) => format!("{} caracteres", text.chars().count()),
+                        None => "ninguno".to_string(),
+                    },
+                    self.locked.len()
                 ));
                 let skipped = offer.skipped;
                 self.offer = Some(Arc::new(offer));
-                // El texto local deja de estar en el portapapeles remoto.
-                self.offer_text = self.local.take();
+                self.offer_live = true;
+                // El texto local deja de estar en el portapapeles remoto; el
+                // que había se recuerda para reconocer el Ctrl+V de pegar.
+                self.offer_text = local_text;
+                self.local = None;
                 self.remote = None;
                 let mut text = match count {
                     1 => tr(
@@ -808,6 +870,61 @@ impl Clipboard {
     #[cfg(test)]
     fn downloading(&self) -> bool {
         self.download.is_some()
+    }
+}
+
+/// Anota en la traza una petición de contenido del remoto y lo que se le
+/// contestó. De cada fichero grande (se pide a trozos) solo la primera
+/// petición, la última y las que no salgan bien.
+fn trace_request(request: &FileContentsRequest, offer: Option<u64>, locked: bool, served: Served) {
+    if !super::tracing() {
+        return;
+    }
+    let source = match (offer, request.data_id) {
+        (Some(offer), Some(id)) if locked => format!("oferta {offer}, bloqueo {id}"),
+        (Some(offer), Some(id)) => format!("oferta {offer}; bloqueo {id} desconocido"),
+        (Some(offer), None) => format!("oferta {offer}, sin bloqueo"),
+        (None, _) => "sin oferta".to_string(),
+    };
+    let what = format!(
+        "fichero {} ({source}; flujo {})",
+        request.index, request.stream_id
+    );
+    match served {
+        Served::Size(size) => trace(format_args!(
+            "el remoto pide el tamaño del {what}: {size} bytes"
+        )),
+        Served::Data { len, size } => {
+            let asked = request.requested_size as usize;
+            let end = request.position.saturating_add(len as u64);
+            if len < asked && end < size {
+                trace(format_args!(
+                    "el remoto pide {asked} bytes del {what} desde {}: se le dan solo {len} \
+                     (¡menos de lo pedido sin llegar al final!)",
+                    request.position
+                ));
+            } else if end >= size {
+                trace(format_args!(
+                    "el remoto lee hasta el final el {what}: {len} bytes desde {} ({size} en total)",
+                    request.position
+                ));
+            } else if request.position == 0 {
+                trace(format_args!(
+                    "el remoto empieza a leer el {what}: {asked} bytes de {size}"
+                ));
+            }
+        }
+        Served::Error(why) => trace(format_args!(
+            "el remoto pide {} del {what}: se contesta con un error ({why})",
+            if request.flags.contains(FileContentsFlags::SIZE) {
+                "el tamaño".to_string()
+            } else {
+                format!(
+                    "{} bytes desde {}",
+                    request.requested_size, request.position
+                )
+            }
+        )),
     }
 }
 
@@ -1204,7 +1321,10 @@ mod tests {
         assert_eq!(wire.emitted.len(), 1);
 
         // Sin ficheros en el servidor, las órdenes de ficheros solo avisan.
-        wire.order(FileOrder::Offer(vec![".".into()]));
+        wire.order(FileOrder::Offer {
+            paths: vec![".".into()],
+            local_text: None,
+        });
         assert_eq!(copies(&wire).len(), 4);
         assert!(wire.notices()[0].0.contains("no admite ficheros"));
 
@@ -1348,10 +1468,10 @@ mod tests {
         assert!(!wire.local_copy("texto local"));
         wire.start();
 
-        wire.order(FileOrder::Offer(vec![
-            dir.path().join("uno.txt"),
-            dir.path().join("carpeta"),
-        ]));
+        wire.order(FileOrder::Offer {
+            paths: vec![dir.path().join("uno.txt"), dir.path().join("carpeta")],
+            local_text: Some("texto local".into()),
+        });
         let (text, error) = wire.notices().last().cloned().unwrap();
         assert!(!error && text.contains("2 ficheros copiados"), "{text}");
         // El remoto recibe la lista de formatos con los ficheros…
@@ -1414,7 +1534,10 @@ mod tests {
 
         // Se ofrecen otra vez; el remoto copia luego algo suyo: el texto
         // local de antes ya no se confunde con el Ctrl+V de pegar ficheros.
-        wire.order(FileOrder::Offer(vec![dir.path().join("uno.txt")]));
+        wire.order(FileOrder::Offer {
+            paths: vec![dir.path().join("uno.txt")],
+            local_text: Some("texto nuevo".into()),
+        });
         assert!(!wire.local_copy("texto nuevo"));
         wire.remote_copy(&[ClipboardFormatId::CF_DIB]);
         assert!(wire.local_copy("texto nuevo"));
@@ -1427,4 +1550,7 @@ mod tests {
             assert_eq!(to_local_newlines("a\r\nb".into()), "a\nb");
         }
     }
+
+    /// La subida de ficheros (de este equipo al remoto), caso por caso.
+    mod upload;
 }

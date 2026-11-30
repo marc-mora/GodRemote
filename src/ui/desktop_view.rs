@@ -12,6 +12,31 @@ use crate::i18n::tr;
 use crate::trf;
 
 mod files;
+mod keyboard;
+
+pub use keyboard::{keyboard_row, keyboard_setting};
+
+/// Con `GODREMOTE_RDP_TRACE`, anota en la salida de errores lo que hace la
+/// interfaz con el portapapeles y los ficheros de un escritorio remoto (sin
+/// el contenido). Es un registro para depurar: no se traduce.
+fn trace(what: std::fmt::Arguments<'_>) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("GODREMOTE_RDP_TRACE").is_some_and(|v| !v.is_empty())) {
+        eprintln!("[rdp] interfaz: {what}");
+    }
+}
+
+/// El texto del portapapeles local que se espera para ofrecer ficheros
+/// (véase `files::begin_offer`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) enum Baseline {
+    #[default]
+    Idle,
+    /// Se ha pedido al sistema.
+    Waiting,
+    /// El que había (`None`: ninguno; quizá unos ficheros o una imagen).
+    Got(Option<String>),
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DesktopState {
@@ -234,6 +259,20 @@ pub struct KeyRelay {
     /// Cuándo se pidió el portapapeles al sistema para sincronizarlo: el
     /// «pegar» que llegue enseguida no es una pulsación de Ctrl+V.
     pub clipboard_requested: Option<f64>,
+    /// Lo pedido era para ofrecer ficheros: su texto no se envía, se guarda.
+    baseline: Baseline,
+    /// Se ha visto pulsar la V…
+    v_down: bool,
+    /// …o ha llegado un «pegar» de una pulsación, desde la última V soltada.
+    /// Si no, la V soltada era de un Ctrl+V que el sistema se quedó: sin
+    /// texto en el portapapeles local, egui no da ni el «pegar» ni la tecla.
+    pasted: bool,
+    /// Ctrl+Alt+Fin envía Ctrl+Alt+Supr (en RDP, como el cliente de Windows).
+    ctrl_alt_end: bool,
+    /// Se pulsó Ctrl+V mientras se esperaba el portapapeles para ofrecer
+    /// ficheros: se reenvía tras la oferta (si fuera antes, el remoto
+    /// pegaría lo que tuviera antes).
+    paste_after_offer: bool,
 }
 
 impl KeyRelay {
@@ -246,6 +285,35 @@ impl KeyRelay {
     pub fn clear(&mut self) {
         self.pressed.clear();
         self.pressed_keys.clear();
+        self.v_down = false;
+        self.pasted = false;
+        self.paste_after_offer = false;
+    }
+
+    /// ¿Hay ficheros a punto de ofrecerse (se espera, o se acaba de saber,
+    /// el portapapeles local)?
+    fn offer_pending(&self) -> bool {
+        self.baseline != Baseline::Idle
+    }
+
+    /// Un Ctrl+V de verdad mientras hay ficheros a punto de ofrecerse: irá
+    /// tras la oferta. `text` es lo que había en el portapapeles local, si
+    /// aún no se sabía.
+    fn paste_after_offer(&mut self, text: Option<&str>) {
+        trace(format_args!(
+            "Ctrl+V mientras se preparan los ficheros ofrecidos: se reenvía tras la oferta"
+        ));
+        if self.baseline == Baseline::Waiting {
+            self.baseline = Baseline::Got(text.map(str::to_string));
+        }
+        self.pasted = true;
+        self.paste_after_offer = true;
+    }
+
+    /// Reenvía Ctrl+V (como el «pegar» que lo acompaña).
+    fn paste_shortcut(&mut self, send: &mut dyn FnMut(DesktopInput)) {
+        self.pasted = true;
+        self.ctrl_shortcut(b'v', send);
     }
 
     pub fn key(&mut self, key: KeyCode, pressed: bool, send: &mut dyn FnMut(DesktopInput)) {
@@ -338,12 +406,45 @@ impl KeyRelay {
                     send(DesktopInput::Text(text.clone()));
                 }
             }
+            // Ctrl+Alt+Fin: Ctrl+Alt+Supr en el remoto (el de verdad no le
+            // llega nunca a la aplicación en Windows).
+            Event::Key {
+                key: Key::End | Key::Delete,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } if self.ctrl_alt_end && modifiers.ctrl && modifiers.alt && !modifiers.shift => {
+                if !repeat {
+                    self.secure_attention(send);
+                }
+            }
             Event::Key {
                 key,
                 pressed,
                 modifiers,
                 ..
             } => {
+                if *key == Key::V {
+                    if *pressed {
+                        self.v_down = true;
+                    } else {
+                        let swallowed = !self.v_down && !self.pasted;
+                        self.v_down = false;
+                        self.pasted = false;
+                        if swallowed && (modifiers.command || modifiers.ctrl) {
+                            if self.offer_pending() {
+                                self.paste_after_offer(None);
+                            } else {
+                                trace(format_args!(
+                                    "Ctrl+V sin texto en el portapapeles local: se reenvía igual"
+                                ));
+                                self.ctrl_shortcut(b'v', send);
+                            }
+                            self.pasted = false;
+                        }
+                    }
+                }
                 let Some(code) = key_code(*key) else {
                     return true;
                 };
@@ -363,17 +464,47 @@ impl KeyRelay {
             Event::Copy => self.ctrl_shortcut(b'c', send),
             Event::Cut => self.ctrl_shortcut(b'x', send),
             Event::Paste(text) => {
-                if clipboard {
-                    send(DesktopInput::ClipboardText(text.clone()));
-                }
                 // Si el portapapeles lo acabamos de pedir nosotros
                 // para sincronizarlo, nadie ha pulsado Ctrl+V.
                 let requested = self
                     .clipboard_requested
                     .take()
                     .is_some_and(|at| now - at < 0.5);
+                if requested && self.baseline == Baseline::Waiting {
+                    // Para ofrecer ficheros: viaja con la oferta.
+                    trace(format_args!(
+                        "texto del portapapeles local para la oferta: {} caracteres",
+                        text.chars().count()
+                    ));
+                    self.baseline = Baseline::Got(Some(text.clone()));
+                    return true;
+                }
+                if !requested && self.offer_pending() {
+                    self.paste_after_offer(Some(text));
+                    return true;
+                }
+                if clipboard {
+                    send(DesktopInput::ClipboardText(text.clone()));
+                }
                 if !requested {
-                    self.ctrl_shortcut(b'v', send);
+                    self.paste_shortcut(send);
+                }
+            }
+            // Con una imagen en el portapapeles local (y sin texto), egui
+            // da esto en vez del «pegar»: Ctrl+V se reenvía igual.
+            Event::PasteImage(_) => {
+                let requested = self
+                    .clipboard_requested
+                    .take()
+                    .is_some_and(|at| now - at < 0.5);
+                if requested {
+                    if self.baseline == Baseline::Waiting {
+                        self.baseline = Baseline::Got(None);
+                    }
+                } else if self.offer_pending() {
+                    self.paste_after_offer(None);
+                } else {
+                    self.paste_shortcut(send);
                 }
             }
             _ => return false,
@@ -419,6 +550,9 @@ pub struct DesktopView {
     cursor: CursorPainter,
     /// Ficheros por el portapapeles (RDP).
     files: files::FileTransfers,
+    /// Distribución de teclado anunciada al equipo remoto (abreviada y
+    /// entera), si la sesión la ha dicho (hoy, RDP).
+    keyboard: Option<(String, String)>,
 }
 
 impl DesktopView {
@@ -445,6 +579,7 @@ impl DesktopView {
             last_frame: 0,
             cursor: CursorPainter::default(),
             files: files::FileTransfers::default(),
+            keyboard: None,
         }
     }
 
@@ -541,6 +676,7 @@ impl DesktopView {
                     self.files
                         .on_event(crate::desktop::files::FileEvent::Notice { text, error });
                 }
+                DesktopEvent::Keyboard { short, name } => self.keyboard = Some((short, name)),
                 DesktopEvent::Closed(err) => {
                     self.files.closed();
                     self.keys.clear();
@@ -754,6 +890,17 @@ impl DesktopView {
                         }
                     }
                 }
+                // El portapapeles local pedido para ofrecer ficheros: se
+                // atiende aunque la imagen no tenga el foco (se acaba de
+                // soltar algo sobre ella desde otra aplicación).
+                event @ (Event::Paste(_) | Event::PasteImage(_))
+                    if !has_focus && self.keys.baseline == Baseline::Waiting =>
+                {
+                    let now = ui.input(|i| i.time);
+                    let mut send = self.sender();
+                    self.keys
+                        .event(&event, modifiers, self.clipboard, now, &mut send);
+                }
                 // Teclado y copiar y pegar, de quien tiene el foco.
                 event if has_focus => {
                     let now = ui.input(|i| i.time);
@@ -833,5 +980,194 @@ mod tests {
         assert_eq!(state(m(false, true, true)), [true, false, true]);
         // Ctrl+Alt (AltGr en teclados españoles): no se pulsa nada en remoto.
         assert_eq!(state(m(true, true, false)), [false, false, false]);
+    }
+
+    fn mods(ctrl: bool, alt: bool) -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl,
+            alt,
+            command: ctrl,
+            ..Default::default()
+        }
+    }
+
+    fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: egui::Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat,
+            modifiers,
+        }
+    }
+
+    /// Lo que la interfaz envía al remoto para estos eventos.
+    fn relay(keys: &mut KeyRelay, events: &[Event]) -> Vec<DesktopInput> {
+        let mut sent = Vec::new();
+        for event in events {
+            let held = match event {
+                Event::Key { modifiers, .. } => *modifiers,
+                _ => egui::Modifiers::default(),
+            };
+            keys.event(event, held, true, 10.0, &mut |input| sent.push(input));
+        }
+        sent
+    }
+
+    fn keys(list: &[(KeyCode, bool)]) -> Vec<DesktopInput> {
+        list.iter()
+            .map(|&(key, pressed)| DesktopInput::Key { key, pressed })
+            .collect()
+    }
+
+    #[test]
+    fn ctrl_alt_end_sends_ctrl_alt_del() {
+        let ctrl_alt_del = keys(&[
+            (KeyCode::Control, true),
+            (KeyCode::Alt, true),
+            (KeyCode::Delete, true),
+            (KeyCode::Delete, false),
+            (KeyCode::Alt, false),
+            (KeyCode::Control, false),
+        ]);
+        let mut rdp = KeyRelay {
+            ctrl_alt_end: true,
+            ..Default::default()
+        };
+        let both = mods(true, true);
+        assert_eq!(
+            relay(
+                &mut rdp,
+                &[
+                    key_event(Key::End, true, false, both),
+                    // Si se deja pulsada, una sola vez.
+                    key_event(Key::End, true, true, both),
+                    key_event(Key::End, false, false, both),
+                ]
+            ),
+            ctrl_alt_del
+        );
+        // El Ctrl+Alt+Supr local, si llega (fuera de Windows), igual.
+        assert_eq!(
+            relay(&mut rdp, &[key_event(Key::Delete, true, false, both)]),
+            ctrl_alt_del
+        );
+        // Fin con solo Ctrl, o con Mayús además: Fin, como siempre.
+        let ctrl = mods(true, false);
+        assert_eq!(
+            relay(&mut rdp, &[key_event(Key::End, true, false, ctrl)]),
+            keys(&[(KeyCode::Control, true), (KeyCode::End, true)])
+        );
+        // Sin la opción (VNC, servidor X): Fin (Ctrl+Alt es AltGr).
+        let mut other = KeyRelay::default();
+        assert_eq!(
+            relay(&mut other, &[key_event(Key::End, true, false, both)]),
+            keys(&[(KeyCode::End, true)])
+        );
+    }
+
+    #[test]
+    fn ctrl_v_reaches_the_remote_even_without_text_in_the_local_clipboard() {
+        let ctrl_v = keys(&[
+            (KeyCode::Control, true),
+            (KeyCode::Letter(b'v'), true),
+            (KeyCode::Letter(b'v'), false),
+            (KeyCode::Control, false),
+        ]);
+        let ctrl = mods(true, false);
+        // Sin texto en el portapapeles local egui no da ni el «pegar» ni la
+        // pulsación de la V: solo la V al soltarla. Se reenvía Ctrl+V.
+        let mut relay_keys = KeyRelay::default();
+        assert_eq!(
+            relay(&mut relay_keys, &[key_event(Key::V, false, false, ctrl)]),
+            ctrl_v
+        );
+        // Con texto: el «pegar» (que entrega el texto y Ctrl+V) y la V
+        // suelta, que ya no añade nada.
+        let sent = relay(
+            &mut relay_keys,
+            &[
+                Event::Paste("local".into()),
+                key_event(Key::V, false, false, ctrl),
+            ],
+        );
+        let mut expected = vec![DesktopInput::ClipboardText("local".into())];
+        expected.extend(ctrl_v.clone());
+        assert_eq!(sent, expected);
+        // Con una imagen: Ctrl+V, sin texto.
+        assert_eq!(
+            relay(
+                &mut relay_keys,
+                &[
+                    Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled(
+                        [1, 1],
+                        Color32::WHITE
+                    ))),
+                    key_event(Key::V, false, false, ctrl),
+                ],
+            ),
+            ctrl_v
+        );
+        // Una V normal (sin Ctrl): se pulsa y se suelta como texto.
+        assert_eq!(
+            relay(
+                &mut relay_keys,
+                &[
+                    key_event(Key::V, true, false, egui::Modifiers::default()),
+                    Event::Text("v".into()),
+                    key_event(Key::V, false, false, egui::Modifiers::default()),
+                ],
+            ),
+            vec![DesktopInput::Text("v".into())]
+        );
+    }
+
+    #[test]
+    fn the_clipboard_asked_for_an_offer_is_kept_not_pasted() {
+        let mut keys = KeyRelay {
+            clipboard_requested: Some(9.9),
+            baseline: Baseline::Waiting,
+            ..Default::default()
+        };
+        assert_eq!(relay(&mut keys, &[Event::Paste("antes".into())]), vec![]);
+        assert_eq!(keys.baseline, Baseline::Got(Some("antes".into())));
+        // Con una imagen en el portapapeles: no había texto.
+        let mut keys = KeyRelay {
+            clipboard_requested: Some(9.9),
+            baseline: Baseline::Waiting,
+            ..Default::default()
+        };
+        let image = std::sync::Arc::new(egui::ColorImage::filled([1, 1], Color32::WHITE));
+        assert_eq!(relay(&mut keys, &[Event::PasteImage(image)]), vec![]);
+        assert_eq!(keys.baseline, Baseline::Got(None));
+        // Un Ctrl+V de verdad mientras se espera (con texto, sin él o con una
+        // imagen): no sale aún; irá tras la oferta.
+        let ctrl = mods(true, false);
+        for events in [
+            vec![Event::Paste("pegado".into())],
+            vec![key_event(Key::V, false, false, ctrl)],
+            vec![Event::PasteImage(std::sync::Arc::new(
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+            ))],
+        ] {
+            let mut keys = KeyRelay {
+                baseline: Baseline::Waiting,
+                ..Default::default()
+            };
+            assert_eq!(relay(&mut keys, &events), vec![], "{events:?}");
+            assert!(keys.paste_after_offer, "{events:?}");
+            assert!(matches!(keys.baseline, Baseline::Got(_)));
+        }
+
+        // Pedido para sincronizarlo (no para ofrecer): se envía el texto,
+        // pero no es un Ctrl+V.
+        let mut keys = KeyRelay {
+            clipboard_requested: Some(9.9),
+            ..Default::default()
+        };
+        assert_eq!(
+            relay(&mut keys, &[Event::Paste("sincronizado".into())]),
+            vec![DesktopInput::ClipboardText("sincronizado".into())]
+        );
     }
 }

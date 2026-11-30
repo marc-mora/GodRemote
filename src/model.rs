@@ -204,6 +204,10 @@ pub struct RdpOptions {
     /// Con el cliente integrado: reproducir aquí el sonido del equipo remoto.
     #[serde(rename = "sonido")]
     pub audio: bool,
+    /// Con el cliente integrado: distribución de teclado que se anuncia
+    /// (véase `rdp::keyboard`). Vacía: la de los ajustes.
+    #[serde(rename = "teclado")]
+    pub keyboard: String,
 }
 
 impl RdpOptions {
@@ -225,6 +229,7 @@ impl Default for RdpOptions {
             fit_window: true,
             dynamic_resize: true,
             audio: false,
+            keyboard: String::new(),
         }
     }
 }

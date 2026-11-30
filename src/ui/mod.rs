@@ -55,7 +55,7 @@ use egui::{Color32, RichText};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::desktop::{DesktopBackend, KeyCode};
+use crate::desktop::DesktopBackend;
 use crate::i18n::tr;
 use crate::macros::MacroStore;
 use crate::model::{AuthMethod, Node, Protocol, Session, Tree};
@@ -1378,7 +1378,7 @@ impl App {
             #[cfg(feature = "rdp-integrado")]
             _ => crate::rdp_client::spawn_via(
                 self.rt.handle(),
-                session.clone(),
+                crate::rdp::keyboard::with_settings(session, &self.settings.rdp_keyboard),
                 password,
                 self.desktop_size(session),
                 via,
@@ -1394,6 +1394,7 @@ impl App {
         let mut view = DesktopView::new(backend, clipboard);
         // El escritorio RDP sigue al tamaño de la pestaña, si así se quiere.
         view.follow_size = session.protocol == Protocol::Rdp && session.rdp.follows_tab_size();
+        view.set_ctrl_alt_end(session.protocol == Protocol::Rdp);
         Ok(view)
     }
 
@@ -3991,22 +3992,8 @@ impl App {
                     }
                     if let Some((w, h)) = view.remote_size() {
                         ui.weak(format!("{w}×{h}"));
-                        if ui
-                            .button(tr("Ctrl+Alt+Supr"))
-                            .on_hover_text(tr("Envía Ctrl+Alt+Supr al equipo remoto"))
-                            .clicked()
-                        {
-                            view.send_combo(&[KeyCode::Control, KeyCode::Alt, KeyCode::Delete]);
-                            view.request_focus();
-                        }
-                        if ui
-                            .button("⊞ Win")
-                            .on_hover_text(tr("Pulsa la tecla Windows en el equipo remoto"))
-                            .clicked()
-                        {
-                            view.send_combo(&[KeyCode::Meta]);
-                            view.request_focus();
-                        }
+                        // Ctrl+Alt+Supr, la tecla Windows y la distribución.
+                        view.key_buttons(ui);
                         // Ficheros por el portapapeles (RDP) y avisos.
                         view.header_extras(ui);
                     }

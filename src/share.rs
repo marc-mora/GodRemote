@@ -259,6 +259,7 @@ fn clean_session(session: &mut Session) -> bool {
         .collect();
     session.rdp.width = session.rdp.width.clamp(320, 8192);
     session.rdp.height = session.rdp.height.clamp(240, 8192);
+    crate::rdp::keyboard::sanitize_choice(&mut session.rdp.keyboard);
     session.serial = Default::default();
     session.jumps.truncate(MAX_JUMPS);
     if let Some(backdrop) = &mut session.backdrop {

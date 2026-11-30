@@ -12,6 +12,8 @@ use crate::i18n::tr;
 use crate::model::Session;
 use crate::trf;
 
+pub mod keyboard;
+
 /// Clientes FreeRDP conocidos, por orden de preferencia. El booleano indica
 /// si es con seguridad FreeRDP 3 (admite `/args-from:stdin`).
 const FREERDP_CLIENTS: [(&str, bool); 6] = [

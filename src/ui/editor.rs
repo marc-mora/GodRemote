@@ -599,6 +599,9 @@ impl SessionEditor {
                         }
                     });
                     ui.end_row();
+                    if s.rdp.embedded && embedded_rdp {
+                        crate::ui::desktop_view::keyboard_row(ui, &mut s.rdp.keyboard);
+                    }
                 }
 
                 if s.protocol == Protocol::Serial {

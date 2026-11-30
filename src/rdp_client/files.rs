@@ -33,7 +33,11 @@ use crate::ui::util::format_size;
 /// Bytes que se piden de una vez al descargar.
 pub(super) const CHUNK: u32 = 512 * 1024;
 /// Lo más que se lee de un fichero local para una sola petición del remoto.
-const MAX_SERVED_CHUNK: u32 = 4 * 1024 * 1024;
+/// Entregar menos de lo pedido sin haber llegado al final se puede tomar
+/// por el final del fichero (así lo entiende `IStream::Read`, con el que
+/// Windows lee lo pegado): el tope solo está para que un servidor no haga
+/// reservar memoria sin medida, y queda muy por encima de lo que se pide.
+const MAX_SERVED_CHUNK: u32 = 64 * 1024 * 1024;
 /// Entradas (ficheros y carpetas) admitidas en una lista, en cada sentido.
 pub(super) const MAX_ENTRIES: usize = 10_000;
 /// Tamaño total admitido en una descarga (1 TiB).
@@ -43,8 +47,9 @@ const MAX_DEPTH: usize = 32;
 /// Bytes como mucho de cada nombre (lo que admiten casi todos los sistemas
 /// de ficheros).
 const MAX_NAME_BYTES: usize = 255;
-/// Caracteres como mucho de la ruta que viaja en la lista (el campo del
-/// protocolo tiene 260 con el terminador).
+/// Unidades UTF-16 como mucho de la ruta que viaja en la lista (el campo
+/// del protocolo tiene 260 con el terminador). Un nombre más largo no se
+/// podría codificar al pegar, y la sesión entera fallaría.
 const MAX_WIRE_NAME: usize = 259;
 /// Cada cuánto, como mucho, se avisa del progreso.
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
@@ -782,6 +787,28 @@ pub(super) struct Offer {
     /// Entradas que no se pudieron ofrecer (enlaces, nombres demasiado
     /// largos…).
     pub(super) skipped: usize,
+    /// Nombres que hubo que cambiar (dos iguales en el mismo sitio).
+    pub(super) renamed: usize,
+    /// Tamaño total de los ficheros al ofrecerlos.
+    pub(super) total_bytes: u64,
+    /// Número de la oferta en la sesión (para la traza).
+    pub(super) id: u64,
+    /// Rutas que viajan en la lista, en minúsculas: Windows no distingue
+    /// mayúsculas, y dos iguales serían el mismo fichero.
+    used: HashSet<String>,
+}
+
+/// Lo que se ha hecho con una petición del remoto (para la traza: nunca el
+/// nombre ni el contenido).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Served {
+    /// Se le dio el tamaño.
+    Size(u64),
+    /// Se le dieron `len` bytes de un fichero de `size` (los que quedaban
+    /// hasta el final, si `len` es menor que lo pedido).
+    Data { len: usize, size: u64 },
+    /// Se le contestó con un error, por esto.
+    Error(&'static str),
 }
 
 impl Offer {
@@ -791,6 +818,10 @@ impl Offer {
         let mut offer = Self {
             entries: Vec::new(),
             skipped: 0,
+            renamed: 0,
+            total_bytes: 0,
+            id: 0,
+            used: HashSet::new(),
         };
         let mut descriptors = Vec::new();
         for path in paths {
@@ -838,19 +869,34 @@ impl Offer {
                 path = path.display()
             ));
         }
-        let name = safe_component(&name.to_string_lossy())
+        let wanted = safe_component(&name.to_string_lossy())
             .map(|(name, _)| name)
             .unwrap_or_else(|| "_".into());
-        let wire = if parent.is_empty() {
-            name.clone()
-        } else {
-            format!("{parent}\\{name}")
+        let join = |name: &str| {
+            if parent.is_empty() {
+                name.to_string()
+            } else {
+                format!("{parent}\\{name}")
+            }
         };
-        if wire.chars().count() > MAX_WIRE_NAME {
+        // Dos con el mismo nombre en el mismo sitio (de carpetas distintas,
+        // o distintos solo en mayúsculas): el segundo, «nombre (2).ext».
+        let mut name = wanted.clone();
+        let mut n = 2;
+        while self.used.contains(&join(&name).to_lowercase()) {
+            name = numbered_name(&wanted, n, meta.is_dir());
+            n += 1;
+        }
+        let wire = join(&name);
+        if wire.encode_utf16().count() > MAX_WIRE_NAME {
             // No cabe en la lista del protocolo (ni lo que tenga dentro).
             self.skipped += 1;
             return Ok(());
         }
+        if name != wanted {
+            self.renamed += 1;
+        }
+        self.used.insert(wire.to_lowercase());
         let mut descriptor = FileDescriptor::new(name);
         if !parent.is_empty() {
             descriptor = descriptor.with_relative_path(parent);
@@ -896,6 +942,7 @@ impl Offer {
                 }
             }
         } else if meta.is_file() {
+            self.total_bytes = self.total_bytes.saturating_add(meta.len());
             descriptors.push(
                 descriptor
                     .with_attributes(ClipboardFileAttributes::ARCHIVE)
@@ -916,35 +963,77 @@ impl Offer {
         self.entries.iter().filter(|e| !e.is_dir).count()
     }
 
+    /// Carpetas (no ficheros) ofrecidas.
+    pub(super) fn folder_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_dir).count()
+    }
+
     /// Contesta a una petición del remoto con los datos de un fichero
-    /// ofrecido (o con un error).
-    pub(super) fn serve(&self, request: &FileContentsRequest) -> FileContentsResponse<'static> {
-        let error = FileContentsResponse::new_error(request.stream_id);
+    /// ofrecido (o con un error), y dice qué ha hecho.
+    pub(super) fn serve(
+        &self,
+        request: &FileContentsRequest,
+    ) -> (FileContentsResponse<'static>, Served) {
+        let error = |why| {
+            (
+                FileContentsResponse::new_error(request.stream_id),
+                Served::Error(why),
+            )
+        };
         let Some(entry) = usize::try_from(request.index)
             .ok()
             .and_then(|index| self.entries.get(index))
-            .filter(|entry| !entry.is_dir)
         else {
-            return error;
+            return error("índice fuera de la lista");
         };
+        if entry.is_dir {
+            return error("es una carpeta");
+        }
         if request.flags.contains(FileContentsFlags::SIZE) {
             return match fs::metadata(&entry.path) {
-                Ok(meta) => FileContentsResponse::new_size_response(request.stream_id, meta.len()),
-                Err(_) => error,
+                Ok(meta) => (
+                    FileContentsResponse::new_size_response(request.stream_id, meta.len()),
+                    Served::Size(meta.len()),
+                ),
+                Err(e) => error(io_reason(&e)),
             };
         }
         let wanted = request.requested_size.min(MAX_SERVED_CHUNK) as usize;
-        let read = || -> std::io::Result<Vec<u8>> {
+        let read = || -> std::io::Result<(Vec<u8>, u64)> {
             let mut file = File::open(&entry.path)?;
+            let size = file.metadata()?.len();
             file.seek(SeekFrom::Start(request.position))?;
-            let mut data = Vec::with_capacity(wanted);
+            let mut data = Vec::with_capacity(wanted.min(size as usize));
             file.take(wanted as u64).read_to_end(&mut data)?;
-            Ok(data)
+            Ok((data, size))
         };
         match read() {
-            Ok(data) => FileContentsResponse::new_data_response(request.stream_id, data),
-            Err(_) => error,
+            Ok((data, size)) => {
+                let len = data.len();
+                (
+                    FileContentsResponse::new_data_response(request.stream_id, data),
+                    Served::Data { len, size },
+                )
+            }
+            Err(e) => error(io_reason(&e)),
         }
+    }
+}
+
+/// Por qué no se pudo leer un fichero ofrecido, sin su nombre.
+fn io_reason(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "ya no existe",
+        std::io::ErrorKind::PermissionDenied => "sin permiso para leerlo",
+        _ => "no se pudo leer",
+    }
+}
+
+/// `nombre (n).ext` (o `nombre (n)` para una carpeta o sin extensión).
+fn numbered_name(name: &str, n: usize, is_dir: bool) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !is_dir && !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
     }
 }
 
@@ -1289,25 +1378,30 @@ mod tests {
             requested_size,
             data_id: None,
         };
-        let size = offer.serve(&request(4, FileContentsFlags::SIZE, 0, 8));
+        let (size, served) = offer.serve(&request(4, FileContentsFlags::SIZE, 0, 8));
         assert_eq!(size.data_as_size().unwrap(), 100);
-        let range = offer.serve(&request(3, FileContentsFlags::RANGE, 1, 100));
+        assert_eq!(served, Served::Size(100));
+        let (range, served) = offer.serve(&request(3, FileContentsFlags::RANGE, 1, 100));
         assert_eq!(range.data(), b"bbb");
+        assert_eq!(served, Served::Data { len: 3, size: 4 });
         // Una carpeta o un índice fuera de la lista: error.
-        assert!(
-            offer
-                .serve(&request(0, FileContentsFlags::RANGE, 0, 8))
-                .is_error()
-        );
-        assert!(
-            offer
-                .serve(&request(99, FileContentsFlags::RANGE, 0, 8))
-                .is_error()
-        );
+        for (index, why) in [(0, "es una carpeta"), (99, "índice fuera de la lista")] {
+            let (response, served) = offer.serve(&request(index, FileContentsFlags::RANGE, 0, 8));
+            assert!(response.is_error());
+            assert_eq!(served, Served::Error(why));
+        }
         assert!(
             offer
                 .serve(&request(-1, FileContentsFlags::SIZE, 0, 8))
+                .0
                 .is_error()
+        );
+        assert_eq!((offer.total_bytes, offer.folder_count()), (106, 2));
+        // Un fichero que ha desaparecido desde que se ofreció.
+        std::fs::remove_file(root.join("suelto.bin")).unwrap();
+        assert_eq!(
+            offer.serve(&request(4, FileContentsFlags::SIZE, 0, 8)).1,
+            Served::Error("ya no existe")
         );
     }
 

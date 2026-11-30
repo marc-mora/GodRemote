@@ -55,6 +55,7 @@ use tokio_rustls::client::TlsStream;
 use crate::desktop::{DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, SharedFrame};
 use crate::i18n::tr;
 use crate::model::Session;
+use crate::rdp::keyboard::{self, Detection, Layout};
 use crate::ssh::{Endpoint, NetStream, Prompter, Route};
 use crate::trf;
 use crate::trust::{self, TrustStatus};
@@ -84,8 +85,6 @@ const MAX_SIZE: u16 = 8192;
 /// Eventos de entrada que se recogen como mucho de una vez de la interfaz
 /// (el envío al servidor va luego a trozos: véase `pacing`).
 const MAX_INPUT_BATCH: usize = 128;
-/// Identificador de la distribución de teclado «inglés (EE. UU.)».
-const KEYBOARD_LAYOUT_EN_US: u32 = 0x0409;
 
 type TlsFramed = TokioFramed<TlsStream<NetStream>>;
 
@@ -103,6 +102,85 @@ macro_rules! trace {
             eprintln!("[rdp] {}", format_args!($($arg)*));
         }
     };
+}
+
+/// Distribución de teclado de la sesión: la que se anuncia al servidor y la
+/// tabla con la que se teclea (véase [`crate::rdp::keyboard`]).
+#[derive(Debug, Clone, Copy)]
+struct Keyboard {
+    klid: u32,
+    /// Ninguna: una distribución fuera del catálogo (el texto va como
+    /// Unicode).
+    layout: Option<&'static Layout>,
+}
+
+/// La distribución que pide la sesión (`rdp.keyboard`).
+enum KeyboardChoice {
+    /// Una del catálogo, elegida en los ajustes.
+    Fixed(&'static Layout),
+    /// La de este equipo, ya averiguada: en Windows es la de la ventana, y
+    /// hay que preguntarla desde su hilo (el que abre la sesión).
+    Detected(Detection),
+    /// La de este equipo, por averiguar: fuera de Windows puede hacer falta
+    /// ejecutar alguna orden, y se hace en segundo plano.
+    Detect,
+}
+
+impl KeyboardChoice {
+    fn of(session: &Session) -> Self {
+        match keyboard::by_id(&session.rdp.keyboard) {
+            Some(layout) => Self::Fixed(layout),
+            None if cfg!(windows) => Self::Detected(keyboard::detect()),
+            None => Self::Detect,
+        }
+    }
+
+    async fn resolve(self) -> Keyboard {
+        let detection = match self {
+            Self::Fixed(layout) => {
+                trace!(
+                    "teclado: se anuncia la distribución {:08X} («{}», elegida en los ajustes)",
+                    layout.klid, layout.id
+                );
+                return Keyboard {
+                    klid: layout.klid,
+                    layout: Some(layout),
+                };
+            }
+            Self::Detected(detection) => detection,
+            Self::Detect => tokio::task::spawn_blocking(keyboard::detect)
+                .await
+                .unwrap_or(None),
+        };
+        match detection {
+            Some((detected, source)) => {
+                trace!(
+                    "teclado: se anuncia la distribución {:08X} ({}, la de este equipo según {source}){}",
+                    detected.klid(),
+                    detected.layout().map_or("fuera del catálogo", |l| l.id),
+                    if detected.layout().is_none() {
+                        "; el texto irá como Unicode"
+                    } else {
+                        ""
+                    }
+                );
+                Keyboard {
+                    klid: detected.klid(),
+                    layout: detected.layout(),
+                }
+            }
+            None => {
+                trace!(
+                    "teclado: no se pudo averiguar la distribución de este equipo: se anuncia la \
+                     estadounidense"
+                );
+                Keyboard {
+                    klid: keyboard::US.klid,
+                    layout: Some(&keyboard::US),
+                }
+            }
+        }
+    }
 }
 
 /// Envía avisos a la interfaz y la despierta.
@@ -160,6 +238,7 @@ pub fn spawn_via(
         prompter,
     };
     let task_frame = frame.clone();
+    let keyboard = KeyboardChoice::of(&session);
     rt.spawn(async move {
         // La sesión corre en su propia tarea: así un fallo interno (un pánico
         // al decodificar datos del servidor) acaba como un cierre con error
@@ -169,6 +248,7 @@ pub fn spawn_via(
             password,
             size,
             via,
+            keyboard,
             emit.clone(),
             input_rx,
             task_frame,
@@ -213,15 +293,18 @@ fn clamp_size((width, height): (u16, u16)) -> (u16, u16) {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     session: Session,
     password: Option<String>,
     size: (u16, u16),
     via: Option<Endpoint>,
+    keyboard: KeyboardChoice,
     emit: Emitter,
     mut input_rx: mpsc::UnboundedReceiver<DesktopInput>,
     frame: SharedFrame,
 ) -> Result<()> {
+    let keyboard = keyboard.resolve().await;
     let mut clipboard = Clipboard::new(session.rdp.clipboard);
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel();
     let clip_tx = session.rdp.clipboard.then_some(clip_tx);
@@ -232,7 +315,16 @@ async fn run(
     // recuerdan para atenderlos luego.
     let mut tab_size = None;
     let established = tokio::select! {
-        result = connect(&session, password, size, via.as_ref(), &emit, clip_tx, sound) => result?,
+        result = connect(
+            &session,
+            password,
+            size,
+            via.as_ref(),
+            keyboard,
+            &emit,
+            clip_tx,
+            sound,
+        ) => result?,
         () = wait_close(&mut input_rx, &mut clipboard, &mut tab_size) => return Ok(()),
     };
 
@@ -254,6 +346,16 @@ async fn run(
         emit.emit(DesktopEvent::SaveSecrets(established.to_save.clone()));
     }
     emit.emit(DesktopEvent::Connected);
+    emit.emit(match keyboard.layout {
+        Some(layout) => DesktopEvent::Keyboard {
+            short: layout.id.to_ascii_uppercase(),
+            name: layout.label().to_string(),
+        },
+        None => DesktopEvent::Keyboard {
+            short: "Unicode".into(),
+            name: keyboard::Detected::Other(keyboard.klid).describe(),
+        },
+    });
 
     // (La cadena de saltos, si la hay, debe vivir mientras dure la sesión.)
     let Established {
@@ -266,6 +368,7 @@ async fn run(
     let result = active_session(
         framed,
         result,
+        keyboard.layout,
         tab_size,
         &mut input_rx,
         &mut clip_rx,
@@ -384,6 +487,7 @@ struct Target<'a> {
     user: String,
     domain: Option<String>,
     size: (u16, u16),
+    keyboard: Keyboard,
     emit: &'a Emitter,
     clip_tx: Option<mpsc::UnboundedSender<ClipSignal>>,
     /// Salida para el sonido del remoto (si se quiere y se pudo abrir).
@@ -400,11 +504,13 @@ struct Secret {
     rejected: u32,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect(
     session: &Session,
     password: Option<String>,
     size: (u16, u16),
     via: Option<&Endpoint>,
+    keyboard: Keyboard,
     emit: &Emitter,
     clip_tx: Option<mpsc::UnboundedSender<ClipSignal>>,
     sound: Option<Arc<dyn audio::Sink>>,
@@ -440,6 +546,7 @@ async fn connect(
             .filter(|d| !d.is_empty())
             .map(str::to_string),
         size,
+        keyboard,
         emit,
         clip_tx,
         sound,
@@ -570,7 +677,12 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
     // conector se crea sin credenciales (ni siquiera el usuario, que si no
     // viajaría en la petición inicial) y se le dan al confiar en el servidor.
     let mut connector = ClientConnector::new(
-        build_config(target.size, target.domain.clone(), target.sound.is_some())?,
+        build_config(
+            target.size,
+            target.domain.clone(),
+            target.sound.is_some(),
+            target.keyboard.klid,
+        )?,
         client_addr,
     );
     if let Some(tx) = &target.clip_tx {
@@ -833,8 +945,14 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
 }
 
 /// Configuración del conector, aún sin credenciales (se añaden al confiar
-/// en el servidor).
-fn build_config(size: (u16, u16), domain: Option<String>, audio: bool) -> Result<Config> {
+/// en el servidor). `keyboard_layout` es la distribución de teclado que se
+/// anuncia (su KLID).
+fn build_config(
+    size: (u16, u16),
+    domain: Option<String>,
+    audio: bool,
+    keyboard_layout: u32,
+) -> Result<Config> {
     let codecs = client_codecs_capabilities(&[]).map_err(|e| {
         anyhow!(
             "{}",
@@ -876,9 +994,8 @@ fn build_config(size: (u16, u16), domain: Option<String>, audio: bool) -> Result
         keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
-        // Distribución estadounidense: es con la que se teclea (véase
-        // `InputEncoder`) y la que corresponde a los códigos de `KeyCode`.
-        keyboard_layout: KEYBOARD_LAYOUT_EN_US,
+        // La distribución con la que se teclea (véase `InputEncoder`).
+        keyboard_layout,
         connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
         bitmap: Some(BitmapConfig {
@@ -1097,6 +1214,7 @@ fn connection_lost_error(error: std::io::Error) -> anyhow::Error {
 async fn active_session<S>(
     framed: TokioFramed<S>,
     result: ConnectionResult,
+    layout: Option<&'static Layout>,
     tab_size: Option<(u32, u32)>,
     input_rx: &mut mpsc::UnboundedReceiver<DesktopInput>,
     clip_rx: &mut mpsc::UnboundedReceiver<ClipSignal>,
@@ -1148,7 +1266,7 @@ where
         pointer_software_rendering,
     }
     .build();
-    let mut encoder = InputEncoder::new(desktop_size, input_flags);
+    let mut encoder = InputEncoder::new(desktop_size, input_flags, layout);
     // Tamaño que quiere la pestaña frente al que tiene el escritorio.
     let mut resize = ResizeTracker::new((desktop_size.width, desktop_size.height));
     if let Some((width, height)) = tab_size {
@@ -1205,9 +1323,26 @@ where
             tokio::select! {
                 pdu = reader.read_pdu() => {
                     let (action, payload) = pdu.map_err(connection_lost_error)?;
-                    stage
+                    let mut outputs = stage
                         .process(&mut image, action, &payload, reader.last_read_at())
-                        .map_err(session_error)?
+                        .map_err(session_error)?;
+                    // Lo que el canal de portapapeles haya avisado con este
+                    // PDU se atiende ya, antes que la entrada que espere: el
+                    // estado de IronRDP y el nuestro cambian a la vez (si
+                    // no, una copia local podría colarse entre el bloqueo del
+                    // remoto y su registro aquí).
+                    if clipboard.enabled {
+                        while let Ok(signal) = clip_rx.try_recv() {
+                            outputs.extend(clip_signal(
+                                signal,
+                                &mut stage,
+                                clipboard,
+                                emit,
+                                &mut pacer,
+                            ));
+                        }
+                    }
+                    outputs
                 },
                 input = input_rx.recv(), if closing.is_none() => {
                     let mut events = Vec::new();
@@ -1248,11 +1383,28 @@ where
                                 resize.want(width, height, std::time::Instant::now());
                             }
                             Some(DesktopInput::Files(order)) => {
+                                // Como con el texto: lo de después (el Ctrl+V
+                                // con que se pegan) espera a que el remoto
+                                // acepte los ficheros ofrecidos.
+                                pacer.push(events.drain(..));
+                                let before = clipboard.format_lists_sent();
                                 outputs.extend(with_cliprdr(&mut stage, |cliprdr| {
                                     let reply = clipboard.file_order(order, cliprdr);
                                     file_events.extend(reply.events);
                                     reply.messages
                                 }));
+                                let list = clipboard.format_lists_sent();
+                                if list > before {
+                                    trace!(
+                                        "portapapeles: se ofrecen ficheros al remoto (lista de \
+                                         formatos {list}); la entrada que sigue espera a que la \
+                                         acepte"
+                                    );
+                                    pacer.hold_for_clipboard(
+                                        list,
+                                        std::time::Instant::now() + pacing::CLIPBOARD_HOLD,
+                                    );
+                                }
                             }
                             Some(other) => encoder.push(other, &mut events),
                         }
@@ -1279,26 +1431,7 @@ where
                     outputs
                 },
                 signal = clip_rx.recv(), if clipboard.enabled => match signal {
-                    Some(signal) => {
-                        let mut text = None;
-                        let mut file_events = Vec::new();
-                        let outputs = with_cliprdr(&mut stage, |cliprdr| {
-                            let reply = clipboard.on_signal(signal, cliprdr);
-                            text = reply.text;
-                            file_events = reply.events;
-                            reply.messages
-                        });
-                        if let Some(text) = text {
-                            emit.emit(DesktopEvent::ClipboardText(text));
-                        }
-                        for event in file_events {
-                            emit.emit(DesktopEvent::Files(event));
-                        }
-                        // Si contestaba a nuestra lista de formatos, la
-                        // entrada que la esperaba ya puede salir.
-                        pacer.clipboard_answered(clipboard.format_lists_answered());
-                        outputs
-                    }
+                    Some(signal) => clip_signal(signal, &mut stage, clipboard, emit, &mut pacer),
                     None => {
                         clipboard.enabled = false;
                         Vec::new()
@@ -1433,6 +1566,35 @@ where
             }
         }
     }
+}
+
+/// Atiende un aviso del canal de portapapeles: lo que haya que enviar al
+/// servidor y a la interfaz.
+fn clip_signal(
+    signal: ClipSignal,
+    stage: &mut ActiveStage,
+    clipboard: &mut Clipboard,
+    emit: &Emitter,
+    pacer: &mut InputPacer,
+) -> Vec<ActiveStageOutput> {
+    let mut text = None;
+    let mut file_events = Vec::new();
+    let outputs = with_cliprdr(stage, |cliprdr| {
+        let reply = clipboard.on_signal(signal, cliprdr);
+        text = reply.text;
+        file_events = reply.events;
+        reply.messages
+    });
+    if let Some(text) = text {
+        emit.emit(DesktopEvent::ClipboardText(text));
+    }
+    for event in file_events {
+        emit.emit(DesktopEvent::Files(event));
+    }
+    // Si contestaba a nuestra lista de formatos, la entrada que la esperaba
+    // ya puede salir.
+    pacer.clipboard_answered(clipboard.format_lists_answered());
+    outputs
 }
 
 /// Actualizaciones gráficas que se guardan, como mucho, mientras dura una
@@ -1657,6 +1819,20 @@ mod tests {
         let mut tab_size = None;
         wait_close(&mut rx, &mut clipboard, &mut tab_size).await;
         assert_eq!(tab_size, Some((1100, 700)));
+    }
+
+    #[test]
+    fn the_keyboard_layout_is_announced() {
+        let config = build_config((1024, 768), None, false, 0x040A).unwrap();
+        assert_eq!(config.keyboard_layout, 0x040A);
+        assert_eq!(config.keyboard_type, KeyboardType::IBM_ENHANCED);
+        // Una distribución elegida en los ajustes se anuncia tal cual.
+        let mut session = Session::default();
+        session.rdp.keyboard = "fr".into();
+        let KeyboardChoice::Fixed(layout) = KeyboardChoice::of(&session) else {
+            panic!("se esperaba la elegida");
+        };
+        assert_eq!(layout.klid, 0x040C);
     }
 
     #[test]

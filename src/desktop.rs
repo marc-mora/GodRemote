@@ -277,6 +277,27 @@ impl KeyCode {
         }
     }
 
+    /// El carácter de la tecla (sin Mayús), si es una letra o un signo: con
+    /// él busca RDP su tecla en la distribución del equipo remoto. Los
+    /// dígitos no: están en la fila de los números en todas.
+    pub fn character(self) -> Option<char> {
+        Some(match self {
+            KeyCode::Letter(c) => char::from(c.to_ascii_lowercase()),
+            KeyCode::Minus => '-',
+            KeyCode::Equal => '=',
+            KeyCode::BracketLeft => '[',
+            KeyCode::BracketRight => ']',
+            KeyCode::Backslash => '\\',
+            KeyCode::Semicolon => ';',
+            KeyCode::Quote => '\'',
+            KeyCode::Backquote => '`',
+            KeyCode::Comma => ',',
+            KeyCode::Period => '.',
+            KeyCode::Slash => '/',
+            _ => return None,
+        })
+    }
+
     /// *Keysym* de X11. Es lo que espera VNC.
     pub fn keysym(self) -> u32 {
         match self {
@@ -465,6 +486,9 @@ pub enum DesktopEvent {
     /// Aviso para el usuario durante la sesión, ya traducido (p. ej. que no
     /// hay salida de audio).
     Notice { text: String, error: bool },
+    /// Distribución de teclado anunciada al equipo remoto (hoy, solo RDP):
+    /// abreviada (`ES`) y su nombre, ya traducido.
+    Keyboard { short: String, name: String },
     /// Fin de la sesión, con el error si lo hubo.
     Closed(Option<String>),
 }

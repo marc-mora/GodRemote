@@ -7,23 +7,34 @@ use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
 
 use crate::desktop::{DesktopInput, KeyCode, MouseButton};
+use crate::rdp::keyboard::{self, Layout, Stroke};
 
 /// Una muesca de rueda, en las unidades de RDP.
 const WHEEL_NOTCH: i16 = 120;
 const SCANCODE_ENTER: u8 = 0x1C;
 const SCANCODE_TAB: u8 = 0x0F;
+/// Alt derecho (AltGr), con el prefijo extendido.
+const SCANCODE_ALT: u8 = 0x38;
 
 /// Traduce la entrada de la interfaz a eventos RDP de vía rápida.
 ///
-/// El teclado remoto se trata como uno estadounidense (la distribución que
-/// se pide al servidor al conectar). Los caracteres ASCII de un
-/// [`DesktopInput::Text`] se teclean con sus códigos de exploración: es lo
-/// que entienden todos los servidores y aplicaciones, y permite combinarlos
-/// con Alt. Solo el resto viaja como eventos Unicode, que no todos los
-/// servidores saben inyectar.
+/// El teclado remoto tiene la distribución que se anunció al conectar
+/// (`layout`; véase [`crate::rdp::keyboard`]). Cada carácter de un
+/// [`DesktopInput::Text`] se teclea con la tecla que lo produce en ella, con
+/// su Mayús o su AltGr: es lo que entienden todos los servidores y
+/// aplicaciones, y permite combinarlo con Alt. Solo lo que no tiene tecla
+/// propia viaja como evento Unicode, que no todos los servidores saben
+/// inyectar. Con una distribución fuera del catálogo (`layout` vacío) todo
+/// el texto va como Unicode, salvo el espacio, Intro y el tabulador.
+///
+/// Las teclas sueltas ([`DesktopInput::Key`], los atajos) van con la tecla
+/// que da esa letra o ese signo en la distribución; las que no son texto
+/// (flechas, F1…), con su posición de siempre.
 pub(super) struct InputEncoder {
     width: u16,
     height: u16,
+    /// Distribución anunciada al servidor, si es del catálogo.
+    layout: Option<&'static Layout>,
     /// El servidor admite eventos de teclado Unicode.
     unicode: bool,
     /// El servidor admite la rueda horizontal.
@@ -37,10 +48,15 @@ pub(super) struct InputEncoder {
 }
 
 impl InputEncoder {
-    pub(super) fn new(size: DesktopSize, flags: InputFlags) -> Self {
+    pub(super) fn new(
+        size: DesktopSize,
+        flags: InputFlags,
+        layout: Option<&'static Layout>,
+    ) -> Self {
         let mut encoder = Self {
             width: size.width,
             height: size.height,
+            layout,
             unicode: false,
             horizontal_wheel: false,
             pointer: None,
@@ -74,7 +90,8 @@ impl InputEncoder {
                     KeyCode::Alt => self.alt = pressed,
                     _ => {}
                 }
-                out.push(key_event(key, pressed));
+                let (code, extended) = self.scancode(key);
+                out.push(scancode_event(code, extended, pressed));
             }
             DesktopInput::Text(text) => self.push_text(&text, out),
             DesktopInput::PointerMove { x, y } => self.move_to(x, y, out),
@@ -125,6 +142,18 @@ impl InputEncoder {
             | DesktopInput::Files(_)
             | DesktopInput::Resize { .. }
             | DesktopInput::Close => {}
+        }
+    }
+
+    /// Código de exploración de una tecla en la distribución anunciada: las
+    /// letras y los signos, en la tecla que los da en ella (así Ctrl+Z es
+    /// Ctrl+Z también en un teclado francés o alemán); lo demás, en su
+    /// posición de siempre.
+    fn scancode(&self, key: KeyCode) -> (u8, bool) {
+        let layout = self.layout.unwrap_or(&keyboard::US);
+        match key.character().and_then(|c| layout.key_for(c)) {
+            Some(code) => (code, false),
+            None => key.scancode(),
         }
     }
 
@@ -185,20 +214,39 @@ impl InputEncoder {
         }
     }
 
+    /// Cómo se teclea un carácter con tecla propia, si la tiene.
+    fn stroke(&self, c: char) -> Option<Stroke> {
+        match self.layout {
+            Some(layout) => layout.stroke(c),
+            // Una distribución fuera del catálogo: el espacio está en su
+            // sitio en todas; lo demás, como Unicode si el servidor lo
+            // admite (y si no, como en un teclado estadounidense: es lo
+            // mejor que se puede hacer).
+            None if c == ' ' || !self.unicode => keyboard::US.stroke(c),
+            None => None,
+        }
+    }
+
     fn push_char(&self, c: char, out: &mut Vec<FastPathInputEvent>) {
         match c {
             '\r' => {}
             '\n' => tap(SCANCODE_ENTER, out),
             '\t' => tap(SCANCODE_TAB, out),
             c if c.is_control() => {}
-            c => match us_layout_scancode(c) {
-                Some((code, shift)) => {
+            c => match self.stroke(c) {
+                Some(Stroke { code, shift, altgr }) => {
                     // Mayús se pone como pide el carácter y después se deja
-                    // como la tiene la interfaz.
+                    // como la tiene la interfaz; AltGr, solo para él.
                     if shift != self.shift {
                         out.push(key_event(KeyCode::Shift, shift));
                     }
+                    if altgr {
+                        out.push(scancode_event(SCANCODE_ALT, true, true));
+                    }
                     tap(code, out);
+                    if altgr {
+                        out.push(scancode_event(SCANCODE_ALT, true, false));
+                    }
                     if shift != self.shift {
                         out.push(key_event(KeyCode::Shift, self.shift));
                     }
@@ -216,7 +264,7 @@ impl InputEncoder {
                         ));
                     }
                 }
-                // Ni está en el teclado estadounidense ni el servidor admite
+                // Ni tiene tecla en la distribución ni el servidor admite
                 // Unicode: no hay forma de teclearlo.
                 None => {}
             },
@@ -246,46 +294,15 @@ fn tap(code: u8, out: &mut Vec<FastPathInputEvent>) {
     out.push(scancode_event(code, false, false));
 }
 
-/// Código de exploración (y si lleva Mayús) de un carácter ASCII en un
-/// teclado estadounidense.
-fn us_layout_scancode(c: char) -> Option<(u8, bool)> {
-    const ROWS: [(&str, &str, u8); 4] = [
-        ("`1234567890-=", "~!@#$%^&*()_+", 0x29),
-        ("qwertyuiop[]", "QWERTYUIOP{}", 0x10),
-        ("asdfghjkl;'", "ASDFGHJKL:\"", 0x1E),
-        ("zxcvbnm,./", "ZXCVBNM<>?", 0x2C),
-    ];
-    match c {
-        ' ' => return Some((0x39, false)),
-        '\\' => return Some((0x2B, false)),
-        '|' => return Some((0x2B, true)),
-        _ => {}
-    }
-    for (plain, shifted, first) in ROWS {
-        // La fila de números empieza en el acento grave (0x29) y sigue en 0x02.
-        let code = |index: usize| {
-            let index = u8::try_from(index).ok()?;
-            Some(match (first, index) {
-                (0x29, 0) => 0x29,
-                (0x29, n) => 0x01 + n,
-                (first, n) => first + n,
-            })
-        };
-        if let Some(index) = plain.find(c) {
-            return Some((code(index)?, false));
-        }
-        if let Some(index) = shifted.find(c) {
-            return Some((code(index)?, true));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn encoder(unicode: bool) -> InputEncoder {
+        with_layout(unicode, Some(&keyboard::US))
+    }
+
+    fn with_layout(unicode: bool, layout: Option<&'static Layout>) -> InputEncoder {
         let flags = if unicode {
             InputFlags::UNICODE
         } else {
@@ -297,7 +314,12 @@ mod tests {
                 height: 600,
             },
             flags,
+            layout,
         )
+    }
+
+    fn layout(id: &str) -> Option<&'static Layout> {
+        Some(keyboard::by_id(id).expect("distribución del catálogo"))
     }
 
     fn text(encoder: &mut InputEncoder, text: &str) -> Vec<FastPathInputEvent> {
@@ -396,28 +418,200 @@ mod tests {
                 ]
             );
         }
-        assert_eq!(us_layout_scancode('`'), Some((0x29, false)));
-        assert_eq!(us_layout_scancode('0'), Some((0x0B, false)));
-        assert_eq!(us_layout_scancode('='), Some((0x0D, false)));
-        assert_eq!(us_layout_scancode('q'), Some((0x10, false)));
-        assert_eq!(us_layout_scancode(']'), Some((0x1B, false)));
-        assert_eq!(us_layout_scancode('?'), Some((0x35, true)));
-        assert_eq!(us_layout_scancode('|'), Some((0x2B, true)));
-        assert_eq!(us_layout_scancode(' '), Some((0x39, false)));
-        assert_eq!(us_layout_scancode('ñ'), None);
-        // Las letras coinciden con las teclas «físicas» de la interfaz.
+        let us = |c| keyboard::US.stroke(c).map(|s| (s.code, s.shift));
+        assert_eq!(us('`'), Some((0x29, false)));
+        assert_eq!(us('0'), Some((0x0B, false)));
+        assert_eq!(us('='), Some((0x0D, false)));
+        assert_eq!(us('q'), Some((0x10, false)));
+        assert_eq!(us(']'), Some((0x1B, false)));
+        assert_eq!(us('?'), Some((0x35, true)));
+        assert_eq!(us('|'), Some((0x2B, true)));
+        assert_eq!(us(' '), Some((0x39, false)));
+        assert_eq!(us('ñ'), None);
+        // Las letras y los signos coinciden con las teclas «físicas» de la
+        // interfaz.
         for letter in b'a'..=b'z' {
             assert_eq!(
-                us_layout_scancode(char::from(letter)),
+                us(char::from(letter)),
                 Some((KeyCode::Letter(letter).scancode().0, false))
             );
         }
         for digit in 0..=9u8 {
             assert_eq!(
-                us_layout_scancode(char::from(b'0' + digit)),
+                us(char::from(b'0' + digit)),
                 Some((KeyCode::Digit(digit).scancode().0, false))
             );
         }
+        for key in [
+            KeyCode::Minus,
+            KeyCode::Equal,
+            KeyCode::BracketLeft,
+            KeyCode::BracketRight,
+            KeyCode::Backslash,
+            KeyCode::Semicolon,
+            KeyCode::Quote,
+            KeyCode::Backquote,
+            KeyCode::Comma,
+            KeyCode::Period,
+            KeyCode::Slash,
+        ] {
+            let c = key.character().unwrap();
+            assert_eq!(us(c), Some((key.scancode().0, false)), "{key:?}");
+        }
+    }
+
+    /// AltGr pulsado y suelto (Alt derecho, con prefijo extendido).
+    fn altgr(pressed: bool) -> FastPathInputEvent {
+        scancode_event(SCANCODE_ALT, true, pressed)
+    }
+
+    #[test]
+    fn text_is_typed_with_the_announced_layout() {
+        let unit = |flags, unit| FastPathInputEvent::UnicodeKeyboardEvent(flags, unit);
+        let up = KeyboardFlags::RELEASE;
+        let down = KeyboardFlags::empty();
+        let mut es = with_layout(true, layout("es"));
+        // ñ y ç tienen tecla; @ # € [ ] { } \ | van con AltGr; los signos con
+        // Mayús, con ella; las vocales con tilde (tecla muerta en el
+        // teclado local), como Unicode.
+        assert_eq!(
+            text(&mut es, "ñ@/á"),
+            vec![
+                key(0x27, true),
+                key(0x27, false),
+                altgr(true),
+                key(0x03, true),
+                key(0x03, false),
+                altgr(false),
+                key(SHIFT, true),
+                key(0x08, true),
+                key(0x08, false),
+                key(SHIFT, false),
+                unit(down, 0xE1),
+                unit(up, 0xE1),
+            ]
+        );
+        for (c, code) in [
+            ('#', 0x04),
+            ('€', 0x12),
+            ('[', 0x1A),
+            (']', 0x1B),
+            ('{', 0x28),
+            ('}', 0x2B),
+            ('\\', 0x29),
+            ('|', 0x02),
+        ] {
+            assert_eq!(
+                text(&mut es, &c.to_string()),
+                vec![altgr(true), key(code, true), key(code, false), altgr(false)],
+                "{c}"
+            );
+        }
+        // Con Mayús pulsada en la interfaz, para AltGr se suelta un momento.
+        hold(&mut es, KeyCode::Shift, true);
+        assert_eq!(
+            text(&mut es, "@"),
+            vec![
+                key(SHIFT, false),
+                altgr(true),
+                key(0x03, true),
+                key(0x03, false),
+                altgr(false),
+                key(SHIFT, true),
+            ]
+        );
+        // Sin Unicode en el servidor, lo que no tiene tecla no se teclea.
+        assert_eq!(text(&mut with_layout(false, layout("es")), "á"), vec![]);
+
+        // En un teclado francés, la «a» está donde la «q» del americano y
+        // los números van con Mayús.
+        let mut fr = with_layout(true, layout("fr"));
+        assert_eq!(
+            text(&mut fr, "a1"),
+            vec![
+                key(0x10, true),
+                key(0x10, false),
+                key(SHIFT, true),
+                key(0x02, true),
+                key(0x02, false),
+                key(SHIFT, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn shortcuts_use_the_key_of_the_letter_in_the_layout() {
+        let press = |encoder: &mut InputEncoder, key| {
+            let mut out = vec![];
+            encoder.push(DesktopInput::Key { key, pressed: true }, &mut out);
+            encoder.push(
+                DesktopInput::Key {
+                    key,
+                    pressed: false,
+                },
+                &mut out,
+            );
+            out
+        };
+        // Ctrl+Z en un teclado francés y en uno alemán.
+        let mut fr = with_layout(true, layout("fr"));
+        assert_eq!(
+            press(&mut fr, KeyCode::Letter(b'z')),
+            [key(0x11, true), key(0x11, false)]
+        );
+        let mut de = with_layout(true, layout("de"));
+        assert_eq!(
+            press(&mut de, KeyCode::Letter(b'z')),
+            [key(0x15, true), key(0x15, false)]
+        );
+        // Ctrl+- (alejar) en un teclado español: la tecla del guion.
+        let mut es = with_layout(true, layout("es"));
+        assert_eq!(
+            press(&mut es, KeyCode::Minus),
+            [key(0x35, true), key(0x35, false)]
+        );
+        // Un signo que en la distribución va con AltGr: su posición de
+        // siempre. Y las teclas que no son texto no cambian.
+        assert_eq!(
+            press(&mut es, KeyCode::BracketLeft),
+            [key(0x1A, true), key(0x1A, false)]
+        );
+        assert_eq!(
+            press(&mut es, KeyCode::Digit(1)),
+            [key(0x02, true), key(0x02, false)]
+        );
+        let delete = press(&mut fr, KeyCode::Delete);
+        assert_eq!(
+            delete[0],
+            FastPathInputEvent::KeyboardEvent(KeyboardFlags::EXTENDED, 0x53)
+        );
+    }
+
+    #[test]
+    fn other_layouts_type_text_as_unicode() {
+        let unit = |flags, unit| FastPathInputEvent::UnicodeKeyboardEvent(flags, unit);
+        let up = KeyboardFlags::RELEASE;
+        let down = KeyboardFlags::empty();
+        // Una distribución fuera del catálogo: todo como Unicode, menos el
+        // espacio, Intro y el tabulador.
+        assert_eq!(
+            text(&mut with_layout(true, None), "a å\n"),
+            vec![
+                unit(down, 0x61),
+                unit(up, 0x61),
+                key(0x39, true),
+                key(0x39, false),
+                unit(down, 0xE5),
+                unit(up, 0xE5),
+                key(SCANCODE_ENTER, true),
+                key(SCANCODE_ENTER, false),
+            ]
+        );
+        // Sin Unicode en el servidor, como en un teclado estadounidense.
+        assert_eq!(
+            text(&mut with_layout(false, None), "a"),
+            vec![key(0x1E, true), key(0x1E, false)]
+        );
     }
 
     #[test]

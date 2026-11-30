@@ -254,6 +254,7 @@ fn wait_outcome(backend: &DesktopBackend) -> Seen {
             DesktopEvent::ClipboardText(_)
             | DesktopEvent::Cursor(_)
             | DesktopEvent::Files(_)
+            | DesktopEvent::Keyboard { .. }
             | DesktopEvent::Notice { .. } => {}
         }
     }
@@ -373,16 +374,20 @@ fn rdp_embedded_client_end_to_end() {
         port,
         &["/sec:nla"],
     );
+    let mut session = Session {
+        name: "prueba".into(),
+        protocol: Protocol::Rdp,
+        host: "127.0.0.1".into(),
+        port,
+        username: USER.into(),
+        ..Default::default()
+    };
+    // La pantalla X del servidor tiene el teclado estadounidense: el
+    // cliente debe teclear con él (y no con el de este equipo).
+    session.rdp.keyboard = "us".into();
     let rig = Rig {
         rt: tokio::runtime::Runtime::new().unwrap(),
-        session: Session {
-            name: "prueba".into(),
-            protocol: Protocol::Rdp,
-            host: "127.0.0.1".into(),
-            port,
-            username: USER.into(),
-            ..Default::default()
-        },
+        session,
     };
 
     // 1. Certificado desconocido rechazado: ni conecta ni se recuerda, y no
@@ -617,6 +622,65 @@ fn rdp_embedded_client_end_to_end() {
         "{:?}",
         &wav[..wav.len().min(44)]
     );
+
+    // 8c. Con la distribución española (en el cliente y en la pantalla X del
+    //     servidor): lo que en ella va con AltGr o con Mayús llega tal cual
+    //     al xterm. (Sin `setxkbmap` o sin la distribución en el sistema, se
+    //     avisa y se omite.)
+    let spanish_x = find(&["setxkbmap"]).is_some_and(|setxkbmap| {
+        Command::new(setxkbmap)
+            .args(["-display", &display, "es"])
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    if spanish_x {
+        let mut spanish = rig.session.clone();
+        spanish.rdp.keyboard = "es".into();
+        let a = answers(false, &[]);
+        let backend = rdp_client::spawn(
+            rig.rt.handle(),
+            spanish,
+            Some(PASSWORD.into()),
+            (800, 600),
+            prompter(a.clone()),
+        );
+        let seen = wait_outcome(&backend);
+        assert!(seen.connected, "en español: {:?}", seen.closed);
+        // El foco del teclado va con el puntero: sobre el xterm.
+        backend
+            .input
+            .send(DesktopInput::PointerMove { x: 300, y: 200 })
+            .unwrap();
+        eventually("puntero sobre el xterm", || {
+            xdotool(&display, &["getmouselocation"]).starts_with("x:300 y:200 ")
+        });
+        let typed_bytes = || std::fs::read(&typed).unwrap_or_default();
+        let before = typed_bytes().len();
+        let ascii = "es: @#|\\[]{}/-_=?:;<>!\"'*+&()0";
+        backend
+            .input
+            .send(DesktopInput::Text(format!("{ascii}ñ\n")))
+            .unwrap();
+        eventually("texto tecleado con la distribución española", || {
+            let typed = typed_bytes();
+            String::from_utf8_lossy(&typed[before.min(typed.len())..]).contains(ascii)
+        });
+        // La eñe tiene tecla propia: llega como letra (UTF-8 o Latin-1,
+        // según el idioma del xterm).
+        let typed = typed_bytes();
+        let new = &typed[before..];
+        assert!(
+            String::from_utf8_lossy(new).contains("ñ") || new.contains(&0xF1),
+            "{:?}",
+            String::from_utf8_lossy(new)
+        );
+        close(&backend);
+        let _ = Command::new("setxkbmap")
+            .args(["-display", &display, "us"])
+            .status();
+    } else {
+        eprintln!("AVISO: no se pudo poner el teclado español en Xvfb; se omite la prueba 8c");
+    }
 
     // 9. Segunda conexión: el certificado ya es de confianza. Sin contraseña
     //    en el baúl se pregunta una vez y, como se pidió guardarla, se avisa

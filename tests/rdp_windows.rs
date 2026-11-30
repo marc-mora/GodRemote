@@ -35,6 +35,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -49,6 +50,7 @@ use godremote::desktop::{
 };
 use godremote::model::{Protocol, Session};
 use godremote::{paths, rdp_client};
+use sha2::{Digest, Sha256};
 
 const ENV_USER: &str = "GODREMOTE_RDP_WINDOWS_USER";
 const ENV_PASSWORD: &str = "GODREMOTE_RDP_WINDOWS_PASSWORD";
@@ -872,60 +874,182 @@ fn download_check(watch: &mut Watch, folder: &Path) -> (bool, String) {
     )
 }
 
-/// De este equipo al remoto: se ofrece un fichero, se pega con Ctrl+V en una
-/// carpeta abierta en el Explorador remoto y se comprueba lo pegado.
-/// `local_text` es el texto del portapapeles local, que la interfaz envía
-/// antes de reenviar Ctrl+V (con ficheros ofrecidos no debe sustituirlos).
-fn upload_check(
+/// Contenido de un fichero que se sube: no se repite en trozos cortos, así
+/// que un trozo perdido, repetido o desplazado cambia su SHA-256.
+fn upload_content(size: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// Cómo resume PowerShell cada fichero de una carpeta (véase
+/// [`upload_round`]): «nombre=tamaño=8 primeras cifras del SHA-256».
+fn file_summary(name: &str, data: &[u8]) -> String {
+    let hash: String = Sha256::digest(data)
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    format!("{name}={}={hash}", data.len())
+}
+
+/// De este equipo al remoto: se ofrecen `files` (nombre y tamaño; se crean
+/// en `local`), se pegan con Ctrl+V en una carpeta nueva abierta en el
+/// Explorador remoto (`%TEMP%\gr-subida-{round}`) y PowerShell dice qué
+/// hay en ella: nombre, tamaño y SHA-256 de cada fichero, que deben ser
+/// los de aquí. `local_text` es el texto del portapapeles local, que la
+/// interfaz envía antes de reenviar Ctrl+V (con ficheros ofrecidos no debe
+/// sustituirlos).
+fn upload_round(
     watch: &mut Watch,
     local: &Path,
+    round: u32,
+    files: &[(String, usize)],
     local_text: &str,
     attempts: u32,
 ) -> (bool, String) {
-    std::fs::write(local, "godremote-subida-ok").unwrap();
+    let folder = local.join(format!("subida-{round}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut paths = Vec::new();
+    let mut expected = BTreeSet::new();
+    for (index, (name, size)) in files.iter().enumerate() {
+        let data = upload_content(*size, u64::from(round) * 1000 + index as u64);
+        let path = folder.join(name);
+        std::fs::write(&path, &data).unwrap();
+        expected.insert(file_summary(name, &data));
+        paths.push(path);
+    }
+    let total: usize = files.iter().map(|(_, size)| size).sum();
+    say(format!(
+        "[{}] subida {round}: {} ficheros, {total} bytes en total",
+        watch.name,
+        files.len()
+    ));
     let before = watch.files.len();
-    watch.send(DesktopInput::Files(FileOrder::Offer(vec![
-        local.to_path_buf(),
-    ])));
+    watch.send(DesktopInput::Files(FileOrder::Offer {
+        paths,
+        local_text: Some(local_text.into()),
+    }));
     watch.wait(Duration::from_secs(20), |w| {
         w.closed.is_some() || first_notice(&w.files[before..]).is_some()
     });
     let notice = first_notice(&watch.files[before..]);
     if !notice.as_ref().is_some_and(|(_, error)| !error) {
-        return (false, format!("no se pudo ofrecer el fichero: {notice:?}"));
+        return (
+            false,
+            format!("no se pudieron ofrecer los ficheros: {notice:?}"),
+        );
     }
     run_remote(
         watch,
-        "explorador",
-        "cmd /c mkdir \"%TEMP%\\gr-pegado\" & start \"\" explorer \"%TEMP%\\gr-pegado\"",
+        &format!("explorador-{round}"),
+        &format!(
+            "cmd /c mkdir \"%TEMP%\\gr-subida-{round}\" & start \"\" explorer \
+             \"%TEMP%\\gr-subida-{round}\""
+        ),
     );
     // Que el Explorador se abra y tome el foco.
     watch.pump(Duration::from_secs(5));
-    numbered_shot(watch, "explorador-abierto");
+    numbered_shot(watch, &format!("subida-{round}-explorador"));
     // Como la interfaz: primero el texto del portapapeles local (que no
     // sustituye a los ficheros ofrecidos) y después Ctrl+V. (En la traza se
-    // ve si el remoto pide la lista y el contenido del fichero.)
+    // ve si el remoto bloquea, pide la lista y lee cada fichero hasta el
+    // final.)
     say(format!("[{}] Ctrl+V en el Explorador remoto", watch.name));
     watch.send(DesktopInput::ClipboardText(local_text.into()));
     watch.chord(KeyCode::Control, KeyCode::Letter(b'v'));
-    watch.pump(Duration::from_secs(6));
-    screenshot(
-        &watch.backend.frame,
-        &watch._shot.dir,
-        "5-explorador-pegado",
-    );
+    // Lo que tarde en copiar (por localhost, decenas de MiB por segundo).
+    let copying = Duration::from_secs(6 + (total / (4 << 20)) as u64);
+    watch.pump(copying);
+    numbered_shot(watch, &format!("subida-{round}-pegado"));
     // (El Explorador se queda abierto: cerrarlo con Alt+F4 sin estar seguro
-    // de que tiene el foco abriría el diálogo de apagar Windows.) Si el
-    // Ctrl+V no fue a él sino al escritorio, el fichero estará allí.
-    let (ok, detail) = clipboard_roundtrip(
-        watch,
-        attempts,
-        "comprobar-subida",
-        "cmd /c type \"%TEMP%\\gr-pegado\\godremote-subida.txt\" \
-         \"%USERPROFILE%\\Desktop\\godremote-subida.txt\" 2>nul | clip",
-        "godremote-subida-ok",
-    );
-    (ok, format!("oferta: {notice:?}; {detail}"))
+    // de que tiene el foco abriría el diálogo de apagar Windows.)
+    let mut seen = Vec::new();
+    for attempt in 1..=attempts {
+        let already = watch.clipboard.len();
+        run_remote(
+            watch,
+            &format!("comprobar-subida-{round}"),
+            &format!(
+                "powershell -NoProfile -Command \"(gci ($env:TEMP+'\\gr-subida-{round}')|sort \
+                 Name|ForEach-Object{{$_.Name+'='+$_.Length+'='+(Get-FileHash \
+                 $_.FullName).Hash.Substring(0,8)}}) -join '|'|Set-Clipboard\""
+            ),
+        );
+        let matches = |text: &String| {
+            let got: BTreeSet<String> = text
+                .trim()
+                .split('|')
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect();
+            got == expected
+        };
+        let ok = watch.wait(Duration::from_secs(30), |w| {
+            w.closed.is_some() || w.clipboard[already..].iter().any(matches)
+        }) && watch.closed.is_none();
+        seen.extend(watch.clipboard[already..].iter().cloned());
+        if ok {
+            return (
+                true,
+                format!(
+                    "{} ficheros, {total} bytes, idénticos (intento {attempt})",
+                    files.len()
+                ),
+            );
+        }
+        if watch.closed.is_some() {
+            return (false, "la sesión se cerró".into());
+        }
+        say(format!(
+            "[{}] subida {round}, intento {attempt}: lo pegado no coincide todavía",
+            watch.name
+        ));
+        // Puede que aún estuviera copiando.
+        watch.pump(copying);
+    }
+    (
+        false,
+        format!(
+            "oferta: {notice:?}; se esperaba {:?}; PowerShell dijo {seen:?} (un tamaño menor \
+             que el esperado es un fichero cortado; ninguno, que no se pegó nada)",
+            expected
+        ),
+    )
+}
+
+/// Las subidas de la fase de ficheros: varias seguidas, de tamaños y nombres
+/// distintos, y una repetida.
+fn upload_rounds() -> Vec<Vec<(String, usize)>> {
+    let named = |list: &[(&str, usize)]| -> Vec<(String, usize)> {
+        list.iter()
+            .map(|(name, size)| (name.to_string(), *size))
+            .collect()
+    };
+    let five = named(&[
+        ("vacío.txt", 0),
+        ("informe ñ.txt", 13),
+        ("con espacios.bin", 1 << 20),
+        ("Ñandú 2.dat", (3 << 20) + 7),
+        ("a.txt", 100),
+    ]);
+    let twenty: Vec<(String, usize)> = (0..20)
+        .map(|i| (format!("f {i:02} ñ.txt"), (i * 7919) % 50_000))
+        .collect();
+    vec![
+        named(&[("godremote-subida.txt", 19)]),
+        five.clone(),
+        named(&[("grande 20 MiB.bin", 20 << 20)]),
+        twenty,
+        // La misma de antes, otra vez (y a otra carpeta).
+        five,
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,17 +1483,29 @@ fn rdp_embedded_client_against_windows() {
     if available {
         let (ok, detail) = download_check(&mut first, &dir.path().join("bajadas"));
         extras.record("fichero copiado en el remoto → guardado aquí", ok, detail);
-        let (ok, detail) = upload_check(
-            &mut first,
-            &dir.path().join("godremote-subida.txt"),
-            local_text,
-            attempts,
-        );
-        extras.record(
-            "fichero ofrecido desde aquí → pegado en el Explorador remoto",
-            ok,
-            detail,
-        );
+        // Varias subidas seguidas, de tamaños y nombres distintos (y una
+        // repetida). Cada una cuenta aparte.
+        const UPLOAD_EXTRAS: [&str; 5] = [
+            "subida 1: un fichero ofrecido desde aquí → pegado en el Explorador remoto",
+            "subida 2: cinco ficheros (vacío, eñes, espacios, 1 y 3 MiB)",
+            "subida 3: un fichero de 20 MiB",
+            "subida 4: veinte ficheros seguidos",
+            "subida 5: los cinco de la subida 2 otra vez",
+        ];
+        for (round, files) in upload_rounds().iter().enumerate() {
+            if first.closed.is_some() {
+                break;
+            }
+            let (ok, detail) = upload_round(
+                &mut first,
+                dir.path(),
+                round as u32 + 1,
+                files,
+                local_text,
+                attempts,
+            );
+            extras.record(UPLOAD_EXTRAS[round], ok, detail);
+        }
     }
     assert_eq!(first.closed, None, "la sesión se cayó en la fase 7");
 
@@ -1669,6 +1805,72 @@ fn rdp_embedded_client_against_windows() {
         if fourth.closed.is_none() {
             fourth.close();
         }
+    }
+
+    // ---------------------------------------------------------------------
+    phase(
+        12,
+        "extra: teclado español (lo que va con AltGr y la eñe) y Ctrl+Alt+Supr",
+    );
+    // Con la distribución española anunciada, el texto se teclea con sus
+    // teclas (AltGr incluido). Si Windows no la adopta al volver a una sesión
+    // que ya existía, lo copiado de vuelta sale cambiado: el detalle lo
+    // enseña. (En la traza: «teclado: se anuncia la distribución 0000040A».)
+    let mut spanish = rig.session.clone();
+    spanish.rdp.keyboard = "es".into();
+    let a = answers(false, &[]);
+    let mut fifth = rig.connect_with("teclado-es", spanish, Some(&password), FIRST_SIZE, &a);
+    let ready = fifth.outcome().is_ok()
+        && fifth.wait(LOGON_PATIENCE, |w| {
+            w.closed.is_some() || w.stats().is_desktop()
+        })
+        && fifth.closed.is_none();
+    if ready {
+        fifth.pump(Duration::from_secs(5));
+        let text = "godremote-es ñÑ@#€[]{}\\|ç¿¡/-=?";
+        let (ok, detail) = copy_from_run_box(&mut fifth, 2, "teclado-es", text, |w| {
+            w.send(DesktopInput::Text(text.into()));
+        });
+        extras.record(
+            "teclado español: ñ, AltGr y los signos llegan tal cual",
+            ok,
+            detail,
+        );
+        // Ctrl+Alt+Supr (lo que envían el botón y Ctrl+Alt+Fin): Windows
+        // enseña su pantalla de seguridad; Escape la cierra.
+        fifth.release_modifiers();
+        let before = fifth.stats().digest;
+        for key in [KeyCode::Control, KeyCode::Alt, KeyCode::Delete] {
+            fifth.key(key, true);
+        }
+        for key in [KeyCode::Delete, KeyCode::Alt, KeyCode::Control] {
+            fifth.key(key, false);
+        }
+        let changed = fifth.wait(Duration::from_secs(15), |w| {
+            w.closed.is_some() || w.stats().digest != before
+        });
+        fifth.pump(Duration::from_secs(2));
+        numbered_shot(&fifth, "ctrl-alt-supr");
+        extras.record(
+            "Ctrl+Alt+Supr abre la pantalla de seguridad de Windows",
+            changed && fifth.closed.is_none(),
+            format!("imagen: {}", fifth.stats()),
+        );
+        fifth.tap(KeyCode::Escape);
+        fifth.pump(Duration::from_secs(3));
+        numbered_shot(&fifth, "tras-escape");
+    } else {
+        extras.record(
+            "teclado español: ñ, AltGr y los signos llegan tal cual",
+            false,
+            format!(
+                "no se pudo abrir la sesión: estados {:?}; cierre {:?}",
+                fifth.status, fifth.closed
+            ),
+        );
+    }
+    if fifth.closed.is_none() {
+        fifth.close();
     }
 
     // ---------------------------------------------------------------------

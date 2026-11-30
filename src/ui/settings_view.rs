@@ -632,6 +632,11 @@ fn rdp_section(ui: &mut egui::Ui, settings: &mut Settings) {
              usa, pero no cambia la librería. Si prefieres la librería SSH más reciente, usa la \
              edición «SSH reforzada» (GodRemote-ssh-reforzado), que no trae RDP integrado.",
         ));
+        crate::ui::desktop_view::keyboard_setting(
+            ui,
+            &mut settings.rdp_keyboard,
+            settings.rdp_embedded,
+        );
     } else {
         let mut off = false;
         ui.add_enabled(

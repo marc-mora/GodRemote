@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use ironrdp_cliprdr::backend::CliprdrBackend;
 use ironrdp_cliprdr::pdu::{
-    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
-    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
-    OwnedFormatDataResponse,
+    ClipboardFormat, ClipboardFormatId, ClipboardFormatName, ClipboardGeneralCapabilityFlags,
+    FileContentsFlags, FileContentsRequest, FileContentsResponse, FileDescriptor,
+    FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
 };
 use ironrdp_cliprdr::{CliprdrClient, CliprdrServer};
 use ironrdp_connector::connection_activation::ConnectionActivationFactory;
@@ -82,10 +82,14 @@ struct ClipLog {
     requests: usize,
     /// Datos recibidos del cliente (`None`: respondió con un error).
     data: Vec<Option<String>>,
+    /// Listas de ficheros recibidas del cliente.
+    file_lists: Vec<Vec<FileDescriptor>>,
+    /// Respuestas de contenido del cliente (`None`: con un error).
+    file_responses: Vec<(u32, Option<Vec<u8>>)>,
 }
 
 #[derive(Debug)]
-struct ClipServer(Arc<Mutex<ClipLog>>);
+struct ClipServer(Arc<Mutex<ClipLog>>, ClipboardGeneralCapabilityFlags);
 
 ironrdp_core::impl_as_any!(ClipServer);
 
@@ -95,12 +99,16 @@ impl CliprdrBackend for ClipServer {
     }
 
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
-        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+        self.1
     }
 
     fn on_ready(&mut self) {}
 
     fn on_request_format_list(&mut self) {}
+
+    fn on_remote_file_list(&mut self, files: &[FileDescriptor], _: Option<u32>) {
+        self.0.lock().unwrap().file_lists.push(files.to_vec());
+    }
 
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
 
@@ -119,7 +127,14 @@ impl CliprdrBackend for ClipServer {
 
     fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
 
-    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
+        let data = (!response.is_error()).then(|| response.data().to_vec());
+        self.0
+            .lock()
+            .unwrap()
+            .file_responses
+            .push((response.stream_id(), data));
+    }
 
     fn on_lock(&mut self, _: LockDataId) {}
 
@@ -512,6 +527,8 @@ struct Options {
     redraw: bool,
     /// Con el canal de portapapeles.
     clipboard: bool,
+    /// El portapapeles admite ficheros (como Windows).
+    files: bool,
 }
 
 fn start(size: (u16, u16), options: Options) -> Rig {
@@ -520,6 +537,7 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         tab_size,
         redraw,
         clipboard,
+        files,
     } = options;
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     let mut static_channels = StaticChannelSet::new();
@@ -537,7 +555,7 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         ))));
         static_channels.attach_channel_id(TypeId::of::<CliprdrClient>(), CLIPRDR_CHANNEL);
     }
-    let config = build_config(size, None, false).unwrap();
+    let config = build_config(size, None, false, keyboard::US.klid).unwrap();
     let desktop_size = DesktopSize {
         width: size.0,
         height: size.1,
@@ -576,6 +594,7 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         let outcome = active_session(
             TokioFramed::new(client_io),
             result,
+            Some(&keyboard::US),
             tab_size,
             &mut input_rx,
             &mut clip_rx,
@@ -596,7 +615,17 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         )),
         layouts,
         cliprdr: clipboard.then(|| {
-            StaticVirtualChannel::new(CliprdrServer::new(Box::new(ClipServer(clip_log.clone()))))
+            let mut flags = ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES;
+            if files {
+                flags |= ClipboardGeneralCapabilityFlags::STREAM_FILECLIP_ENABLED
+                    | ClipboardGeneralCapabilityFlags::FILECLIP_NO_FILE_PATHS
+                    | ClipboardGeneralCapabilityFlags::CAN_LOCK_CLIPDATA
+                    | ClipboardGeneralCapabilityFlags::HUGE_FILE_SUPPORT_ENABLED;
+            }
+            StaticVirtualChannel::new(CliprdrServer::new(Box::new(ClipServer(
+                clip_log.clone(),
+                flags,
+            ))))
         }),
         clip_log,
         clip_replies: Vec::new(),
@@ -883,6 +912,7 @@ async fn long_text_is_sent_in_small_pieces_and_in_order() {
             height: 600,
         },
         InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
+        Some(&keyboard::US),
     )
     .push(DesktopInput::Text(text.clone()), &mut expected);
     assert!(expected.len() > 200, "{}", expected.len());
@@ -932,19 +962,10 @@ fn ctrl_v_events() -> Vec<FastPathInputEvent> {
     ]
 }
 
-#[tokio::test]
-async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
-    let mut rig = start(
-        (800, 600),
-        Options {
-            clipboard: true,
-            ..Options::default()
-        },
-    );
-    let server = &mut rig.server;
-    assert!(matches!(server.recv().await, FromClient::Input(_)));
-    // Arranque del canal: el servidor se presenta, el cliente le manda su
-    // lista (vacía) y el servidor la acepta.
+/// Arranca el canal de portapapeles: el servidor se presenta, el cliente le
+/// manda su lista (vacía) y el servidor la acepta. Para saber que el
+/// cliente ya está listo, el remoto copia un texto y el cliente lo pide.
+async fn start_clipboard(server: &mut Server) {
     let hello = server.cliprdr.as_mut().unwrap().start().unwrap();
     server.send_clipboard(hello).await;
     server
@@ -953,8 +974,6 @@ async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
         })
         .await;
     server.flush_clipboard().await;
-    // Para saber que el cliente ya está listo: el remoto copia un texto, y el
-    // cliente lo acepta y lo pide.
     let copy = server
         .clip_server()
         .initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
@@ -971,6 +990,20 @@ async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
         .unwrap();
     server.send_clipboard(answer.into()).await;
     server.flush_clipboard().await;
+}
+
+#[tokio::test]
+async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
+    let mut rig = start(
+        (800, 600),
+        Options {
+            clipboard: true,
+            ..Options::default()
+        },
+    );
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    start_clipboard(server).await;
 
     // La interfaz pega: anuncia el texto local y reenvía Ctrl+V seguido.
     rig.input
@@ -1029,5 +1062,155 @@ async fn ctrl_v_waits_until_the_remote_has_the_local_clipboard() {
         started.elapsed()
     );
     server.flush_clipboard().await;
+    close_cleanly(rig).await;
+}
+
+impl Server {
+    /// Pide al cliente (parte de) un fichero ofrecido y espera la respuesta.
+    async fn ask_contents(&mut self, request: FileContentsRequest) -> Option<Vec<u8>> {
+        let before = self.clip_log.lock().unwrap().file_responses.len();
+        let stream_id = request.stream_id;
+        let messages = self.clip_server().request_file_contents(request).unwrap();
+        self.send_clipboard(messages.into()).await;
+        self.serve_until("respuesta a una petición de contenido", |s| {
+            s.clip_log.lock().unwrap().file_responses.len() > before
+        })
+        .await;
+        let (answered, data) = self.clip_log.lock().unwrap().file_responses.pop().unwrap();
+        assert_eq!(answered, stream_id);
+        data
+    }
+}
+
+#[tokio::test]
+async fn files_offered_from_here_are_pasted_through_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<(String, Vec<u8>)> = [
+        ("vacío.txt", 0),
+        ("informe ñ.txt", 13),
+        ("con espacios.bin", 70_000),
+        // Más de lo que se pide de una vez: llega a trozos, en orden.
+        ("grande.bin", 9 * 1024 * 1024 + 5),
+    ]
+    .into_iter()
+    .map(|(name, size)| {
+        (
+            name.to_string(),
+            (0..size).map(|i| (i % 251) as u8).collect(),
+        )
+    })
+    .collect();
+    for (name, data) in &files {
+        std::fs::write(dir.path().join(name), data).unwrap();
+    }
+    let mut rig = start(
+        (800, 600),
+        Options {
+            clipboard: true,
+            files: true,
+            ..Options::default()
+        },
+    );
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    start_clipboard(server).await;
+
+    // La interfaz ofrece los ficheros y el usuario pega enseguida con Ctrl+V
+    // (con el mismo texto local que había al ofrecerlos).
+    rig.input
+        .send(DesktopInput::Files(
+            crate::desktop::files::FileOrder::Offer {
+                paths: files
+                    .iter()
+                    .map(|(name, _)| dir.path().join(name))
+                    .collect(),
+                local_text: Some("local".into()),
+            },
+        ))
+        .unwrap();
+    rig.input
+        .send(DesktopInput::ClipboardText("local".into()))
+        .unwrap();
+    for key in ctrl_v() {
+        rig.input.send(key).unwrap();
+    }
+    // Primero la lista con los ficheros…
+    assert!(matches!(server.recv().await, FromClient::Clipboard));
+    let offered = server
+        .clip_log
+        .lock()
+        .unwrap()
+        .copies
+        .last()
+        .cloned()
+        .unwrap();
+    let format = offered
+        .iter()
+        .find(|f| f.name() == Some(&ClipboardFormatName::FILE_LIST))
+        .expect("lista con ficheros")
+        .id();
+    // …y el Ctrl+V no sale hasta que el remoto la acepta: si llegara antes,
+    // pegaría lo que tuviera antes.
+    if let Some(early) = server.recv_within(Duration::from_millis(300)).await {
+        panic!("llegó antes de que el remoto aceptara los ficheros: {early:?}");
+    }
+    server.flush_clipboard().await;
+    match server.recv().await {
+        FromClient::Input(events) => assert_eq!(events, ctrl_v_events()),
+        other => panic!("se esperaba el Ctrl+V, no {other:?}"),
+    }
+
+    // El remoto pega: pide la lista y cada fichero (el tamaño y luego los
+    // datos a trozos de 4 MiB, cada petición con su flujo).
+    let paste = server.clip_server().initiate_paste(format).unwrap();
+    server.send_clipboard(paste.into()).await;
+    server
+        .serve_until("la lista de ficheros", |s| {
+            !s.clip_log.lock().unwrap().file_lists.is_empty()
+        })
+        .await;
+    let list = server.clip_log.lock().unwrap().file_lists[0].clone();
+    let names: Vec<&str> = list.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
+    );
+    let mut stream = 1;
+    for (index, (name, want)) in files.iter().enumerate() {
+        let index = i32::try_from(index).unwrap();
+        stream += 1;
+        let size = server
+            .ask_contents(FileContentsRequest {
+                stream_id: stream,
+                index,
+                flags: FileContentsFlags::SIZE,
+                position: 0,
+                requested_size: 8,
+                data_id: None,
+            })
+            .await
+            .expect("tamaño");
+        let size = u64::from_le_bytes(size.try_into().unwrap());
+        assert_eq!(size, want.len() as u64, "{name}");
+        let mut got = Vec::new();
+        while (got.len() as u64) < size {
+            stream += 1;
+            let requested = (size - got.len() as u64).min(4 * 1024 * 1024) as u32;
+            let chunk = server
+                .ask_contents(FileContentsRequest {
+                    stream_id: stream,
+                    index,
+                    flags: FileContentsFlags::RANGE,
+                    position: got.len() as u64,
+                    requested_size: requested,
+                    data_id: None,
+                })
+                .await
+                .expect("datos");
+            assert_eq!(chunk.len(), requested as usize, "{name}");
+            got.extend(chunk);
+        }
+        assert!(&got == want, "{name}");
+    }
     close_cleanly(rig).await;
 }

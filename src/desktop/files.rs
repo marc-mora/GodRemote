@@ -24,8 +24,13 @@ pub enum FileOrder {
         overwrite: bool,
     },
     /// Ofrecer estos ficheros o carpetas de este equipo al portapapeles
-    /// remoto.
-    Offer(Vec<PathBuf>),
+    /// remoto. `local_text` es el texto que había en el portapapeles local
+    /// al ofrecerlos (`None`: ninguno): el Ctrl+V con que se peguen en el
+    /// remoto lo volverá a entregar, y entonces no debe sustituirlos.
+    Offer {
+        paths: Vec<PathBuf>,
+        local_text: Option<String>,
+    },
     /// Cancelar la descarga en curso.
     Cancel,
 }

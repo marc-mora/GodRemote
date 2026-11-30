@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use egui::RichText;
 
-use super::{DesktopState, DesktopView};
+use super::{Baseline, DesktopState, DesktopView, trace};
 use crate::desktop::DesktopInput;
 use crate::desktop::files::{FileEvent, FileOrder, Progress, RemoteFiles};
 use crate::i18n::tr;
@@ -29,6 +29,8 @@ const SHOWN_NAMES: usize = 8;
 pub(super) struct FileTransfers {
     /// El servidor admite ficheros en el portapapeles.
     available: bool,
+    /// El servidor ha dicho si los admite (solo RDP lo dice).
+    negotiated: bool,
     /// Lo copiado en el remoto, si son ficheros.
     remote: Option<RemoteFiles>,
     /// Descarga en curso.
@@ -58,7 +60,10 @@ struct Confirm {
 impl FileTransfers {
     pub(super) fn on_event(&mut self, event: FileEvent) {
         match event {
-            FileEvent::Available(available) => self.available = available,
+            FileEvent::Available(available) => {
+                self.available = available;
+                self.negotiated = true;
+            }
             FileEvent::Remote(files) => {
                 self.remote = files.filter(|files| !files.entries.is_empty());
                 // Lo que se iba a guardar ya no es lo copiado.
@@ -84,6 +89,7 @@ impl FileTransfers {
     /// La sesión ha terminado.
     pub(super) fn closed(&mut self) {
         self.available = false;
+        self.negotiated = false;
         self.remote = None;
         self.progress = None;
         self.confirm = None;
@@ -367,38 +373,62 @@ impl DesktopView {
     /// Ofrece ficheros al remoto. Antes se averigua el texto del
     /// portapapeles local: el Ctrl+V con que se pegarán en el remoto lo
     /// entregará también, y la sesión debe reconocerlo para no sustituir con
-    /// él a los ficheros.
+    /// él a los ficheros. Viaja con la oferta (`local_text`).
     fn begin_offer(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if paths.is_empty() {
             return;
         }
+        trace(format_args!(
+            "se ofrecen {} rutas elegidas o soltadas",
+            paths.len()
+        ));
         if self.clipboard {
             let now = ctx.input(|i| i.time);
             self.keys.clipboard_requested = Some(now);
+            self.keys.baseline = Baseline::Waiting;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             self.files.pending_offer = Some((paths, now + BASELINE_WAIT));
-            // (El «pegar» solo se atiende con el foco en la imagen.)
+            // (Para pegarlos luego con Ctrl+V, el foco a la imagen.)
             self.want_focus = true;
             ctx.request_repaint();
         } else {
-            self.send(DesktopInput::Files(FileOrder::Offer(paths)));
+            self.send(DesktopInput::Files(FileOrder::Offer {
+                paths,
+                local_text: None,
+            }));
         }
     }
 
     /// Envía la oferta pendiente en cuanto se sabe el texto del portapapeles
-    /// local (o se ha esperado bastante).
+    /// local (o se ha esperado bastante: sin texto, el sistema no contesta).
     pub(super) fn flush_pending_offer(&mut self, ui: &egui::Ui) {
         let Some((_, deadline)) = &self.files.pending_offer else {
             return;
         };
         let now = ui.input(|i| i.time);
-        if self.keys.clipboard_requested.is_some() && now < *deadline {
+        let known = matches!(self.keys.baseline, Baseline::Got(_));
+        if !known && now < *deadline {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
             return;
         }
         if let Some((paths, _)) = self.files.pending_offer.take() {
             self.keys.clipboard_requested = None;
-            self.send(DesktopInput::Files(FileOrder::Offer(paths)));
+            let local_text = match std::mem::take(&mut self.keys.baseline) {
+                Baseline::Got(text) => text,
+                _ => {
+                    trace(format_args!(
+                        "el portapapeles local no tenía texto (o no contestó a tiempo)"
+                    ));
+                    None
+                }
+            };
+            self.send(DesktopInput::Files(FileOrder::Offer { paths, local_text }));
+            // El Ctrl+V pulsado mientras se esperaba: ahora (la sesión lo
+            // retiene hasta que el remoto acepte los ficheros).
+            if std::mem::take(&mut self.keys.paste_after_offer) {
+                let mut send = self.sender();
+                self.keys.ctrl_shortcut(b'v', &mut send);
+            }
         }
     }
 
@@ -406,6 +436,14 @@ impl DesktopView {
     /// remoto. Devuelve `true` mientras haya algo encima, para indicarlo.
     pub(super) fn accept_dropped_files(&mut self, ui: &egui::Ui) -> bool {
         if !self.files.available {
+            // Un servidor RDP que no admite ficheros: que no parezca que
+            // se ha copiado algo.
+            if self.files.negotiated && ui.input(|i| !i.raw.dropped_files.is_empty()) {
+                self.files.on_event(FileEvent::Notice {
+                    text: tr("Este servidor no admite ficheros en el portapapeles").into(),
+                    error: true,
+                });
+            }
             return false;
         }
         let (hovering, dropped) =
