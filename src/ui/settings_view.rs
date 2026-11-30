@@ -244,6 +244,11 @@ impl SettingsWindow {
                         x_server_section(ui, settings, &mut request);
                         ui.separator();
                         highlight_section(ui, &mut settings.highlight);
+                        ui.separator();
+                        super::term_integration_view::settings_section(
+                            ui,
+                            &mut settings.term_integration,
+                        );
                     });
             });
         (open, *settings != before, request)

@@ -1312,6 +1312,10 @@ pub struct Settings {
     /// cada máquina: no se sincroniza.
     #[serde(rename = "ruta_agente_ssh")]
     pub ssh_agent_path: String,
+    /// Portapapeles desde el servidor (OSC 52) y marcas del resultado de
+    /// cada orden en el terminal.
+    #[serde(rename = "integracion_terminal")]
+    pub term_integration: crate::terminal::Integration,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1378,6 +1382,7 @@ impl Default for Settings {
             local_bookmarks: vec![],
             bitwarden_cli: String::new(),
             ssh_agent_path: String::new(),
+            term_integration: Default::default(),
         }
     }
 }
@@ -1748,6 +1753,10 @@ mod tests {
             }],
             bitwarden_cli: "~/.npm-global/bin/bw".into(),
             ssh_agent_path: "~/.bitwarden-ssh-agent.sock".into(),
+            term_integration: crate::terminal::Integration {
+                clipboard: crate::terminal::osc::ClipboardPolicy::Ask,
+                result_marks: false,
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

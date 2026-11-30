@@ -17,6 +17,17 @@ use crate::ssh::{SshHandle, Waker};
 use crate::theme::TermPalette;
 use crate::trf;
 
+// Portapapeles desde el servidor (OSC 52), enlaces con texto (OSC 8) y
+// navegación por órdenes (OSC 133). La salida pasa por `intercept` antes de
+// llegar a vt100; `cells` ata cosas a las celdas de la pantalla.
+mod cells;
+mod integration;
+pub mod intercept;
+pub mod osc;
+mod prompts;
+
+pub use integration::{Integration, result_text, set_integration};
+
 pub enum TermCmd {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
@@ -356,11 +367,23 @@ struct TermCallbacks {
     /// Lo que contó la orden de enganche a tmux: si creó la sesión y el
     /// terminal de su cliente (véase `crate::tmux`).
     tmux_mark: Option<(bool, String)>,
+    /// Filas que vt100 ha tirado por arriba (véase `cells`).
+    scrolled: cells::Scrolled,
+    /// Las órdenes que marca la shell, con su sitio en el terminal.
+    prompts: prompts::Prompts,
 }
 
 impl vt100::Callbacks for TermCallbacks {
     fn audible_bell(&mut self, _: &mut vt100::Screen) {
         self.bell = true;
+    }
+
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
+        if alternate {
+            self.scrolled.alternate += 1;
+        } else {
+            self.scrolled.main += 1;
+        }
     }
 
     /// Preguntas que las aplicaciones hacen al terminal. La consola de
@@ -412,6 +435,11 @@ impl vt100::Callbacks for TermCallbacks {
                 self.marks.remove(0);
             }
             let prompt = (mark == Mark::PromptEnd && !full).then(|| cursor_line(screen).0);
+            // Dónde está la orden, para saltar a ella (en la pantalla normal).
+            if !screen.alternate_screen() {
+                let place = cursor_place(screen, self.scrolled);
+                self.prompts.mark(&mark, place);
+            }
             self.marks.push((mark, std::time::Instant::now(), prompt));
         }
         // La orden de enganche a tmux cuenta si ha creado la sesión.
@@ -472,6 +500,40 @@ fn cursor_line(screen: &mut vt100::Screen) -> (String, String) {
         screen.set_scrollback(saved);
     }
     (before, after.trim_end().to_string())
+}
+
+/// Dónde está el cursor, en filas absolutas (véase `cells`), y lo que hay
+/// en su fila delante de él.
+fn cursor_place(screen: &mut vt100::Screen, scrolled: cells::Scrolled) -> prompts::Place {
+    let saved = screen.scrollback();
+    if saved != 0 {
+        screen.set_scrollback(0);
+    }
+    let (row, col) = screen.cursor_position();
+    let mut before = String::new();
+    for c in 0..col.min(screen.size().1.get()) {
+        let Some(cell) = screen.cell(row, c) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        match cell.contents() {
+            "" => before.push(' '),
+            text => before.push_str(text),
+        }
+    }
+    let top = cells::View::of(screen, scrolled).top;
+    if saved != 0 {
+        screen.set_scrollback(saved);
+    }
+    prompts::Place {
+        pos: prompts::Pos {
+            row: top + row as u64,
+            col,
+        },
+        before,
+    }
 }
 
 /// Algo que ha pasado en un terminal y que interesa a la aplicación.
@@ -576,6 +638,9 @@ struct Link {
     /// Sus tramos: fila, primera columna y la siguiente a la última (un
     /// enlace largo sigue en la fila de debajo).
     spans: Vec<(u16, u16, u16)>,
+    /// Lo ha marcado el servidor con su propio texto (OSC 8): si ese texto
+    /// aparenta otra dirección, cuál.
+    explicit: Option<Option<String>>,
 }
 
 /// Lo que se añade al texto de la pantalla: palabras resaltadas y enlaces.
@@ -595,8 +660,10 @@ impl Decor {
             .flatten()
     }
 
-    fn link_at(&self, row: u16, col: u16) -> Option<&Link> {
-        self.links.iter().find(|link| {
+    /// El enlace de esa celda, por su posición en la lista (puede haber
+    /// dos con la misma dirección).
+    fn link_at(&self, row: u16, col: u16) -> Option<usize> {
+        self.links.iter().position(|link| {
             link.spans
                 .iter()
                 .any(|(r, start, end)| *r == row && (*start..*end).contains(&col))
@@ -679,7 +746,11 @@ fn decorate(screen: &vt100::Screen, rows: u16, cols: u16, rules: &Compiled) -> D
                 ));
                 start = end;
             }
-            decor.links.push(Link { url, spans });
+            decor.links.push(Link {
+                url,
+                spans,
+                explicit: None,
+            });
         }
     }
     decor
@@ -768,6 +839,9 @@ pub struct TerminalView {
     tracker: Option<crate::cmd_history::Tracker>,
     /// Su sesión de tmux en el servidor, si la usa.
     pub tmux: crate::tmux::TabState,
+    /// Lo que se intercepta antes de vt100 (portapapeles y enlaces con
+    /// texto) y lo que se hace con las órdenes marcadas por la shell.
+    extras: integration::Extras,
 }
 
 pub const INITIAL_COLS: u16 = 100;
@@ -823,6 +897,7 @@ impl TerminalView {
             viewer: false,
             tracker: None,
             tmux: Default::default(),
+            extras: Default::default(),
         }
     }
 
@@ -863,6 +938,7 @@ impl TerminalView {
         self.rows = rows;
         self.selection = None;
         self.generation += 1;
+        self.extras.reset();
     }
 
     /// Cambia el tamaño del terminal de reproducción.
@@ -880,7 +956,7 @@ impl TerminalView {
     /// Muestra salida grabada. Lo que esa salida pregunte al terminal no
     /// se contesta: no hay a quién.
     pub fn viewer_feed(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
+        self.feed_screen(bytes);
         self.generation += 1;
         let told = self.parser.callbacks_mut();
         told.replies.clear();
@@ -948,6 +1024,9 @@ impl TerminalView {
         self.shell.reset();
         self.watch = None;
         self.tmux.restarted();
+        // Lo que la conexión anterior dejara a medias no sigue en la nueva.
+        self.extras.splitter.reset();
+        self.extras.links.close();
         if let Some(tracker) = &mut self.tracker {
             tracker.reset();
         }
@@ -1014,7 +1093,11 @@ impl TerminalView {
         {
             return decor.clone();
         }
-        let decor = Arc::new(decorate(screen, self.rows, self.cols, rules));
+        let mut decor = decorate(screen, self.rows, self.cols, rules);
+        if rules.links {
+            self.explicit_links(&mut decor);
+        }
+        let decor = Arc::new(decor);
         self.decor = Some((key, decor.clone()));
         decor
     }
@@ -1047,16 +1130,15 @@ impl TerminalView {
                     if let Some(log) = &mut self.log {
                         log.feed(&data);
                     }
-                    if let Some(cast) = &mut self.cast {
-                        cast.output(&data);
-                    }
+                    // (La grabación la hace `feed_screen`, sin lo que el
+                    // servidor copie al portapapeles.)
                     self.activity |= !data.is_empty();
                     let mut rest: &[u8] = &data;
                     if let Some(at) = self.tracker.as_ref().and_then(|t| t.echo_end(&data)) {
                         // Aquí termina el eco de un Intro: antes de que la
                         // salida de la orden mueva el cursor, se lee de la
                         // pantalla la orden que se acaba de ejecutar.
-                        self.parser.process(&data[..at]);
+                        self.feed_screen(&data[..at]);
                         rest = &data[at..];
                         let readable = !self.parser.screen().alternate_screen();
                         let (before, after) = cursor_line(self.parser.screen_mut());
@@ -1070,7 +1152,7 @@ impl TerminalView {
                             self.signals.push(Signal::Command(command));
                         }
                     }
-                    self.parser.process(rest);
+                    self.feed_screen(rest);
                     self.generation += 1;
                     // Lo que la aplicación haya preguntado al terminal se
                     // contesta sin pasar por el teclado (ni por la difusión).
@@ -1132,6 +1214,8 @@ impl TerminalView {
                     self.login_wait = None;
                     self.tmux.closed();
                     self.shell.reset();
+                    self.extras.splitter.reset();
+                    self.extras.links.close();
                     if let Some(tracker) = &mut self.tracker {
                         tracker.reset();
                     }
@@ -1845,29 +1929,40 @@ impl TerminalView {
             origin,
             Vec2::new(cols as f32 * cell_w, rows as f32 * cell_h),
         );
-        let hovered_url = (!app_mouse)
+        let hovered_cell = (!app_mouse)
             .then(|| response.hover_pos())
             .flatten()
             .filter(|pos| grid.contains(*pos))
-            .map(to_cell)
-            .and_then(|(row, col)| {
-                self.decor(&rules)
-                    .link_at(row, col)
-                    .map(|link| link.url.clone())
-            });
+            .map(to_cell);
+        let hovered_link = hovered_cell.and_then(|(row, col)| {
+            let decor = self.decor(&rules);
+            let index = decor.link_at(row, col)?;
+            let link = &decor.links[index];
+            Some((index, link.url.clone(), link.explicit.clone()))
+        });
+        let hovered_url = hovered_link.as_ref().map(|(_, url, _)| url.clone());
         if response.secondary_clicked() {
             self.menu_link = hovered_url.clone();
+            self.extras.menu_row =
+                hovered_cell.map(|(row, _)| self.cell_view().view_top() + row as u64);
         }
-        if let Some(url) = &hovered_url {
+        if let Some((_, url, explicit)) = &hovered_link {
             if ui.input(|i| i.modifiers.command) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if response.clicked() {
                     self.open_link(url);
                 }
             }
-            response
-                .clone()
-                .on_hover_text_at_pointer(trf!("{url}\nCtrl+clic para abrirlo", url));
+            let mut tip = trf!("{url}\nCtrl+clic para abrirlo", url);
+            // El texto de un enlace del servidor puede aparentar otra dirección.
+            if let Some(Some(shown)) = explicit {
+                tip.push('\n');
+                tip.push_str(&trf!(
+                    "⚠ El texto dice «{shown}», pero el enlace lleva a otro sitio",
+                    shown
+                ));
+            }
+            response.clone().on_hover_text_at_pointer(tip);
         }
 
         let has_focus = response.has_focus();
@@ -1976,6 +2071,14 @@ impl TerminalView {
                                 .set_scrollback(cur.saturating_sub(rows as usize / 2));
                         } else if modifiers.ctrl && modifiers.shift && key == Key::F {
                             self.open_search();
+                        } else if modifiers.ctrl
+                            && modifiers.shift
+                            && matches!(key, Key::ArrowUp | Key::ArrowDown)
+                            && !self.parser.screen().alternate_screen()
+                        {
+                            // Saltar al indicador anterior o al siguiente (en
+                            // un programa a pantalla completa, la tecla es suya).
+                            self.prompt_shortcut(key == Key::ArrowUp);
                         } else {
                             self.input(TermInput::Key(key, modifiers));
                         }
@@ -2027,10 +2130,10 @@ impl TerminalView {
                     ui.close();
                 }
                 if ui.button(tr("Limpiar historial")).clicked() {
-                    self.parser.screen_mut().clear_scrollback();
-                    self.generation += 1;
+                    self.clear_history();
                     ui.close();
                 }
+                self.integration_menu(ui);
             })
         });
         if let Some(url) = open_link {
@@ -2189,12 +2292,10 @@ impl TerminalView {
             flush_text(&mut text_run);
         }
 
-        // Enlace bajo el puntero: subrayado.
-        if let Some(link) = hovered_url
-            .as_ref()
-            .and_then(|url| decor.links.iter().find(|link| link.url == *url))
-        {
-            let color = ui.visuals().hyperlink_color;
+        // Los enlaces del servidor (OSC 8) se subrayan siempre, más tenues;
+        // el que está bajo el puntero, del todo.
+        let link_color = ui.visuals().hyperlink_color;
+        let underline = |link: &Link, stroke: Stroke| {
             for (row, start, end) in &link.spans {
                 let y = origin.y + (*row + 1) as f32 * cell_h - 1.5;
                 painter.line_segment(
@@ -2202,9 +2303,23 @@ impl TerminalView {
                         Pos2::new(origin.x + *start as f32 * cell_w, y),
                         Pos2::new(origin.x + *end as f32 * cell_w, y),
                     ],
-                    Stroke::new(1.0, color),
+                    stroke,
                 );
             }
+        };
+        for link in decor.links.iter().filter(|link| link.explicit.is_some()) {
+            underline(link, Stroke::new(1.0, link_color.gamma_multiply(0.55)));
+        }
+        if let Some(link) = hovered_link
+            .as_ref()
+            .and_then(|(index, _, _)| decor.links.get(*index))
+        {
+            underline(link, Stroke::new(1.0, link_color));
+        }
+        // Cómo terminó cada orden, en el margen.
+        let pointer = (!app_mouse).then(|| response.hover_pos()).flatten();
+        if let Some(code) = self.paint_result_marks(&painter, rect, origin, cell_h, pointer) {
+            response.clone().on_hover_text_at_pointer(result_text(code));
         }
 
         // Cursor
@@ -2245,6 +2360,18 @@ impl TerminalView {
         }
         self.search_bar(ui, rect);
         self.paste_dialog(ui, rect);
+        // El servidor quiere copiar algo y los ajustes dicen «Preguntar».
+        if let Some(text) = self.clipboard_question()
+            && let Some(allow) =
+                crate::ui::term_integration_view::clipboard_question(ui, rect, text)
+        {
+            self.answer_clipboard(allow);
+        }
+        // Lo que haya que copiar, ya (la aplicación lo recoge también de las
+        // pestañas que no se ven).
+        if let Some(text) = self.take_clipboard() {
+            ui.ctx().copy_text(text);
+        }
         let picked = crate::ui::tmux_view::picker(ui, rect, &mut self.tmux, has_focus);
         if let Some(choice) = picked.choice {
             self.tmux_choose(choice);

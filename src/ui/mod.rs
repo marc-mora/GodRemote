@@ -26,6 +26,7 @@ pub mod sftp_view;
 mod share_view;
 mod sync_view;
 pub mod tags_view;
+pub mod term_integration_view;
 mod term_tools;
 pub mod text_editor;
 mod text_highlight;
@@ -485,6 +486,7 @@ impl App {
         }
         crate::highlight::set(&settings.highlight);
         crate::terminal::set_paste_guard(settings.confirm_paste);
+        crate::terminal::set_integration(&settings.term_integration);
         // El doble clic se mide entre fotogramas: con el margen habitual de
         // los sistemas (medio segundo) no se pierde si uno tarda en pintarse.
         cc.egui_ctx
@@ -1433,6 +1435,7 @@ impl App {
         self.sync_theme(ctx);
         crate::highlight::set(&self.settings.highlight);
         crate::terminal::set_paste_guard(self.settings.confirm_paste);
+        crate::terminal::set_integration(&self.settings.term_integration);
         self.xhost.configure(
             self.settings.x_server.embedded,
             self.settings.x_server.listen_local,
@@ -2439,6 +2442,11 @@ impl App {
                 tr("Ctrl+Mayús+F"),
                 Command::SearchTerminal,
             );
+            if let Some(term) = self.active_terminal_view() {
+                for (label, detail, action) in term_integration_view::palette_entries(term) {
+                    command(label, &detail, action);
+                }
+            }
             command(
                 if self.broadcast.enabled {
                     tr("Desactivar la difusión")
@@ -2699,6 +2707,9 @@ impl App {
             }
             Command::ToggleSplit => self.split.enabled = !self.split.enabled,
             Command::ToggleBroadcast => self.broadcast.enabled = !self.broadcast.enabled,
+            Command::PreviousPrompt | Command::NextPrompt | Command::CopyLastOutput => {
+                self.term_integration_command(command)
+            }
             Command::SearchTerminal => {
                 if let Some(TabKind::Terminal(term)) =
                     self.tabs.get_mut(self.active).map(|t| &mut t.kind)
@@ -4693,12 +4704,18 @@ impl eframe::App for App {
         // Las pestañas en segundo plano también procesan sus eventos.
         let mut secrets = vec![];
         let mut notices = vec![];
+        let mut infos = vec![];
         for tab in &mut self.tabs {
             match &mut tab.kind {
                 TabKind::Terminal(t) => {
                     t.poll();
                     secrets.append(&mut t.secrets_to_save);
                     notices.append(&mut t.notices);
+                    // Lo que el servidor (o el usuario) manda copiar.
+                    if let Some(text) = t.take_clipboard() {
+                        ui.ctx().copy_text(text);
+                    }
+                    infos.append(&mut t.take_infos());
                     if t.is_waiting_login() {
                         ui.ctx().request_repaint_after(Duration::from_millis(120));
                     }
@@ -4742,6 +4759,9 @@ impl eframe::App for App {
                     secrets.append(&mut e.secrets_to_save);
                 }
             }
+        }
+        if let Some(info) = infos.pop() {
+            self.notify(info, false);
         }
         if let Some(notice) = notices.pop() {
             self.notify(notice, true);
@@ -4904,6 +4924,7 @@ impl eframe::App for App {
                 self.settings.highlight.sanitize();
                 crate::highlight::set(&self.settings.highlight);
                 crate::terminal::set_paste_guard(self.settings.confirm_paste);
+                crate::terminal::set_integration(&self.settings.term_integration);
                 self.xhost.configure(
                     self.settings.x_server.embedded,
                     self.settings.x_server.listen_local,

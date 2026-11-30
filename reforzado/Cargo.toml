@@ -235,6 +235,10 @@ path = "../tests/tmux.rs"
 name = "containers"
 path = "../tests/containers.rs"
 
+[[test]]
+name = "terminal_osc"
+path = "../tests/terminal_osc.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

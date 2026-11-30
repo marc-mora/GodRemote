@@ -22,6 +22,11 @@ pub enum Command {
     ToggleSplit,
     ToggleBroadcast,
     SearchTerminal,
+    /// Saltar al indicador anterior o al siguiente, o copiar la salida de
+    /// la última orden (marcas OSC 133 de la shell).
+    PreviousPrompt,
+    NextPrompt,
+    CopyLastOutput,
     CloseTab,
     NextTab,
     PreviousTab,

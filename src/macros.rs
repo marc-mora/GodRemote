@@ -162,6 +162,12 @@ impl Shortcut {
                 shortcut = self
             ));
         }
+        if *self == ctrl(Key::ArrowUp, true) || *self == ctrl(Key::ArrowDown, true) {
+            return Err(trf!(
+                "{shortcut} está reservado para saltar entre las órdenes del terminal",
+                shortcut = self
+            ));
+        }
         Ok(())
     }
 
