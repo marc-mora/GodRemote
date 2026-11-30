@@ -21,6 +21,7 @@ pub mod i18n;
 pub mod import;
 pub mod inventory;
 pub mod keepass;
+pub mod keymap;
 pub mod keys;
 pub mod launch;
 pub mod macros;

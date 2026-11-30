@@ -66,37 +66,43 @@ impl MacrosWindow {
     /// para los campos de texto.
     fn capture(&mut self, ctx: &egui::Context) {
         enum Pressed {
-            Key(Key, egui::Modifiers),
+            /// La tecla, sus modificadores y si el Ctrl es el de la derecha.
+            Key(Key, egui::Modifiers, bool),
             /// Ctrl+C, Ctrl+V o Ctrl+X: el sistema los entrega ya convertidos.
             Clipboard,
         }
         let pressed = ctx.input_mut(|i| {
             let mut pressed = None;
-            i.events.retain(|event| match event {
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    // Ctrl, Alt o Mayús sueltos: se sigue esperando la tecla.
-                    if !is_modifier_key(*key) {
-                        pressed.get_or_insert(Pressed::Key(*key, *modifiers));
+            let mut right = crate::keymap::right_ctrl_at_frame_start();
+            i.events.retain(|event| {
+                right = crate::keymap::right_ctrl_after(event, right);
+                match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        // Ctrl, Alt o Mayús sueltos: se sigue esperando la
+                        // tecla.
+                        if !is_modifier_key(*key) {
+                            pressed.get_or_insert(Pressed::Key(*key, *modifiers, right));
+                        }
+                        false
                     }
-                    false
+                    Event::Copy | Event::Cut | Event::Paste(_) => {
+                        pressed.get_or_insert(Pressed::Clipboard);
+                        false
+                    }
+                    Event::Text(_) => false,
+                    _ => true,
                 }
-                Event::Copy | Event::Cut | Event::Paste(_) => {
-                    pressed.get_or_insert(Pressed::Clipboard);
-                    false
-                }
-                Event::Text(_) => false,
-                _ => true,
             });
             pressed
         });
         match pressed {
             None => {}
-            Some(Pressed::Key(Key::Escape, modifiers)) if modifiers.is_none() => {
+            Some(Pressed::Key(Key::Escape, modifiers, _)) if modifiers.is_none() => {
                 self.capturing = false;
                 self.message = None;
             }
@@ -107,9 +113,17 @@ impl MacrosWindow {
                     true,
                 ));
             }
-            Some(Pressed::Key(key, modifiers)) => {
-                let shortcut = Shortcut::new(key, modifiers);
-                match shortcut.validate() {
+            Some(Pressed::Key(key, modifiers, right_ctrl)) => {
+                let shortcut = Shortcut::pressed(key, modifiers, right_ctrl);
+                // Tampoco valen las de las acciones de la aplicación y del
+                // terminal (las asignadas en ⚙ Ajustes → Teclado).
+                let free = shortcut.validate().and_then(|()| {
+                    match crate::keymap::current().reserved(&shortcut) {
+                        Some(reason) => Err(reason),
+                        None => Ok(()),
+                    }
+                });
+                match free {
                     Ok(()) => {
                         self.shortcut = Some(shortcut);
                         self.capturing = false;

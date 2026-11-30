@@ -45,9 +45,17 @@ pub struct SettingsWindow {
     links: super::launch_view::LinksState,
     /// Herramienta de Bitwarden: su comprobación.
     bitwarden: super::bitwarden_view::SettingsPart,
+    /// Teclado: el editor de los atajos.
+    keymap: super::keymap_view::KeymapEditor,
 }
 
 impl SettingsWindow {
+    /// Está esperando la combinación de un atajo: los atajos no deben
+    /// actuar mientras tanto.
+    pub fn capturing(&self) -> bool {
+        self.keymap.capturing()
+    }
+
     /// Devuelve (sigue abierta, han cambiado los ajustes, peticiones).
     pub fn show(
         &mut self,
@@ -124,17 +132,7 @@ impl SettingsWindow {
                         ui.separator();
                         self.bitwarden.ui(ui, settings);
                         ui.separator();
-                        ui.strong(tr("Teclado"));
-                        ui.checkbox(
-                            &mut settings.app_shortcuts,
-                            tr("Atajos de la aplicación (paleta de órdenes y pestañas)"),
-                        );
-                        ui.weak(tr(
-                            "Ctrl+Mayús+P abre la paleta de órdenes · Ctrl+Tab y Ctrl+Mayús+Tab \
-                             (o Ctrl+AvPág y Ctrl+RePág) cambian de pestaña · Ctrl+Mayús+T abre \
-                             un terminal local · Ctrl+Mayús+W cierra la pestaña · Ctrl+Mayús+F \
-                             busca en el terminal.",
-                        ));
+                        self.keymap.ui(ui, settings);
                         ui.separator();
                         ui.strong(tr("Protecciones"));
                         ui.checkbox(

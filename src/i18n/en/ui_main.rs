@@ -311,10 +311,7 @@ pub(super) const T: super::Table = &[
     ("Snippet", "Snippet"),
     ("Túnel", "Tunnel"),
     ("Abrir un terminal local", "Open a local terminal"),
-    ("Ctrl+Mayús+T", "Ctrl+Shift+T"),
     ("Cerrar la pestaña", "Close the tab"),
-    ("Ctrl+Mayús+W", "Ctrl+Shift+W"),
-    ("Ctrl+Mayús+F", "Ctrl+Shift+F"),
     ("Desactivar la difusión", "Turn off broadcast"),
     (
         "Activar la difusión: escribir en varios terminales",
@@ -416,10 +413,6 @@ pub(super) const T: super::Table = &[
     ("Túneles {active}/{total}", "Tunnels {active}/{total}"),
     ("Letra más grande", "Larger text"),
     ("Letra más pequeña", "Smaller text"),
-    (
-        "Buscar en el terminal y su historial (Ctrl+Mayús+F)",
-        "Search the terminal and its scrollback (Ctrl+Shift+F)",
-    ),
     ("⏺ Registrando", "⏺ Logging"),
     (
         "Guardando lo que muestra este terminal en\n{ruta}\nPulsa para dejar de registrar.",

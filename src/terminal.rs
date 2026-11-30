@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::backdrop::Backdrop;
 use crate::highlight::{Compiled, HlColor};
 use crate::i18n::tr;
+use crate::keymap::Action;
 use crate::shell_marks::{Activity, Finished, Mark};
 use crate::ssh::{SshHandle, Waker};
 use crate::theme::TermPalette;
@@ -31,6 +32,10 @@ mod images;
 mod iterm;
 mod kitty;
 mod sixel;
+// Copiar, pegar y los demás atajos del terminal (mapa de teclas), y la
+// selección por palabras y líneas (doble y triple clic).
+mod keys;
+mod select;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
@@ -801,6 +806,8 @@ pub struct TerminalView {
     pub tunnels: Vec<Option<crate::tunnels::TunnelStatus>>,
     /// Selección: (fila, columna) inicial y final, en coordenadas de pantalla.
     selection: Option<((u16, u16), (u16, u16))>,
+    /// Doble y triple clic: por palabras o por líneas.
+    picking: select::Picking,
     /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−).
     pub font_delta: f32,
     scroll_accum: f32,
@@ -822,6 +829,9 @@ pub struct TerminalView {
     /// Texto de varias líneas a la espera de que el usuario confirme que
     /// quiere pegarlo.
     pending_paste: Option<String>,
+    /// Cuándo se pidió el portapapeles para pegarlo aquí (Ctrl+Mayús+V, el
+    /// menú, el botón derecho): lo que llegue entonces se pega sin más.
+    paste_requested: Option<f64>,
     /// Órdenes que se envían cada vez que la sesión conecta.
     on_connect: Vec<u8>,
     /// Envío pendiente de esas órdenes: cuándo conectó la sesión y cuándo
@@ -896,6 +906,7 @@ impl TerminalView {
             secrets_to_save: vec![],
             tunnels: vec![],
             selection: None,
+            picking: Default::default(),
             font_delta: 0.0,
             scroll_accum: 0.0,
             want_focus: true,
@@ -907,6 +918,7 @@ impl TerminalView {
             decor: None,
             menu_link: None,
             pending_paste: None,
+            paste_requested: None,
             on_connect: vec![],
             login_wait: None,
             login_quiet: LOGIN_QUIET,
@@ -1745,7 +1757,9 @@ impl TerminalView {
 
     fn selection_ordered(&self) -> Option<((u16, u16), (u16, u16))> {
         let (a, b) = self.selection?;
-        if a == b {
+        // (Una celda sola es un clic, salvo que sea una palabra de una
+        // letra elegida con doble clic.)
+        if a == b && !self.picking_by_unit() {
             return None;
         }
         Some(if a <= b { (a, b) } else { (b, a) })
@@ -1868,6 +1882,9 @@ impl TerminalView {
         };
 
         // --- Foco y ratón -------------------------------------------------
+        // Atajos de copiar y pegar, buscar…, y lo que hacen los botones.
+        let keymap = crate::keymap::current();
+        let now = ui.input(|i| i.time);
         if self.want_focus || response.clicked() || response.drag_started() {
             response.request_focus();
             self.want_focus = false;
@@ -1880,7 +1897,8 @@ impl TerminalView {
             && self.state == ConnState::Connected
             && !ui.input(|i| i.modifiers.shift);
         if app_mouse {
-            self.selection = None;
+            // (Lo seleccionado con Mayús se queda hasta que se pulse en la
+            // aplicación: así se puede copiar después de soltar Mayús.)
             let over = response.contains_pointer();
             for event in ui.input(|i| i.events.clone()) {
                 match event {
@@ -1901,6 +1919,7 @@ impl TerminalView {
                             if !over || !rect.contains(pos) {
                                 continue;
                             }
+                            self.selection = None;
                             self.mouse_down = Some(code);
                             self.mouse_cell = (row, col);
                             if let Some(r) =
@@ -1944,18 +1963,59 @@ impl TerminalView {
             }
         } else {
             self.mouse_down = None;
-            if response.drag_started()
-                && let Some(pos) = response.interact_pointer_pos()
-            {
-                let cell = to_cell(pos);
-                self.selection = Some((cell, cell));
-            } else if response.dragged()
-                && let Some(pos) = response.interact_pointer_pos()
-                && let Some(sel) = &mut self.selection
-            {
-                sel.1 = to_cell(pos);
-            } else if response.clicked() {
-                self.selection = None;
+            // Doble clic: la palabra; triple clic: la línea. Se elige al
+            // pulsar, para poder arrastrar después de palabra en palabra.
+            // (De los eventos: pulsar y soltar pueden llegar en el mismo
+            // fotograma.)
+            let presses: Vec<Pos2> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            ..
+                        } if rect.contains(*pos) => Some(*pos),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if response.hovered() {
+                let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+                for pos in presses {
+                    let count = self.picking.press(now, pos, delay);
+                    self.pick_press(count, to_cell(pos), &keymap.word_chars);
+                }
+            }
+            if self.picking_by_unit() {
+                if (response.drag_started() || response.dragged())
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    self.pick_drag(to_cell(pos), &keymap.word_chars);
+                }
+                if response.drag_stopped() || response.clicked() {
+                    self.selection_finished(&keymap).apply(ui.ctx());
+                }
+            } else {
+                if response.drag_started()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    // Desde donde se pulsó, no desde donde egui se dio cuenta
+                    // de que era un arrastre (unos píxeles después).
+                    let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                    self.selection = Some((to_cell(start), to_cell(pos)));
+                } else if response.dragged()
+                    && let Some(pos) = response.interact_pointer_pos()
+                    && let Some(sel) = &mut self.selection
+                {
+                    sel.1 = to_cell(pos);
+                } else if response.clicked() {
+                    self.selection = None;
+                }
+                if response.drag_stopped() {
+                    self.selection_finished(&keymap).apply(ui.ctx());
+                }
             }
         }
 
@@ -2072,59 +2132,43 @@ impl TerminalView {
         // (Con un pegado por confirmar o el selector de tmux abierto, las
         // teclas son para ellos.)
         if has_focus && self.pending_paste.is_none() && self.tmux.picker.is_none() {
-            let events = ui.input(|i| i.events.clone());
+            let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
+            // Con qué Ctrl se pulsa cada combinación, siguiendo los eventos.
+            let mut right_ctrl = crate::keymap::right_ctrl_at_frame_start();
             for event in events {
-                match event {
+                right_ctrl = crate::keymap::right_ctrl_after(&event, right_ctrl);
+                let clip = match event {
                     Event::Text(text) => {
-                        let mods = ui.input(|i| i.modifiers);
                         // Alt+letra ya se envía como ESC+letra desde Event::Key.
                         if mods.alt && !mods.ctrl && text.is_ascii() {
                             continue;
                         }
                         self.input(TermInput::Bytes(text.into_bytes()));
+                        keys::Clip::Nothing
                     }
-                    Event::Paste(text) => self.user_paste(text),
-                    Event::Copy => match self.selected_text() {
-                        Some(text) => {
-                            ui.ctx().copy_text(text);
-                            self.selection = None;
-                        }
-                        // Sin selección, Ctrl+C es la interrupción habitual.
-                        None => self.input(TermInput::Bytes(vec![0x03])),
-                    },
-                    Event::Cut => self.input(TermInput::Bytes(vec![0x18])),
+                    // Copiar, cortar y pegar con la tecla del sistema
+                    // (Ctrl+C…), y el portapapeles pedido para pegar.
+                    Event::Copy | Event::Cut | Event::Paste(_) => {
+                        self.clipboard_event(&keymap, event, mods, right_ctrl, now)
+                    }
                     Event::Key {
                         key,
                         pressed: true,
                         modifiers,
+                        repeat,
                         ..
                     } => {
-                        if modifiers.shift && key == Key::PageUp {
-                            let cur = self.parser.screen().scrollback();
-                            self.parser
-                                .screen_mut()
-                                .set_scrollback(cur + rows as usize / 2);
-                        } else if modifiers.shift && key == Key::PageDown {
-                            let cur = self.parser.screen().scrollback();
-                            self.parser
-                                .screen_mut()
-                                .set_scrollback(cur.saturating_sub(rows as usize / 2));
-                        } else if modifiers.ctrl && modifiers.shift && key == Key::F {
-                            self.open_search();
-                        } else if modifiers.ctrl
-                            && modifiers.shift
-                            && matches!(key, Key::ArrowUp | Key::ArrowDown)
-                            && !self.parser.screen().alternate_screen()
-                        {
-                            // Saltar al indicador anterior o al siguiente (en
-                            // un programa a pantalla completa, la tecla es suya).
-                            self.prompt_shortcut(key == Key::ArrowUp);
-                        } else {
-                            self.input(TermInput::Key(key, modifiers));
-                        }
+                        let press = keys::KeyPress {
+                            key,
+                            modifiers,
+                            repeat,
+                            right_ctrl,
+                        };
+                        self.key_pressed(&keymap, press, rows, now)
                     }
-                    _ => {}
-                }
+                    _ => keys::Clip::Nothing,
+                };
+                clip.apply(ui.ctx());
             }
         }
 
@@ -2133,10 +2177,19 @@ impl TerminalView {
         let mut paste_request = false;
         let menu_link = self.menu_link.clone();
         let mut open_link = None;
+        // Si el botón derecho pega (ajuste), el menú se abre con Ctrl+clic
+        // derecho.
+        let right_click = !app_mouse && response.secondary_clicked();
+        let with_ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+        let right_paste = right_click && keymap.right_click_paste && !with_ctrl;
+        if right_paste {
+            paste_request = true;
+        }
+        let first = |action| keymap.first(action);
         // (Si la aplicación remota usa el ratón, el clic derecho es suyo.)
         let menu_response = if app_mouse { None } else { Some(&response) };
         menu_response.map(|r| {
-            r.context_menu(|ui| {
+            keys::context_popup(r, right_click && !right_paste).show(|ui| {
                 // Sobre una imagen: copiarla o guardarla.
                 self.images_menu(ui);
                 if let Some(url) = &menu_link {
@@ -2155,7 +2208,10 @@ impl TerminalView {
                     ui.separator();
                 }
                 if ui
-                    .add_enabled(selected.is_some(), egui::Button::new(tr("Copiar")))
+                    .add_enabled(
+                        selected.is_some(),
+                        egui::Button::new(tr("Copiar")).shortcut_text(first(Action::Copy)),
+                    )
                     .clicked()
                 {
                     if let Some(text) = &selected {
@@ -2163,7 +2219,10 @@ impl TerminalView {
                     }
                     ui.close();
                 }
-                if ui.button(tr("Pegar")).clicked() {
+                if ui
+                    .add(egui::Button::new(tr("Pegar")).shortcut_text(first(Action::Paste)))
+                    .clicked()
+                {
                     paste_request = true;
                     ui.close();
                 }
@@ -2184,8 +2243,7 @@ impl TerminalView {
         self.save_image_dialog();
         if paste_request {
             // El portapapeles se pide al sistema; llega como Event::Paste.
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            self.request_paste(now).apply(ui.ctx());
             self.want_focus = true;
         }
 

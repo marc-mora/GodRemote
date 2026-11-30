@@ -1302,6 +1302,10 @@ pub struct Settings {
     /// Atajos de teclado de la aplicación (paleta, cambiar de pestaña…).
     #[serde(rename = "atajos")]
     pub app_shortcuts: bool,
+    /// Atajos de teclado cambiados, y el botón derecho y la selección en el
+    /// terminal ([`crate::keymap`]).
+    #[serde(rename = "teclado")]
+    pub keyboard: crate::keymap::KeyboardSettings,
     /// Preguntar antes de pegar varias líneas en un terminal.
     #[serde(rename = "confirmar_pegado")]
     pub confirm_paste: bool,
@@ -1420,6 +1424,7 @@ impl Default for Settings {
             vault_autolock: 15,
             vault_os_unlock: false,
             app_shortcuts: true,
+            keyboard: Default::default(),
             confirm_paste: true,
             confirm_close: true,
             check_updates: true,
@@ -1736,6 +1741,16 @@ mod tests {
             vault_autolock: 0,
             vault_os_unlock: true,
             app_shortcuts: false,
+            keyboard: crate::keymap::KeyboardSettings {
+                custom: [
+                    ("cerrar_pestana".to_string(), vec!["Ctrl+W".to_string()]),
+                    ("paleta".to_string(), vec![]),
+                ]
+                .into(),
+                right_click_paste: true,
+                copy_on_select: true,
+                word_chars: "-_./".into(),
+            },
             confirm_paste: false,
             confirm_close: false,
             check_updates: false,

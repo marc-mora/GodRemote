@@ -537,11 +537,17 @@ impl TerminalView {
             })
             .clicked()
         };
-        if jump(ui, tr("⬆ Ir al indicador anterior"), tr("Ctrl+Mayús+⬆")) {
+        // Con el atajo que tengan asignado.
+        let keymap = crate::keymap::current();
+        let (previous, next) = (
+            keymap.first(crate::keymap::Action::PreviousPrompt),
+            keymap.first(crate::keymap::Action::NextPrompt),
+        );
+        if jump(ui, tr("⬆ Ir al indicador anterior"), &previous) {
             self.jump_to_prompt(true);
             ui.close();
         }
-        if jump(ui, tr("⬇ Ir al indicador siguiente"), tr("Ctrl+Mayús+⬇")) {
+        if jump(ui, tr("⬇ Ir al indicador siguiente"), &next) {
             self.jump_to_prompt(false);
             ui.close();
         }

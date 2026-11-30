@@ -83,11 +83,19 @@ pub fn settings_section(ui: &mut egui::Ui, settings: &mut Integration) {
         "Verde si terminó bien (código 0) y roja si no. Hace falta que la shell marque sus \
          órdenes (OSC 133)",
     ));
-    ui.weak(tr(
-        "Ctrl+Mayús+⬆ y Ctrl+Mayús+⬇ saltan al indicador anterior y al siguiente, y el menú \
-         del botón derecho copia la salida de una orden. Las dos cosas necesitan que la shell \
-         marque sus órdenes (OSC 133): fish 4 y PowerShell lo hacen solas; bash y zsh, con un \
-         fragmento en su fichero de arranque.",
+    // Con los atajos que tengan asignados (⚙ Ajustes → Teclado).
+    let keymap = crate::keymap::current();
+    let keys = |action| match keymap.first(action) {
+        none if none.is_empty() => tr("(sin atajo)").to_string(),
+        shortcut => shortcut,
+    };
+    ui.weak(trf!(
+        "{previous} y {next} saltan al indicador anterior y al siguiente, y el menú del botón \
+         derecho copia la salida de una orden. Las dos cosas necesitan que la shell marque sus \
+         órdenes (OSC 133): fish 4 y PowerShell lo hacen solas; bash y zsh, con un fragmento \
+         en su fichero de arranque.",
+        previous = keys(crate::keymap::Action::PreviousPrompt),
+        next = keys(crate::keymap::Action::NextPrompt)
     ));
 }
 
@@ -115,19 +123,20 @@ pub fn images_section(ui: &mut egui::Ui, enabled: &mut bool) {
 pub(super) fn palette_entries(term: &TerminalView) -> Vec<(&'static str, String, Command)> {
     let needs = (!term.shell_marks_known())
         .then(|| tr("necesita que la shell marque sus órdenes (OSC 133)").to_string());
+    let keymap = crate::keymap::current();
     vec![
         (
             tr("Ir al indicador anterior"),
             needs
                 .clone()
-                .unwrap_or_else(|| tr("Ctrl+Mayús+⬆").to_string()),
+                .unwrap_or_else(|| keymap.label(crate::keymap::Action::PreviousPrompt)),
             Command::PreviousPrompt,
         ),
         (
             tr("Ir al indicador siguiente"),
             needs
                 .clone()
-                .unwrap_or_else(|| tr("Ctrl+Mayús+⬇").to_string()),
+                .unwrap_or_else(|| keymap.label(crate::keymap::Action::NextPrompt)),
             Command::NextPrompt,
         ),
         (

@@ -32,10 +32,6 @@ pub(super) const T: super::Table = &[
         "Atajos de la aplicación (paleta de órdenes y pestañas)",
         "Application shortcuts (command palette and tabs)",
     ),
-    (
-        "Ctrl+Mayús+P abre la paleta de órdenes · Ctrl+Tab y Ctrl+Mayús+Tab (o Ctrl+AvPág y Ctrl+RePág) cambian de pestaña · Ctrl+Mayús+T abre un terminal local · Ctrl+Mayús+W cierra la pestaña · Ctrl+Mayús+F busca en el terminal.",
-        "Ctrl+Shift+P opens the command palette · Ctrl+Tab and Ctrl+Shift+Tab (or Ctrl+PgDn and Ctrl+PgUp) switch tabs · Ctrl+Shift+T opens a local terminal · Ctrl+Shift+W closes the tab · Ctrl+Shift+F searches the terminal.",
-    ),
     ("Protecciones", "Safeguards"),
     (
         "Preguntar antes de pegar varias líneas en un terminal",

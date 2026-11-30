@@ -36,8 +36,6 @@ pub(super) const T: super::Table = &[
     ("⬇ Ir al indicador siguiente", "⬇ Go to the next prompt"),
     ("Ir al indicador anterior", "Go to the previous prompt"),
     ("Ir al indicador siguiente", "Go to the next prompt"),
-    ("Ctrl+Mayús+⬆", "Ctrl+Shift+⬆"),
-    ("Ctrl+Mayús+⬇", "Ctrl+Shift+⬇"),
     (
         "Copiar la salida de esta orden",
         "Copy the output of this command",
@@ -112,16 +110,6 @@ pub(super) const T: super::Table = &[
          órdenes (OSC 133)",
         "Green if it finished successfully (code 0), red otherwise. The shell must mark its \
          commands (OSC 133)",
-    ),
-    (
-        "Ctrl+Mayús+⬆ y Ctrl+Mayús+⬇ saltan al indicador anterior y al siguiente, y el menú del \
-         botón derecho copia la salida de una orden. Las dos cosas necesitan que la shell marque \
-         sus órdenes (OSC 133): fish 4 y PowerShell lo hacen solas; bash y zsh, con un fragmento \
-         en su fichero de arranque.",
-        "Ctrl+Shift+⬆ and Ctrl+Shift+⬇ jump to the previous and next prompt, and the right-click \
-         menu copies a command's output. Both need the shell to mark its commands (OSC 133): \
-         fish 4 and PowerShell do it on their own; bash and zsh, with a snippet in their startup \
-         file.",
     ),
     // Nombre del ajuste en los conflictos de la sincronización.
     ("integracion terminal", "terminal integration"),

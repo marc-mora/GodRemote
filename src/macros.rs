@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::i18n::tr;
-use crate::{mark, trf};
+use crate::trf;
 
 /// Las teclas modificadoras llegan también como pulsaciones sueltas (Ctrl
 /// izquierdo, Alt derecho…); por sí solas no son la tecla de un atajo.
@@ -31,80 +31,15 @@ pub fn is_modifier_key(key: Key) -> bool {
     )
 }
 
-/// Lo que hace cada atajo propio de la aplicación.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppShortcut {
-    Palette,
-    NextTab,
-    PreviousTab,
-    NewTerminal,
-    CloseTab,
-}
-
-const fn ctrl(key: Key, shift: bool) -> Shortcut {
-    Shortcut {
-        ctrl: true,
-        alt: false,
-        shift,
-        cmd: false,
-        key,
-    }
-}
-
-/// Atajos de la aplicación. Todos llevan Mayús o una tecla que la shell no
-/// usa con Ctrl, para no quitarle ninguna combinación al terminal. (El
-/// texto dice para qué sirve cada uno; se traduce al enseñarlo.)
-pub const APP_SHORTCUTS: [(Shortcut, AppShortcut, &str); 7] = [
-    (
-        ctrl(Key::P, true),
-        AppShortcut::Palette,
-        mark!("abrir la paleta de órdenes"),
-    ),
-    (
-        ctrl(Key::Tab, false),
-        AppShortcut::NextTab,
-        mark!("pasar a la pestaña siguiente"),
-    ),
-    (
-        ctrl(Key::Tab, true),
-        AppShortcut::PreviousTab,
-        mark!("pasar a la pestaña anterior"),
-    ),
-    (
-        ctrl(Key::PageDown, false),
-        AppShortcut::NextTab,
-        mark!("pasar a la pestaña siguiente"),
-    ),
-    (
-        ctrl(Key::PageUp, false),
-        AppShortcut::PreviousTab,
-        mark!("pasar a la pestaña anterior"),
-    ),
-    (
-        ctrl(Key::T, true),
-        AppShortcut::NewTerminal,
-        mark!("abrir un terminal local"),
-    ),
-    (
-        ctrl(Key::W, true),
-        AppShortcut::CloseTab,
-        mark!("cerrar la pestaña"),
-    ),
-];
-
-/// Busca entre los eventos del fotograma un atajo de la aplicación y, si
-/// está, retira la pulsación para que no llegue al terminal.
-pub fn app_shortcut(events: &mut Vec<Event>) -> Option<AppShortcut> {
-    APP_SHORTCUTS
-        .iter()
-        .find(|(shortcut, _, _)| shortcut.consume(events))
-        .map(|(_, action, _)| *action)
-}
-
-/// Combinación de teclas que lanza un snippet.
+/// Combinación de teclas que lanza un snippet o una acción del mapa de
+/// teclas ([`crate::keymap`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shortcut {
     pub ctrl: bool,
+    /// Solo con el Ctrl de la derecha (con `ctrl`). Los modificadores de
+    /// egui no distinguen los dos Ctrl, pero sí llegan sus pulsaciones como
+    /// teclas propias: véase [`crate::keymap::right_ctrl_after`].
+    pub right_ctrl: bool,
     pub alt: bool,
     pub shift: bool,
     /// Tecla Comando (solo macOS).
@@ -116,6 +51,7 @@ impl Shortcut {
     pub fn new(key: Key, modifiers: Modifiers) -> Self {
         Self {
             ctrl: modifiers.ctrl,
+            right_ctrl: false,
             alt: modifiers.alt,
             shift: modifiers.shift,
             cmd: modifiers.mac_cmd,
@@ -123,15 +59,48 @@ impl Shortcut {
         }
     }
 
-    fn is_function_key(&self) -> bool {
+    /// La combinación pulsada, sabiendo si el Ctrl es el de la derecha.
+    pub fn pressed(key: Key, modifiers: Modifiers, right_ctrl: bool) -> Self {
+        Self {
+            right_ctrl: right_ctrl && modifiers.ctrl,
+            ..Self::new(key, modifiers)
+        }
+    }
+
+    /// La misma, con cualquiera de los dos Ctrl.
+    pub fn either_ctrl(&self) -> Self {
+        Self {
+            right_ctrl: false,
+            ..*self
+        }
+    }
+
+    pub fn is_function_key(&self) -> bool {
         self.key
             .name()
             .strip_prefix('F')
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     }
 
-    /// Comprueba que el atajo se puede usar sin estropear el terminal.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Los modificadores de la combinación, como los da egui.
+    pub fn modifiers(&self) -> Modifiers {
+        Modifiers {
+            alt: self.alt,
+            ctrl: self.ctrl,
+            shift: self.shift,
+            mac_cmd: self.cmd,
+            command: self.ctrl || self.cmd,
+        }
+    }
+
+    /// Solo Ctrl (o Comando) con la tecla, sin Alt ni Mayús.
+    pub fn is_plain_ctrl(&self) -> bool {
+        (self.ctrl || self.cmd) && !self.alt && !self.shift
+    }
+
+    /// Lleva una tecla de verdad y algo que impide confundirla con lo que se
+    /// escribe: Ctrl, Alt o una tecla de función.
+    pub fn validate_keys(&self) -> Result<(), String> {
         if is_modifier_key(self.key) {
             return Err(tr("Falta la tecla: Ctrl, Alt y Mayús solos no son un atajo").into());
         }
@@ -142,37 +111,33 @@ impl Shortcut {
             )
             .into());
         }
-        let plain_ctrl = (self.ctrl || self.cmd) && !self.alt && !self.shift;
-        if plain_ctrl && matches!(self.key, Key::C | Key::V | Key::X) {
+        Ok(())
+    }
+
+    /// Comprueba que el atajo de un snippet se puede usar sin estropear el
+    /// terminal. (Que no lo tenga ya una acción de la aplicación lo mira el
+    /// mapa de teclas en vigor: [`crate::keymap::Keymap::reserved`].)
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_keys()?;
+        if self.is_plain_ctrl() && matches!(self.key, Key::C | Key::V | Key::X) {
             return Err(trf!(
                 "{shortcut} está reservado para copiar, pegar y cortar",
-                shortcut = self
-            ));
-        }
-        if let Some((_, _, purpose)) = APP_SHORTCUTS.iter().find(|(s, _, _)| s == self) {
-            return Err(trf!(
-                "{shortcut} está reservado para {purpose}",
-                shortcut = self,
-                purpose = tr(purpose)
-            ));
-        }
-        if *self == ctrl(Key::F, true) {
-            return Err(trf!(
-                "{shortcut} está reservado para buscar en el terminal",
-                shortcut = self
-            ));
-        }
-        if *self == ctrl(Key::ArrowUp, true) || *self == ctrl(Key::ArrowDown, true) {
-            return Err(trf!(
-                "{shortcut} está reservado para saltar entre las órdenes del terminal",
                 shortcut = self
             ));
         }
         Ok(())
     }
 
-    fn matches(&self, key: Key, modifiers: Modifiers) -> bool {
-        *self == Shortcut::new(key, modifiers)
+    /// La pulsación encaja: la misma combinación y, si el atajo es del Ctrl
+    /// derecho, con ese Ctrl (`right_ctrl`: está pulsado). Uno con Ctrl a
+    /// secas vale con cualquiera de los dos.
+    pub fn matches(&self, key: Key, modifiers: Modifiers, right_ctrl: bool) -> bool {
+        let pressed = Shortcut::new(key, modifiers);
+        if self.right_ctrl {
+            right_ctrl && self.either_ctrl() == pressed
+        } else {
+            *self == pressed
+        }
     }
 
     /// Busca el atajo entre los eventos del fotograma. Si está, retira la
@@ -182,19 +147,24 @@ impl Shortcut {
     pub fn consume(&self, events: &mut Vec<Event>) -> bool {
         let mut fired = false;
         let mut matched = false;
-        events.retain(|event| match event {
-            Event::Key {
-                key,
-                pressed: true,
-                repeat,
-                modifiers,
-                ..
-            } if self.matches(*key, *modifiers) => {
-                matched = true;
-                fired |= !*repeat;
-                false
+        // (Con qué Ctrl, siguiendo los eventos en orden.)
+        let mut right = crate::keymap::right_ctrl_at_frame_start();
+        events.retain(|event| {
+            right = crate::keymap::right_ctrl_after(event, right);
+            match event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } if self.matches(*key, *modifiers, right) => {
+                    matched = true;
+                    fired |= !*repeat;
+                    false
+                }
+                _ => true,
             }
-            _ => true,
         });
         if matched {
             // La misma pulsación puede venir además como texto (AltGr en
@@ -206,12 +176,14 @@ impl Shortcut {
 
     /// Forma en que se guarda: `Ctrl+Alt+Shift+K`.
     pub fn to_storage(&self) -> String {
-        self.format("Shift")
+        self.format("RightCtrl", "Shift", self.key.name())
     }
 
-    fn format(&self, shift: &str) -> String {
+    fn format(&self, right_ctrl: &str, shift: &str, key: &str) -> String {
         let mut parts = vec![];
-        if self.ctrl {
+        if self.right_ctrl {
+            parts.push(right_ctrl);
+        } else if self.ctrl {
             parts.push("Ctrl");
         }
         if self.cmd {
@@ -223,14 +195,16 @@ impl Shortcut {
         if self.shift {
             parts.push(shift);
         }
-        parts.push(self.key.name());
+        parts.push(key);
         parts.join("+")
     }
 
-    /// Lee un atajo escrito como `Ctrl+Alt+K` (admite también «Mayús»).
+    /// Lee un atajo escrito como `Ctrl+Alt+K` (admite también «Mayús» y
+    /// `RightCtrl` o «Ctrl derecho»).
     pub fn parse(text: &str) -> Option<Self> {
         let mut shortcut = Shortcut {
             ctrl: false,
+            right_ctrl: false,
             alt: false,
             shift: false,
             cmd: false,
@@ -240,6 +214,10 @@ impl Shortcut {
         for part in text.split('+').map(str::trim) {
             match part.to_lowercase().as_str() {
                 "ctrl" | "control" => shortcut.ctrl = true,
+                "rightctrl" | "ctrlright" | "controlright" | "ctrl derecho" => {
+                    shortcut.ctrl = true;
+                    shortcut.right_ctrl = true;
+                }
                 "alt" => shortcut.alt = true,
                 "shift" | "mayús" | "mayus" => shortcut.shift = true,
                 "cmd" | "command" => shortcut.cmd = true,
@@ -253,10 +231,15 @@ impl Shortcut {
     }
 }
 
-/// Forma visible: `Ctrl+Alt+Mayús+K` (`Shift` en inglés).
+/// Forma visible: `Ctrl+Alt+Mayús+K`, `Ctrl+AvPág` (`Shift`, `PgDn` en
+/// inglés).
 impl std::fmt::Display for Shortcut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.format(tr("Mayús")))
+        f.write_str(&self.format(
+            tr("Ctrl derecho"),
+            tr("Mayús"),
+            &crate::keymap::key_label(self.key),
+        ))
     }
 }
 
@@ -339,8 +322,15 @@ impl MacroStore {
     /// Snippet cuyo atajo se ha pulsado en este fotograma, si hay alguno.
     /// Retira la pulsación de los eventos.
     pub fn triggered(&self, events: &mut Vec<Event>) -> Option<Uuid> {
-        self.macros
+        // Primero los del Ctrl derecho: los de Ctrl a secas también valen
+        // con él.
+        let (right, either): (Vec<&Macro>, Vec<&Macro>) = self
+            .macros
             .iter()
+            .partition(|m| m.shortcut.is_some_and(|s| s.right_ctrl));
+        right
+            .into_iter()
+            .chain(either)
             .find(|m| m.shortcut.is_some_and(|s| s.consume(events)))
             .map(|m| m.id)
     }
@@ -690,50 +680,26 @@ mod tests {
                 .validate()
                 .is_ok()
         );
-        // Los atajos de la aplicación tampoco se pueden pisar.
-        let e = Shortcut::new(Key::P, Modifiers::CTRL | Modifiers::SHIFT)
-            .validate()
-            .unwrap_err();
-        assert!(e.contains("paleta"), "{e}");
-        assert!(Shortcut::new(Key::Tab, Modifiers::CTRL).validate().is_err());
-        assert!(
-            Shortcut::new(Key::F, Modifiers::CTRL | Modifiers::SHIFT)
-                .validate()
-                .is_err()
-        );
+        // (Los de la aplicación se miran en el mapa de teclas en vigor:
+        // véanse las pruebas de `crate::keymap`.)
         assert!(
             Shortcut::new(Key::P, Modifiers::CTRL | Modifiers::ALT)
                 .validate()
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn app_shortcuts_are_taken_from_the_events() {
-        let press = |key, modifiers| Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        };
-        let mut events = vec![
-            press(Key::A, Modifiers::NONE),
-            press(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT),
-        ];
-        assert_eq!(app_shortcut(&mut events), Some(AppShortcut::PreviousTab));
-        // La pulsación del atajo ya no está; lo demás sigue.
-        assert_eq!(events.len(), 1);
-        assert_eq!(app_shortcut(&mut events), None);
-        // Ctrl+W y Ctrl+T a secas son de la shell.
-        let mut events = vec![
-            press(Key::W, Modifiers::CTRL),
-            press(Key::T, Modifiers::CTRL),
-        ];
-        assert_eq!(app_shortcut(&mut events), None);
-        assert_eq!(events.len(), 2);
-        let mut events = vec![press(Key::W, Modifiers::CTRL | Modifiers::SHIFT)];
-        assert_eq!(app_shortcut(&mut events), Some(AppShortcut::CloseTab));
+        // Los nombres de las teclas, en el idioma de la interfaz.
+        assert_eq!(
+            Shortcut::new(Key::PageDown, Modifiers::CTRL).to_string(),
+            "Ctrl+AvPág"
+        );
+        assert_eq!(
+            Shortcut::new(Key::PageDown, Modifiers::CTRL).to_storage(),
+            "Ctrl+PageDown"
+        );
+        assert_eq!(
+            Shortcut::new(Key::ArrowUp, Modifiers::CTRL | Modifiers::SHIFT).to_string(),
+            "Ctrl+Mayús+⬆"
+        );
     }
 
     #[test]

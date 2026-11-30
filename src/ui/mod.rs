@@ -16,6 +16,7 @@ mod ftp_ui;
 pub mod history_view;
 mod inventory_view;
 pub mod keepass_view;
+mod keymap_view;
 pub mod keys_view;
 mod launch_view;
 pub mod macros_view;
@@ -2497,22 +2498,25 @@ impl App {
                 action: PaletteAction::Command(command),
             });
         };
+        // Con los atajos asignados (⚙ Ajustes → Teclado).
+        let keymap = crate::keymap::current();
+        use crate::keymap::Action;
         command(
             tr("Abrir un terminal local"),
-            tr("Ctrl+Mayús+T"),
+            &keymap.label(Action::NewTerminal),
             Command::LocalTerminal,
         );
         if !self.tabs.is_empty() {
             command(
                 tr("Cerrar la pestaña"),
-                tr("Ctrl+Mayús+W"),
+                &keymap.label(Action::CloseTab),
                 Command::CloseTab,
             );
         }
         if has_terminal {
             command(
                 tr("Buscar en el terminal"),
-                tr("Ctrl+Mayús+F"),
+                &keymap.label(Action::Search),
                 Command::SearchTerminal,
             );
             if let Some(term) = self.active_terminal_view() {
@@ -3540,6 +3544,10 @@ impl App {
         if self.macros_window.is_some()
             || self.recorded_macro.is_some()
             || self.snippet_prompt.is_some()
+            || self
+                .settings_window
+                .as_ref()
+                .is_some_and(SettingsWindow::capturing)
         {
             return;
         }
@@ -3552,20 +3560,23 @@ impl App {
             || self.editors.asking()
             || self.launch.asking()
             || !self.prompts.is_empty();
+        let keymap = crate::keymap::current();
         if self.settings.app_shortcuts
             && !asking
-            && let Some(shortcut) = ctx.input_mut(|i| crate::macros::app_shortcut(&mut i.events))
+            && let Some(action) = ctx.input_mut(|i| keymap.take_app_action(&mut i.events))
         {
-            use crate::macros::AppShortcut;
-            self.run_command(match shortcut {
-                AppShortcut::Palette => {
+            use crate::keymap::Action;
+            self.run_command(match action {
+                Action::Palette => {
                     self.palette = Some(Palette::default());
                     return;
                 }
-                AppShortcut::NextTab => Command::NextTab,
-                AppShortcut::PreviousTab => Command::PreviousTab,
-                AppShortcut::NewTerminal => Command::LocalTerminal,
-                AppShortcut::CloseTab => Command::CloseTab,
+                Action::NextTab => Command::NextTab,
+                Action::PreviousTab => Command::PreviousTab,
+                Action::NewTerminal => Command::LocalTerminal,
+                Action::CloseTab => Command::CloseTab,
+                // (Las del terminal las atiende él.)
+                _ => return,
             });
             return;
         }
@@ -3780,8 +3791,9 @@ impl App {
                         }
                         if ui
                             .small_button("🔍")
-                            .on_hover_text(tr(
-                                "Buscar en el terminal y su historial (Ctrl+Mayús+F)",
+                            .on_hover_text(crate::keymap::current().with_shortcut(
+                                tr("Buscar en el terminal y su historial"),
+                                crate::keymap::Action::Search,
                             ))
                             .clicked()
                         {
@@ -4801,6 +4813,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Los atajos de los snippets se miran antes de que el terminal vea
         // las teclas.
+        crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
         self.dispatch_shortcuts(ui.ctx());
         // Antes de abrir ninguna conexión en este fotograma.
         self.sync_proxy();
