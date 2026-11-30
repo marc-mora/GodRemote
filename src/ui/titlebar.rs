@@ -150,12 +150,17 @@ impl TitleBar {
             .active
             .then(|| ui.interact(panel, id.with("drag"), Sense::click()));
         let pad = if self.active { 5.0 } else { 3.0 };
+        // Arriba, lo mismo que queda debajo de la fila (el relleno y la
+        // separación que egui deja tras ella): así la fila va centrada en la
+        // franja y el texto no queda pegado al borde de la ventana (o de la
+        // pantalla, maximizada).
+        let top = pad + ui.spacing().item_spacing.y;
         let reserve = if self.active {
             3.0 * BUTTON_WIDTH + 8.0
         } else {
             0.0
         };
-        ui.add_space(pad);
+        ui.add_space(top);
         let available = (ui.available_width() - reserve).max(0.0);
         let fingerprint = fingerprint(ui);
         if memory.fingerprint != Some(fingerprint) {
@@ -200,10 +205,13 @@ impl TitleBar {
         ui.add_space(pad);
         if self.active {
             let bar = Rect::from_min_max(panel.min, pos2(panel.right(), ui.min_rect().bottom()));
-            // Los botones, del alto de una fila aunque la barra lleve dos.
-            let height = bar
-                .height()
-                .min(chrome::button_height(ui) + 2.0 * pad + 2.0);
+            // Los botones, de todo el alto de la franja (centrados con la
+            // fila); si la barra lleva dos filas, del alto de la primera.
+            let height = if level >= 3 {
+                bar.height().min(chrome::button_height(ui) + 2.0 * top)
+            } else {
+                bar.height()
+            };
             let buttons = Rect::from_min_size(
                 pos2(bar.right() - 3.0 * BUTTON_WIDTH, bar.top()),
                 vec2(3.0 * BUTTON_WIDTH, height),

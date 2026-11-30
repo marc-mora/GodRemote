@@ -1,5 +1,6 @@
-//! Ventana «Acerca de»: versión y edición, autor, licencia, enlaces y la
-//! búsqueda de actualizaciones a mano.
+//! «Acerca de», la última categoría de ⚙ Ajustes: versión y edición, autor,
+//! licencia, enlaces y la búsqueda de actualizaciones a mano. (La orden
+//! «ℹ Acerca de» de la paleta abre los ajustes ahí.)
 
 use egui::RichText;
 
@@ -13,60 +14,49 @@ const AUTHOR: &str = "marc-mora";
 const LICENSE: &str = "GPL-3.0-or-later";
 
 #[derive(Default)]
-pub struct AboutWindow {
+pub struct AboutPart {
     /// El icono de la aplicación, ya cargado.
     icon: Option<egui::TextureHandle>,
 }
 
-impl AboutWindow {
-    /// Pinta la ventana. Devuelve si sigue abierta.
-    pub fn show(&mut self, ctx: &egui::Context, updates: &UpdateCheck) -> bool {
-        let mut open = true;
-        egui::Window::new(tr("Acerca de GodRemote"))
-            .id(egui::Id::unique("about_window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos([360.0, 120.0])
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                self.header(ui);
-                ui.separator();
-                egui::Grid::new("about_grid")
-                    .num_columns(2)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        ui.label(tr("Creado por"));
-                        ui.label(AUTHOR);
-                        ui.end_row();
-                        ui.label(tr("Licencia"));
-                        ui.label(trf!(
-                            "{license} (software libre, GNU GPL versión 3 o posterior)",
-                            license = LICENSE
-                        ));
-                        ui.end_row();
-                        ui.label(tr("Página del proyecto"));
-                        link(ui, PROJECT_URL);
-                        ui.end_row();
-                        ui.label(tr("Descargas"));
-                        link(ui, RELEASES_URL);
-                        ui.end_row();
-                    });
-                ui.separator();
-                ui.strong(tr("Actualizaciones"));
-                if crate::update_check::AVAILABLE {
-                    updates_part(ui, updates);
-                } else {
-                    no_updates_part(ui);
-                }
+impl AboutPart {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.header(ui);
+        ui.separator();
+        egui::Grid::new("about_grid")
+            .num_columns(2)
+            .spacing([16.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(tr("Creado por"));
+                ui.label(AUTHOR);
+                ui.end_row();
+                ui.label(tr("Licencia"));
+                ui.label(trf!(
+                    "{license} (software libre, GNU GPL versión 3 o posterior)",
+                    license = LICENSE
+                ));
+                ui.end_row();
+                ui.label(tr("Página del proyecto"));
+                link(ui, PROJECT_URL);
+                ui.end_row();
+                ui.label(tr("Descargas"));
+                link(ui, RELEASES_URL);
+                ui.end_row();
             });
-        open
+        ui.separator();
+        ui.strong(tr("Actualizaciones"));
+        if crate::update_check::AVAILABLE {
+            updates_part(ui, crate::update_check::current());
+        } else {
+            no_updates_part(ui);
+        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let icon = self.icon.get_or_insert_with(|| load_icon(ui.ctx()));
-            ui.image((icon.id(), egui::vec2(72.0, 72.0)));
+            ui.image((icon.id(), egui::vec2(72.0, 72.0)))
+                .on_hover_text(tr("Acerca de GodRemote"));
             ui.vertical(|ui| {
                 ui.add_space(4.0);
                 ui.heading(RichText::new("GodRemote").strong());
@@ -88,20 +78,21 @@ impl AboutWindow {
 }
 
 /// Edición completa: el estado y «Buscar actualizaciones», que pregunta ya.
-fn updates_part(ui: &mut egui::Ui, updates: &UpdateCheck) {
-    let status = updates.status();
-    update_view::status_ui(ui, &status);
+fn updates_part(ui: &mut egui::Ui, updates: Option<UpdateCheck>) {
+    let status = updates.as_ref().map(UpdateCheck::status);
+    if let Some(status) = &status {
+        update_view::status_ui(ui, status);
+    }
     ui.add_space(4.0);
+    let checking = status.as_ref().is_none_or(|s| s.checking);
     if ui
-        .add_enabled(
-            !status.checking,
-            egui::Button::new(tr("Buscar actualizaciones")),
-        )
+        .add_enabled(!checking, egui::Button::new(tr("Buscar actualizaciones")))
         .on_hover_text(tr(
             "Pregunta ya a github.com cuál es la última versión publicada (sin esperar a \
              las 24 h). No descarga ni instala nada",
         ))
         .clicked()
+        && let Some(updates) = &updates
     {
         updates.check_now();
     }

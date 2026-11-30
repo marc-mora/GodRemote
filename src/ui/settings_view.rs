@@ -1,9 +1,32 @@
-//! Ventana general de ajustes.
+//! Ventana general de ajustes: a la izquierda, las categorías; a la derecha,
+//! los apartados de la elegida, con su propio desplazamiento; y arriba un
+//! buscador que, mientras tiene algo escrito, enseña en su lugar todos los
+//! apartados que coinciden, agrupados por categoría (véase `catalog`). La
+//! última categoría es «Acerca de».
+//!
+//! La categoría elegida se recuerda en los ajustes de este equipo
+//! («categoria_ajustes», que no se sincroniza).
 
-use crate::highlight::{Highlight, HlColor, MAX_RULES, Rule};
+mod catalog;
+mod sections;
+#[cfg(test)]
+mod tests;
+
+pub use catalog::Category;
+use catalog::{Item, Search};
+use egui::{Align2, FontId, Key, Modifiers, RichText, Sense, TextStyle, Ui, pos2, vec2};
+
 use crate::i18n::tr;
-use crate::theme::{Rgb, Settings};
+use crate::theme::Settings;
 use crate::trf;
+
+/// Tamaño de la ventana la primera vez que se abre (luego, el que se le
+/// dé, mientras GodRemote siga abierto).
+const DEFAULT_SIZE: egui::Vec2 = vec2(880.0, 620.0);
+/// Lo más pequeña que se puede hacer: a la derecha de las categorías caben
+/// todavía las filas más anchas (unos 500 puntos, lo que tenía la ventana
+/// de antes).
+const MIN_SIZE: egui::Vec2 = vec2(780.0, 400.0);
 
 /// Lo que la ventana pide a la aplicación.
 #[derive(Default)]
@@ -18,6 +41,8 @@ pub struct SettingsRequest {
     pub open_sync: bool,
     /// Abrir la ventana de carpetas compartidas con compañeros.
     pub open_shares: bool,
+    /// Abrir la ventana de temas (tema, tema automático y letra).
+    pub open_themes: bool,
     /// Arrancar el servidor X integrado y mostrar su pestaña.
     pub open_x_server: bool,
     /// Guardar en el baúl esta contraseña del proxy (vacía: borrarla).
@@ -51,13 +76,53 @@ pub struct SettingsWindow {
     menu: super::menu_editor::MenuEditor,
     /// Minutos del bloqueo del baúl mientras está elegido «solo al cerrar».
     vault_minutes: u32,
+    /// «Acerca de».
+    about: super::about_view::AboutPart,
+    /// Lo escrito en el buscador.
+    query: String,
+    /// La categoría que se enseña, si no es la recordada en los ajustes (al
+    /// abrir «Acerca de» desde la paleta o la barra).
+    shown: Option<Category>,
+    /// Llevar el teclado al buscador (Ctrl+F).
+    focus_search: bool,
+    /// Traer la ventana al frente.
+    raise: bool,
 }
 
 impl SettingsWindow {
+    /// Abierta en una categoría (sin cambiar la que se recuerda).
+    pub fn at(category: Category) -> Self {
+        Self {
+            shown: Some(category),
+            ..Self::default()
+        }
+    }
+
+    /// Ya abierta: pasa a esa categoría (sin búsqueda) y se trae al frente.
+    pub fn go_to(&mut self, category: Category) {
+        self.shown = Some(category);
+        self.query.clear();
+        self.raise = true;
+    }
+
     /// Está esperando la combinación de un atajo: los atajos no deben
     /// actuar mientras tanto.
     pub fn capturing(&self) -> bool {
         self.keymap.capturing()
+    }
+
+    /// La categoría que se enseña.
+    fn current(&self, settings: &Settings) -> Category {
+        self.shown
+            .or_else(|| Category::from_id(&settings.settings_category))
+            .unwrap_or(Category::General)
+    }
+
+    /// Se elige una categoría: se enseña, sin búsqueda, y se recuerda.
+    fn choose(&mut self, category: Category, settings: &mut Settings) {
+        self.shown = None;
+        self.query.clear();
+        settings.settings_category = category.id().to_string();
     }
 
     /// Devuelve (sigue abierta, han cambiado los ajustes, peticiones).
@@ -70,32 +135,317 @@ impl SettingsWindow {
         let mut open = true;
         let before = settings.clone();
         let mut request = SettingsRequest::default();
+        // (En una pantalla pequeña, lo que quepa.)
+        let screen = ctx.content_rect().size();
+        let size = DEFAULT_SIZE.min(screen - vec2(40.0, 90.0)).max(MIN_SIZE);
         egui::Window::new(tr("Ajustes"))
             .id(egui::Id::unique("settings_window"))
             .frame(super::chrome::window_frame(ctx))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .default_pos([280.0, 60.0])
+            .resizable(true)
+            .default_pos([240.0, 50.0])
+            .default_size(size)
+            .min_size(MIN_SIZE)
             .show(ctx, |ui| {
-                ui.set_width(540.0);
-                let max_height = (ctx.content_rect().height() - 140.0).max(240.0);
-                egui::ScrollArea::vertical()
-                    .max_height(max_height)
-                    .min_scrolled_height(max_height)
+                if std::mem::take(&mut self.raise) {
+                    ui.ctx().move_to_top(ui.layer_id());
+                }
+                self.search_shortcut(ui);
+                self.search_bar(ui);
+                ui.add_space(6.0);
+                let search = Search::new(&self.query);
+                let current = self.current(settings);
+                egui::Panel::left("settings_categories")
+                    .resizable(false)
+                    .exact_size(sidebar_width(ui))
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                        right: 8,
+                        ..Default::default()
+                    }))
                     .show(ui, |ui| {
-                        // (Lo que queda hasta 540, para la barra de
-                        // desplazamiento: que no tape el texto.)
-                        ui.set_width(510.0);
-                        rdp_section(ui, settings);
-                        ui.separator();
-                        language_ui(ui, &mut settings.language);
-                        super::titlebar::settings_ui(ui, settings);
-                        ui.add_space(8.0);
-                        super::tree_look_view::settings_section(ui, &mut settings.tree_marks);
-                        ui.add_space(8.0);
-                        ui.strong(tr("Conexión"));
-                        ui.horizontal(|ui| {
+                        self.categories_ui(ui, settings, current, search.as_ref());
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                        left: 14,
+                        ..Default::default()
+                    }))
+                    .show(ui, |ui| {
+                        // Cada categoría (y la búsqueda) con su desplazamiento.
+                        let salt = match &search {
+                            Some(_) => "busqueda",
+                            None => current.id(),
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings_content", salt))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                // (Un poco de margen para la barra de
+                                // desplazamiento: que no tape el texto.)
+                                ui.set_max_width(ui.available_width() - 12.0);
+                                match &search {
+                                    Some(search) => {
+                                        self.results_ui(ui, search, settings, vault, &mut request);
+                                    }
+                                    None => self.items_ui(
+                                        ui,
+                                        current.items(),
+                                        settings,
+                                        vault,
+                                        &mut request,
+                                    ),
+                                }
+                            });
+                    });
+            });
+        (open, *settings != before, request)
+    }
+
+    /// Ctrl+F (⌘F) con la ventana delante y el teclado en ella (o en
+    /// ninguna parte) lleva al buscador.
+    fn search_shortcut(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let layer = ui.layer_id();
+        let on_top = ctx.top_layer_id() == Some(layer);
+        let keyboard_here = ctx
+            .memory(|m| m.focused())
+            .is_none_or(|id| ctx.read_response(id).is_none_or(|r| r.layer_id == layer));
+        if !on_top || !keyboard_here {
+            return;
+        }
+        let pressed = ui.input_mut(|i| {
+            let exact = i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { key: Key::F, pressed: true, modifiers, .. }
+                        if modifiers.command_only()
+                )
+            });
+            exact && i.consume_key(Modifiers::COMMAND, Key::F)
+        });
+        if pressed {
+            self.focus_search = true;
+        }
+    }
+
+    /// El buscador, a todo lo ancho (con la cruz que lo borra a la derecha,
+    /// si hay algo escrito).
+    fn search_bar(&mut self, ui: &mut Ui) {
+        let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            let mut clear = !self.query.is_empty()
+                && super::chrome::close_button(ui)
+                    .on_hover_text(tr("Borrar la búsqueda"))
+                    .clicked();
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .id_salt("settings_search")
+                    .hint_text(tr("🔍 Buscar en los ajustes (Ctrl+F)"))
+                    .desired_width(ui.available_width()),
+            );
+            if std::mem::take(&mut self.focus_search) {
+                edit.request_focus();
+            }
+            // Escape borra lo escrito (y vuelve a la categoría que había).
+            clear |= edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            if clear {
+                self.query.clear();
+            }
+        });
+    }
+
+    /// La columna de las categorías. Mientras se busca, ninguna está
+    /// elegida: cada una dice cuántos apartados coinciden (las que no
+    /// tienen ninguno, apagadas), y pulsar una deja la búsqueda.
+    fn categories_ui(
+        &mut self,
+        ui: &mut Ui,
+        settings: &mut Settings,
+        current: Category,
+        search: Option<&Search>,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt("settings_categories_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for category in Category::ALL {
+                    if category.items().next().is_none() {
+                        continue;
+                    }
+                    let found = search.map(|s| s.found(category).len());
+                    let selected = search.is_none() && category == current;
+                    if category_button(ui, category, selected, found).clicked() {
+                        self.choose(category, settings);
+                    }
+                }
+            });
+    }
+
+    /// Lo que coincide con la búsqueda, por categorías.
+    fn results_ui(
+        &mut self,
+        ui: &mut Ui,
+        search: &Search,
+        settings: &mut Settings,
+        vault: ProxyVault,
+        request: &mut SettingsRequest,
+    ) {
+        let mut any = false;
+        for category in Category::ALL {
+            let found = search.found(category);
+            if found.is_empty() {
+                continue;
+            }
+            if any {
+                ui.add_space(18.0);
+            }
+            any = true;
+            let title = RichText::new(format!("{}  {}", category.icon(), tr(category.label())))
+                .size(ui.text_style_height(&TextStyle::Body) + 3.0)
+                .strong();
+            let heading = ui
+                .add(egui::Label::new(title).sense(Sense::click()))
+                .on_hover_text(tr("Ir a esta categoría"));
+            if heading.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if heading.clicked() {
+                self.choose(category, settings);
+            }
+            ui.separator();
+            self.items_ui(ui, found, settings, vault, request);
+        }
+        if !any {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(tr("Nada coincide")).strong());
+                ui.weak(trf!(
+                    "Ningún ajuste habla de «{busqueda}». Prueba con otra palabra.",
+                    busqueda = self.query.trim()
+                ));
+            });
+        }
+    }
+
+    /// Unos apartados, con una raya entre los que empiezan uno nuevo.
+    fn items_ui(
+        &mut self,
+        ui: &mut Ui,
+        items: impl IntoIterator<Item = Item>,
+        settings: &mut Settings,
+        vault: ProxyVault,
+        request: &mut SettingsRequest,
+    ) {
+        for (n, item) in items.into_iter().enumerate() {
+            if n > 0 {
+                if item.starts_section() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(2.0);
+                } else {
+                    ui.add_space(6.0);
+                }
+            }
+            self.item_ui(ui, item, settings, vault, request);
+        }
+    }
+
+    /// Un apartado.
+    fn item_ui(
+        &mut self,
+        ui: &mut Ui,
+        item: Item,
+        settings: &mut Settings,
+        vault: ProxyVault,
+        request: &mut SettingsRequest,
+    ) {
+        match item {
+            // --- General --------------------------------------------------
+            Item::Language => sections::language_ui(ui, &mut settings.language),
+            Item::Startup => {
+                ui.checkbox(
+                    &mut settings.restore_tabs,
+                    tr("Al arrancar, reabrir las pestañas que había al cerrar"),
+                );
+                super::workspaces_view::startup_note(ui, settings);
+            }
+            Item::Protections => {
+                ui.strong(tr("Protecciones"));
+                ui.checkbox(
+                    &mut settings.confirm_paste,
+                    tr("Preguntar antes de pegar varias líneas en un terminal"),
+                )
+                .on_hover_text(tr(
+                    "En una shell cada línea se ejecuta según llega: el aviso enseña lo que hay \
+                     en el portapapeles antes de enviarlo",
+                ));
+                ui.checkbox(
+                    &mut settings.confirm_close,
+                    tr("Preguntar antes de cerrar pestañas con sesiones conectadas"),
+                )
+                .on_hover_text(tr(
+                    "También al salir de GodRemote con sesiones conectadas o túneles en marcha",
+                ));
+            }
+            Item::Updates => {
+                ui.strong(tr("Actualizaciones"));
+                super::update_view::settings_part(ui, settings);
+            }
+            Item::Links => super::launch_view::links_section(ui, settings, &mut self.links),
+
+            // --- Apariencia -----------------------------------------------
+            Item::Themes => {
+                ui.strong(tr("Temas y letra"));
+                ui.weak(tr(
+                    "El tema (o el automático, que sigue al modo claro u oscuro del sistema), \
+                     sus colores y la letra y su tamaño se eligen en la ventana de temas.",
+                ));
+                if ui
+                    .button(tr("🎨 Temas…"))
+                    .on_hover_text(tr("Cambiar o personalizar el aspecto"))
+                    .clicked()
+                {
+                    request.open_themes = true;
+                }
+            }
+            Item::TitleBar => {
+                ui.strong(tr("Ventana"));
+                super::titlebar::settings_ui(ui, settings);
+            }
+            Item::Tabs => {
+                ui.strong(tr("Pestañas"));
+                ui.checkbox(
+                    &mut settings.activity_notice,
+                    tr("Destacar las pestañas de terminal con salida nueva sin ver"),
+                )
+                .on_hover_text(tr(
+                    "La pestaña se resalta cuando su terminal recibe algo mientras miras otra, y \
+                     lleva una campana si la ha hecho sonar",
+                ));
+            }
+            Item::Tree => super::tree_look_view::settings_section(ui, &mut settings.tree_marks),
+
+            // --- Terminal -------------------------------------------------
+            Item::LocalShell => sections::local_shell_section(ui, settings),
+            Item::Integration => {
+                super::term_integration_view::settings_section(ui, &mut settings.term_integration);
+            }
+            Item::Images => {
+                super::term_integration_view::images_section(ui, &mut settings.term_images);
+            }
+            Item::Highlight => sections::highlight_section(ui, &mut settings.highlight),
+            Item::Keyboard => {
+                self.keymap.ui(ui, settings);
+                super::option_key_view::option_key_ui(ui, settings);
+            }
+
+            // --- Conexiones -----------------------------------------------
+            Item::Connection => {
+                ui.strong(tr("Conexión"));
+                ui.horizontal(|ui| {
                     ui.checkbox(
                         &mut settings.reconnect,
                         tr("Reconectar los terminales que pierdan la conexión, hasta"),
@@ -112,550 +462,194 @@ impl SettingsWindow {
                     "Con esperas cada vez más largas. No se reintenta si lo que falla es la \
                      contraseña o la clave, ni si cierras tú la sesión",
                 ));
-                        super::keepalive_view::settings_ui(ui, &mut settings.keepalive);
-                        ui.checkbox(
-                            &mut settings.restore_tabs,
-                            tr("Al arrancar, reabrir las pestañas que había al cerrar"),
-                        );
-                        super::workspaces_view::startup_note(ui, settings);
-                        ui.checkbox(
-                            &mut settings.activity_notice,
-                            tr("Destacar las pestañas de terminal con salida nueva sin ver"),
-                        )
-                        .on_hover_text(tr(
-                            "La pestaña se resalta cuando su terminal recibe algo mientras miras \
-                     otra, y lleva una campana si la ha hecho sonar",
-                        ));
-                        super::auth_extras::agent_choice_ui(ui, &mut settings.agent);
-                        super::auth_extras::agent_path_ui(ui, &mut settings.ssh_agent_path);
-                        ui.separator();
-                        super::launch_view::links_section(ui, settings, &mut self.links);
-                        ui.separator();
-                        proxy_section(ui, settings, vault, &mut self.proxy_password, &mut request);
-                        ui.separator();
-                        local_shell_section(ui, settings);
-                        ui.separator();
-                        self.bitwarden.ui(ui, settings);
-                        ui.separator();
-                        self.keymap.ui(ui, settings);
-                        super::option_key_view::option_key_ui(ui, settings);
-                        ui.separator();
-                        self.menu.ui(ui, &mut settings.top_bar);
-                        ui.separator();
-                        ui.strong(tr("Protecciones"));
-                        ui.checkbox(
-                            &mut settings.confirm_paste,
-                            tr("Preguntar antes de pegar varias líneas en un terminal"),
-                        )
-                        .on_hover_text(tr(
-                            "En una shell cada línea se ejecuta según llega: el aviso enseña \
-                             lo que hay en el portapapeles antes de enviarlo",
-                        ));
-                        ui.checkbox(
-                            &mut settings.confirm_close,
-                            tr("Preguntar antes de cerrar pestañas con sesiones conectadas"),
-                        )
-                        .on_hover_text(tr(
-                            "También al salir de GodRemote con sesiones conectadas o túneles \
-                             en marcha",
-                        ));
-                        super::update_view::settings_part(ui, settings);
-                        super::vault_lock_view::settings_ui(
-                            ui,
-                            &mut settings.vault_autolock,
-                            &mut self.vault_minutes,
-                        );
-                        request.os_unlock =
-                            self.os_unlock.ui(ui, settings.vault_os_unlock, vault.open);
-                        ui.separator();
-                        ui.strong("SFTP");
-                        ui.horizontal(|ui| {
-                            ui.label(tr("Editor de los ficheros remotos"));
-                            ui.add(
+                super::keepalive_view::settings_ui(ui, &mut settings.keepalive);
+                super::auth_extras::agent_choice_ui(ui, &mut settings.agent);
+                super::auth_extras::agent_path_ui(ui, &mut settings.ssh_agent_path);
+            }
+            Item::Proxy => {
+                sections::proxy_section(ui, settings, vault, &mut self.proxy_password, request);
+            }
+
+            // --- Escritorio remoto y X11 ----------------------------------
+            Item::Rdp => sections::rdp_section(ui, settings),
+            Item::X11 => sections::x_server_section(ui, settings, request),
+
+            // --- Ficheros y registros -------------------------------------
+            Item::Editor => {
+                ui.strong("SFTP");
+                ui.horizontal(|ui| {
+                    ui.label(tr("Editor de los ficheros remotos"));
+                    ui.add(
                         egui::TextEdit::singleline(&mut settings.editor)
                             .desired_width(250.0)
                             .hint_text(tr("el del sistema")),
                     )
                     .on_hover_text(tr(
-                        "Programa con el que se abren los ficheros remotos al pulsar «Editar» \
-                         en SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. \
-                         Vacío, se usa el que el sistema tenga asociado a cada tipo de fichero",
+                        "Programa con el que se abren los ficheros remotos al pulsar «Editar» en \
+                         SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. Vacío, \
+                         se usa el que el sistema tenga asociado a cada tipo de fichero",
                     ));
-                        });
-                        ui.separator();
-                        log_section(ui, settings, &mut request);
-                        ui.separator();
-                        ui.strong(tr("Importar y copias de seguridad"));
-                        if ui
+                });
+            }
+            Item::Log => sections::log_section(ui, settings, request),
+
+            // --- Baúl y seguridad -----------------------------------------
+            Item::VaultLock => {
+                ui.strong(tr("Bloqueo del baúl"));
+                super::vault_lock_view::settings_ui(
+                    ui,
+                    &mut settings.vault_autolock,
+                    &mut self.vault_minutes,
+                );
+            }
+            Item::OsUnlock => {
+                request.os_unlock = self.os_unlock.ui(ui, settings.vault_os_unlock, vault.open);
+            }
+            Item::Bitwarden => self.bitwarden.ui(ui, settings),
+
+            // --- Barra del servidor ---------------------------------------
+            Item::ServerBar => {
+                ui.strong(tr("Barra de información del servidor"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut settings.server_bar.enabled,
+                        tr("Mostrarla bajo los terminales SSH"),
+                    );
+                    if ui.button(tr("Elegir qué muestra…")).clicked() {
+                        request.open_server_bar = true;
+                    }
+                });
+            }
+
+            // --- Menú -----------------------------------------------------
+            Item::Menu => self.menu.ui(ui, &mut settings.top_bar),
+
+            // --- Sincronización y copias ----------------------------------
+            Item::Transfer => {
+                ui.strong(tr("Importar y copias de seguridad"));
+                if ui
                     .button(tr("Importar equipos o hacer una copia…"))
-                    .on_hover_text(tr(
-                        "Importar de OpenSSH, PuTTY o MobaXterm, y guardar o restaurar toda la \
-                         configuración en un solo fichero",
-                    ))
                     .clicked()
                 {
                     request.open_transfer = true;
                 }
-                        if ui
-                            .button(tr("Sincronización entre mis equipos…"))
-                            .on_hover_text(tr(
-                                "Mantener la configuración al día en todos tus equipos a través \
-                                 de una carpeta que ya repliques (Dropbox, Syncthing…), cifrada",
-                            ))
-                            .clicked()
-                        {
-                            request.open_sync = true;
-                        }
-                        if ui
-                            .button(tr("Carpetas compartidas con compañeros…"))
-                            .on_hover_text(tr(
-                                "Publicar una carpeta de equipos (sin secretos) para tus \
-                                 compañeros, o seguir las que publiquen ellos",
-                            ))
-                            .clicked()
-                        {
-                            request.open_shares = true;
-                        }
-                        ui.separator();
-                        ui.strong(tr("Barra de información del servidor"));
-                        ui.horizontal(|ui| {
-                            ui.checkbox(
-                                &mut settings.server_bar.enabled,
-                                tr("Mostrarla bajo los terminales SSH"),
-                            );
-                            if ui.button(tr("Elegir qué muestra…")).clicked() {
-                                request.open_server_bar = true;
-                            }
-                        });
-                        ui.separator();
-                        x_server_section(ui, settings, &mut request);
-                        ui.separator();
-                        highlight_section(ui, &mut settings.highlight);
-                        ui.separator();
-                        super::term_integration_view::settings_section(
-                            ui,
-                            &mut settings.term_integration,
-                        );
-                        ui.separator();
-                        super::term_integration_view::images_section(ui, &mut settings.term_images);
-                    });
-            });
-        (open, *settings != before, request)
-    }
-}
-
-/// Proxy por el que salen las conexiones.
-fn proxy_section(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    vault: ProxyVault,
-    password: &mut String,
-    request: &mut SettingsRequest,
-) {
-    use crate::proxy::ProxyKind;
-    ui.strong(tr("Proxy de salida"));
-    let proxy = &mut settings.proxy;
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("proxy_kind")
-            .selected_text(tr(proxy.kind.label()))
-            .width(130.0)
-            .show_ui(ui, |ui| {
-                for kind in ProxyKind::ALL {
-                    ui.selectable_value(&mut proxy.kind, kind, tr(kind.label()));
-                }
-            });
-        ui.add_enabled_ui(proxy.kind != ProxyKind::None, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.host)
-                    .desired_width(200.0)
-                    .hint_text(tr("servidor del proxy")),
-            );
-            ui.add(egui::DragValue::new(&mut proxy.port).range(1..=65535));
-        });
-    });
-    if proxy.kind != ProxyKind::None {
-        ui.horizontal(|ui| {
-            ui.label(tr("Usuario"));
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.username)
-                    .desired_width(120.0)
-                    .hint_text(tr("opcional")),
-            );
-            ui.label(tr("Contraseña"));
-            ui.add_enabled(
-                vault.open,
-                egui::TextEdit::singleline(password)
-                    .password(true)
-                    .desired_width(120.0)
-                    .hint_text(if vault.stored {
-                        tr("guardada")
-                    } else {
-                        tr("sin guardar")
-                    }),
-            )
-            .on_disabled_hover_text(tr("Se guarda en el baúl: desbloquéalo para cambiarla"));
-            if ui
-                .add_enabled(
-                    vault.open && !password.is_empty(),
-                    egui::Button::new(tr("Guardar")),
-                )
-                .clicked()
-            {
-                request.proxy_password = Some(std::mem::take(password));
-            }
-            if vault.open && vault.stored && ui.button(tr("Quitar")).clicked() {
-                request.proxy_password = Some(String::new());
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(tr("Sin proxy para"));
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.exceptions)
-                    .desired_width(330.0)
-                    .hint_text(tr("por ejemplo: .interno, 10., 192.168.")),
-            )
-            .on_hover_text(tr(
-                "Separados por comas: un nombre exacto, un final de dominio (.interno) o un \
-                 comienzo de dirección (10.)",
-            ));
-        });
-        if !proxy.username.trim().is_empty() && !vault.open {
-            ui.colored_label(
-                crate::theme::warn_color(),
-                tr("Con el baúl bloqueado no se puede entregar la contraseña al proxy."),
-            );
-        }
-    }
-    ui.weak(if crate::HAS_FTP {
-        tr(
-            "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, FTP, Telnet, VNC y \
-             RDP integrado; también el primer salto y los túneles del gestor). Las direcciones \
-             de este mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión \
-             directa en su ficha.",
-        )
-    } else {
-        tr(
-            "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, Telnet, VNC y RDP \
-             integrado; también el primer salto y los túneles del gestor). Las direcciones de \
-             este mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión \
-             directa en su ficha.",
-        )
-    });
-}
-
-/// Shell que abren los terminales locales.
-fn local_shell_section(ui: &mut egui::Ui, settings: &mut Settings) {
-    ui.strong(tr("Terminal local"));
-    ui.horizontal(|ui| {
-        ui.label(tr("Shell"));
-        ui.add(
-            egui::TextEdit::singleline(&mut settings.local_shell)
-                .desired_width(280.0)
-                .hint_text(tr("la habitual del sistema")),
-        )
-        .on_hover_text(tr(
-            "Programa y argumentos, por ejemplo «pwsh.exe -NoLogo» o «wsl.exe -d Ubuntu». \
-             Una ruta con espacios va entre comillas",
-        ));
-        ui.menu_button(tr("Elegir…"), |ui| {
-            if ui.button(tr("La habitual del sistema")).clicked() {
-                settings.local_shell.clear();
-                ui.close();
-            }
-            for shell in crate::shells::detect() {
-                if ui
-                    .button(&shell.name)
-                    .on_hover_text(&shell.command)
-                    .clicked()
-                {
-                    settings.local_shell = shell.command;
-                    ui.close();
-                }
-            }
-        });
-    });
-    ui.weak(tr(
-        "Es la que abre el botón «Terminal local»; su flecha permite abrir cualquiera de las \
-         otras para una sola pestaña.",
-    ));
-}
-
-/// Dónde se muestran las aplicaciones gráficas (X11).
-fn x_server_section(ui: &mut egui::Ui, settings: &mut Settings, request: &mut SettingsRequest) {
-    ui.strong(tr("Aplicaciones gráficas (X11)"));
-    let x = &mut settings.x_server;
-    ui.radio_value(
-        &mut x.embedded,
-        true,
-        tr("Servidor X integrado de GodRemote"),
-    )
-    .on_hover_text(tr("No hace falta instalar nada: VcXsrv, Xming ni XQuartz"));
-    ui.radio_value(
-        &mut x.embedded,
-        false,
-        tr("Servidor X del sistema (el escritorio de Linux, VcXsrv, Xming, XQuartz…)"),
-    );
-    ui.add_enabled_ui(x.embedded, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Aplicaciones:"));
-            ui.radio_value(&mut x.windows, false, tr("en una pestaña"));
-            let loose = tr("cada una en su ventana (experimental)");
-            ui.radio_value(&mut x.windows, true, loose)
-                .on_hover_text(tr(
-                    "Cada ventana de las aplicaciones remotas sale como una ventana más del \
-                 sistema, con su marco. Solo se ha probado en Linux con X11 y no está \
-                 disponible en Wayland (allí siguen en la pestaña); el cambio vale para la \
-                 próxima vez que arranque el servidor X (al cerrar su pestaña se para)",
+                ui.weak(tr(
+                    "Importar de OpenSSH, PuTTY o MobaXterm, y guardar o restaurar toda la \
+                     configuración en un solo fichero",
                 ));
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut x.listen_local,
-                tr("Aceptar también programas de este equipo"),
-            )
-            .on_hover_text(tr(
-                "El servidor escucha en 127.0.0.1 y cualquier programa de este equipo puede \
-                 conectarse sin contraseña (por ejemplo, desde WSL). La pestaña «Servidor X» \
-                 indica el valor de DISPLAY",
-            ));
-            if ui
-                .button(tr("Abrir su pestaña"))
-                .on_hover_text(tr("Arranca el servidor X integrado y muestra su pantalla"))
-                .clicked()
-            {
-                request.open_x_server = true;
             }
-        });
-    });
-    ui.weak(tr(
-        "El servidor integrado se usa con las sesiones SSH que tengan marcado «Reenviar \
-         aplicaciones gráficas (X11)» y arranca con la primera aplicación. Sirve para las \
-         aplicaciones clásicas y para las de GTK, Qt, Tk, Motif y Java; lo que necesite \
-         OpenGL (GLX) u otras extensiones que no tiene necesita el servidor X del sistema. \
-         El cambio afecta a las conexiones nuevas.",
-    ));
-}
-
-/// Palabras resaltadas y enlaces del terminal.
-fn highlight_section(ui: &mut egui::Ui, highlight: &mut Highlight) {
-    ui.strong(tr("Terminal: enlaces y palabras resaltadas"));
-    ui.checkbox(
-        &mut highlight.links,
-        tr("Reconocer las direcciones web (se abren con Ctrl+clic o con el botón derecho)"),
-    );
-    ui.checkbox(
-        &mut highlight.enabled,
-        tr("Resaltar estas palabras con su color"),
-    )
-    .on_hover_text(tr(
-        "Solo palabras enteras, sin distinguir mayúsculas, y solo en el texto que el servidor \
-         no haya coloreado ya",
-    ));
-    let mut remove = None;
-    ui.add_enabled_ui(highlight.enabled, |ui| {
-        for (index, rule) in highlight.rules.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt(("highlight_color", index))
-                    .selected_text(rule.color.label())
-                    .width(86.0)
-                    .show_ui(ui, |ui| {
-                        for (color, label) in HlColor::THEMED {
-                            ui.selectable_value(&mut rule.color, color, tr(label));
-                        }
-                        let custom = matches!(rule.color, HlColor::Custom(_));
-                        if ui.selectable_label(custom, tr("Propio")).clicked() && !custom {
-                            rule.color = HlColor::Custom(Rgb::hex(0xff8800));
-                        }
-                    });
-                // Muestra del color: los del tema, tal como se verán.
-                match &mut rule.color {
-                    HlColor::Custom(rgb) => {
-                        ui.color_edit_button_srgb(&mut rgb.0);
-                    }
-                    themed => {
-                        let color = themed.resolve(&crate::theme::terminal_palette());
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect.shrink(2.0), 3.0, color);
-                    }
+            Item::Sync => {
+                if ui.button(tr("Sincronización entre mis equipos…")).clicked() {
+                    request.open_sync = true;
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule.words)
-                        .desired_width(330.0)
-                        .hint_text(tr("palabras o frases separadas por comas")),
-                );
+                ui.weak(tr(
+                    "Mantener la configuración al día en todos tus equipos a través de una \
+                     carpeta que ya repliques (Dropbox, Syncthing…), cifrada",
+                ));
+            }
+            Item::Shares => {
                 if ui
-                    .button("🗑")
-                    .on_hover_text(tr("Quitar esta regla"))
+                    .button(tr("Carpetas compartidas con compañeros…"))
                     .clicked()
                 {
-                    remove = Some(index);
+                    request.open_shares = true;
                 }
-            });
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    highlight.rules.len() < MAX_RULES,
-                    egui::Button::new(tr("➕ Añadir regla")),
-                )
-                .clicked()
-            {
-                highlight.rules.push(Rule::new("", HlColor::Cyan));
+                ui.weak(tr(
+                    "Publicar una carpeta de equipos (sin secretos) para tus compañeros, o \
+                     seguir las que publiquen ellos",
+                ));
             }
-            if ui
-                .button(tr("Restablecer"))
-                .on_hover_text(tr(
-                    "Vuelve a las reglas de fábrica: errores, avisos y aciertos",
-                ))
-                .clicked()
-            {
-                highlight.rules = Highlight::default_rules();
-            }
-        });
-    });
-    if let Some(index) = remove {
-        highlight.rules.remove(index);
-    }
-    ui.weak(tr(
-        "Si dos reglas chocan gana la que va antes. Los colores con nombre salen de la paleta \
-         ANSI del tema, así que cambian con él.",
-    ));
-}
 
-/// Registro de las sesiones de terminal en ficheros.
-fn log_section(ui: &mut egui::Ui, settings: &mut Settings, request: &mut SettingsRequest) {
-    ui.strong(tr("Registro de sesiones"));
-    ui.checkbox(
-        &mut settings.log.always,
-        tr("Guardar siempre en un fichero lo que muestran los terminales"),
-    )
-    .on_hover_text(tr(
-        "Sin marcar, cada terminal se registra solo si pulsas su botón «Registrar»",
-    ));
-    ui.checkbox(
-        &mut settings.log.timestamps,
-        tr("Anteponer la hora a cada línea"),
-    );
-    ui.checkbox(
-        &mut settings.log.record_always,
-        tr("Grabar siempre las sesiones con sus tiempos, para reproducirlas (.cast)"),
-    )
-    .on_hover_text(tr(
-        "Formato asciicast, el de asciinema, en la misma carpeta. Sin marcar, cada terminal \
-         se graba solo si pulsas su botón «Grabar»",
-    ));
-    ui.horizontal(|ui| {
-        ui.label(tr("Carpeta"));
-        ui.add(
-            egui::TextEdit::singleline(&mut settings.log.folder)
-                .desired_width(300.0)
-                .hint_text(crate::paths::logs_dir().display().to_string()),
-        );
-        if ui
-            .button("📂")
-            .on_hover_text(tr("Elegir carpeta"))
-            .clicked()
-            && let Some(dir) = rfd::FileDialog::new()
-                .set_title(tr("Carpeta de los registros"))
-                .pick_folder()
-        {
-            settings.log.folder = dir.display().to_string();
+            // --- Acerca de ------------------------------------------------
+            Item::About => self.about.ui(ui),
         }
-        if ui
-            .button(tr("Abrir"))
-            .on_hover_text(tr("Ver los registros guardados"))
-            .clicked()
-        {
-            request.open_folder = Some(settings.log.dir());
-        }
-    });
-    ui.weak(tr(
-        "Los registros son texto sin colores ni secuencias de escape; las grabaciones lo \
-         guardan todo, con sus tiempos, y se reproducen desde «Herramientas». Unos y otras \
-         contienen todo lo que aparece en pantalla (no lo que se teclea sin eco): cuidado \
-         con las contraseñas que se muestren.",
-    ));
-}
-
-/// Cliente RDP y, ligada a él, la versión de la librería SSH.
-fn rdp_section(ui: &mut egui::Ui, settings: &mut Settings) {
-    ui.strong(tr("Escritorio remoto (RDP) y librería SSH"));
-    let edition = if crate::HAS_EMBEDDED_RDP {
-        tr("Edición completa")
-    } else {
-        tr("Edición SSH reforzada")
-    };
-    ui.label(trf!(
-        "{edition} · librería SSH russh {version}",
-        edition,
-        version = crate::RUSSH_VERSION
-    ));
-    if crate::HAS_EMBEDDED_RDP {
-        ui.checkbox(
-            &mut settings.rdp_embedded,
-            tr("Usar el cliente RDP integrado (en una pestaña)"),
-        )
-        .on_hover_text(tr(
-            "Desmarcado, todas las sesiones RDP se abren con el cliente externo del sistema",
-        ));
-        if !settings.rdp_embedded {
-            ui.weak(trf!(
-                "Las sesiones RDP se abrirán con {client}.",
-                client = crate::rdp::client_description()
-            ));
-        }
-        ui.weak(tr(
-            "El cliente RDP integrado obliga hoy a compilar con una versión de la librería SSH \
-             anterior a la última (le faltan varios endurecimientos frente a servidores \
-             maliciosos). Eso se decide al compilar: este interruptor elige qué cliente RDP se \
-             usa, pero no cambia la librería. Si prefieres la librería SSH más reciente, usa la \
-             edición «SSH reforzada» (GodRemote-ssh-reforzado), que no trae RDP integrado.",
-        ));
-        crate::ui::desktop_view::keyboard_setting(
-            ui,
-            &mut settings.rdp_keyboard,
-            settings.rdp_embedded,
-        );
-    } else {
-        let mut off = false;
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(
-                &mut off,
-                tr("Usar el cliente RDP integrado (en una pestaña)"),
-            ),
-        );
-        ui.weak(trf!(
-            "Esta edición lleva la librería SSH más reciente y, a cambio, no incluye el cliente \
-             RDP integrado: las sesiones RDP se abren con {client}. Si lo necesitas en una pestaña \
-             (o RDP a través de saltos SSH), usa la edición completa (GodRemote).",
-            client = crate::rdp::client_description()
-        ));
     }
 }
 
-/// Idioma de la interfaz. Los nombres de los idiomas van en su propio idioma,
-/// para que se encuentren aunque no se entienda el que está puesto.
-fn language_ui(ui: &mut egui::Ui, language: &mut crate::i18n::Language) {
-    use crate::i18n::Language;
-    ui.horizontal(|ui| {
-        ui.strong(tr("Idioma"));
-        let label = |choice: Language| match choice {
-            Language::Auto => tr("Automático (el del sistema)"),
-            Language::Spanish => "Español",
-            Language::English => "English",
-        };
-        egui::ComboBox::from_id_salt("interface_language")
-            .selected_text(label(*language))
-            .show_ui(ui, |ui| {
-                for choice in [Language::Auto, Language::Spanish, Language::English] {
-                    ui.selectable_value(language, choice, label(choice));
-                }
-            })
-            .response
-            .on_hover_text(tr(
-                "En automático se usa el español si el sistema está en español y, si no, el inglés",
-            ));
-    });
+/// Ancho de la columna de las categorías: el del nombre más largo en el
+/// idioma en uso, con su icono y su cuenta.
+fn sidebar_width(ui: &Ui) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let widest = Category::ALL
+        .into_iter()
+        .map(|category| {
+            ui.painter()
+                .layout_no_wrap(tr(category.label()).to_string(), font.clone(), color)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    (widest + 2.0 * font.size + 46.0).clamp(170.0, 300.0)
+}
+
+/// Una categoría de la columna: su icono y su nombre, resaltada si es la
+/// elegida. `found`: mientras se busca, cuántos apartados suyos coinciden.
+fn category_button(
+    ui: &mut Ui,
+    category: Category,
+    selected: bool,
+    found: Option<usize>,
+) -> egui::Response {
+    let font = TextStyle::Body.resolve(ui.style());
+    let height = (font.size + 14.0).max(28.0);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let response = response.on_hover_text(tr(category.hint()));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let radius = visuals.widgets.inactive.corner_radius;
+        let painter = ui.painter();
+        let mut color = visuals.text_color();
+        if selected {
+            painter.rect_filled(rect, radius, visuals.selection.bg_fill);
+            color = visuals.selection.stroke.color;
+        } else if response.hovered() {
+            let hover = ui.style().interact(&response).weak_bg_fill;
+            painter.rect_filled(rect, radius, hover);
+            color = visuals.strong_text_color();
+        } else if found == Some(0) {
+            color = visuals.weak_text_color();
+        }
+        let y = rect.center().y;
+        painter.text(
+            pos2(rect.left() + 10.0, y),
+            Align2::LEFT_CENTER,
+            category.icon(),
+            font.clone(),
+            color,
+        );
+        painter.text(
+            pos2(rect.left() + 12.0 + 1.6 * font.size, y),
+            Align2::LEFT_CENTER,
+            tr(category.label()),
+            font.clone(),
+            color,
+        );
+        if let Some(count) = found.filter(|n| *n > 0) {
+            painter.text(
+                pos2(rect.right() - 8.0, y),
+                Align2::RIGHT_CENTER,
+                count.to_string(),
+                FontId::proportional(font.size * 0.85),
+                visuals.weak_text_color(),
+            );
+        }
+    }
+    response
+}
+
+/// Abre los ajustes en una categoría o, si ya están abiertos, pasa a ella.
+fn open_at(window: &mut Option<SettingsWindow>, category: Category) {
+    match window {
+        Some(window) => window.go_to(category),
+        None => *window = Some(SettingsWindow::at(category)),
+    }
+}
+
+impl super::App {
+    /// «ℹ Acerca de» (paleta, barra): la última categoría de los ajustes.
+    pub(super) fn open_about(&mut self) {
+        open_at(&mut self.settings_window, Category::About);
+    }
 }

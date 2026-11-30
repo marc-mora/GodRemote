@@ -340,8 +340,6 @@ pub struct App {
     themes_window: Option<ThemesWindow>,
     server_bar_window: Option<ServerBarWindow>,
     settings_window: Option<SettingsWindow>,
-    /// Ventana «Acerca de».
-    about_window: Option<about_view::AboutWindow>,
     transfer_window: Option<TransferWindow>,
     macros: MacroStore,
     macros_window: Option<MacrosWindow>,
@@ -630,7 +628,6 @@ impl App {
             themes_window: None,
             server_bar_window: None,
             settings_window: None,
-            about_window: None,
             transfer_window: None,
             macros: MacroStore::load(&crate::paths::macros_file()).unwrap_or_default(),
             macros_window: None,
@@ -2770,7 +2767,7 @@ impl App {
                 self.open_themes_window();
             }
             Command::Settings => self.settings_window = Some(SettingsWindow::default()),
-            Command::About => self.about_window = Some(Default::default()),
+            Command::About => self.open_about(),
             Command::Transfer => self.transfer_window = Some(TransferWindow::default()),
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
@@ -5169,6 +5166,9 @@ impl eframe::App for App {
             if request.open_server_bar {
                 self.server_bar_window = Some(ServerBarWindow::general());
             }
+            if request.open_themes {
+                self.open_themes_window();
+            }
             if request.open_transfer {
                 self.transfer_window = Some(TransferWindow::default());
             }
@@ -5195,11 +5195,6 @@ impl eframe::App for App {
                 self.settings_window = None;
                 self.focus_active_terminal();
             }
-        }
-        if let Some(win) = &mut self.about_window
-            && !win.show(&ctx, &self.updates)
-        {
-            self.about_window = None;
         }
         if let Some(win) = &mut self.transfer_window {
             let (open, request) = win.show(&ctx);

@@ -1381,6 +1381,11 @@ pub struct Settings {
     /// (véase [`crate::menu_layout`]). Sin elementos, la de fábrica.
     #[serde(rename = "barra_superior")]
     pub top_bar: crate::menu_layout::MenuLayout,
+    /// Categoría de la ventana de ajustes que se vio la última vez (véase
+    /// `ui::settings_view`); vacía, la primera. Es de cada máquina: no se
+    /// sincroniza.
+    #[serde(rename = "categoria_ajustes")]
+    pub settings_category: String,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1457,6 +1462,7 @@ impl Default for Settings {
             integrated_titlebar: cfg!(windows),
             keepalive: Default::default(),
             top_bar: Default::default(),
+            settings_category: String::new(),
         }
     }
 }
@@ -1864,6 +1870,7 @@ mod tests {
                 layout.set_hidden(&[3], true).unwrap();
                 layout
             },
+            settings_category: "terminal".into(),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

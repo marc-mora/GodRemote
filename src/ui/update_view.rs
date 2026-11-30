@@ -1,6 +1,7 @@
 //! Aviso de versión nueva en la interfaz: su parte de los ajustes (la
 //! casilla, una línea con el estado y «Comprobar ahora») y esas líneas de
-//! estado, que también enseña la ventana «Acerca de».
+//! estado, que también enseña «Acerca de» (la última categoría de los
+//! ajustes).
 
 use egui::RichText;
 
@@ -186,7 +187,7 @@ pub(super) fn no_notice_text() -> String {
     )
 }
 
-/// Su parte de los ajustes, en «Protecciones».
+/// Su parte de los ajustes, en General ➡ Actualizaciones.
 pub(super) fn settings_part(ui: &mut egui::Ui, settings: &mut Settings) {
     if !update_check::AVAILABLE {
         ui.add(egui::Label::new(RichText::new(no_notice_text()).weak()).wrap());

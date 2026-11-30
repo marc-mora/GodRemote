@@ -662,7 +662,6 @@ impl App {
             Play(PathBuf),
             Folder,
             Containers,
-            About,
         }
         let rules = self
             .settings
@@ -766,14 +765,6 @@ impl App {
             {
                 chosen = Some(Chosen::Folder);
             }
-            ui.separator();
-            if ui
-                .button(tr("ℹ Acerca de"))
-                .on_hover_text(tr("Versión, licencia y buscar actualizaciones"))
-                .clicked()
-            {
-                chosen = Some(Chosen::About);
-            }
             if chosen.is_some() {
                 ui.close();
             }
@@ -789,7 +780,6 @@ impl App {
             Some(Chosen::PickCast) => self.pick_cast(),
             Some(Chosen::Play(path)) => self.open_cast(&path),
             Some(Chosen::Containers) => self.open_containers_for_active_tab(),
-            Some(Chosen::About) => self.about_window = Some(Default::default()),
             Some(Chosen::Folder) => {
                 let dir = self.settings.log.dir();
                 let _ = std::fs::create_dir_all(&dir);

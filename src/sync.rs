@@ -470,8 +470,9 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina), la
 /// barra de título integrada (lo de fábrica depende del sistema), la
 /// distribución de teclado del RDP integrado (depende del teclado de cada
-/// máquina) y la tecla Opción (solo cuenta en macOS).
-pub const LOCAL_SETTINGS: [&str; 13] = [
+/// máquina), la tecla Opción (solo cuenta en macOS) y la categoría que se
+/// vio en la ventana de ajustes.
+pub const LOCAL_SETTINGS: [&str; 14] = [
     "registro",
     "editor",
     "shell_local",
@@ -485,6 +486,7 @@ pub const LOCAL_SETTINGS: [&str; 13] = [
     "barra_titulo_integrada",
     "teclado_rdp",
     "tecla_opcion",
+    "categoria_ajustes",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden

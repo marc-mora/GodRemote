@@ -409,7 +409,7 @@ impl App {
             }
             Builtin::Settings => {
                 let hover =
-                    tr("Cliente RDP, barra de información del servidor y otras preferencias");
+                    tr("Todas las preferencias, por categorías y con buscador, y «Acerca de»");
                 if clicked(ui, label, hover, in_menu) {
                     self.settings_window = Some(SettingsWindow::default());
                 }

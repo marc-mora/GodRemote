@@ -57,7 +57,7 @@ pub enum Command {
     SaveWorkspace,
     /// La ventana de los espacios de trabajo.
     Workspaces,
-    /// La ventana «Acerca de».
+    /// «Acerca de», en ⚙ Ajustes.
     About,
     /// Llevar la pestaña activa a su propia ventana, o devolverla a la
     /// principal (véase `detach`).

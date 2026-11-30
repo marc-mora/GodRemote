@@ -118,8 +118,8 @@ pub(super) const T: super::Table = &[
     ),
     ("⚙ Ajustes", "⚙ Settings"),
     (
-        "Cliente RDP, barra de información del servidor y otras preferencias",
-        "RDP client, server info bar and other preferences",
+        "Todas las preferencias, por categorías y con buscador, y «Acerca de»",
+        "All preferences, by category and with a search box, and “About”",
     ),
     ("🔐 Baúl", "🔐 Vault"),
     ("Bloquear", "Lock"),
