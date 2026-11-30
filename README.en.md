@@ -3,24 +3,26 @@
 **English** · [Español](README.md)
 
 A remote connection manager written in Rust, in the style of MobaXterm: a
-hierarchical tree of hosts (with tags, favorites, saved views and folders
-that fill themselves from Ansible, the cloud or Proxmox), tabbed terminals
-(SSH, Telnet, serial port) with built-in tmux, which take the server's
-clipboard, links and images (OSC 52, OSC 8, sixel, kitty and iTerm2) and
-jump between commands (OSC 133),
-an SFTP browser (also from one server to another) and FTP/FTPS, and a
-remote file editor, built-in remote desktops (RDP and VNC), its own X
-server for remote graphical applications, tunnels with their own manager, a
-key manager, SSH authentication with certificates, a second factor (TOTP)
-and security keys, snippets with shortcuts, split view and simultaneous
-typing in several terminals, named workspaces, triggers, session recording
-and command history, step-by-step connection diagnostics, a status
+hierarchical tree of hosts that you rearrange by dragging (with colors,
+tags, favorites, saved views and folders that fill themselves from Ansible,
+the cloud or Proxmox), tabbed terminals (SSH, Telnet, serial port) with
+built-in tmux, which take the server's clipboard, links and images (OSC 52,
+OSC 8, sixel, kitty and iTerm2) and jump between commands (OSC 133), an SFTP
+and FTP/FTPS browser (also with a server in each pane) and a remote file
+editor, built-in remote desktops (RDP and VNC), its own X server for remote
+graphical applications, tunnels with their own manager, a key manager, SSH
+authentication with certificates, a second factor (TOTP) and security keys,
+customizable keyboard shortcuts, snippets with shortcuts, split view and
+simultaneous typing in several terminals, named workspaces, triggers,
+session recording and command history, step-by-step connection
+diagnostics, a server info bar with the detail of each value, a status
 dashboard for the hosts in a folder with scheduled checks, settings
 inherited per folder, import from other tools, encrypted sync of the
 configuration between your computers, folders of hosts shared with
 teammates, customizable themes, an interface in Spanish and English, an
-encrypted vault for credentials (which can also read them from KeePass or
-Bitwarden), and `ssh://` links and a command line to open it from outside.
+encrypted vault for credentials (with named credentials shared by several
+hosts, and which can also read them from KeePass or Bitwarden), and
+`ssh://` links and a command line to open it from outside.
 
 **Downloads:** the
 [latest published release](https://github.com/marc-mora/GodRemote/releases/latest)
@@ -57,49 +59,50 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 
 | Area | Feature |
 |------|---------|
-| **Hosts** | Tree of folders and subfolders, search (also by `#tag`), move, duplicate, rename and delete. Tags, favorites, recent connections and saved views: virtual folders that fill themselves with the hosts that match a search. Quick connect `user@host[:port]`. |
-| **Folders with values** | A folder can give its hosts the user, the authentication, the jump hosts, the tags, tmux, the terminal background and the info bar. |
+| **Hosts** | Tree of folders and subfolders, search (also by `#tag`), move (also by dragging), duplicate, rename and delete. Colors on folders and hosts, and marks for the protocol and for the hosts that connect via a jump host. Tags, favorites, recent connections and saved views: virtual folders that fill themselves with the hosts that match a search. Quick connect `user@host[:port]`. |
+| **Folders with values** | A folder can give its hosts the user, the authentication, the jump hosts, the tags, tmux, the keepalive, the color, the terminal background and the info bar. |
 | **Inventory folders** | Folders whose hosts come from an Ansible inventory, from AWS, Azure or Google Cloud (through their official tool) or from a Proxmox node, and update themselves. Nothing from the inventory is run. |
 | **Import and backup** | Imports hosts from `~/.ssh/config`, PuTTY and MobaXterm. Backup of the whole configuration in a single file. |
 | **Sync** | The configuration (hosts, views, snippets, tunnels, workspaces, themes, settings and the vault) is kept the same on all your computers through a folder you already replicate (Dropbox, Syncthing, a network drive…), in a single encrypted file. Item-by-item merge; clashing changes are asked about. |
 | **Shared folders** | Publish a folder of hosts in an encrypted file for your teammates (without passwords or commands) or subscribe to someone else's: it appears in the tree, read-only, and updates itself. |
-| **SSH** | Built-in terminal (xterm-256color, 10,000-line scrollback, selection and copy/paste, mouse for `htop`, `mc`, `vim`…). |
+| **SSH** | Built-in terminal (xterm-256color, 10,000-line scrollback, selecting words and lines with a double and triple click, copy/paste also with `Ctrl+Shift+C/V` or the right button, mouse for `htop`, `mc`, `vim`…). Configurable keepalive, per host or per folder. |
 | **SSH authentication** | Password, keyboard-interactive (PAM, OTP codes), private key (OpenSSH, PEM, PuTTY `.ppk`), OpenSSH certificates, SSH agent (the OpenSSH one, Pageant on Windows, or a password manager's such as Bitwarden or 1Password) and FIDO2 security keys through the agent. The second-factor code (TOTP) can be filled in automatically when connecting. |
 | **Jump hosts (bastions)** | Each host has its own ordered list of SSH jump hosts, like `ProxyJump a,b,c`. Works for SSH, SFTP, Telnet, VNC and built-in RDP. |
 | **Tunnels** | Local (`-L`), remote (`-R`) and dynamic SOCKS5 (`-D`) forwarding. Tied to a session (they open and close with its terminal) or saved in the **tunnel manager**, which starts and stops them without opening a terminal. |
 | **X11** | Its own X server, written in Rust and built in: remote graphical applications (classic, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) are shown in a tab without installing VcXsrv, Xming or XQuartz, with their windows (move, resize, minimize, maximize) and the pointer each application asks for; experimentally, each one in its own system window. The system X server can also be used. Forwarding over SSH with an authentication cookie. |
 | **Agent and proxy** | Forwarding the SSH agent to a host (like `ssh -A`) and going out through a corporate HTTP or SOCKS5 proxy. |
 | **Host verification** | Uses `~/.ssh/known_hosts`, shared with OpenSSH. Asks the first time and **rejects** the connection if the server's key changes. |
-| **Terminal** | Search on screen and in the scrollback, logging the session to a file, automatic reconnection if the network drops and reopening the tabs on startup. Links that open with `Ctrl+click` (also those with their own text, OSC 8, with a warning if the text looks like another address) and highlighted words (errors in red, warnings in yellow…) with custom rules. Programs on the server can copy to the clipboard (OSC 52), never read it. If the shell marks its commands (OSC 133), you can jump from one to another, copy their output, and a mark in the margin says how each one finished. Images inside the terminal with sixel, kitty and iTerm2 (chafa, img2sixel, timg…), also inside tmux. |
+| **Terminal** | Search on screen and in the scrollback, logging the session to a file, automatic reconnection if the network drops (also with the window minimized) and reopening the tabs on startup. Links that open with `Ctrl+click` (also those with their own text, OSC 8, with a warning if the text looks like another address) and highlighted words (errors in red, warnings in yellow…) with custom rules. Programs on the server can copy to the clipboard (OSC 52), never read it. If the shell marks its commands (OSC 133), you can jump from one to another, copy their output, and a mark in the margin says how each one finished. Images inside the terminal with sixel, kitty and iTerm2 (chafa, img2sixel, timg…), also inside tmux. |
 | **Containers** | Docker, Podman and Kubernetes on a host (over SSH) or on this computer: list them, open a shell in a tab, follow the log, and start, stop or restart. |
 | **tmux** | If the server has tmux, the session is chosen or created when connecting, and after a drop you go back to it with whatever it had running. |
 | **Triggers, recording and history** | Rules that notify you (or, if explicitly asked to, answer) when some text appears in a terminal's output, and a notice when a long command finishes in a tab you are not looking at. Session recording with its timing (asciicast, `.cast`) and a built-in player. History of the commands run on each host, with search. |
-| **Tabs** | They are reordered by dragging, renamed with a double-click, carry the color of their folder (production in red) and let you know when there is new output (or the bell rings) in one you are not looking at. |
-| **Command palette** | `Ctrl+Shift+P` and type: jump to a host, a tab, a snippet, a tunnel or an action. Shortcuts to switch, open and close tabs. |
+| **Tabs** | They are reordered by dragging, renamed with a double-click, carry the color of their folder (production in red) and let you know when there is new output (or the bell rings) in one you are not looking at. If they do not fit, they scroll with the wheel or with arrows, and a list shows them all. A title bar integrated into GodRemote's own (by default on Windows). |
+| **Command palette and shortcuts** | `Ctrl+Shift+P` and type: jump to a host, a tab, a snippet, a tunnel or an action. Shortcuts to switch, open and close tabs, search, copy and paste, which can be changed in the settings. |
 | **Opening from outside** | `ssh://`, `sftp://`, `rdp://`, `vnc://` and `telnet://` links (with confirmation) and a command line (`godremote ssh ana@server`), in the window that is already open. |
 | **Safeguards** | Asks before pasting several lines and before closing tabs (or the application) with connected sessions. |
 | **Connection diagnostics** | When a host does not connect, it goes through the connection step by step (DNS, TCP, proxy, jump hosts, greeting, algorithms, server key and, if asked, authentication) and says where it fails and what to try. The report carries no secrets and can hide names and addresses. |
 | **Automation** | Commands that are sent automatically when connecting to a host, and running a command on all the hosts in a folder, collecting the output and the exit code of each one, with identical outputs grouped and the differences shown. |
 | **Split view** | Several terminals at once, tiled; can be combined with broadcast. |
 | **Workspaces** | Named sets of tabs, with their split view and, if you like, the tunnel manager's tunnels and the status dashboard, that open all at once from the menu, the palette or the command line. |
-| **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Copying from one server to another, comparing folders (also by contents) and bookmarks. It can be opened over a terminal's SSH connection, follow its folder and edit remote files with the local editor or in a tab of its own. Dates in local time. |
-| **FTP and FTPS** | Full edition only. The same two-pane browser as SFTP, with explicit or implicit FTPS (or unencrypted, with a warning), a checked certificate, resuming, permissions, and syncing and comparing folders, also through SSH jump hosts and the outbound proxy. |
-| **Remote editor** | Edits a file on the server in a tab: simple highlighting, find and replace, go to line. It saves without breaking the owner, permissions or line endings, and warns you if the file changed on the server. |
-| **RDP** | Built-in client in a tab, with the desktop resized to the tab without reconnecting, files through the clipboard and sound; or the system's external client (FreeRDP / `mstsc`). |
+| **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Another server in the left pane to copy from one to the other (with buttons, with the menu or by dragging), sorting and filtering the lists, comparing folders (also by contents) and bookmarks. It can be opened over a terminal's SSH connection, follow its folder and edit remote files with the local editor or in a tab of its own. Dates in local time. |
+| **FTP and FTPS** | Full edition only. The same two-pane browser as SFTP, with explicit or implicit FTPS (or unencrypted, with a warning), a checked certificate, resuming, permissions, syncing and comparing folders, and copying between servers, also through SSH jump hosts and the outbound proxy. |
+| **Remote editor** | Edits a file on the server (up to 4 MB) in a tab: simple highlighting, find and replace, go to line. It saves without breaking the owner, permissions or line endings, and warns you if the file changed on the server. |
+| **RDP** | Built-in client in a tab, with the desktop resized to the tab without reconnecting, this computer's keyboard layout, files through the clipboard and sound; or the system's external client (FreeRDP / `mstsc`). |
 | **VNC** | Built-in client (RFB 3.3–3.8; Raw, CopyRect, Hextile, ZRLE; VNC password). |
 | **Telnet and serial** | Terminals for Telnet and for serial ports (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Named texts and commands that are sent to the terminal from the menu or with their own keyboard shortcut (`Ctrl+Alt+D`, `F6`…). They are written by hand or recorded by typing, and accept variables (`{{host}}`, `{{?Question}}`). |
 | **Broadcast** | What you type in one terminal is sent at the same time to all the open terminals or only to the ones you choose. |
-| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated. |
+| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated. Clicking a value opens its detail: all the disks, the processes that use the most, CPU, memory and network graphs, logged-in users and the system sheet. |
 | **Status dashboard** | All the SSH hosts in a folder at once: connection, latency, CPU, load, memory, fullest disk, uptime and a trend sparkline; threshold alerts with history. Scheduled checks of your own (a command and when it passes), also with the window closed. |
-| **Themes** | Light or dark according to the operating system, changing along with it. Five built-in themes and a live editor for colors, fonts and font sizes, line spacing, spacing and borders. Import and export as JSON. |
+| **Themes** | Light or dark according to the operating system, changing along with it. Five built-in themes (the light one with measured contrast) and a live editor for colors, fonts and font sizes, line spacing, spacing and borders. Import and export as JSON. |
 | **Terminal background** | A text, an ASCII drawing or an image behind the text, with whatever opacity you want. Per theme or per host. |
 | **Keys** | Lists the keys in `~/.ssh` and its own, with their certificates, and what is loaded in the agent; generates Ed25519 / ECDSA pairs (with an optional passphrase), imports keys and copies the public key. |
-| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. It locks itself after a while without activity and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. |
+| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. Named credentials used at the same time by several hosts and folders. It locks itself after a while without activity (or only when GodRemote closes) and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. |
 | **KeePass** | A host's password, user and TOTP can come from an entry in a KeePass database (`.kdbx`). GodRemote only reads it. |
 | **Bitwarden** | The same from a Bitwarden entry (or from your own server, such as Vaultwarden), with its official `bw` tool. The master password is asked for when connecting and is not saved. |
 | **Language** | Spanish or English: the operating system's, or the one you choose in the settings. |
 | **Local terminal** | With the shell you choose: PowerShell, cmd, WSL or Git Bash on Windows; bash, zsh, fish… on Linux and macOS. |
+| **New version** | In the full edition, it says in the status bar when a new version is published (at most one query to GitHub a day; it can be turned off). **ℹ About** shows the version, the edition and the license. |
 
 ## Building and running
 
@@ -133,7 +136,8 @@ Every change that is pushed goes through GitHub Actions
 - **On Windows**, in addition, the built-in RDP client against the Remote
   Desktop of the CI's own Windows Server (`tests/rdp_windows.rs`): NLA,
   certificate, desktop, mouse and keyboard, live resizing, wrong password,
-  a session with sound and a clean close. If the server cannot be set up,
+  a session with sound and a clean close (and, as extras, uploading files
+  and the Spanish keyboard). If the server cannot be set up,
   the test is skipped with a warning; if it was ready and the client fails,
   the run turns red, with screenshots of each phase as an artifact.
 - **On all three**, the real application: it opens, paints its window, saves
@@ -222,23 +226,81 @@ no longer be needed.
 - **➕ Session** creates a host; **📁 Folder** creates a folder inside the
   selected one (its arrow also offers the inventory folder).
 - **Double-clicking** a host connects. **Right-clicking** offers edit,
-  duplicate, move, delete and the alternative ways of opening it.
-- In the terminal: `Ctrl+C` copies if there is selected text and otherwise
-  sends the interrupt; `Ctrl+V` pastes; `Shift+PgUp/PgDn` or the wheel
-  scroll through the scrollback. When a remote application uses the mouse,
-  `Shift` gives the mouse back to local selection.
+  duplicate, move, delete, the color and the alternative ways of opening it.
+  Hosts and folders can also be moved by dragging them (see "Tree: drag,
+  colors and marks").
+- In the terminal:
+  - `Ctrl+C` copies if there is selected text and otherwise sends the
+    interrupt. `Ctrl+Shift+C` (or `Ctrl+Insert`) copies the selection and,
+    if nothing is selected, sends nothing.
+  - `Ctrl+V`, `Ctrl+Shift+V` and `Shift+Insert` paste, with the multi-line
+    paste warning.
+  - On macOS, `Cmd+C` and `Cmd+V` instead of `Ctrl+C` and `Ctrl+V`.
+  - **Double-click** selects a word: a path, `user@server:/path`, an IP or a
+    web address come out whole. **Triple-click** selects the whole line,
+    even if it is wrapped over several rows. Dragging afterwards extends the
+    selection word by word or line by line.
+  - `Shift+PgUp/PgDn` or the wheel scroll through the scrollback.
+  - When a remote application uses the mouse, `Shift` gives the mouse back
+    to local selection, also for the double-click. What is selected that way
+    stays selected after releasing `Shift`, until you click in the
+    application.
+  - The shortcuts, the right button and the selection are adjusted in
+    **⚙ Settings → Keyboard** (see "Command palette and shortcuts").
 - On the tabs: **drag** one to move it, **double-click** to rename it (Enter
   saves, Escape cancels), middle-click to close it and **right-click** to
   duplicate it, move it to the beginning or the end, and close the others or
   the ones to its right. The name you give it is kept when the tabs are
   reopened.
 - In SFTP: a double-click enters a folder or transfers a file; `Ctrl+click`
-  selects several.
+  selects several; dragging the selection to the other pane takes it there.
 - In a remote desktop: the keyboard and the mouse go to the remote host
-  while the tab has the focus. `Ctrl+V` sends the local clipboard first (and
-  waits, at most one second, for the remote host to have it). The
-  **Ctrl+Alt+Del** and **Win** buttons send those keys, which the local
-  system does not allow to be captured.
+  while the tab has the focus.
+  - `Ctrl+V` sends the local clipboard first and waits, at most one second,
+    for the remote host to have it. If there is no text in the local
+    clipboard (copied files, an image), `Ctrl+V` still reaches the remote
+    host.
+  - The **Ctrl+Alt+Del** and **⊞ Win** buttons in the header send those
+    keys, which the local system does not allow to be captured. In RDP,
+    **Ctrl+Alt+End** also sends Ctrl+Alt+Del, as in the Windows client.
+
+### Many tabs and integrated title bar
+
+**When the tabs do not fit** in the row, they scroll without any scroll bar
+appearing:
+
+- with the **mouse wheel** over the row;
+- with the **‹** and **›** arrows, which only appear when needed: each press
+  brings the next tab fully into view and, held down, they keep scrolling;
+- by dragging a tab next to an edge, while moving it.
+
+The active tab always stays in view: when switching tabs, when opening or
+closing one and when the window width changes. The button on the right
+(three lines, **All tabs**) opens the list of all of them, with their state
+and icon; a click jumps to the chosen one. Each tab's close cross is dimmed
+until the mouse is over it.
+
+**Integrated title bar**: it is the setting of the same name in
+**⚙ Settings**, below **Language**. It is on by default on Windows; on
+Linux it is available but off, and on macOS it is not offered. It can be
+changed on the fly, without restarting. With it on:
+
+- The window has no system title bar, and GodRemote's top bar carries
+  **minimize**, **maximize/restore** and **close** (close turns red when
+  the mouse is over it).
+- Dragging the empty part of the bar moves the window; a double-click
+  maximizes or restores it.
+- The edges and the corners resize the window.
+- Closing asks the same as the system close: connected sessions, unsaved
+  files, etc.
+- The buttons and dragging also work with a dialog open.
+- It is a per-machine setting: it is not synced.
+
+**When the window is narrow** (with or without the integrated bar), the top
+bar first gets more compact, then stops showing the name "GodRemote" and,
+if it still does not fit, wraps onto two rows: no button is ever hidden.
+
+<!-- 0.11: desacoplar -->
 
 ### Command palette and shortcuts
 
@@ -250,23 +312,75 @@ part of the name (several words, without accents, or some of its letters,
 skipping others: "prd" finds "producción"), choose with the arrow keys, and
 Enter opens it.
 
-| Shortcut | Action |
-|----------|--------|
+| Default shortcut | Action |
+|------------------|--------|
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+Tab` · `Ctrl+PgDn` | Next tab |
 | `Ctrl+Shift+Tab` · `Ctrl+PgUp` | Previous tab |
 | `Ctrl+Shift+T` | New local terminal |
 | `Ctrl+Shift+W` | Close the tab |
 | `Ctrl+Shift+F` | Search in the terminal |
-| `Ctrl+Shift+⬆` | Go to the terminal's previous prompt (see "Moving between commands") |
-| `Ctrl+Shift+⬇` | Go to the next prompt |
+| `Ctrl+Shift+⬆` / `Ctrl+Shift+⬇` | Go to the terminal's previous / next prompt (see "Moving between commands") |
+| `Ctrl+C` · `Ctrl+Shift+C` · `Ctrl+Insert` | Copy the selection in the terminal (macOS: `Cmd+C`) |
+| `Ctrl+V` · `Ctrl+Shift+V` · `Shift+Insert` | Paste in the terminal (macOS: `Cmd+V`) |
 
-All of them include Shift or a key the shell does not use with Ctrl:
+The default ones include Shift or a key the shell does not use with Ctrl:
 `Ctrl+W`, `Ctrl+T` and the shell's other combinations still reach the
-terminal. They can be turned off in **⚙ Settings**, and a snippet cannot use
-any of them. The two prompt ones belong to the terminal itself: that setting
-does not remove them, and they only act on its normal screen (in vim or less
-the key still belongs to the program).
+terminal.
+
+**⚙ Settings → Keyboard → Keyboard shortcuts** shows each action with its
+combinations:
+
+- **Change…** waits for the next combination and replaces the ones the
+  action has; Esc cancels.
+- **➕** adds another combination and **×** removes one.
+- **Reset** goes back to that action's defaults; **Reset all**, to those of
+  all of them.
+
+The actions under **Across the application** work with the focus anywhere,
+also in a remote desktop (which then does not receive them). The
+**Application shortcuts (command palette and tabs)** switch turns them all
+off. Those under **In the terminal (when it has the focus)** only act with
+the focus in a terminal and do not depend on that switch; the prompt ones
+only act on its normal screen (in vim or less the key still belongs to the
+program).
+
+Combinations that are not accepted:
+
+- one that another action or a snippet already has;
+- `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+Insert`, `Shift+Insert` or
+  `Shift+Del`, except for copy or paste, because the system turns them into
+  copy and paste.
+
+If you assign a combination the terminal uses (`Ctrl+W` deletes the word in
+bash, `Ctrl+D`, `Alt+letter`, `F1–F12`…), you are warned and it is marked
+with ⚠: from then on it no longer reaches the program on the server.
+
+To close tabs with `Ctrl+W`, as in browsers, without losing `Ctrl+W` in
+bash: when assigning it, press the combination with the **right-hand Ctrl**.
+"Right Ctrl+W" only acts with that Ctrl, and `Ctrl+W` with the left one
+still reaches the terminal. Snippets also accept the right-hand Ctrl.
+
+The palette, the menus and the tooltips show the assigned shortcuts. They
+are saved in `settings.json` (key `teclado`) and travel with sync.
+
+The same **⚙ Settings → Keyboard** section has three more options:
+
+- **Right-click pastes in the terminal** (off by default): it pastes as in
+  PuTTY, with the multi-line warning, and the terminal's menu moves to
+  **Ctrl+right-click**. If the program on the server uses the mouse (htop,
+  mc…), the right button is still its own; with Shift, it goes back to the
+  terminal.
+- **Copy on select in the terminal** (off by default): when you release the
+  mouse, or after a double or triple click, the selection is copied to the
+  clipboard.
+- **Word characters (double-click)**: the ones that count as part of a word
+  besides letters and digits. By default they are `-#%&+,./:=?@\_~`, GNOME
+  Terminal's plus the colon (Windows Terminal does the opposite and breaks
+  at `/ . :`). A `.`, `,`, `:` or `?` at the end of a word is left out
+  unless you click on it: `fichero.rs:42:` gives `fichero.rs:42`.
+
+<!-- 0.11: menú -->
 
 ### Opening from outside: ssh:// links and the command line
 
@@ -326,8 +440,12 @@ godremote --help                         # (or --ayuda) the help; --version, the
   are asked first. The focus goes to "Cancel": one keypress too many closes
   nothing.
 - **Color per folder**: a color is chosen in the settings of a folder (or of
-  a host); its tabs show it under the title and in a strip above the
-  terminal. Red for production, for example.
+  a host), or with right-click → **Color** in the tree; its tabs show it
+  under the title and in a strip above the terminal, and the tree marks it
+  next to the name (see "Tree: drag, colors and marks"). Red for
+  production, for example. Under the tab and above the terminal it is
+  darkened or lightened just enough to stand out from the background (a
+  3:1 contrast).
 
 Both questions can be turned off in **⚙ Settings**.
 
@@ -442,6 +560,51 @@ hosts are tested: it does not scan ports or networks.
   **Save all…** produce the grouped report. By default the view is still
   ungrouped.
 
+### Tree: drag, colors and marks
+
+- **Dragging**: a host or a folder can be carried with the mouse:
+  - onto another folder, which is highlighted;
+  - between two items, where a line shows where it will land (this also
+    changes the order inside a folder);
+  - onto the empty space at the bottom of the tree, which puts it at the end
+    of the root.
+
+  If you hold the pointer over a closed folder for a moment, it opens. Near
+  the top or bottom edge, the tree scrolls by itself. **Escape** cancels.
+  Nothing is dragged while the search box is in use. It is saved and synced
+  just like **Move to** (the order too), with the same rules:
+  - what is in a shared folder and what an inventory folder generates does
+    not move;
+  - nothing is dropped inside those folders, and dropping shows the same
+    warning;
+  - a folder cannot go inside itself or one of its subfolders.
+- **Colors**: folders with a color carry a square before the name, hollow if
+  the color comes from a folder above. Hosts carry a dot with their color
+  or, if they have none, with that of the nearest folder that has one. It is
+  the same color that marks their tabs, and open tabs change at once.
+  - Quick: right-click → **Color** → **Red**, **Orange**, **Yellow**,
+    **Green**, **Blue**, **Purple**, **Gray** or **No color**.
+  - In the folder's settings: **✏ Edit folder… → Values for the hosts in
+    this folder → Mark the tabs of these hosts with a color**.
+  - In the host's settings: **Terminal: tab color, bar and background →
+    Custom color for its tab**; for RDP, VNC, SFTP and FTP, in the **Color**
+    section.
+  - Any other color can also be chosen in the settings.
+  - The color travels with sync and in shared folders.
+- **Marks**: before the name of anything that is not SSH there is a small
+  label with its protocol (**RDP**, **VNC**, **FTP**, **SFTP**, **Telnet**,
+  **Serial**). Hosts that connect through jump hosts, their own or their
+  folder's, carry **»**.
+  - Hovering shows "Via jump host: bastion ➡ internal", with the full path,
+    including the jump hosts each jump host needs. If the jump hosts come
+    from the folder, below it says which one: Jump hosts from folder
+    “Production”.
+  - The marks are turned off in **⚙ Settings → Host tree → Mark the protocol
+    and the hosts that connect via a jump host in the tree**. This setting
+    is synced.
+- Host and folder names that do not fit are cut with "…" and shown whole
+  when hovering.
+
 ### Favorites, recent, tags and saved views
 
 - **Tags**: in the host's settings, the **Tags** field (separated by commas
@@ -488,14 +651,16 @@ contains (and those in its subfolders):
 
 - the **user** and the **terminal background**, which apply to the hosts
   that do not have their own;
-- the **authentication** (with its password or passphrase in the vault or
-  in KeePass) and the **jump hosts**, used by the hosts that select "the one
-  from the folder" in their settings (new hosts select it automatically);
+- the **authentication** (with its password or passphrase in the vault, in
+  a saved vault credential, in KeePass or in Bitwarden) and the **jump
+  hosts**, used by the hosts that select "the one from the folder" in their
+  settings (new hosts select it automatically);
 - the **tags**, which are added to each host's own;
 - **tmux on its SSH hosts** (see "tmux: back to the same session after a
   drop");
+- the **keepalive** (see "Keeping the connection alive (keepalive)");
 - turning off the **info bar** on all of them;
-- the **color** their tabs are marked with.
+- the **color** their tabs and their tree rows are marked with.
 
 Each host's settings show what it inherits and from which folder. If a
 subfolder defines a value, it takes precedence over that of the folder
@@ -745,7 +910,7 @@ in mind: a malformed request cannot bring GodRemote down (at most, the
 application that sends it is kicked out) and the memory it can make the
 server allocate is bounded.
 
-### Built-in RDP: size, files and sound
+### Built-in RDP: size, keyboard, files and sound
 
 - **Live resizing**: in the RDP settings, with "Use the size of the tab",
   the option **Resize the desktop to fit the tab** (on by default) makes
@@ -755,6 +920,29 @@ server allocate is bounded.
   it to what the protocol allows: from 200 to 8192 pixels per side, width a
   multiple of 4, always rounding down. If the server does not support it,
   or grants a different size, the image is scaled as before.
+- **Keyboard**: the built-in client announces this computer's keyboard
+  layout to the remote host and types the text with it.
+  - Where it gets it from: on Windows, the window's; on Linux, that of
+    GNOME, KDE, XKB, `localectl` or the system configuration; on macOS, the
+    input source; if unknown, the one for the language.
+  - ñ, ç, what goes with AltGr (`@ # € [ ] { } \ |`) and the symbols arrive
+    as on this computer. Accented vowels (typed with a dead key) and
+    anything without its own key travel as Unicode characters.
+  - Shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+Z`, `Alt+letter`) use that letter's
+    key in the layout.
+  - In **⚙ Settings → Remote desktop (RDP) and SSH library → Keyboard
+    layout for RDP** you choose another one for all hosts; by default it is
+    **This computer's**. It is per machine: it is not synced.
+  - In the settings of each RDP host, row **Keyboard**, you choose one for
+    that host: **Same as Settings** (the default), **This computer's** or one
+    from the list.
+  - These have their own table: Spanish (Spain and Latin America), English
+    (US and UK), French, German, Italian and Portuguese (Portugal and
+    Brazil). Any other is announced all the same and its text goes entirely
+    as Unicode.
+  - The tab header shows the announced layout (**⌨ ES**).
+  - If something other than what you type comes out on the remote host, its
+    session uses another layout: choose it in the host's settings.
 - **Files through the clipboard** (with "Share clipboard", if the server
   supports it):
   - *From the remote host to this computer*: when you copy files or folders
@@ -766,7 +954,10 @@ server allocate is bounded.
   - *From this computer to the remote host*: the **⬆ Copy files to the
     remote clipboard…** button, or dropping files and folders on the tab.
     Then paste them on the remote host with Ctrl+V (for example, in Windows
-    File Explorer).
+    File Explorer), even if there is no text in this computer's clipboard. A
+    Ctrl+V pressed right after dropping them waits until the remote host has
+    them. A text copied here after offering them replaces them in the remote
+    clipboard. Two files with the same name are renamed ("name (2).ext").
   - If the full texts do not fit in the header, the buttons become **⬇ Save
     N files…** and **⬆ Copy files…**, with the full text in the tooltip. The
     header never wraps onto two lines, because that would change the size of
@@ -777,8 +968,12 @@ server allocate is bounded.
   session continues without sound. On Windows Server, the "Windows Audio"
   service has to be running.
 - **For debugging**: `GODREMOTE_RDP_TRACE=1` logs the protocol steps,
-  without credentials; `GODREMOTE_RDP_SONIDO_WAV=file.wav` saves the sound
-  to that file instead of playing it.
+  without credentials, and the announced keyboard layout. Of the files being
+  uploaded it logs, without names or contents: each offer (how many files
+  and how big), the remote host's locks and, for each file it asks for, the
+  size, the first and last chunk and the errors with their reason.
+  `GODREMOTE_RDP_SONIDO_WAV=file.wav` saves the sound to that file instead
+  of playing it.
 
 ### Tunnel manager
 
@@ -816,6 +1011,56 @@ server needs a POSIX shell (`sh`); CPU, memory and network usage come from
 disk appear. On hosts where it does not apply (routers, switches) it is
 turned off in the session's settings, under "Terminal: tab color, bar and
 background".
+
+**Detail of each value.** With the connection established, click any value
+on the bar and a panel opens above it, pointing at it with an arrow. It is
+updated with each sample and closes when you click outside, with Escape,
+when you click the same value again or when you switch tabs.
+
+- **Disk**: a table with all the mounted file systems.
+  - Columns: mount point, usage (%) with the bar's warning and error colors,
+    used, free, total, device and type ("(ro)" if it is read-only).
+  - Clicking a column title sorts by it; again, in reverse.
+  - The **🔍 Filter…** box keeps only those with that text in the mount
+    point, the device or the type.
+  - **Disks only** (checked by default) hides tmpfs, overlay, squashfs,
+    read-only ones and other file systems that do not fill up with use.
+  - The disks the bar watches carry a color mark and are always shown. If
+    there are several on the bar, clicking another one makes the panel
+    point at it.
+- **Processes**: the 15 using the most CPU (**Most CPU**) or the 15 using
+  the most memory (**Most memory**), with PID, user, % CPU, % memory,
+  memory and command; below, the total number of processes.
+- **CPU** and **Load**: total usage, processor, cores and load average over
+  1, 5 and 15 minutes (also per core); graphs of the last 10 minutes (usage
+  and 1-minute load) and the usage of each core.
+- **Memory** and **Swap**: a bar with what is in use, the cache that can be
+  freed and what is free; available, buffers and cache, total and swap; and
+  a graph of the last 10 minutes.
+- **Network**: download, upload, received and sent for each interface, and
+  a traffic graph. With **All interfaces**, the loopback and the virtual
+  ones are shown too; they do not count towards the total.
+- **Users**: who is logged in according to `who` (user, terminal, since when
+  and from where).
+- **Name, destination, IP, system, kernel, uptime and time**: the host's
+  full sheet: session, connection, name, operating system, kernel and
+  architecture, kernel version, processor and cores, memory, uptime and when
+  it booted (in this computer's time), server time and the IP addresses of
+  each interface.
+
+**📋 Copy** copies the detail as tab-separated text; the values in the
+system sheet can also be selected.
+
+The graphs use the samples the bar already takes. What the bar does not ask
+for (all the disks, processes, users, per-core usage, addresses, processor
+model) is requested over another channel of the same connection, and only
+while its panel is open:
+
+- the commands have bounded output (`ps … | sort | head`, `who | head`,
+  `df -Pk`, `ip -o addr` or `ifconfig`) and do not use `sudo`;
+- on the server they carry the mark `detalle=<panel>`, so they can be
+  recognized in `ps`;
+- when the panel closes they stop running.
 
 ### Status dashboard for a folder
 
@@ -944,6 +1189,19 @@ manager without a desktop, for example), the fixed theme is used. Anyone who
 had already chosen a theme in an earlier version keeps it: the automatic
 mode only turns itself on if they were still using the default one.
 
+**"GodRemote Claro"** (the light theme) is made to be easy to read, with
+its contrast measured according to WCAG:
+
+- no pure white on large surfaces; windows, menus and bars are a shade
+  lighter than the panels;
+- buttons, fields and checkboxes have a border (also in your own light
+  themes, worked out from their colors);
+- the selection is light blue with the text in dark blue, and the same blue
+  marks the field that has the focus;
+- the terminal colors are designed for a light background: the 16 ANSI
+  colors reach at least 4.5:1 against it, and the interface's weak text,
+  5.4:1.
+
 A theme is a JSON like this one; any missing fields are taken from the base
 theme (the file that "Download base theme" gives you has them all):
 
@@ -1041,8 +1299,37 @@ dashboard of a folder and a tunnel from the tunnel manager.
 - **Reconnection**: if a terminal loses its connection, it reconnects by
   itself, with increasingly long waits, keeping what was on screen. There is
   no retry when what fails is the password or the key, or when you close the
-  session yourself. It is adjusted (or turned off) in **⚙ Settings**, where
-  you can also ask for the tabs from last time to be reopened on startup.
+  session yourself. With GodRemote minimized, dropped connections are
+  retried all the same. It is adjusted (or turned off) in **⚙ Settings**,
+  where you can also ask for the tabs from last time to be reopened on
+  startup.
+
+### Keeping the connection alive (keepalive)
+
+In **⚙ Settings → Connection**, the row **Keep the connection alive: every
+[N] s; consider it lost after [M] unanswered**. By default, every 30 s and
+lost after 4: about 150 s without receiving anything.
+
+- SSH (also SFTP, jump hosts, tunnels and the status dashboard) uses the
+  protocol's keepalive. Anything that arrives from the server resets the
+  count. If it does not answer M in a row, the connection is considered lost
+  after about N×(M+1) s and automatic reconnection opens it again.
+- Telnet, VNC, built-in RDP and FTP use the system's TCP keepalive, with the
+  same interval and M probes.
+- **0 s**: none is sent. **0 unanswered**: they are sent, so that firewalls
+  and routers do not forget the connection, but it is never considered
+  lost. This is for servers that do not answer keepalives.
+- Each host can have its own: in its settings, **Connection: keepalive → Own
+  keepalive for this host**. A folder can give one to its hosts: **✏ Edit
+  folder… → Values for the hosts in this folder → Keepalive for these
+  hosts**.
+
+**Sessions that close by themselves.** If a session ends with "The server's
+shell closed the session after a while with nothing typed (the server's
+TMOUT or autologout)…", it is the server that closes it (on hardened ones it
+is often `TMOUT=900`, 15 minutes) and no keepalive prevents it; with tmux
+you go back to the same session when reconnecting. Locking the vault does
+not close sessions either (see "Credential vault").
 
 ### tmux: back to the same session after a drop
 
@@ -1372,10 +1659,19 @@ unlocking, locking and changing the password:
 - **View stored secrets…** lists each secret with its owner (the host or the
   folder) and lets you delete it. To view or copy a value you have to enter
   the master password again. Secrets of hosts that no longer exist are
-  marked and can be deleted in one go.
-- **Automatic locking**: after 15 minutes with no keyboard or mouse activity
-  in GodRemote the vault locks itself. The time is changed (or turned off)
-  in **⚙ Settings**.
+  marked and can be deleted in one go. The saved credentials are there too
+  (see "Saved vault credentials").
+- **Locking**: **⚙ Settings → Safeguards** has two options:
+  - **Lock the vault after [N] min of inactivity** (by default, 15 minutes
+    with no keyboard or mouse activity in GodRemote);
+  - **Lock the vault only when GodRemote closes**: then nothing else locks
+    it by itself (GodRemote does not watch for sleep or the screen lock).
+
+  Bitwarden and the KeePass databases are locked along with the vault. You
+  lock it by hand with **🔐 Vault → Lock** or from the palette. Locking the
+  vault never closes open sessions. Settings from earlier versions are read
+  the same way: the inactivity lock turned off amounts to "only when
+  GodRemote closes".
 
 ### Unlocking the vault with this computer
 
@@ -1420,11 +1716,46 @@ Once it is on:
 - **macOS** (experimental): Touch ID or the Mac password, and the secret in
   the user's keychain.
 
+### Saved vault credentials
+
+A named password (or passphrase) and, optionally, its user, encrypted in
+the vault, which several hosts and folders can use at the same time. For
+example, "Domain administrator" or "production root".
+
+- **Creating and managing them**: **🔐 Vault → View stored secrets… → Saved
+  credentials → ➕ New credential…**. Each one has **✏** (rename, change the
+  user or the password) and **🗑** (delete it, warning which hosts use it;
+  they go back to "Vault or ask"). Clicking "N hosts or folders" shows who
+  uses it. **Show** and **Copy** ask for the master password again, like the
+  other secrets.
+- **Using them**: in the host's settings, "Password" row (or the key's
+  passphrase), choose **Vault credential** and then the credential. The same
+  in the folder, in **✏ Edit folder… → Values for the hosts in this folder →
+  Define the SSH authentication**.
+- **From a host's settings**: **Save as a vault credential…** creates a
+  credential with the host's password (typed or already saved), and the host
+  starts using it.
+- The host's settings only store the identifier, so changing the credential
+  changes it for everyone that uses it. If the host has no user, the
+  credential's is used.
+- It works for SSH (password and passphrase), SFTP, FTP, RDP (built-in and
+  external, except `mstsc`) and VNC. It does not apply to Telnet: GodRemote
+  does not type passwords in Telnet.
+- With the vault locked, connecting or reconnecting a host that uses one
+  first asks you to unlock it. With **Continue without the vault**, the user
+  and the password are asked for.
+- What you type when it fails is not offered for saving: the credential is
+  changed in the vault.
+- It does not travel in shared folders, neither when publishing nor when
+  receiving. Sync carries it along with the vault.
+- The connection diagnostics say "Password: from the vault credential "X"";
+  the name is hidden when hiding names.
+
 ### KeePass passwords
 
 In the host's settings, the "Password" row (or the private key's
-passphrase) offers **Vault or ask** (as always) or **From KeePass**. With
-KeePass:
+passphrase) offers **Vault or ask** (as always), **Vault credential**,
+**From KeePass** or **From Bitwarden**. With KeePass:
 
 - You enter the `.kdbx` file (📂) and, if the database uses one, a key file.
 - **Choose entry…** opens the "Entries of 'database'" window: it asks for the
@@ -1543,23 +1874,46 @@ settings you can also type any command, for example `wsl.exe -d Ubuntu`.
 
 ### SFTP: copying between servers, comparing folders and bookmarks
 
-- **Copy to another server**: select files or folders in the remote pane
-  and press **🔀** (or right-click → **🔀 Copy to another server…**).
-  - The destination can be one of the **Open SFTP tabs** (it uses that tab's
-    connection and suggests the folder it is viewing) or an SSH host from
-    the **Saved hosts** (it connects just for the copy, with its jump hosts
-    and its authentication).
-  - You type the **Destination folder** (`~` is the user's home) or choose
-    it in the **🔖** menu with the destination's bookmarks.
-  - The data goes through this computer as a stream, without a temporary
-    file. The copy goes into the source tab's transfer queue, with
-    progress, **Cancel** and folders with all their contents.
-  - If the destination already exists, you are asked the usual question:
-    **Resume**, **Replace** or **Skip**, for one or for all.
+- **Another server in the left pane**: the left pane shows **🖥 This
+  computer** or, if chosen with the button in its header, another saved
+  server: any SSH or SFTP host in the tree, and FTP in the full edition.
+  - The picker has a search box (Enter opens the first match) and puts
+    **⭐ Favorites** and **🕘 Recent** at the top.
+  - It connects as when opening its SFTP: jump hosts, outbound proxy, server
+    fingerprint, vault, KeePass or Bitwarden and second factor.
+  - It starts in the host's initial folder or, while GodRemote stays open,
+    in the last one seen for it.
+  - That pane works the same as the right one: browsing, the path,
+    **➕📁**, **✏**, **🗑**, **🔒 Permissions…**, that host's bookmarks,
+    sorting and filtering.
+  - **🖥 This computer**, in the same picker, takes the pane back to this
+    computer. If there are copies running with the server on the left, the
+    picker warns you and they are cancelled when switching. Closing the tab
+    closes both connections.
+  - The tab is called "left 🔀 right" and its tooltip names both hosts. When
+    tabs are reopened and in workspaces, the left pane's host is remembered.
+- **Copying between the two servers**: with **⬅ Copy** and **Copy ➡**, with
+  the right-click menu or by dragging from one pane to the other.
+  - It goes to the folder shown in the other pane. The data goes through
+    this computer as a stream, without a temporary file.
+  - It has progress, **Cancel**, **Resume** and the usual questions if the
+    destination already exists (**Resume**, **Replace** or **Skip**, for one
+    or for all), and folders go with all their contents.
   - A file that fails (no permission in the destination, a name that is not
     valid) does not stop the copy. At the end you are told how many failed
-    and, hovering over the result, which ones and why. The destination tab
-    reads its folder again when it finishes.
+    and, hovering over the result, which ones and why.
+  - It works SFTP⇄SFTP and, in the full edition, SFTP⇄FTP and FTP⇄FTP.
+  - **🔀 Copy to another server…** (right-click menu of the right pane, with
+    this computer on the left) opens that same picker: the chosen server
+    appears on the left, you go to the destination folder and press
+    **⬅ Copy** or drag.
+  - **Compare…** and **Sync…** are disabled, with an explanation, while
+    there is another server on the left: they work between this computer and
+    the server on the right.
+- **Sorting and filtering**, in each list (this computer, the server on the
+  right and the one on the left): **Name**, **Size** and **Date** sort;
+  clicking again reverses the order, and folders always come first.
+  **Filter by name…** leaves in view what matches.
 - **Compare…** (button in the local pane) compares the local folder with the
   remote one, with their subfolders, without touching anything.
   - Instead of the panes you see a list, or a **Tree**, with the groups
@@ -1637,10 +1991,12 @@ settings you can also type any command, for example `wsl.exe -d Ubuntu`.
   - **🔒 Permissions…** with `SITE CHMOD` (if the server does not support
     it, it is disabled);
   - drag and drop, **Sync…**, **Compare…**, bookmarks and **📝 Edit** with
-    this computer's editor.
-- **Not available**, because they need SSH: **🔀 Copy to another server…**,
-  **📝 Edit here**, **Also compare the contents (SHA-256)** (it is shown
-  disabled, with its explanation) and following the terminal.
+    this computer's editor;
+  - another server (SFTP or FTP) in the left pane and copying between the
+    two, also with **🔀 Copy to another server…**.
+- **Not available**, because they need SSH: **📝 Edit here**, **Also
+  compare the contents (SHA-256)** (it is shown disabled, with its
+  explanation) and following the terminal.
 - **Passive mode**: `EPSV`, or `PASV` if the server lacks it. Only the port
   is taken from `PASV`: the data channel is always opened to the same
   server. That way there is no "FTP bounce", and servers behind NAT work.
@@ -1669,9 +2025,16 @@ computer, GodRemote opens it in a tab of its own:
   col M". Undo and redo with `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`. Tab
   inserts the indentation the file uses (tabs or N spaces, detected; it is
   changed under "Indentation:"), Shift+Tab removes it and Enter keeps the
-  line's. Simple highlighting, chosen by the file name or by its `#!` and
-  changed under "Highlighting:": Shell, YAML, JSON, "TOML / INI / conf",
-  "Generic (# and //)" and "No highlighting".
+  line's. With several lines selected, Tab and Shift+Tab indent or unindent
+  all of them. A double-click selects a word and a triple-click the line.
+  Simple highlighting, chosen by the file name or by its `#!` and changed
+  under "Highlighting:": Shell, YAML, JSON, "TOML / INI / conf", "Generic
+  (# and //)" and "No highlighting".
+- **Large files**: up to 4 MB. Only the visible lines are laid out and
+  highlighted: opening, scrolling, typing, selecting everything or undoing
+  is just as fast with 4 MB as with a small file (with a 4 MB file, opening
+  takes about 30 ms and each keystroke, under 1 ms). Undo stores the
+  changes, not copies of the text.
 - **Find** (`Ctrl+F` or **🔍 Find**): Enter or F3 goes to the next match and
   Shift+Enter or Shift+F3 to the previous one; it shows "N of M" and has the
   "Match case" checkbox. The "Replace" checkbox adds **Replace** and
@@ -1697,7 +2060,7 @@ computer, GodRemote opens it in a tab of its own:
   **Discard** or **Cancel** (**Save all** / **Discard all** if there are
   several). Editor tabs are not reopened on startup.
 - **Not opened here**, with a message suggesting **📝 Edit**: files over
-  1 MB, binaries (with null bytes), files that are not UTF-8, files with
+  4 MB, binaries (with null bytes), files that are not UTF-8, files with
   lines over 20,000 bytes, folders and special files.
 
 ### Importing hosts and backup
@@ -1791,9 +2154,9 @@ password, the same on all of them.
   subfolders are published with address, user, key path, jump hosts, notes,
   colors, tags and SFTP bookmarks. **Not published**: passwords or anything
   from the vault, commands on connect, tunnels, agent or X11 forwarding,
-  TOTP autofill, "bypass the proxy", favorites, the tmux option, the KeePass
-  or Bitwarden reference, "Don't warn again" for unencrypted FTP, inventory
-  folders, or serial-port hosts. It is published again
+  TOTP autofill, "bypass the proxy", favorites, the tmux option, the
+  KeePass, Bitwarden or saved vault credential reference, "Don't warn again"
+  for unencrypted FTP, inventory folders, or serial-port hosts. It is published again
   with **Publish now** or by itself when the folder changes, and it never
   overwrites a file that is not an earlier publication of its own.
 - **Subscribe**: file path and password. The folder appears in the tree as
@@ -1824,6 +2187,47 @@ Basque or Asturian; English in any other case) and it is changed in
 the built-in themes, the configuration files and whatever is already written
 in a terminal or in a log do not change with the language.
 
+### New version notice and About
+
+At most once a day, on startup and also while GodRemote is open,
+`github.com` is asked what the latest published version is. If there is a
+newer one, the status bar says "⬆ Version X available", with a link to the
+downloads page.
+
+- If the query fails, it is retried after 15 minutes, after an hour and then
+  every 6 hours. When coming back from sleep, if a query was due, it is made
+  a minute later.
+- While the program is open, `version.json` is read again every minute: if
+  another instance (for example, the portable one and the installed one,
+  which share the data folder) has already seen a new version, this one
+  shows the notice too. The version seen never goes down.
+- The github.com certificate is checked against Mozilla's authorities and
+  also against the system's (the Windows store, the macOS keychain,
+  `/etc/ssl` on Linux): that way it works behind a company proxy that
+  inspects HTTPS.
+
+In **⚙ Settings → Safeguards**, next to **Notify when a new version is
+available**, there are the **Check now** button (it asks right away, also
+with the notice turned off) and a status line. For example:
+
+- "Last check: today at 10:32 — you have the latest version (0.10.1)";
+- "A new version is available: 0.11.0 (you have 0.10.1)";
+- "Could not check: invalid certificate: issued by an unknown authority (a
+  company proxy inspecting HTTPS?)".
+
+Below come the technical detail, the time of the last attempt and that of
+the next one.
+
+**🛠 Tools → ℹ About** (or "ℹ About" in the palette) shows the icon, the
+version, the edition and the SSH library, the author, the license
+(GPL-3.0-or-later) and the links to the project page and to the downloads.
+Its **Check for updates** button asks on the spot; the result appears in
+the same window and also updates `version.json` and the status bar.
+
+The "hardened SSH" edition does not make this query. In the settings and in
+"About" it explains so in one sentence with a link to the downloads; there,
+the **Check for updates** button opens that page in the browser.
+
 ### Snippets and shortcuts
 
 A snippet is a named text or series of commands that is sent to the active
@@ -1839,8 +2243,10 @@ lets you:
 
 To assign a shortcut, press **Assign…** and then the key combination. Any
 combination with Ctrl or Alt is valid, and so are the function keys
-(F1–F12), alone or with Shift; a single letter is not valid, nor are Ctrl+C,
-Ctrl+V and Ctrl+X, and two snippets cannot share a shortcut. Shortcuts act
+(F1–F12), alone or with Shift, also with the right-hand Ctrl (see "Command
+palette and shortcuts"); a single letter is not valid, nor are Ctrl+C,
+Ctrl+V and Ctrl+X or the combinations of an action in **⚙ Settings →
+Keyboard**, and two snippets cannot share a shortcut. Shortcuts act
 when the keyboard is in a connected terminal, and take priority over
 whatever that combination means in the shell (which is why Ctrl+Alt+letter,
 Ctrl+Shift+letter or the function keys are the best choice: they do not
@@ -1876,19 +2282,19 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 
 | File | Contents |
 |------|----------|
-| `sessions.json` | Tree of hosts, with their tags, favorites, SFTP bookmarks and KeePass and Bitwarden references, and the definition of the inventory folders. **Contains no secrets.** |
-| `vault.json` | Passwords, passphrases and TOTP secrets, encrypted (also the KeePass master passwords you choose to save). |
+| `sessions.json` | Tree of hosts, with their tags, favorites, colors, SFTP bookmarks and references to KeePass, to Bitwarden and to the saved vault credentials, and the definition of the inventory folders. **Contains no secrets.** |
+| `vault.json` | Passwords, passphrases, TOTP secrets and saved credentials (name, user and password), encrypted (also the KeePass master passwords you choose to save). |
 | `vault-unlock.dpapi` | Only on Windows, with "Unlock the vault with this computer": the master password, encrypted with DPAPI. On Linux and macOS it goes in the system keyring. |
 | `keys/` | Keys generated or imported from the application. |
 | `themes/` | The user's themes. |
-| `settings.json` | Chosen theme and the other settings, including the triggers, those of the status dashboard and its scheduled checks (`panel_estado`) and the local SFTP bookmarks (`marcadores_locales`). |
+| `settings.json` | Chosen theme and the other settings, including the keyboard shortcuts (`teclado`), the keepalive, the triggers, those of the status dashboard and its scheduled checks (`panel_estado`) and the local SFTP bookmarks (`marcadores_locales`). |
 | `vistas.json` | Saved views of the tree. Synced and included in the backup. |
 | `espacios.json` | Workspaces: the tabs, split view, tunnels and dashboard of each one (identifiers only, no secrets). Synced and included in the backup. If it is damaged, it is set aside as `espacios.danado.json` before it is written over. |
 | `recientes.json` | Recent connections and the collapsed sections above the tree. It belongs to this computer: not synced or included in the backup. |
 | `inventarios.json` | State of the inventory folders on this computer (last update, last error, stopped machines). Not synced or included in the backup. |
 | `instancia.sock` | Only while a window is open, on Linux and macOS: the channel through which another invocation hands it its targets (if the path is too long, it goes in `$XDG_RUNTIME_DIR`). On Windows, `instancia` holds the name of the pipe. |
-| `state.json` | Tabs open on exit (to reopen them, with their tmux session if they had one). |
-| `version.json` | When it last checked whether there is a new version, and which one it was. |
+| `state.json` | Tabs open on exit (to reopen them, with their tmux session if they had one and, in the file browser, the left pane's host). |
+| `version.json` | When it last checked successfully whether there is a new version, the highest published version seen and, if the last query failed, when, how many times in a row and a code for the reason (no data of yours). Instances that use the same folder share it. |
 | `logs/` | Terminal session logs and `.cast` recordings. |
 | `command_history.json` | Command history per host. Not included in the backup. |
 | `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). |
@@ -1907,14 +2313,18 @@ recovered; the rest of the configuration remains intact.
 ## Security
 
 - **The only connection GodRemote makes without being asked** is the
-  new-version notice: on startup, and at most once a day, it makes an HTTPS
-  request to `github.com` (with no body or user data; through the outbound
-  proxy if there is one) and reads from the response the number of the
-  latest published version. If it is newer, it says so in the status bar
-  with a link to the downloads page; it does not download or install
-  anything. It is turned off in **⚙ Settings → Safeguards → Notify when a
-  new version is available**. The "hardened SSH" edition does not have it:
-  it does not include TLS and makes no connection on its own.
+  new-version notice: at most once a day (on startup or while the program is
+  open; if it fails, it is retried after 15 minutes, after an hour and then
+  every 6 hours), it makes an HTTPS request to `github.com` (with no body or
+  user data; through the outbound proxy if there is one) and reads from the
+  response the number of the latest published version. If it is newer, it
+  says so in the status bar with a link to the downloads page; it does not
+  download or install anything. The certificate is checked against the
+  Mozilla authorities the program ships with and against the system's (so
+  that it works behind a company proxy that inspects HTTPS); only this query
+  uses the system's. It is turned off in **⚙ Settings → Safeguards → Notify
+  when a new version is available**. The "hardened SSH" edition does not
+  have it: it does not include TLS and makes no connection on its own.
 - **Telnet, VNC and unencrypted FTP encrypt nothing**: use them only on
   trusted networks or through an SSH tunnel.
 - **FTP**: with "Unencrypted", the password and the files travel in the
@@ -1988,8 +2398,8 @@ recovered; the rest of the configuration remains intact.
   the usual configuration files are written.
 - From a shared folder, nothing is accepted that would make GodRemote act on
   someone else's behalf (commands on connect, tunnels, forwardings, the tmux
-  option, the KeePass or Bitwarden reference, "Don't warn again" for
-  unencrypted FTP, inventory definitions), nor line breaks in
+  option, the KeePass, Bitwarden or vault credential reference, "Don't warn
+  again" for unencrypted FTP, inventory definitions), nor line breaks in
   single-line texts. The identifiers of its hosts are
   derived: whoever publishes cannot make them match those of your hosts in
   order to take their credentials. A saved password always belongs to a
@@ -2057,9 +2467,21 @@ recovered; the rest of the configuration remains intact.
   duplicates renamed). The number of entries and the size are bounded, no
   more data than announced is ever written, nothing leaves the chosen folder
   (links are not followed) and nothing is overwritten without asking.
-- **Copying between SFTP servers**: the names that come from the source
-  cannot leave the destination folder (`..`, backslashes, names that are not
-  UTF-8), and nothing is written through symbolic links in the destination.
+- **Copying between servers** (SFTP and FTP): the names that come from the
+  source cannot leave the destination folder (`..`, backslashes, names that
+  are not UTF-8), and nothing is written through symbolic links in the
+  destination.
+- **Saved vault credentials**: the name, the user and the password are
+  encrypted in the vault; the host's settings only store the identifier.
+  Shared folders never carry that reference, neither when publishing nor
+  when receiving: whoever publishes cannot make your hosts use one of your
+  credentials with another server.
+- **Detail panels of the info bar**: the commands run on the server are
+  always the same, without `sudo` and with bounded output, and only while
+  the panel is open. What they return is treated as untrusted input: lists
+  and texts are trimmed, control characters and those that reverse the
+  writing direction are removed, and impossible numbers (negative, infinite,
+  counters that go backwards) are discarded.
 - **Scheduled checks**: they are your own commands that run by themselves,
   periodically, on all the hosts in the chosen folder. They travel with
   sync, but they are never published or accepted through shared folders.
@@ -2081,8 +2503,11 @@ recovered; the rest of the configuration remains intact.
   CI's Windows Server), an automated test covers NLA, certificate, desktop,
   mouse and keyboard, wrong password, live resizing, a session with sound
   and a clean close; as extra checks, which only warn if they fail, it also
-  tries the text clipboard, non-ASCII text, files in both directions and
-  that the sound arrives. Untested against xrdp and GNOME Remote Desktop.
+  tries the text clipboard, non-ASCII text, files in both directions (with
+  five upload rounds: from 0 B to 20 MiB, with ñ and spaces, up to twenty
+  files in a row), that the sound arrives, the Spanish keyboard and that
+  Ctrl+Alt+Del opens the security screen. Untested against xrdp and GNOME
+  Remote Desktop.
   Network Level Authentication (NLA) with NTLM, no Kerberos. No RD Gateway,
   farm redirection or smart cards; no microphone, drives, printers or
   multiple monitors. Files: up to 10,000 entries and 1 TiB per copy; those
@@ -2104,6 +2529,26 @@ recovered; the rest of the configuration remains intact.
   against Windows non-ASCII text, keyboard bursts, the clipboard in both
   directions, files in both directions, the full repaint after resizing and
   sound (a tone that arrives and is decoded).
+- **Built-in RDP keyboard**:
+  - The tables were written from the Windows layouts. When in doubt, a
+    symbol goes as Unicode.
+  - Only the Spanish one has been tested end to end (against the "shadow"
+    server's X display); against Windows the CI test checks it as an extra.
+    The others, only with unit tests.
+  - The remote host must use the announced layout. If its session has
+    another one, the symbols come out wrong; it is fixed by choosing it in
+    the host's settings.
+  - What goes as Unicode is not injected by servers that do not support it
+    (old xrdp).
+  - Detection on macOS, GNOME, KDE and Wayland has not been tried live, only
+    their parsers. The external client uses its own layout.
+  - `Ctrl+V` with no local text is recognized when the V is released: if
+    Ctrl is released first, it is lost.
+  - `Ctrl+Alt+End` only has a unit test: it has not been tried in a real
+    session.
+- **Built-in RDP files**: what is copied in this computer's file manager is
+  not pasted with `Ctrl+V` on the remote host: use the button or drop it on
+  the tab.
 - **SSH library version**: the full edition uses russh 0.65.1 instead of
   0.65.4 (see "Two editions"); the "hardened SSH" edition uses 0.65.4 and
   does not come with built-in RDP.
@@ -2113,7 +2558,24 @@ recovered; the rest of the configuration remains intact.
   that you can add them as jump hosts), nor are the types GodRemote does not
   have. OpenSSH's `Include` and `Match` are not followed.
 - **Folders with values**: changing a folder does not affect tabs that are
-  already open, only new connections.
+  already open, only new connections (except the color, which changes at
+  once).
+- **Tree: drag, colors and marks**:
+  - Dragging only works in the full tree, one item at a time. From
+    Favorites, Recent, saved views or search results nothing is dragged;
+    there, **Move to** is still the way.
+  - A drop cannot be undone, just like "Move to".
+  - **Color** does not appear in the menu of shared folders or of what an
+    inventory folder generates. The inventory folder itself changes its
+    color from **✏ Edit folder…**.
+  - In the host settings, the color checkbox still says "tab" ("Custom
+    color for its tab"), although it now also colors the tree.
+  - If a jump host no longer exists or the jump hosts form a loop, the mark
+    stays and the tooltip warns about it with ⚠.
+  - The marks only appear in the tree: not in the command palette nor on
+    the tabs.
+  - Not tried by hand: real shared folders (it uses the same checks as
+    "Move to").
 - **Tags, favorites and views**:
   - A host's tags are synced as a single field: if two of your computers
     give it different tags at the same time, it is a conflict that shows
@@ -2162,6 +2624,22 @@ recovered; the rest of the configuration remains intact.
     node's own answer and checked first (letters, digits, dots and hyphens;
     a number). Automatic updates never ask for a password or accept a new
     server key: "Update now" is needed the first time.
+- **Integrated title bar**:
+  - On Windows 11 the snap layouts menu does not appear when hovering over
+    maximize, and the system window menu (Alt+Space) may be missing.
+  - On Linux it depends on the window manager allowing the application to
+    ask to move and resize (`_NET_WM_MOVERESIZE`); it has only been tried
+    with openbox, and not on Wayland.
+  - It is not offered on macOS.
+  - It has not been seen working on Windows: the shadow, maximizing without
+    the system bar and the double-click have only been compiled.
+  - GodRemote does not save the window's size or position between runs
+    (it did not before either).
+- **Light theme**: black on the terminal's colored backgrounds (htop's
+  headers and bar) stays at about 3.4:1; if those colors were made lighter,
+  they would no longer read as text on a background.
+<!-- 0.11: desacoplar -->
+<!-- 0.11: menú -->
 - **Split view**: terminals only (no SFTP or desktops), 16 at most; in the
   tiled layout each terminal has a reduced header.
 - **Workspaces**:
@@ -2185,7 +2663,23 @@ recovered; the rest of the configuration remains intact.
     through the same path as the restore on startup) and the status
     dashboard of a saved view.
 - **Automatic reconnection**: terminals only; in Telnet a dropped connection
-  cannot be told apart from a normal close, and there is no retry.
+  cannot be told apart from a normal close, and there is no retry. By
+  default it makes 6 attempts (about 2 minutes): after sleep with a slow VPN
+  it may give up; it can be raised to 50 in **⚙ Settings**. While a
+  reconnection waits for the vault to be unlocked, the tab header keeps
+  saying "Reconnecting in 1 s (attempt N of M)". Reconnection with GodRemote
+  minimized has not been tried with a real minimize (nor on Windows, macOS
+  or Wayland).
+- **Keepalive**:
+  - With "0 unanswered", a dead connection is only noticed when typing or
+    when TCP gives up, which can take minutes.
+  - If the network drops in the middle of a very large send (for example, a
+    huge paste), the SSH keepalive can be held back until TCP gives up.
+  - On Windows versions before 10 (1703) the number of TCP keepalive probes
+    is not set: the system's stays. The TCP keepalive on Windows and macOS
+    has only been compiled.
+  - Untested: servers that really do not answer keepalives and real sleep
+    of the computer.
 - **tmux**:
   - tmux and a POSIX shell (`sh`) are needed on the server. On hosts without
     them (Windows, network devices) the normal shell opens.
@@ -2232,12 +2726,17 @@ recovered; the rest of the configuration remains intact.
   else changes the file on the server while you are editing it, saving
   overwrites it without warning (the built-in editor does detect it).
 - **Remote file editor**:
-  - At most 1 MB per file and 20,000 bytes per line. Lines over 4000 bytes
+  - At most 4 MB per file and 20,000 bytes per line. Lines over 4000 bytes
     are shown without highlighting.
   - UTF-8 only (with or without BOM). Latin-1 or UTF-16 are edited with
     **📝 Edit**.
-  - With a file close to the maximum, while everything is selected
-    (`Ctrl+A`) each frame takes about 80 ms.
+  - The text area is GodRemote's own: screen readers do not read the text,
+    the input method (IME) has only been tested with simulated events, and
+    the selection cannot be dragged.
+  - Undo keeps at most 64 MB of changes or 1000 steps; the oldest is
+    forgotten.
+  - Find goes through the whole file every time the search text changes:
+    with 4 MB, about 10–15 ms per letter.
   - No `sudo`: the file is written as the connection's user. There are no
     multiple cursors, folding, autocompletion or local files either.
   - Highlighting is approximate, line by line: it does not recognize shell
@@ -2270,8 +2769,18 @@ recovered; the rest of the configuration remains intact.
     downloads. It does not copy symbolic links or special files inside a
     folder, or names that are not UTF-8 or contain a backslash. Nothing is
     written through links in the destination: that item gives an error.
-  - The comparison is of the local folder against the remote one; it does
-    not compare two servers with each other.
+  - Compare and sync only work between this computer and the server on the
+    right; they do not compare two servers with each other.
+  - What is dropped from the system's file manager always goes up to the
+    right pane.
+  - The left pane opens its own connection even if that host already has
+    another tab open, so it authenticates again. Each host's last folder is
+    only remembered while GodRemote is open.
+  - There is no longer a copy to "another open SFTP tab": you choose the
+    host on the left.
+  - The left pane with FTP has only been tested automatically (not by
+    hand), and through jump hosts or the proxy, with KeePass, Bitwarden or a
+    second factor, it has not been tested.
   - The contents checksum needs the server to allow running commands and to
     have `sha256sum`; otherwise it compares by size and date and tells you.
     With a `sha256sum` without `-z` (BusyBox's, which has not been tested),
@@ -2313,8 +2822,9 @@ recovered; the rest of the configuration remains intact.
   built-in one (and says so in the editor).
 - VNC: no encryption (VeNCrypt/TLS) and no Tight encodings; the clipboard
   only supports Latin-1 text, as the protocol defines.
-- Remote desktops: the Windows key and Ctrl+Alt+Del only from the buttons;
-  Ctrl+Alt together is treated as AltGr.
+- Remote desktops: the Windows key and Ctrl+Alt+Del only from the buttons
+  (in RDP, Ctrl+Alt+Del also with Ctrl+Alt+End); Ctrl+Alt together is
+  treated as AltGr.
 - **Built-in X server**: basic X11 protocol, BIG-REQUESTS, RENDER, SHAPE,
   RANDR (this one only reports: it does not change resolutions), XKEYBOARD
   and XInput 2.0. No XFIXES, MIT-SHM, XTEST, Composite, DAMAGE, SYNC,
@@ -2432,9 +2942,26 @@ recovered; the rest of the configuration remains intact.
   - Untested: "Export report…" by hand; the outbound proxy (also with FTP),
     Telnet and serial with a real server or device (only with fake servers);
     KeePass and the second factor inside the diagnostics.
-- **Palette and shortcuts**: the shortcuts are fixed (they can be turned
-  off, not changed). In a remote desktop GodRemote captures them too: they
-  do not reach the remote host.
+- **Keyboard shortcuts**:
+  - GodRemote also captures the application ones in a remote desktop,
+    which does not receive them.
+  - They are synced as they are between computers: a combination with Cmd
+    (macOS) does not work on Windows or Linux.
+  - On Windows, `Ctrl+Insert` arrives just like `Ctrl+C`: with nothing
+    selected it also interrupts, and when captured in the editor it is
+    recorded as `Ctrl+C`.
+  - `Ctrl+V` with no text in the clipboard (empty or with an image) does
+    nothing in the terminal, even if it has been removed from "Paste": the
+    system does not deliver the event.
+  - The right-hand Ctrl: egui does not tell it apart in its modifiers, so
+    each Ctrl press is tracked. If you enter the window with the right Ctrl
+    already held down, it counts as a normal Ctrl until released.
+  - There is no shortcut to go to a tab by its number.
+  - Untested on Windows and macOS (only the reasoning about how egui
+    delivers them and the Windows build), and on Wayland.
+- **Selection in the terminal**: it works by positions on the visible
+  screen. If output arrives and the screen scrolls, the selection does not
+  follow it.
 - **Opening from outside**:
   - On macOS links do not reach GodRemote: the system delivers them with an
     event (`application:openURLs:`) that winit 0.30 does not pass on to the
@@ -2517,8 +3044,19 @@ recovered; the rest of the configuration remains intact.
     dashboard open, servers that are not OpenSSH or have no POSIX shell, and
     csh or fish login shells.
 - **Vault**: locking on inactivity looks at the keyboard and the mouse
-  inside GodRemote, not at the system session. Sessions that are already
-  open carry on; a reconnection that needs a saved password will ask for it.
+  inside GodRemote, not at the system session. On Linux and macOS the time
+  the computer spends asleep does not count; on Windows, it does. Sessions
+  that are already open carry on; a reconnection that needs a saved
+  password will ask for it (with a saved credential, it first asks you to
+  unlock the vault).
+- **Saved vault credentials**:
+  - A credential has a single secret (password or passphrase); the TOTP is
+    still per host.
+  - The status bar counts the vault's secrets, and a credential is 2 or 3 of
+    them.
+  - If a credential is deleted on another synced computer, the host's
+    settings show "(credential deleted: choose another)" and you are asked
+    when connecting.
 - **Unlocking the vault with the system**:
   - On Linux it needs `secret-tool` (`libsecret-tools` package). If the
     keyring is locked, it is the desktop that asks for its password. KWallet
@@ -2687,6 +3225,22 @@ recovered; the rest of the configuration remains intact.
   terminal) and designed for Linux servers; on Windows it gives no data. A
   server that limits sessions per connection to one (`MaxSessions 1`) does
   not allow the channel it needs to be opened.
+- **Detail panels of the info bar**:
+  - Each process's % CPU is the one `ps` gives. On Linux it is the average
+    since the process started, not the current usage as in `top`.
+  - On servers without `/proc` (BSD, macOS) there is no memory, network or
+    per-core usage, and the panel says so; processes, disks, users, load and
+    system are there. Those servers and BusyBox have only been tested with
+    recorded outputs, not against a real server.
+  - With BusyBox's `ps` (Alpine…) the process list may not appear.
+  - The user list is `who`'s, which in containers and on some systems does
+    not record sessions.
+  - A hung `df` (a dead NFS) leaves the disks panel waiting.
+  - The detail opens one more channel on the connection, so it does not work
+    with `MaxSessions 1`.
+  - Only one panel is open at a time in the whole window. If it does not fit
+    above the bar (very short windows or halves), the content scrolls inside
+    the panel.
 - Terminal background: only the first frame of an animated GIF is used.
 - Snippets: shortcuts only act with the keyboard in a terminal (not in a
   remote desktop or in SFTP).
@@ -2715,6 +3269,25 @@ recovered; the rest of the configuration remains intact.
   cannot be set (on purpose). "Stop publishing" does not delete the
   published file. When you unfollow a folder with the vault closed, the
   saved passwords of its hosts are left orphaned in the vault viewer.
+- **New version notice**:
+  - The query uses the outbound proxy from the settings, not the system
+    proxy (Windows or PAC). On networks that only let traffic out through
+    the system's, it has to be configured in GodRemote; at least the reason
+    for the failure is shown.
+  - If the proxy needs a password and it is in the vault, the query fails
+    while the vault is locked (it is shown and retried).
+  - The version seen never goes down: if a published version were
+    withdrawn, the notice would stay until a higher one comes out or
+    `version.json` is deleted.
+  - With two instances open at the same time, when the 24 h are up both may
+    ask (at most one extra request).
+  - The technical detail of the failure is only kept in memory: after a
+    restart, the reason and the time remain.
+  - The system's authorities are only used for this query; FTPS still uses
+    Mozilla's plus the fingerprint question.
+  - Untested: reading the certificate store on Windows (only compiled), the
+    macOS keychain, real sleep (only with a simulated clock) and a real
+    company proxy such as Netskope (a gateway with its own authority, yes).
 - **English**: the translation has been reviewed by eye, window by window,
   on Linux; it has not been reviewed by a native speaker. Error messages
   that come from the operating system or from the libraries (almost always
@@ -2743,8 +3316,12 @@ recovered; the rest of the configuration remains intact.
   grouped outputs, tmux, the remote file editor, KeePass, Bitwarden, the SSH
   agent path, the terminal's clipboard, OSC 8 links and command navigation,
   workspaces, connection diagnostics, FTP, inventory folders, copying
-  between servers and comparing SFTP folders, or opening from
-  outside (on Windows, the pipe between windows, registering the schemes and
+  between servers and comparing SFTP folders, what is new in 0.11 (dragging
+  in the tree, the integrated title bar, the terminal's shortcuts and
+  selection, the RDP keyboard layout detection, the keepalive, the saved
+  credentials, the left pane with another server, the editor with 4 MB
+  files, the info bar's detail panels and the system authorities in the
+  version notice), or opening from outside (on Windows, the pipe between windows, registering the schemes and
   the help without a console) been seen working there. Their automated tests
   do pass on all three systems, except those that need Unix servers. The
   built-in RDP is tested against a real Windows, but only with the CI's
@@ -2763,8 +3340,9 @@ cargo test
 cargo test --manifest-path reforzado/Cargo.toml --target-dir target
 ```
 
-The second command runs the same tests (except those of the built-in RDP
-and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
+The second command runs the same tests (except those of the built-in RDP,
+those of FTP and the version notice's certificate test) with the "hardened
+SSH" edition, that is, against russh 0.65.4.
 
 - Unit tests for the model and folder inheritance, vault, keys (also
   certificates and security keys), TOTP codes (RFC 6238 vectors, base32 and
@@ -2796,6 +3374,27 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   VNC, RDP (X.224) and serial against fake servers; and FTP (Unix and
   Windows `LIST` listings, `MLSD`, multi-line replies, `PASV`/`EPSV` that
   never uses a foreign address, and names that cannot sneak in commands).
+  And from 0.11: the tree (where things can be dropped, moving and
+  reordering, color inheritance, the jump mark text with inherited or
+  deleted jump hosts, the color when publishing a shared folder); the tab
+  row (keeping in view, arrows, dragging next to the edge), the resize zones
+  and the top bar when narrow, and the light theme's contrast; the key map
+  (clashes, old or broken files, the right-hand Ctrl), copy and paste with
+  and without a selection, and the double-click word boundaries (paths, IPs,
+  URLs, Windows paths, wide characters, wrapped lines); the RDP keyboard
+  layouts (each table, the XKB, GNOME, KDE, `localectl`, console, macOS and
+  language formats, and text with AltGr and Shift) and file upload against
+  IronRDP's server end (from 1 to 20 files of up to 50 MiB, data requested
+  before the list, locks, cancelled paste, repeated names or names that do
+  not fit in UTF-16); the keepalive and saved credentials (inheritance,
+  changing and deleting, JSON, shared folders); the editor's text area
+  against 600 random edits, grouped and capped undo, keys and mouse; the
+  file browser's left pane with a simulated client; the version notice with
+  a simulated clock (retries, querying while the application is open,
+  "never go down", coming back from sleep, a clock that goes backwards, old
+  and future `version.json` files); and parsing for the detail panels with
+  real and hostile output from `ps`, `who`, `ip`, `ifconfig` and `mount`
+  (impossible numbers, control characters, 5000 lines of 2000 characters).
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
   in-process SSH server.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
@@ -2845,6 +3444,11 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   (`..`, backslash, a name that is not UTF-8, links) and folder comparison
   (also by contents with `sha256sum`, and an SFTP-only server where it is
   not possible).
+- `tests/sftp_panes.rs`: the file browser with a server in each pane,
+  against two real `sshd`: browsing the left pane and copying both ways a
+  12 MB file and folders with subfolders, spaces and ñ; conflicts;
+  cancelling and resuming with 48 MB. With vsftpd (full edition only), also
+  SFTP→FTP, FTP→FTP and FTP→SFTP, with cancelling and resuming.
 - `tests/sftp_bookmarks.rs`: SFTP bookmarks: they are stored with their
   host, read from old and foreign files (bounded), travel with sync (the
   local ones do not) and are published, sanitized, in shared folders.
@@ -2913,6 +3517,18 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   `ssh-agent` and `sshd`, with `~` and a space in the path and
   `SSH_AUTH_SOCK` pointing to another agent: the one at the path is used to
   authenticate and is forwarded.
+- `tests/keepalive.rs`: keepalive against a real `sshd` with short times: a
+  session without traffic outlives a short `ClientAliveInterval` on the
+  server (with its own keepalive and without it) and a rekey every second;
+  a connection that stops answering (a TCP proxy that stops forwarding
+  without closing anything) is considered lost after about `interval ×
+  (max + 1)` seconds and reconnection retries it; with "0 unanswered" it is
+  never considered lost; the shell closing because of `TMOUT` is explained;
+  and the TCP keepalive is set on the Telnet, VNC, RDP and FTP sockets.
+- `tests/credentials.rs`: saved vault credentials against a real `sshd`: a
+  key's passphrase comes from a credential used by several hosts and a
+  folder, changing it changes it for all of them, the user can come from it
+  and what is typed after a failure is not offered for saving.
 - `tests/terminal_osc.rs`: real bash and zsh with the snippets from "Moving
   between commands" read twice (exit codes, output of the last command and
   `$?` untouched); OSC 52 and OSC 8 through tmux over SSH against a real
@@ -2978,32 +3594,51 @@ and of FTP) with the "hardened SSH" edition, that is, against russh 0.65.4.
   server; resizing, stopping and restarting.
 - `tests/monitor_integration.rs`: info bar against a real `sshd` (data
   consistent with the machine's own, and the query stops running on the
-  server when it is closed).
+  server when it is closed). And the detail panels: each one receives its
+  data over the real connection, when switching from one to another or
+  closing it its query disappears from the server (only that `sshd`'s
+  processes count), and without a connection the panel says so instead of
+  waiting.
 - `tests/vnc_integration.rs`: VNC client against `x11vnc`, direct and
   through an SSH jump host.
 - `tests/rdp_integration.rs`: built-in RDP client against
   `freerdp-shadow-cli3` (NLA and TLS only, certificate trust, passwords,
-  mouse and keyboard, a session with sound turned on; direct and through an
-  SSH jump host).
+  mouse and keyboard with the US layout set, a session with sound turned
+  on; direct and through an SSH jump host). With `setxkbmap`, also a
+  connection with the Spanish layout against the X display set to Spanish:
+  `@ # | \ [ ] { }`, the shifted symbols and ñ reach the `xterm` as they
+  are.
 - `tests/rdp_windows.rs`: built-in RDP client against a real Windows (in the
   CI, the Remote Desktop of the Windows Server itself): NLA, certificate,
   desktop, mouse and keyboard, resizing without reconnecting, wrong and then
   right password, a session with sound and a clean close; in addition, as
   extras that only warn (unless `GODREMOTE_RDP_WINDOWS_ESTRICTO=1`), the
-  text clipboard, non-ASCII text, files in both directions, odd sizes and a
-  440 Hz tone. It only runs if it is given the credentials in
-  `GODREMOTE_RDP_WINDOWS_USER` and `GODREMOTE_RDP_WINDOWS_PASSWORD`.
+  text clipboard, non-ASCII text, files in both directions (with five
+  upload rounds pasted in the remote File Explorer: one file, five with an
+  empty one, ñ and spaces, one of 20 MiB, twenty in a row and the five
+  again), odd sizes, a 440 Hz tone, the Spanish keyboard (what goes with
+  AltGr and ñ) and that Ctrl+Alt+Del opens the security screen. It only
+  runs if it is given the credentials in `GODREMOTE_RDP_WINDOWS_USER` and
+  `GODREMOTE_RDP_WINDOWS_PASSWORD`.
+- `tests/update_check.rs`: the new version notice also trusts the system's
+  authorities: a local TLS server plays github.com with a certificate from
+  an authority of its own that is only in the simulated "system" store
+  (`SSL_CERT_FILE`). Without it, it fails with the unknown-authority
+  reason; with it, it gives the version. Also a certificate for another
+  name and a closed port. Full edition only; it needs `openssl`.
 
 The tests against real servers skip themselves if the required program is
 missing (`sshd`, `telnetd`, `socat`, `Xvfb`, `x11vnc`, `tmux`, `xdotool`,
-`secret-tool`, `ssh-agent`, `zsh`, `vsftpd`…) or if they are not run as
-root.
+`secret-tool`, `ssh-agent`, `zsh`, `vsftpd`, `openssl`, `setxkbmap`…) or if
+they are not run as root.
 
 ## Structure
 
 ```
 src/
   model.rs        tree of folders and sessions
+  tree_look.rs    tree: drag and drop, inherited colors and protocol and
+                  jump-host marks (the drawing, in ui/tree_look_view.rs)
   tags.rs         tags and the tree search box (#tag)
   views.rs        saved views of the tree
   recents.rs      recent connections
@@ -3012,6 +3647,7 @@ src/
   launch/         opening from outside: command line, links, registering
                   the schemes and a single window
   vault.rs        encrypted vault
+  credentials.rs  saved vault credentials, used by several hosts
   os_unlock/      unlocking the vault with the system (desktop keyring,
                   Windows Hello, Touch ID)
   keepass.rs      credentials read from KeePass databases (.kdbx)
@@ -3019,6 +3655,7 @@ src/
   keys.rs         SSH keys and certificates
   totp.rs         TOTP codes for the second factor
   ssh.rs          connection, jump hosts, authentication and shell
+  keepalive.rs    connection keepalive (the SSH one and the TCP one)
   agent.rs        SSH agent (OpenSSH, Pageant or the one at the path in the
                   settings) and its forwarding
   tunnels.rs      port forwarding and SOCKS5
@@ -3028,8 +3665,8 @@ src/
                   cursors, XKB, XInput 2 and separate windows)
   xhost.rs        on-demand startup of the built-in X server
   sftp.rs         SFTP client and transfers
-  sftp/           copying between servers, comparing folders, bookmarks and
-                  the trait shared by SFTP and FTP (RemoteFs)
+  sftp/           copying between servers (also FTP), comparing folders,
+                  bookmarks and the trait shared by SFTP and FTP (RemoteFs)
   ftp.rs          FTP and FTPS client (full edition only)
   ftp/            FTP connection, TLS, passive mode, listings and replies
   remote_edit.rs  remote file editor: loading and saving over SFTP (the tab
@@ -3042,17 +3679,21 @@ src/
   rdp_client/     live resizing, clipboard files and sound of the built-in
                   RDP
   rdp.rs          launcher for the external RDP client
+  rdp/            keyboard layouts of the built-in RDP: detection and
+                  tables
   trust.rs        trust in TLS certificates
   terminal.rs     terminal emulator and local shell
   terminal/       sequences intercepted before vt100: server clipboard
                   (OSC 52), OSC 8 links, commands (OSC 133) and images
-                  (sixel, kitty, iTerm2)
+                  (sixel, kitty, iTerm2); and the copy and paste keys and
+                  selecting by words and lines
   tmux.rs         tmux sessions when connecting and reconnecting
   containers.rs   a host's containers (Docker, Podman, Kubernetes)
   theme.rs        themes and settings
   fonts.rs        system fonts
   backdrop.rs     terminal background (text, ASCII, image)
   monitor.rs      server status query
+  monitor/        detail of each value on the bar: commands and parsing
   dashboard.rs    status dashboard: persistent connections, alerts and trend
   checks.rs       scheduled checks in the status dashboard
   session_log.rs  session logging to files
@@ -3062,6 +3703,8 @@ src/
   shell_marks.rs  shell state (OSC 133) and end of commands
   cmd_history.rs  command history per host
   macros.rs       terminal snippets, shortcuts and variables
+  keymap.rs       the application's and the terminal's keyboard shortcuts,
+                  which can be changed
   palette.rs      command palette search
   fleet.rs        one command on several hosts at once
   fleet_groups.rs identical outputs grouped and their differences
@@ -3076,9 +3719,16 @@ src/
   share.rs        published and followed folders of hosts
   i18n.rs         interface language; i18n/en/ holds the English tables
   update_check.rs new-version notice
+  update_check/   the system's certificate authorities for the notice
   system_theme.rs light or dark mode of the system
   render.rs       what the window is rendered with (DirectX or OpenGL)
-  ui/             interface (egui)
+  ui/             interface (egui); among the 0.11 additions, titlebar.rs
+                  and tab_strip.rs (integrated title bar and tab row),
+                  keymap_view.rs (shortcuts), credentials_view.rs,
+                  sftp_view/panes.rs (another server on the left;
+                  sftp_view/copy.rs is gone), text_editor/area.rs (the
+                  editor's text area), server_bar/panels.rs (detail
+                  panels), update_view.rs and about_view.rs ("About")
 ```
 
 ## Privacy
@@ -3089,10 +3739,13 @@ and the credentials stay on your computer (and, if you turn sync on, in the
 folder you choose, encrypted).
 
 The only connection it makes on its own is the **new-version notice**: at
-startup, and at most once a day, it asks `github.com` which is the latest
-published version, without sending any data of yours; it does not download
-or install anything. It can be turned off in **⚙ Settings → Safeguards →
-Notify when a new version is available**, the Windows installer explains it
+most once a day (on startup or while the program is open; if it fails, it is
+retried after 15 minutes, after an hour and then every 6 hours), it asks
+`github.com` which is the latest published version, without sending any
+data of yours; it does not download or install anything. The certificate is
+checked against Mozilla's authorities and against the system's. It can be
+turned off in **⚙ Settings → Safeguards → Notify when a new version is
+available**, the Windows installer explains it
 before installing, and the hardened SSH edition does not make that query.
 That request is received by GitHub, which applies its own
 [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
