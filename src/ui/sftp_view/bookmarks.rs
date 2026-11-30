@@ -6,7 +6,7 @@
 
 use egui::RichText;
 
-use super::{Dialog, SftpView};
+use super::{Dialog, Place, SftpView};
 use crate::i18n::tr;
 use crate::sftp::bookmarks::{self, Bookmark};
 
@@ -21,61 +21,63 @@ pub(super) enum Outcome {
 }
 
 impl SftpView {
-    fn bookmark_list(&self, remote: bool) -> &[Bookmark] {
-        if remote {
-            &self.bookmarks.remote
-        } else {
-            &self.bookmarks.local
+    fn bookmark_list(&self, place: Place) -> &[Bookmark] {
+        match place {
+            Place::Local => &self.bookmarks.local,
+            Place::Left => &self.bookmarks.left,
+            Place::Right => &self.bookmarks.remote,
         }
     }
 
     /// Para cambiar los marcadores de un panel; se anota que han cambiado.
-    fn bookmark_list_mut(&mut self, remote: bool) -> &mut Vec<Bookmark> {
-        if remote {
-            self.bookmarks.remote_changed = true;
-            &mut self.bookmarks.remote
-        } else {
-            self.bookmarks.local_changed = true;
-            &mut self.bookmarks.local
+    fn bookmark_list_mut(&mut self, place: Place) -> &mut Vec<Bookmark> {
+        match place {
+            Place::Local => {
+                self.bookmarks.local_changed = true;
+                &mut self.bookmarks.local
+            }
+            Place::Left => {
+                self.bookmarks.left_changed = true;
+                &mut self.bookmarks.left
+            }
+            Place::Right => {
+                self.bookmarks.remote_changed = true;
+                &mut self.bookmarks.remote
+            }
+        }
+    }
+
+    /// Por qué no se pueden cambiar los marcadores de un panel.
+    fn bookmarks_locked(&self, place: Place) -> Option<String> {
+        match place {
+            Place::Local => None,
+            Place::Left => self.bookmarks.left_locked.clone(),
+            Place::Right => self.bookmarks.remote_locked.clone(),
         }
     }
 
     /// La carpeta que se ve en un panel, tal como se guarda al marcarla.
-    fn shown_folder(&self, remote: bool) -> String {
-        if remote {
-            self.remote_path.clone()
-        } else {
-            self.local_path.display().to_string()
-        }
-    }
-
-    /// Una ruta del servidor con `~` expandido a la carpeta del usuario.
-    pub(super) fn expand_home(&self, path: &str) -> String {
-        match path.strip_prefix('~') {
-            Some(rest) if !self.home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
-                format!("{}{rest}", self.home.trim_end_matches('/'))
-            }
-            _ => path.to_string(),
+    fn shown_folder(&self, place: Place) -> String {
+        match self.pane(place) {
+            Some(pane) => pane.path.clone(),
+            None => self.local_path.display().to_string(),
         }
     }
 
     /// Estrella y menú de marcadores, para pintarlos de derecha a izquierda
     /// detrás de la ruta (primero el menú, luego la estrella). Devuelve la
     /// carpeta a la que ir si se ha elegido un marcador.
-    pub(super) fn bookmark_buttons(&mut self, ui: &mut egui::Ui, remote: bool) -> Option<String> {
-        let folder = self.shown_folder(remote);
-        let list = self.bookmark_list(remote);
+    pub(super) fn bookmark_buttons(&mut self, ui: &mut egui::Ui, place: Place) -> Option<String> {
+        let folder = self.shown_folder(place);
+        let list = self.bookmark_list(place);
         let marked = bookmarks::position(list, &folder).map(|i| list[i].clone());
-        let locked = if remote {
-            self.bookmarks.remote_locked.clone()
-        } else {
-            None
-        };
+        let locked = self.bookmarks_locked(place);
+        let remote = place != Place::Local;
 
         let mut jump = None;
         let mut rename = None;
         let mut remove = None;
-        let list = self.bookmark_list(remote).to_vec();
+        let list = self.bookmark_list(place).to_vec();
         let menu = ui.menu_button("🔖", |ui| {
             ui.set_min_width(240.0);
             if list.is_empty() {
@@ -136,7 +138,7 @@ impl SftpView {
         };
         if star.clicked() {
             self.dialog = Some(Dialog::Bookmark {
-                remote,
+                place,
                 name: marked.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
                 existing: marked.is_some(),
                 path: folder,
@@ -146,7 +148,7 @@ impl SftpView {
 
         if let Some(mark) = rename {
             self.dialog = Some(Dialog::Bookmark {
-                remote,
+                place,
                 path: mark.path,
                 name: mark.name,
                 existing: true,
@@ -154,25 +156,25 @@ impl SftpView {
             });
         }
         if let Some(path) = remove {
-            bookmarks::remove(self.bookmark_list_mut(remote), &path);
+            bookmarks::remove(self.bookmark_list_mut(place), &path);
         }
         jump
     }
 
     /// Aplica lo decidido en el diálogo de un marcador.
-    pub(super) fn bookmark_outcome(&mut self, remote: bool, path: &str, outcome: Outcome) {
-        if remote && self.bookmarks.remote_locked.is_some() {
+    pub(super) fn bookmark_outcome(&mut self, place: Place, path: &str, outcome: Outcome) {
+        if self.bookmarks_locked(place).is_some() {
             return;
         }
         match outcome {
             Outcome::Cancel => {}
             Outcome::Save(name) => {
-                if let Err(e) = bookmarks::save(self.bookmark_list_mut(remote), path, &name) {
+                if let Err(e) = bookmarks::save(self.bookmark_list_mut(place), path, &name) {
                     self.message = Some((e.to_string(), true));
                 }
             }
             Outcome::Remove => {
-                bookmarks::remove(self.bookmark_list_mut(remote), path);
+                bookmarks::remove(self.bookmark_list_mut(place), path);
             }
         }
     }

@@ -46,7 +46,7 @@ use crate::sftp::{Emit, SftpClient, SftpCmd, SftpEvent};
 use crate::ssh::{Credentials, Endpoint, Prompter, Route};
 use crate::trf;
 
-pub use self::fs::MAX_CONNECTIONS;
+pub use self::fs::{FtpFs, FtpReader, FtpWriter, MAX_CONNECTIONS};
 // Las piezas que usa también el diagnóstico de conexión
 // (`crate::diagnostics`), que da los mismos pasos uno a uno.
 pub(crate) use self::conn::{Feats, Stream, parse_pwd, with_arg};

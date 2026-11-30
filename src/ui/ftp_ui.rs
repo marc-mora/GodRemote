@@ -9,6 +9,7 @@
 use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::model::{FtpSecurity, Node, Session};
+use crate::sftp::SftpClient;
 
 /// Filas propias de FTP en la rejilla de la ficha: usuario (o anónimo) y
 /// cifrado.
@@ -94,61 +95,71 @@ pub(super) fn session_rows(ui: &mut egui::Ui, s: &mut Session, user_hint: &str, 
 }
 
 impl App {
-    /// Abre un equipo FTP en el explorador de ficheros.
-    pub(super) fn open_ftp(&mut self, session: Session) {
+    /// La conexión FTP del explorador con un equipo: la de su pestaña o la
+    /// de un panel izquierdo.
+    pub(super) fn ftp_client(&self, session: &Session) -> Result<SftpClient, String> {
         #[cfg(not(feature = "ftp"))]
         {
             let _ = session;
-            self.notify(
-                tr(
-                    "Esta edición («SSH reforzada») no tiene FTP: abre este equipo con la edición \
-                    completa de GodRemote",
-                ),
-                true,
-            );
+            Err(tr(
+                "Esta edición («SSH reforzada») no tiene FTP: abre este equipo con la edición \
+                completa de GodRemote",
+            )
+            .to_string())
         }
         #[cfg(feature = "ftp")]
         {
-            let via = match self.route_for(&session) {
-                Ok(via) => via,
-                Err(e) => return self.notify(e, true),
-            };
-            let password = if crate::ftp::is_anonymous(&session) {
+            let via = self.route_for(session)?;
+            let password = if crate::ftp::is_anonymous(session) {
                 None
             } else {
                 self.vault
                     .as_ref()
                     .and_then(|v| v.get(&session.password_key()).map(str::to_string))
             };
-            let client = crate::ftp::spawn(
+            Ok(crate::ftp::spawn(
                 self.rt.handle(),
                 session.clone(),
                 password,
                 via,
                 self.prompter.clone(),
-            );
-            self.push_tab(
-                format!("{} (FTP)", session.display_name()),
-                Some(session),
-                TabKind::Sftp(Box::new(super::sftp_view::SftpView::new(client))),
-            );
+            ))
         }
     }
 
-    /// «No volver a avisar para este equipo» en el aviso de FTP sin cifrar.
+    /// Abre un equipo FTP en el explorador de ficheros.
+    pub(super) fn open_ftp(&mut self, session: Session) {
+        match self.ftp_client(&session) {
+            Ok(client) => self.push_tab(
+                format!("{} (FTP)", session.display_name()),
+                Some(session),
+                TabKind::Sftp(Box::new(super::sftp_view::SftpView::new(client))),
+            ),
+            Err(e) => self.notify(e, true),
+        }
+    }
+
+    /// «No volver a avisar para este equipo» en el aviso de FTP sin cifrar
+    /// (el de la pestaña o el de su panel izquierdo).
     pub(super) fn save_ftp_choices(&mut self) {
         let mut changed = false;
         for tab in &mut self.tabs {
             let TabKind::Sftp(view) = &mut tab.kind else {
                 continue;
             };
-            if std::mem::take(&mut view.requests.plain_ok)
-                && let Some(id) = tab.session.as_ref().map(|s| s.id)
-                && !crate::share::is_shared(id)
-                && let Some(Node::Session(session)) = self.tree.find_mut(id)
-            {
-                session.ftp.plain_ok = true;
-                changed = true;
+            let right = std::mem::take(&mut view.requests.plain_ok)
+                .then(|| tab.session.as_ref().map(|s| s.id))
+                .flatten();
+            let left = std::mem::take(&mut view.requests.left_plain_ok)
+                .then(|| view.left_session())
+                .flatten();
+            for id in [right, left].into_iter().flatten() {
+                if !crate::share::is_shared(id)
+                    && let Some(Node::Session(session)) = self.tree.find_mut(id)
+                {
+                    session.ftp.plain_ok = true;
+                    changed = true;
+                }
             }
         }
         if changed {

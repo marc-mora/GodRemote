@@ -1,0 +1,664 @@
+//! Los paneles con un servidor. El de la derecha es siempre el de la
+//! pestaña; el de la izquierda enseña este equipo o, si se elige en su
+//! cabecera, otro servidor guardado (SFTP o FTP), con su propia conexión.
+//! Entre dos paneles con servidor, pasar ficheros es copiar de un servidor a
+//! otro a través de este equipo ([`crate::sftp::SftpCmd::CopyRemote`]): el
+//! servidor de origen lee y escribe en el sistema de ficheros que le presta
+//! la tarea del otro panel ([`crate::sftp::SftpCmd::ShareFs`]).
+//!
+//! La vista no conoce el árbol de equipos: pide a la aplicación la lista
+//! para elegir ([`super::Requests::left_hosts`]) y la conexión del elegido
+//! ([`super::Requests::open_left`], que contesta con
+//! [`SftpView::attach_left`]).
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use egui::RichText;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
+use crate::i18n::tr;
+use crate::sftp::{
+    Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
+};
+use crate::trf;
+
+/// Qué enseña un panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Place {
+    /// Este equipo, en el panel izquierdo.
+    Local,
+    /// Otro servidor, en el panel izquierdo.
+    Left,
+    /// El servidor de la pestaña, en el panel derecho.
+    Right,
+}
+
+/// Un panel con un servidor: su conexión y lo que se ve de él.
+pub(super) struct RemotePane {
+    pub(super) client: SftpClient,
+    /// Carpeta inicial del usuario en el servidor (para expandir `~`).
+    pub(super) home: String,
+    /// Lo que admite la conexión (SFTP: todo).
+    pub(super) features: Features,
+    /// Carpeta en la que abrir al conectar (la de un enlace sftp://, la
+    /// última que se vio de ese equipo…).
+    pub(super) start_dir: Option<String>,
+    /// FTP sin cifrar: pregunta antes de enviar la contraseña.
+    pub(super) plain_warning: Option<ftp::PlainPrompt>,
+    /// Carpeta que se ve y lo escrito en su barra de ruta.
+    pub(super) path: String,
+    pub(super) edit: String,
+    pub(super) entries: Vec<RemoteEntry>,
+    pub(super) sel: BTreeSet<String>,
+    pub(super) loading: bool,
+}
+
+impl RemotePane {
+    pub(super) fn new(client: SftpClient) -> Self {
+        Self {
+            client,
+            home: String::new(),
+            features: Features::SFTP,
+            start_dir: None,
+            plain_warning: None,
+            path: String::new(),
+            edit: String::new(),
+            entries: vec![],
+            sel: BTreeSet::new(),
+            loading: false,
+        }
+    }
+
+    /// Pide el contenido de una carpeta.
+    pub(super) fn list(&mut self, path: String) {
+        self.loading = true;
+        let _ = self.client.cmd.send(SftpCmd::List(path));
+    }
+
+    /// Una ruta del servidor con `~` expandido a la carpeta del usuario.
+    pub(super) fn expand_home(&self, path: &str) -> String {
+        match path.strip_prefix('~') {
+            Some(rest) if !self.home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+                format!("{}{rest}", self.home.trim_end_matches('/'))
+            }
+            _ => path.to_string(),
+        }
+    }
+
+    /// La conexión está lista: se va a la carpeta pedida o a la inicial.
+    pub(super) fn ready(&mut self, home: String) {
+        self.home = home.clone();
+        self.path = home.clone();
+        self.edit = home.clone();
+        self.list(home);
+        if let Some(dir) = self.start_dir.take() {
+            let dir = self.expand_home(&dir);
+            self.list(if dir.is_empty() { "/".into() } else { dir });
+        }
+    }
+
+    /// Ha llegado el contenido de una carpeta.
+    pub(super) fn listing(&mut self, path: String, entries: Vec<RemoteEntry>) {
+        self.loading = false;
+        if path != self.path {
+            self.sel.clear();
+        }
+        self.edit = path.clone();
+        self.path = path;
+        self.entries = entries;
+        let names: BTreeSet<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
+        self.sel.retain(|n| names.contains(n.as_str()));
+    }
+
+    /// Una orden falló: la barra de ruta vuelve a la carpeta que se ve.
+    pub(super) fn failed(&mut self) {
+        self.loading = false;
+        self.edit = self.path.clone();
+    }
+}
+
+/// Un equipo guardado que se puede abrir en el panel izquierdo (lo da la
+/// aplicación, que conoce el árbol).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaneHost {
+    pub id: Uuid,
+    pub name: String,
+    /// Su carpeta del árbol y `usuario@equipo:puerto`.
+    pub detail: String,
+    /// «SFTP» o «FTP».
+    pub protocol: &'static str,
+    pub favorite: bool,
+    /// Puesto entre las últimas conexiones (0, la última).
+    pub recent: Option<usize>,
+}
+
+/// El panel izquierdo cuando enseña otro servidor.
+pub(super) struct LeftHost {
+    pub(super) pane: RemotePane,
+    pub(super) state: SftpState,
+    pub(super) host: PaneHost,
+}
+
+/// El selector del panel izquierdo, abierto.
+#[derive(Default)]
+pub(super) struct HostPicker {
+    filter: String,
+    focused: bool,
+    /// Por qué se ha abierto (copiar a otro servidor), si no es a mano.
+    note: Option<String>,
+}
+
+/// Lo que se elige en el selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeftChoice {
+    Local,
+    Host(Uuid),
+}
+
+/// Lo que se arrastra de un panel a otro.
+#[derive(Debug, Clone)]
+pub(super) struct PaneDrag {
+    pub(super) from: Place,
+    pub(super) names: Vec<String>,
+}
+
+/// Última carpeta que se vio de cada equipo en el panel izquierdo (mientras
+/// dura la aplicación): al volver a elegirlo, se abre ahí.
+static LAST_FOLDERS: Mutex<Vec<(Uuid, String)>> = Mutex::new(Vec::new());
+const MAX_LAST_FOLDERS: usize = 64;
+
+fn remember_folder(id: Uuid, path: &str) {
+    let mut last = LAST_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    last.retain(|(other, _)| *other != id);
+    last.insert(0, (id, path.to_string()));
+    last.truncate(MAX_LAST_FOLDERS);
+}
+
+fn last_folder(id: Uuid) -> Option<String> {
+    let last = LAST_FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    last.iter()
+        .find(|(other, _)| *other == id)
+        .map(|(_, path)| path.clone())
+}
+
+/// Un botón con aspecto de desplegable: el texto y un triángulo a la
+/// derecha.
+fn dropdown(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+    let response = ui.add(egui::Button::new(text).right_text("   "));
+    let rect = response.rect;
+    let center = egui::pos2(rect.right() - 10.0, rect.center().y);
+    let size = 3.5;
+    let color = ui.visuals().widgets.style(&response).fg_stroke.color;
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            center + egui::vec2(-size, -size * 0.6),
+            center + egui::vec2(size, -size * 0.6),
+            center + egui::vec2(0.0, size * 0.8),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    response
+}
+
+impl SftpView {
+    pub(super) fn pane(&self, place: Place) -> Option<&RemotePane> {
+        match place {
+            Place::Right => Some(&self.remote),
+            Place::Left => self.left.as_deref().map(|left| &left.pane),
+            Place::Local => None,
+        }
+    }
+
+    pub(super) fn pane_mut(&mut self, place: Place) -> Option<&mut RemotePane> {
+        match place {
+            Place::Right => Some(&mut self.remote),
+            Place::Left => self.left.as_deref_mut().map(|left| &mut left.pane),
+            Place::Local => None,
+        }
+    }
+
+    /// Lo que enseña el panel izquierdo.
+    pub(super) fn left_place(&self) -> Place {
+        if self.left.is_some() {
+            Place::Left
+        } else {
+            Place::Local
+        }
+    }
+
+    /// La conexión de ese panel está lista.
+    pub(super) fn place_ready(&self, place: Place) -> bool {
+        match place {
+            Place::Right => self.state == SftpState::Ready,
+            Place::Left => self
+                .left
+                .as_ref()
+                .is_some_and(|left| left.state == SftpState::Ready),
+            Place::Local => true,
+        }
+    }
+
+    /// Cómo se nombra lo que enseña un panel.
+    pub(super) fn place_name(&self, place: Place) -> String {
+        match place {
+            Place::Local => tr("Este equipo").to_string(),
+            Place::Left => self
+                .left
+                .as_ref()
+                .map(|left| left.host.name.clone())
+                .unwrap_or_default(),
+            Place::Right if self.host.is_empty() => tr("el servidor").to_string(),
+            Place::Right => self.host.clone(),
+        }
+    }
+
+    /// Equipo guardado que enseña el panel izquierdo, si enseña uno.
+    pub fn left_session(&self) -> Option<Uuid> {
+        self.left.as_ref().map(|left| left.host.id)
+    }
+
+    /// Nombre del equipo del panel izquierdo, si enseña uno.
+    pub fn left_name(&self) -> Option<&str> {
+        self.left.as_ref().map(|left| left.host.name.as_str())
+    }
+
+    /// Texto emergente de la pestaña cuando enseña dos servidores.
+    pub fn tab_hint(&self) -> Option<String> {
+        let left = self.left.as_ref()?;
+        let right = match (self.host.is_empty(), self.host_detail.is_empty()) {
+            (true, _) => tr("el servidor").to_string(),
+            (false, true) => self.host.clone(),
+            (false, false) => format!("{} ({})", self.host, self.host_detail),
+        };
+        Some(trf!(
+            "Izquierda: {left} ({detail}, {protocol})\nDerecha: {right}\nArrastra para \
+             cambiarla de sitio; doble clic para renombrarla",
+            left = left.host.name,
+            detail = left.host.detail,
+            protocol = left.host.protocol,
+            right
+        ))
+    }
+
+    /// Equipos para el selector del panel izquierdo (respuesta de la
+    /// aplicación a [`super::Requests::left_hosts`]).
+    pub fn offer_hosts(&mut self, hosts: Vec<PaneHost>) {
+        self.hosts = Some(hosts);
+    }
+
+    /// Abre el selector del panel izquierdo.
+    pub(super) fn open_host_picker(&mut self, note: Option<String>) {
+        if self.dialog.is_some() {
+            return;
+        }
+        self.requests.left_hosts = true;
+        self.dialog = Some(Dialog::Hosts(Box::new(HostPicker {
+            note,
+            ..HostPicker::default()
+        })));
+    }
+
+    /// Lo elegido en el selector.
+    pub(super) fn choose_left(&mut self, choice: LeftChoice) {
+        match choice {
+            LeftChoice::Local => self.close_left(),
+            LeftChoice::Host(id) if self.left_session() == Some(id) => {
+                // El mismo: si se había caído, se vuelve a conectar.
+                if matches!(
+                    self.left.as_ref().map(|l| &l.state),
+                    Some(SftpState::Closed(_))
+                ) {
+                    self.requests.open_left = Some(id);
+                }
+            }
+            LeftChoice::Host(id) => self.requests.open_left = Some(id),
+        }
+    }
+
+    /// Pone en el panel izquierdo otro servidor, con la conexión que abre
+    /// la aplicación. Empieza en `start_dir` o, si no se da, en la última
+    /// carpeta que se vio de ese equipo (o en la inicial).
+    pub fn attach_left(&mut self, client: SftpClient, host: PaneHost, start_dir: Option<String>) {
+        self.close_left();
+        let mut pane = RemotePane::new(client);
+        pane.start_dir = start_dir.or_else(|| last_folder(host.id));
+        self.left = Some(Box::new(LeftHost {
+            pane,
+            state: SftpState::Connecting(tr("Conectando…").into()),
+            host,
+        }));
+        self.bookmarks.left.clear();
+        self.requests.title_changed = true;
+    }
+
+    /// La aplicación no ha podido conectar el panel izquierdo.
+    pub fn left_failed(&mut self, error: String) {
+        self.message = Some((error, true));
+    }
+
+    /// Transferencias en marcha que dependen del panel izquierdo.
+    fn left_transfers(&self) -> Vec<(u64, Place)> {
+        self.transfers
+            .iter()
+            .filter(|t| matches!(t.state, TransferState::Running))
+            .filter(|t| t.runner == Place::Left || t.kind == TransferKind::ToLeft)
+            .map(|t| (t.id, t.runner))
+            .collect()
+    }
+
+    /// Vuelve a enseñar este equipo a la izquierda: la conexión con el otro
+    /// servidor se cierra y lo que se copiaba con él se cancela.
+    pub(super) fn close_left(&mut self) {
+        let Some(left) = self.left.take() else {
+            return;
+        };
+        for (id, runner) in self.left_transfers() {
+            let client = match runner {
+                Place::Left => &left.pane.client,
+                _ => &self.remote.client,
+            };
+            let _ = client.cmd.send(SftpCmd::Cancel(id));
+        }
+        // (Las preguntas de esas copias ya no tienen a quién contestar.)
+        if !left.pane.path.is_empty() {
+            remember_folder(left.host.id, &left.pane.path);
+        }
+        self.bookmarks.left.clear();
+        self.bookmarks.left_locked = None;
+        self.requests.title_changed = true;
+    }
+
+    /// Ha llegado una carpeta del panel izquierdo: se recuerda.
+    pub(super) fn left_listed(&mut self) {
+        if let Some(left) = &self.left {
+            remember_folder(left.host.id, &left.pane.path);
+        }
+    }
+
+    /// Lleva lo seleccionado (`names`) de un panel al otro: subir, descargar
+    /// o, entre dos servidores, copiar de uno a otro.
+    pub(super) fn transfer_from(&mut self, from: Place, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        match (from, self.left_place()) {
+            (Place::Local, _) => self.request_transfer(true, names),
+            (Place::Right, Place::Local) => self.request_transfer(false, names),
+            (Place::Right, _) => self.copy_between(Place::Right, Place::Left, names),
+            (Place::Left, _) => self.copy_between(Place::Left, Place::Right, names),
+        }
+    }
+
+    /// Copia de un servidor al otro, a la carpeta que se ve en el destino.
+    /// La hace la tarea del origen, sobre el sistema de ficheros que le
+    /// presta la del destino.
+    pub(super) fn copy_between(&mut self, from: Place, to: Place, names: Vec<String>) {
+        if !self.place_ready(from) || !self.place_ready(to) {
+            self.message = Some((
+                tr("Los dos servidores tienen que estar conectados para copiar").to_string(),
+                true,
+            ));
+            return;
+        }
+        let (Some(source), Some(dest)) = (self.pane(from), self.pane(to)) else {
+            return;
+        };
+        let sources: Vec<String> = names.iter().map(|n| join_remote(&source.path, n)).collect();
+        let dest_dir = dest.path.clone();
+        let (reply, fs) = oneshot::channel();
+        let _ = dest.client.cmd.send(SftpCmd::ShareFs(reply));
+        let host = self.place_name(to);
+        let id = self.new_id();
+        let label = match &names[..] {
+            [name] => trf!("{name} ➡ {host}", name, host),
+            many => trf!("{n} elementos ➡ {host}", n = many.len(), host),
+        };
+        let kind = if to == Place::Left {
+            TransferKind::ToLeft
+        } else {
+            TransferKind::ToRight
+        };
+        let mut row = TransferRow::new(id, kind, label, id);
+        row.runner = from;
+        self.transfers.push(row);
+        if let Some(source) = self.pane(from) {
+            let _ = source.client.cmd.send(SftpCmd::CopyRemote {
+                id,
+                sources,
+                target: RemoteTarget::Fs(fs),
+                dest_dir,
+                host,
+                on_conflict: OnConflict::Ask,
+            });
+        }
+    }
+
+    /// El botón de la cabecera del panel izquierdo: qué enseña, y al
+    /// pulsarlo, el selector.
+    pub(super) fn left_selector(&mut self, ui: &mut egui::Ui) {
+        let text = match &self.left {
+            Some(left) => format!("🖧 {}", left.host.name),
+            None => format!("🖥 {}", tr("Este equipo")),
+        };
+        let hint = match &self.left {
+            Some(left) => trf!(
+                "{detail} · {protocol}. Pulsa para volver a este equipo o elegir otro servidor",
+                detail = left.host.detail,
+                protocol = left.host.protocol
+            ),
+            None => tr(
+                "Pulsa para enseñar aquí otro servidor guardado y copiar entre los dos \
+                 servidores",
+            )
+            .to_string(),
+        };
+        if dropdown(ui, RichText::new(text).strong())
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.open_host_picker(None);
+        }
+    }
+
+    /// El panel izquierdo con un servidor que aún no está listo: conectando
+    /// o con la conexión cerrada.
+    pub(super) fn left_status_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(left) = &self.left else {
+            return false;
+        };
+        let mut retry = false;
+        let mut back = false;
+        match &left.state {
+            SftpState::Ready => return false,
+            SftpState::Connecting(status) => {
+                let status = status.clone();
+                ui.horizontal(|ui| self.left_selector(ui));
+                ui.separator();
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                    if ui.button(tr("Cancelar")).clicked() {
+                        back = true;
+                    }
+                });
+            }
+            SftpState::Closed(error) => {
+                let error = error.clone();
+                ui.horizontal(|ui| self.left_selector(ui));
+                ui.separator();
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| {
+                    match error {
+                        Some(e) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                trf!("Conexión cerrada: {error}", error = e),
+                            );
+                        }
+                        None => {
+                            ui.label(tr("Conexión cerrada."));
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if ui.button(tr("⟳ Reconectar")).clicked() {
+                        retry = true;
+                    }
+                    if ui
+                        .button(format!("🖥 {}", tr("Volver a este equipo")))
+                        .clicked()
+                    {
+                        back = true;
+                    }
+                });
+            }
+        }
+        if retry && let Some(id) = self.left_session() {
+            self.requests.open_left = Some(id);
+        }
+        if back {
+            self.close_left();
+        }
+        true
+    }
+
+    /// El selector: este equipo o un equipo guardado, con búsqueda; los
+    /// favoritos y los últimos usados, arriba. `Some(..)` al elegir y
+    /// `Some(None)` al cancelar.
+    pub(super) fn host_picker_ui(
+        &self,
+        ui: &mut egui::Ui,
+        picker: &mut HostPicker,
+    ) -> Option<Option<LeftChoice>> {
+        ui.heading(tr("Panel izquierdo"));
+        if let Some(note) = &picker.note {
+            ui.label(RichText::new(note).strong());
+        }
+        ui.label(
+            RichText::new(tr(
+                "Este equipo u otro servidor guardado. Entre dos servidores, lo que pases de \
+                 un panel a otro se copia de servidor a servidor, a través de este equipo.",
+            ))
+            .weak(),
+        );
+        let running = self.left_transfers().len();
+        if running > 0 {
+            ui.colored_label(
+                crate::theme::warn_color(),
+                trf!(
+                    "Hay copias en marcha con el servidor de la izquierda ({n}): si cambias, \
+                     se cancelan.",
+                    n = running
+                ),
+            );
+        }
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut picker.filter)
+                .hint_text(tr("Buscar equipo…"))
+                .desired_width(f32::INFINITY),
+        );
+        if !picker.focused {
+            field.request_focus();
+            picker.focused = true;
+        }
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let needle = crate::palette::normalize(picker.filter.trim());
+        let matches = |host: &PaneHost| {
+            needle.is_empty()
+                || crate::palette::normalize(&format!("{} {}", host.name, host.detail))
+                    .contains(&needle)
+        };
+        let mut chosen = None;
+        let current = self.left_session();
+        egui::ScrollArea::vertical()
+            .id_salt("sftp_left_hosts")
+            .max_height(320.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let this = format!("🖥 {}", tr("Este equipo"));
+                if (needle.is_empty() || crate::palette::normalize(&this).contains(&needle))
+                    && ui.selectable_label(current.is_none(), this).clicked()
+                {
+                    chosen = Some(LeftChoice::Local);
+                }
+                let Some(hosts) = &self.hosts else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak(tr("Leyendo los equipos guardados…"));
+                    });
+                    return;
+                };
+                let shown: Vec<&PaneHost> = hosts.iter().filter(|h| matches(h)).collect();
+                if enter
+                    && !needle.is_empty()
+                    && let Some(first) = shown.first()
+                {
+                    chosen = Some(LeftChoice::Host(first.id));
+                }
+                let mut row = |ui: &mut egui::Ui, host: &PaneHost| {
+                    let resp = ui
+                        .horizontal(|ui| {
+                            let resp = ui.selectable_label(
+                                current == Some(host.id),
+                                format!("🖧 {}", host.name),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{} · {}", host.detail, host.protocol))
+                                        .weak(),
+                                )
+                                .truncate(),
+                            );
+                            resp
+                        })
+                        .inner;
+                    if resp.clicked() {
+                        chosen = Some(LeftChoice::Host(host.id));
+                    }
+                };
+                if needle.is_empty() {
+                    let favorites: Vec<&PaneHost> =
+                        shown.iter().copied().filter(|h| h.favorite).collect();
+                    let mut recents: Vec<&PaneHost> = shown
+                        .iter()
+                        .copied()
+                        .filter(|h| h.recent.is_some())
+                        .collect();
+                    recents.sort_by_key(|h| h.recent);
+                    for (title, list) in [
+                        (tr("⭐ Favoritos"), favorites),
+                        (tr("🕘 Recientes"), recents),
+                        (tr("Todos los equipos"), shown.clone()),
+                    ] {
+                        if list.is_empty() {
+                            continue;
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(title).strong());
+                        for host in list {
+                            row(ui, host);
+                        }
+                    }
+                } else {
+                    for host in &shown {
+                        row(ui, host);
+                    }
+                }
+                if hosts.is_empty() {
+                    ui.weak(tr("No hay equipos SSH, SFTP ni FTP guardados."));
+                } else if shown.is_empty() {
+                    ui.weak(tr("Ningún equipo coincide."));
+                }
+            });
+        ui.add_space(4.0);
+        let mut outcome = chosen.map(Some);
+        if ui.button(tr("Cancelar")).clicked() {
+            outcome = Some(None);
+        }
+        outcome
+    }
+}

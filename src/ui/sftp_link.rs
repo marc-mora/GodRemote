@@ -1,30 +1,32 @@
-//! Lo que las pestañas SFTP piden a la aplicación, que es quien conoce las
-//! demás pestañas, el árbol de equipos y los ajustes: los destinos posibles
-//! de una copia entre servidores y la conexión del elegido, que la pestaña
-//! que la recibe vuelva a leer su carpeta, y guardar y repartir los
-//! marcadores (los del servidor, con su equipo; los locales, en los ajustes).
+//! Lo que las pestañas SFTP piden a la aplicación, que es quien conoce el
+//! árbol de equipos, sabe conectar y guarda los ajustes: los equipos que se
+//! pueden abrir en el panel izquierdo y su conexión, el título de la
+//! pestaña, y guardar y repartir los marcadores (los de un servidor, con su
+//! equipo; los locales, en los ajustes).
 
-use super::sftp_view::{CopyTarget, SftpState, TargetKind};
-use super::{App, Tab, TabKind};
+use super::sftp_view::PaneHost;
+use super::{App, TabKind};
 use crate::i18n::tr;
-use crate::model::Node;
-use crate::sftp::RemoteTarget;
+use crate::model::{Node, Protocol, Session};
+use crate::sftp::{SftpClient, SftpSource};
 use crate::trf;
 
-/// Cómo se nombra el equipo de una pestaña.
-fn tab_host(tab: &Tab) -> String {
-    tab.session
-        .as_ref()
-        .map_or_else(|| tab.title.clone(), |s| s.display_name())
+/// Lo que se dice de un equipo guardado que no deja cambiar sus marcadores.
+fn shared_note() -> String {
+    tr(
+        "Es un equipo de una carpeta compartida: sus marcadores son los que publica quien la \
+         comparte",
+    )
+    .to_string()
 }
 
 impl App {
     /// Atiende a las pestañas SFTP (una vez por fotograma).
     pub(super) fn serve_sftp_tabs(&mut self) {
         self.save_sftp_bookmarks();
-        self.answer_copy_targets();
-        self.start_requested_copies();
-        self.refresh_copy_destinations();
+        self.answer_left_hosts();
+        self.open_left_panes();
+        self.name_sftp_tabs();
         self.hand_out_sftp_bookmarks();
         self.save_ftp_choices();
     }
@@ -40,14 +42,29 @@ impl App {
             if std::mem::take(&mut view.bookmarks.local_changed) {
                 local = Some(view.bookmarks.local.clone());
             }
-            if std::mem::take(&mut view.bookmarks.remote_changed)
-                && let Some(id) = tab.session.as_ref().map(|s| s.id)
-                // Lo de una carpeta compartida es de quien la publica.
-                && !crate::share::is_shared(id)
-                && let Some(Node::Session(session)) = self.tree.find_mut(id)
-            {
-                session.bookmarks = view.bookmarks.remote.clone();
-                tree_changed = true;
+            let right = tab.session.as_ref().map(|s| s.id);
+            let left = view.left_session();
+            for (changed, id, marks) in [
+                (
+                    std::mem::take(&mut view.bookmarks.remote_changed),
+                    right,
+                    &view.bookmarks.remote,
+                ),
+                (
+                    std::mem::take(&mut view.bookmarks.left_changed),
+                    left,
+                    &view.bookmarks.left,
+                ),
+            ] {
+                if changed
+                    && let Some(id) = id
+                    // Lo de una carpeta compartida es de quien la publica.
+                    && !crate::share::is_shared(id)
+                    && let Some(Node::Session(session)) = self.tree.find_mut(id)
+                {
+                    session.bookmarks = marks.clone();
+                    tree_changed = true;
+                }
             }
         }
         if tree_changed {
@@ -67,161 +84,207 @@ impl App {
         }
     }
 
-    /// Una pestaña quiere copiar a otro servidor: se le dan los destinos
-    /// posibles (las otras pestañas SFTP conectadas y los equipos SSH
-    /// guardados).
-    fn answer_copy_targets(&mut self) {
-        let Some((index, sources)) =
-            self.tabs
-                .iter_mut()
-                .enumerate()
-                .find_map(|(i, tab)| match &mut tab.kind {
-                    TabKind::Sftp(view) => view.requests.copy_targets.take().map(|s| (i, s)),
-                    _ => None,
-                })
-        else {
-            return;
+    /// Lo que se enseña de un equipo en el selector del panel izquierdo;
+    /// `None` si no se puede abrir en el explorador (no es SSH ni FTP, o es
+    /// FTP y esta edición no lo tiene).
+    fn pane_host(&self, session: &Session, path: &str, recents: &[uuid::Uuid]) -> Option<PaneHost> {
+        let protocol = match session.protocol {
+            p if p.is_ssh() => "SFTP",
+            Protocol::Ftp if crate::HAS_FTP => "FTP",
+            _ => return None,
         };
-        let own = self.tabs[index].id;
-        let mut targets = vec![];
-        for tab in &self.tabs {
-            let TabKind::Sftp(view) = &tab.kind else {
-                continue;
-            };
-            // Solo las que tienen SSH debajo (no las de FTP).
-            if tab.id == own || view.state != SftpState::Ready || !view.features().ssh {
-                continue;
-            }
-            let session = tab.session.as_ref();
-            let bookmarks = session
-                .map(|s| self.tree.session(s.id).unwrap_or(s).bookmarks.clone())
-                .unwrap_or_default();
-            targets.push(CopyTarget {
-                kind: TargetKind::Tab(tab.id),
-                name: tab.title.clone(),
-                detail: session.map(|s| s.target()).unwrap_or_default(),
-                folder: view.remote_folder().to_string(),
-                bookmarks,
-            });
+        let detail = match path.rsplit_once(" / ") {
+            Some((folder, _)) => format!("{folder} · {}", session.target()),
+            None => session.target(),
+        };
+        Some(PaneHost {
+            id: session.id,
+            name: session.display_name(),
+            detail,
+            protocol,
+            favorite: session.favorite,
+            recent: recents.iter().position(|id| *id == session.id),
+        })
+    }
+
+    /// Los equipos que se pueden abrir en el panel izquierdo.
+    fn pane_hosts(&self) -> Vec<PaneHost> {
+        let recents = self.org.recent_hosts();
+        self.tree
+            .session_paths()
+            .into_iter()
+            .filter_map(|(id, path)| {
+                let session = self.tree.resolved_session(id)?;
+                self.pane_host(&session, &path, &recents)
+            })
+            .collect()
+    }
+
+    /// Un selector del panel izquierdo se ha abierto: se le dan los equipos.
+    fn answer_left_hosts(&mut self) {
+        if !self
+            .tabs
+            .iter()
+            .any(|tab| matches!(&tab.kind, TabKind::Sftp(view) if view.requests.left_hosts))
+        {
+            return;
         }
-        for (id, path) in self.tree.session_paths() {
-            let Some(session) = self.tree.resolved_session(id) else {
-                continue;
-            };
-            if !session.protocol.is_ssh() {
-                continue;
+        let hosts = self.pane_hosts();
+        for tab in &mut self.tabs {
+            if let TabKind::Sftp(view) = &mut tab.kind
+                && std::mem::take(&mut view.requests.left_hosts)
+            {
+                view.offer_hosts(hosts.clone());
             }
-            let detail = match path.rsplit_once(" / ") {
-                Some((folder, _)) => format!("{folder} · {}", session.target()),
-                None => session.target(),
-            };
-            targets.push(CopyTarget {
-                kind: TargetKind::Session(id),
-                name: session.display_name(),
-                detail,
-                folder: "~".into(),
-                bookmarks: session.bookmarks.clone(),
-            });
-        }
-        if let TabKind::Sftp(view) = &mut self.tabs[index].kind {
-            view.open_copy_dialog(sources, targets);
         }
     }
 
-    /// Copias confirmadas: se consigue la conexión del destino y se lanzan.
-    fn start_requested_copies(&mut self) {
+    /// La conexión del panel izquierdo con `session`, por los mismos caminos
+    /// que al abrir su pestaña (saltos, proxy, baúl, KeePass o Bitwarden,
+    /// segundo factor…).
+    fn pane_client(&self, session: &Session) -> Result<SftpClient, String> {
+        if session.protocol == Protocol::Ftp {
+            return self.ftp_client(session);
+        }
+        let endpoint = self.endpoint_for(session)?;
+        Ok(crate::sftp::spawn(
+            self.rt.handle(),
+            SftpSource::Connect(Box::new(endpoint)),
+            self.prompter.clone(),
+        ))
+    }
+
+    /// Enseña a la izquierda de una pestaña SFTP un equipo guardado (al
+    /// reabrir las pestañas o un espacio de trabajo).
+    pub(super) fn open_left_pane(&mut self, tab: u64, host: uuid::Uuid) {
+        if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
+            self.connect_left(index, host);
+        }
+    }
+
+    /// Pestañas que quieren otro servidor a la izquierda: se conecta.
+    fn open_left_panes(&mut self) {
         for index in 0..self.tabs.len() {
             let request = match &mut self.tabs[index].kind {
-                TabKind::Sftp(view) => view.requests.copy.take(),
+                TabKind::Sftp(view) => view.requests.open_left.take(),
                 _ => None,
             };
-            let Some(request) = request else {
-                continue;
-            };
-            let resolved = match request.target {
-                TargetKind::Tab(id) => self
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .and_then(|tab| match &tab.kind {
-                        TabKind::Sftp(view) if view.state == SftpState::Ready => view
-                            .share_connection()
-                            .map(|handle| (RemoteTarget::Shared(handle), tab_host(tab))),
-                        _ => None,
-                    })
-                    .ok_or_else(|| {
-                        tr("La pestaña de destino ya no está abierta o no está conectada")
-                            .to_string()
-                    }),
-                TargetKind::Session(id) => match self.tree.resolved_session(id) {
-                    Some(session) => self.endpoint_for(&session).map(|endpoint| {
-                        (
-                            RemoteTarget::Connect(Box::new(endpoint)),
-                            session.display_name(),
-                        )
-                    }),
-                    None => Err(tr("Ese equipo ya no está en el árbol").to_string()),
-                },
-            };
-            if let TabKind::Sftp(view) = &mut self.tabs[index].kind {
-                match resolved {
-                    Ok((target, host)) => view.start_remote_copy(request, target, host),
-                    Err(e) => view.notify(e, true),
+            if let Some(id) = request {
+                self.connect_left(index, id);
+            }
+        }
+    }
+
+    /// Conecta el panel izquierdo de la pestaña `index` con el equipo `id`.
+    /// Cuenta como conectarse ahora (sale en los recientes), salvo al
+    /// reabrir las pestañas de la última vez.
+    fn connect_left(&mut self, index: usize, id: uuid::Uuid) {
+        let opened = match self.tree.resolved_session(id) {
+            Some(session) => {
+                let path = self
+                    .tree
+                    .session_paths()
+                    .into_iter()
+                    .find(|(other, _)| *other == id)
+                    .map(|(_, path)| path)
+                    .unwrap_or_default();
+                let recents = self.org.recent_hosts();
+                match self.pane_host(&session, &path, &recents) {
+                    Some(host) => self
+                        .pane_client(&session)
+                        .map(|client| (client, host, session)),
+                    None => Err(tr("Ese equipo no se puede abrir en el explorador").to_string()),
+                }
+            }
+            None => Err(tr("Ese equipo ya no está en el árbol").to_string()),
+        };
+        match opened {
+            Ok((client, host, session)) => {
+                self.note_recent(&session);
+                if let TabKind::Sftp(view) = &mut self.tabs[index].kind {
+                    view.attach_left(client, host, None);
+                }
+            }
+            Err(e) => {
+                if let TabKind::Sftp(view) = &mut self.tabs[index].kind {
+                    view.left_failed(e);
                 }
             }
         }
     }
 
-    /// Las pestañas que han recibido una copia vuelven a leer su carpeta.
-    fn refresh_copy_destinations(&mut self) {
-        let ids: Vec<u64> = self
-            .tabs
-            .iter_mut()
-            .filter_map(|tab| match &mut tab.kind {
-                TabKind::Sftp(view) => Some(std::mem::take(&mut view.requests.refresh_tabs)),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        for id in ids {
-            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
-                && let TabKind::Sftp(view) = &mut tab.kind
-            {
-                view.refresh_remote();
+    /// Cada pestaña SFTP sabe cómo se llama su equipo, y su título dice los
+    /// dos servidores cuando hay otro a la izquierda (salvo que el usuario
+    /// le haya puesto nombre).
+    fn name_sftp_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            let TabKind::Sftp(view) = &mut tab.kind else {
+                continue;
+            };
+            if let Some(session) = &tab.session {
+                let name = session.display_name();
+                if view.host != name {
+                    view.host = name;
+                    view.host_detail = session.target();
+                }
             }
+            if !std::mem::take(&mut view.requests.title_changed) || tab.renamed {
+                continue;
+            }
+            let right = tab
+                .session
+                .as_ref()
+                .map_or_else(|| view.host.clone(), |s| s.display_name());
+            let protocol = match tab.session.as_ref().map(|s| s.protocol) {
+                Some(Protocol::Ftp) => "FTP",
+                _ => "SFTP",
+            };
+            tab.title = match view.left_name() {
+                Some(left) => format!("{left} 🔀 {right}"),
+                None => format!("{right} ({protocol})"),
+            };
         }
     }
 
-    /// Cada pestaña SFTP recibe los marcadores de su equipo y los locales,
-    /// y sabe si puede cambiar los de su equipo.
+    /// Cada pestaña SFTP recibe los marcadores de sus equipos y los
+    /// locales, y sabe si puede cambiar los de sus equipos.
     fn hand_out_sftp_bookmarks(&mut self) {
         for tab in &mut self.tabs {
             let TabKind::Sftp(view) = &mut tab.kind else {
                 continue;
             };
             let saved = tab.session.as_ref().and_then(|s| self.tree.session(s.id));
-            let (remote, locked) = match (saved, tab.session.as_ref()) {
-                (Some(s), _) if crate::share::is_shared(s.id) => (
-                    &s.bookmarks[..],
-                    Some(tr(
-                        "Es un equipo de una carpeta compartida: sus marcadores son los que \
-                         publica quien la comparte",
-                    )),
-                ),
-                (Some(s), _) => (&s.bookmarks[..], None),
-                (None, _) => (
+            let (remote, locked) = match saved {
+                Some(s) if crate::share::is_shared(s.id) => (&s.bookmarks[..], Some(shared_note())),
+                Some(s) => (&s.bookmarks[..], None),
+                None => (
                     &[][..],
-                    Some(tr(
-                        "Solo se guardan marcadores de los equipos del árbol, y esta conexión \
-                         no está guardada",
-                    )),
+                    Some(
+                        tr(
+                            "Solo se guardan marcadores de los equipos del árbol, y esta conexión \
+                             no está guardada",
+                        )
+                        .to_string(),
+                    ),
                 ),
             };
             if view.bookmarks.remote != remote {
                 view.bookmarks.remote = remote.to_vec();
             }
-            if view.bookmarks.remote_locked.as_deref() != locked {
-                view.bookmarks.remote_locked = locked.map(str::to_string);
+            if view.bookmarks.remote_locked != locked {
+                view.bookmarks.remote_locked = locked;
+            }
+            let left = view.left_session().and_then(|id| self.tree.session(id));
+            let (marks, locked) = match left {
+                Some(s) if crate::share::is_shared(s.id) => (&s.bookmarks[..], Some(shared_note())),
+                Some(s) => (&s.bookmarks[..], None),
+                None => (&[][..], None),
+            };
+            if view.bookmarks.left != marks {
+                view.bookmarks.left = marks.to_vec();
+            }
+            if view.bookmarks.left_locked != locked {
+                view.bookmarks.left_locked = locked;
             }
             if view.bookmarks.local != self.settings.local_bookmarks {
                 view.bookmarks.local = self.settings.local_bookmarks.clone();

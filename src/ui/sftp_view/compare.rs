@@ -865,13 +865,13 @@ impl SftpView {
             return;
         }
         let id = self.new_id();
-        let _ = self.client.cmd.send(SftpCmd::SyncScan {
+        let _ = self.remote.client.cmd.send(SftpCmd::SyncScan {
             id,
             local: self.local_path.clone(),
-            remote: self.remote_path.clone(),
+            remote: self.remote.path.clone(),
         });
-        let mut compare = CompareView::new(id, self.local_path.clone(), self.remote_path.clone());
-        compare.can_hash = self.features.ssh;
+        let mut compare = CompareView::new(id, self.local_path.clone(), self.remote.path.clone());
+        compare.can_hash = self.remote.features.ssh;
         self.compare = Some(Box::new(compare));
     }
 
@@ -886,16 +886,17 @@ impl SftpView {
         match action {
             Action::Close => {
                 for id in compare.running() {
-                    let _ = self.client.cmd.send(SftpCmd::Cancel(id));
+                    let _ = self.remote.client.cmd.send(SftpCmd::Cancel(id));
                 }
                 self.compare = None;
             }
             Action::Rescan => {
                 for id in compare.running() {
-                    let _ = self.client.cmd.send(SftpCmd::Cancel(id));
+                    let _ = self.remote.client.cmd.send(SftpCmd::Cancel(id));
                 }
                 let id = self.new_id();
                 let _ = self
+                    .remote
                     .client
                     .cmd
                     .send(SftpCmd::SyncScan { id, local, remote });
@@ -905,7 +906,7 @@ impl SftpView {
             }
             Action::Hash(files) => {
                 let id = self.new_id();
-                let _ = self.client.cmd.send(SftpCmd::Checksums {
+                let _ = self.remote.client.cmd.send(SftpCmd::Checksums {
                     id,
                     local,
                     remote,
@@ -917,7 +918,7 @@ impl SftpView {
             }
             Action::CancelHash => {
                 if let Some(id) = compare.hashing {
-                    let _ = self.client.cmd.send(SftpCmd::Cancel(id));
+                    let _ = self.remote.client.cmd.send(SftpCmd::Cancel(id));
                 }
             }
             Action::Copy {

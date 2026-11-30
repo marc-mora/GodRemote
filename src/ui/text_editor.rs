@@ -3,20 +3,18 @@
 //! si el fichero ha cambiado en el servidor) y lo que la aplicación necesita
 //! para abrirlo y para no cerrarlo con cambios sin guardar.
 //!
-//! El texto se edita con el `TextEdit` de egui. Lo que se hace aquí para
-//! que aguante ficheros grandes es maquetar cada línea por separado y
-//! guardarla: al escribir solo se rehacen las líneas que cambian.
+//! El área de texto es propia ([`area`]): solo maqueta y resalta las líneas
+//! que se ven, para que un fichero de varios megas siga respondiendo.
+
+mod area;
 
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use egui::text::{
-    ByteIndex, CCursor, CCursorRange, CharIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping,
-};
-use egui::{Color32, FontId, Galley, Key, Modifiers, RichText, TextBuffer};
+use egui::text::TextFormat;
+use egui::{Color32, FontId, Key, Modifiers, RichText};
 
-use super::text_highlight::{Carry, Span, Token, highlight_line};
+use super::text_highlight::{Carry, Span, Token};
 use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::model::Session;
@@ -26,31 +24,36 @@ use crate::remote_edit::{
 };
 use crate::theme::{TermPalette, warn_color};
 use crate::trf;
+use area::{Area, Change, Kind, Lines};
 
 // --- El texto ---------------------------------------------------------------
 
-/// El texto que se edita. Cuenta sus cambios y adapta lo que se teclea al
-/// fichero: el tabulador inserta su sangría e Intro conserva la de la línea.
+/// El texto que se edita, con dónde empieza cada línea y lo que hace falta
+/// para resaltar cualquiera de ellas. Cuenta sus cambios y adapta lo que se
+/// teclea al fichero: el tabulador inserta su sangría e Intro conserva la
+/// de la línea.
 pub struct EditBuffer {
     text: String,
     /// Sube con cada cambio.
     version: u64,
     indent: Indent,
-    /// Solo hay ASCII: las posiciones en caracteres y en bytes coinciden (y
-    /// no hace falta recorrer el texto para pasar de unas a otras).
-    ascii: bool,
     /// Los `\r\n` que lleguen (al pegar) se dejan en `\n`.
     normalize_eol: bool,
+    lines: Lines,
+    carries: area::Carries,
 }
 
 impl EditBuffer {
     fn new(text: String, indent: Indent, normalize_eol: bool) -> Self {
+        let lines = Lines::of(&text);
+        let carries = area::Carries::new(lines.count());
         Self {
-            ascii: text.is_ascii(),
             text,
             version: 0,
             indent,
             normalize_eol,
+            lines,
+            carries,
         }
     }
 
@@ -58,150 +61,119 @@ impl EditBuffer {
         &self.text
     }
 
-    fn byte_of(&self, char_index: usize) -> usize {
-        self.byte_index_from_char_index(CharIndex(char_index)).0
-    }
-
-    fn char_of(&self, byte_index: usize) -> usize {
-        self.char_index_from_byte_index(ByteIndex(byte_index)).0
-    }
-
-    /// Sustituye un tramo (en bytes) por otro texto.
-    fn replace_range(&mut self, range: Range<usize>, with: &str) {
-        self.text.replace_range(range, with);
-        self.ascii = self.ascii && with.is_ascii();
-        self.version += 1;
+    fn lines(&self) -> &Lines {
+        &self.lines
     }
 
     fn line_start(&self, byte: usize) -> usize {
-        self.text.as_bytes()[..byte]
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |at| at + 1)
-    }
-}
-
-impl TextBuffer for EditBuffer {
-    fn is_mutable(&self) -> bool {
-        true
+        self.lines.start(self.lines.line_of(byte))
     }
 
-    fn as_str(&self) -> &str {
-        &self.text
-    }
-
-    fn insert_text(&mut self, text: &str, char_index: CharIndex) -> usize {
-        let at = self.byte_of(char_index.0);
-        let owned;
-        let text = match text {
+    /// Lo que se teclea en `at`, adaptado al fichero: el tabulador, hasta la
+    /// siguiente parada de la sangría; Intro, con la sangría de la línea
+    /// (la que queda a la izquierda del cursor); y los `\r` pegados, como
+    /// saltos de línea.
+    fn adapt(&self, at: usize, typed: &str) -> String {
+        match typed {
             "\t" => match self.indent {
-                Indent::Tabs => "\t",
+                Indent::Tabs => "\t".to_string(),
                 Indent::Spaces(width) => {
-                    // Hasta la siguiente parada de tabulación.
                     let width = usize::from(width.max(1));
                     let column = self.text[self.line_start(at)..at].chars().count();
-                    owned = " ".repeat(width - column % width);
-                    owned.as_str()
+                    " ".repeat(width - column % width)
                 }
             },
             "\n" => {
-                // La línea nueva empieza con la sangría de la que se deja.
                 let start = self.line_start(at);
                 let indent = self.text.as_bytes()[start..at]
                     .iter()
                     .take_while(|b| **b == b' ' || **b == b'\t')
                     .count();
-                owned = format!("\n{}", &self.text[start..start + indent]);
-                owned.as_str()
+                format!("\n{}", &self.text[start..start + indent])
             }
-            _ if self.normalize_eol && text.contains('\r') => {
-                owned = text.replace("\r\n", "\n").replace('\r', "\n");
-                owned.as_str()
+            _ if self.normalize_eol && typed.contains('\r') => {
+                typed.replace("\r\n", "\n").replace('\r', "\n")
             }
-            _ => text,
-        };
-        self.text.insert_str(at, text);
-        self.ascii = self.ascii && text.is_ascii();
-        self.version += 1;
-        text.chars().count()
-    }
-
-    fn delete_char_range(&mut self, char_range: Range<CharIndex>) {
-        let start = self.byte_of(char_range.start.0);
-        let end = self.byte_of(char_range.end.0);
-        if start < end {
-            self.text.drain(start..end);
-            self.version += 1;
+            _ => typed.to_string(),
         }
     }
 
-    fn byte_index_from_char_index(&self, char_index: CharIndex) -> ByteIndex {
-        if self.ascii {
-            return ByteIndex(char_index.0.min(self.text.len()));
+    /// Sustituye un tramo (en bytes) por otro texto, tal cual.
+    fn replace(&mut self, range: Range<usize>, with: &str) -> Change {
+        let removed = self.text[range.clone()].to_string();
+        self.text.replace_range(range.clone(), with);
+        let (line, gone, added) = self.lines.edit(range.start, removed.len(), with);
+        self.carries.edit(line, gone, added);
+        self.version += 1;
+        Change {
+            at: range.start,
+            removed,
+            inserted: with.to_string(),
         }
-        egui::text_selection::text_cursor_state::byte_index_from_char_index(&self.text, char_index)
     }
 
-    fn char_index_from_byte_index(&self, byte_index: ByteIndex) -> CharIndex {
-        if self.ascii {
-            return CharIndex(byte_index.0.min(self.text.len()));
-        }
-        egui::text_selection::text_cursor_state::char_index_from_byte_index(&self.text, byte_index)
-    }
-
-    fn clear(&mut self) {
-        self.text.clear();
-        self.ascii = true;
-        self.version += 1;
-    }
-
-    fn replace_with(&mut self, text: &str) {
-        // (Deshacer y rehacer pasan por aquí.)
-        text.clone_into(&mut self.text);
-        self.ascii = text.is_ascii();
-        self.version += 1;
-    }
-
-    fn take(&mut self) -> String {
-        self.ascii = true;
-        self.version += 1;
-        std::mem::take(&mut self.text)
-    }
-
-    fn decrease_indentation(&mut self, ccursor: &mut CCursor) {
-        let at = self.byte_of(ccursor.index.0);
-        let start = self.line_start(at);
-        let line = &self.text.as_bytes()[start..];
-        let remove = match (line.first(), self.indent) {
+    /// Lo que quita Mayús+Tab al principio de la línea `line`: un
+    /// tabulador o, como mucho, los espacios de un nivel.
+    fn dedent(&self, line: usize) -> Range<usize> {
+        let range = self.lines.range(line, self.text.len());
+        let bytes = &self.text.as_bytes()[range.clone()];
+        let remove = match (bytes.first(), self.indent) {
             (Some(b'\t'), _) => 1,
             (Some(b' '), indent) => {
                 let width = match indent {
                     Indent::Spaces(width) => usize::from(width.max(1)),
                     Indent::Tabs => 4,
                 };
-                line.iter().take(width).take_while(|b| **b == b' ').count()
+                bytes.iter().take(width).take_while(|b| **b == b' ').count()
             }
             _ => 0,
         };
-        if remove == 0 {
-            return;
-        }
-        self.text.drain(start..start + remove);
-        self.version += 1;
-        // El cursor se queda en su sitio del texto (o al principio de la
-        // línea, si estaba dentro de lo que se quita).
-        let moved = remove.min(at - start);
-        ccursor.index = CharIndex(ccursor.index.0 - moved);
+        range.start..range.start + remove
     }
 
-    fn type_id(&self) -> std::any::TypeId {
-        std::any::TypeId::of::<Self>()
+    /// Un nivel de sangría.
+    fn indent_unit(&self) -> String {
+        match self.indent {
+            Indent::Tabs => "\t".to_string(),
+            Indent::Spaces(width) => " ".repeat(usize::from(width.max(1))),
+        }
+    }
+
+    /// El texto, sus líneas y lo que recibe cada línea hasta `upto` para
+    /// resaltarla.
+    fn highlighted(
+        &mut self,
+        upto: usize,
+        syntax: Syntax,
+        spans: &mut Vec<Span>,
+    ) -> (&str, &Lines, &[Carry]) {
+        let carry = self
+            .carries
+            .upto(upto, &self.text, &self.lines, syntax, spans);
+        (&self.text, &self.lines, carry)
+    }
+
+    /// El cambio más pequeño que lleva del texto actual a `new`.
+    fn diff(&self, new: &str) -> (Range<usize>, Range<usize>) {
+        let old = self.text.as_bytes();
+        let mut prefix = common_prefix(old, new.as_bytes());
+        let mut suffix = common_suffix(&old[prefix..], &new.as_bytes()[prefix..]);
+        // En límites de carácter de los dos textos.
+        while !(self.text.is_char_boundary(prefix) && new.is_char_boundary(prefix)) {
+            prefix -= 1;
+        }
+        while !(self.text.is_char_boundary(old.len() - suffix)
+            && new.is_char_boundary(new.len() - suffix))
+        {
+            suffix -= 1;
+        }
+        (prefix..old.len() - suffix, prefix..new.len() - suffix)
     }
 }
 
-// --- Maquetado por líneas ----------------------------------------------------
+// --- Cómo se pinta -------------------------------------------------------------
 
-/// Con qué se pinta el texto: si algo de esto cambia, se rehace entero.
+/// Con qué se pinta el texto.
 #[derive(Clone, PartialEq)]
 struct Style {
     font: FontId,
@@ -209,7 +181,6 @@ struct Style {
     /// Color de cada tipo de trozo (véase [`token_index`]).
     colors: [Color32; 6],
     syntax: Syntax,
-    pixels_per_point: f32,
 }
 
 fn token_index(token: Token) -> usize {
@@ -255,7 +226,6 @@ impl Style {
                 HlColor::Yellow.resolve(palette),
             ],
             syntax,
-            pixels_per_point,
         }
     }
 
@@ -267,14 +237,6 @@ impl Style {
             ..Default::default()
         }
     }
-}
-
-struct Line {
-    /// Byte en el que empieza.
-    start: usize,
-    /// Lo que le llegó abierto de la línea anterior al resaltarla.
-    carry_in: Carry,
-    galley: Arc<Galley>,
 }
 
 fn common_prefix(a: &[u8], b: &[u8]) -> usize {
@@ -305,212 +267,6 @@ fn common_suffix(a: &[u8], b: &[u8]) -> usize {
         at += x.len();
     }
     at.min(a.len()).min(b.len())
-}
-
-/// El texto maquetado, línea a línea. Cada línea guarda su trozo ya
-/// resaltado y medido; cuando el texto cambia solo se rehacen las líneas
-/// distintas, y el conjunto se vuelve a unir (que es barato).
-#[derive(Default)]
-pub struct LayoutCache {
-    style: Option<Style>,
-    lines: Vec<Line>,
-    galley: Option<Arc<Galley>>,
-    /// La línea vacía, que es siempre la misma.
-    empty: Option<Arc<Galley>>,
-    /// Líneas rehechas la última vez que cambió algo.
-    relaid: usize,
-}
-
-impl LayoutCache {
-    fn layout_line(
-        &mut self,
-        ui: &egui::Ui,
-        line: &str,
-        spans: &[Span],
-        style: &Style,
-    ) -> Arc<Galley> {
-        if line.is_empty()
-            && let Some(empty) = &self.empty
-        {
-            return empty.clone();
-        }
-        let mut sections = Vec::with_capacity(spans.len().max(1));
-        let mut start = 0;
-        for (end, token) in spans {
-            sections.push(LayoutSection {
-                leading_space: 0.0,
-                byte_range: ByteIndex(start)..ByteIndex(*end),
-                format: style.format(*token),
-            });
-            start = *end;
-        }
-        if sections.is_empty() {
-            // Sin sección no tendría altura.
-            sections.push(LayoutSection {
-                leading_space: 0.0,
-                byte_range: ByteIndex(0)..ByteIndex(line.len()),
-                format: style.format(Token::Plain),
-            });
-        }
-        let job = LayoutJob {
-            text: line.to_owned(),
-            sections,
-            wrap: TextWrapping::no_max_width(),
-            keep_trailing_whitespace: true,
-            ..Default::default()
-        };
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        if line.is_empty() {
-            self.empty = Some(galley.clone());
-        }
-        galley
-    }
-
-    /// El texto maquetado con `style`. Si no ha cambiado nada, es el mismo
-    /// de la última vez.
-    fn galley(&mut self, ui: &egui::Ui, text: &str, style: &Style) -> Arc<Galley> {
-        if self.style.as_ref() != Some(style) {
-            *self = Self {
-                style: Some(style.clone()),
-                ..Default::default()
-            };
-        }
-        if let Some(galley) = &self.galley
-            && galley.job.text == text
-        {
-            return galley.clone();
-        }
-        self.update(ui, text, style)
-    }
-
-    fn update(&mut self, ui: &egui::Ui, text: &str, style: &Style) -> Arc<Galley> {
-        let old = self.galley.take();
-        let old_text = old.as_ref().map_or("", |galley| galley.job.text.as_str());
-        let old_lines = std::mem::take(&mut self.lines);
-        let mut lines: Vec<Line> = Vec::with_capacity(old_lines.len() + 8);
-
-        // Qué líneas de las de antes siguen valiendo: las anteriores a la
-        // primera que cambia (`head`) y las que empiezan después del último
-        // byte que cambia (`tail`).
-        let (head, tail) = if old_lines.is_empty() {
-            (0, 0)
-        } else {
-            let prefix = common_prefix(old_text.as_bytes(), text.as_bytes());
-            let suffix = common_suffix(&old_text.as_bytes()[prefix..], &text.as_bytes()[prefix..]);
-            let old_end = old_text.len() - suffix;
-            (
-                old_lines.partition_point(|line| line.start <= prefix) - 1,
-                old_lines.partition_point(|line| line.start <= old_end),
-            )
-        };
-        let shift = text.len() as isize - old_text.len() as isize;
-        let moved = |start: usize| (start as isize + shift) as usize;
-        let mut old_lines = old_lines.into_iter();
-        lines.extend(old_lines.by_ref().take(head));
-        let first_changed = {
-            let mut changed = old_lines.by_ref().take(tail - head);
-            let first = changed.next();
-            changed.for_each(drop);
-            first
-        };
-        let mut tail_lines = old_lines.peekable();
-        let (mut start, mut carry) =
-            first_changed.map_or((0, Carry::None), |line| (line.start, line.carry_in));
-        // Dónde empieza, en el texto nuevo, lo que no ha cambiado.
-        let stop = tail_lines.peek().map(|line| moved(line.start));
-        let mut spans = Vec::new();
-        let mut relaid = 0;
-        let mut redo = |cache: &mut Self, start: usize, end: usize, carry: Carry| {
-            let line = &text[start..end];
-            spans.clear();
-            let out = highlight_line(style.syntax, line, carry, &mut spans);
-            relaid += 1;
-            let galley = cache.layout_line(ui, line, &spans, style);
-            (
-                Line {
-                    start,
-                    carry_in: carry,
-                    galley,
-                },
-                out,
-            )
-        };
-
-        // Las líneas del tramo que ha cambiado.
-        loop {
-            let limit = stop.unwrap_or(text.len());
-            if stop.is_some() && start >= limit {
-                break;
-            }
-            let end = text.as_bytes()[start..limit]
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(limit, |at| start + at);
-            let (line, out) = redo(self, start, end, carry);
-            lines.push(line);
-            carry = out;
-            if end >= text.len() {
-                break;
-            }
-            start = end + 1;
-        }
-        // Las de después valen tal cual, salvo que ahora les llegue abierta
-        // (o cerrada) una cadena o un comentario: esas se vuelven a mirar.
-        while let Some(line) = tail_lines.next() {
-            let start = moved(line.start);
-            if line.carry_in == carry {
-                lines.push(Line { start, ..line });
-                lines.extend(tail_lines.map(|line| Line {
-                    start: moved(line.start),
-                    ..line
-                }));
-                break;
-            }
-            let end = tail_lines
-                .peek()
-                .map_or(text.len(), |next| moved(next.start) - 1);
-            let (line, out) = redo(self, start, end, carry);
-            lines.push(line);
-            carry = out;
-        }
-
-        let galleys: Vec<Arc<Galley>> = lines.iter().map(|line| line.galley.clone()).collect();
-        // (De las secciones ya no depende nada: basta con una.)
-        let job = LayoutJob {
-            text: text.to_owned(),
-            sections: vec![LayoutSection {
-                leading_space: 0.0,
-                byte_range: ByteIndex(0)..ByteIndex(text.len()),
-                format: style.format(Token::Plain),
-            }],
-            wrap: TextWrapping::no_max_width(),
-            keep_trailing_whitespace: true,
-            ..Default::default()
-        };
-        let galley = Arc::new(Galley::concat(
-            Arc::new(job),
-            &galleys,
-            style.pixels_per_point,
-        ));
-        self.lines = lines;
-        self.relaid = relaid;
-        self.galley = Some(galley.clone());
-        galley
-    }
-
-    fn line_count(&self) -> usize {
-        self.lines.len()
-    }
-
-    /// Tramo (en bytes, sin el salto) de la línea `index`.
-    fn line_range(&self, index: usize, text_len: usize) -> Range<usize> {
-        let start = self.lines.get(index).map_or(text_len, |line| line.start);
-        let end = self
-            .lines
-            .get(index + 1)
-            .map_or(text_len, |next| next.start - 1);
-        start..end.max(start)
-    }
 }
 
 // --- La vista ---------------------------------------------------------------
@@ -593,7 +349,8 @@ pub struct TextEditorView {
     syntax: Syntax,
     /// El resaltado lo ha elegido el usuario: una recarga no lo cambia.
     syntax_chosen: bool,
-    layout: LayoutCache,
+    /// Cursor, selección y deshacer del área de texto.
+    area: Area,
     saving: Saving,
     next_save: u64,
     /// Hora del último guardado.
@@ -605,10 +362,10 @@ pub struct TextEditorView {
     search: Search,
     /// Campo de «ir a línea», si está abierto, y si ya tiene el foco.
     goto: Option<(String, bool)>,
-    /// Línea y columna del cursor, y selección (en caracteres).
+    /// Línea y columna (en caracteres) del cursor, y selección (en bytes).
     cursor: (usize, usize),
     selection: Range<usize>,
-    /// Tramo (en caracteres) al que hay que llevar el cursor y la vista.
+    /// Tramo (en bytes) que hay que seleccionar y llevar a la vista.
     jump: Option<Range<usize>>,
     want_focus: bool,
     /// El texto acaba de llegar: historial de deshacer nuevo y cursor arriba.
@@ -647,7 +404,7 @@ impl TextEditorView {
             stamp: None,
             syntax: Syntax::Generic,
             syntax_chosen: false,
-            layout: LayoutCache::default(),
+            area: Area::default(),
             saving: Saving::Idle,
             next_save: 1,
             saved_at: None,
@@ -761,9 +518,11 @@ impl TextEditorView {
         }
     }
 
-    /// Sustituye el texto entero (como si se tecleara).
+    /// Sustituye el texto entero (como si se tecleara: se puede deshacer).
     pub fn set_text(&mut self, text: &str) {
-        self.buffer.replace_with(text);
+        let (old, new) = self.buffer.diff(text);
+        self.area
+            .edit(&mut self.buffer, old, &text[new], Kind::Other, 0.0);
         self.refresh_modified();
     }
 
@@ -974,9 +733,7 @@ impl TextEditorView {
     fn open_search(&mut self) {
         // Con algo seleccionado en una sola línea, se busca eso.
         if !self.selection.is_empty() {
-            let start = self.buffer.byte_of(self.selection.start);
-            let end = self.buffer.byte_of(self.selection.end);
-            let selected = &self.buffer.text[start..end];
+            let selected = &self.buffer.text[self.selection.clone()];
             if selected.len() <= 200 && !selected.contains('\n') {
                 self.search.query = selected.to_string();
             }
@@ -998,9 +755,7 @@ impl TextEditorView {
                 .and_then(|current| self.search.matches.get(current))
                 .cloned()
         {
-            let start = self.buffer.char_of(found.start);
-            let end = start + self.buffer.text[found].chars().count();
-            self.jump = Some(start..end);
+            self.jump = Some(found);
         }
         self.search.open = false;
         self.goto = None;
@@ -1038,21 +793,18 @@ impl TextEditorView {
             Some(current) if forward => (current + 1) % matches.len(),
             Some(current) => (current + matches.len() - 1) % matches.len(),
             None if forward => {
-                let from = self.buffer.byte_of(self.selection.start);
+                let from = self.selection.start;
                 let next = matches.partition_point(|m| m.start < from);
                 next % matches.len()
             }
             None => {
-                let from = self.buffer.byte_of(self.selection.start);
+                let from = self.selection.start;
                 let before = matches.partition_point(|m| m.start < from);
                 (before + matches.len() - 1) % matches.len()
             }
         };
         self.search.current = Some(index);
-        let found = matches[index].clone();
-        let start = self.buffer.char_of(found.start);
-        let end = start + self.buffer.text[found].chars().count();
-        self.jump = Some(start..end);
+        self.jump = Some(matches[index].clone());
     }
 
     /// Sustituye la coincidencia actual y pasa a la siguiente.
@@ -1065,20 +817,17 @@ impl TextEditorView {
         let range = self.search.matches[current].clone();
         let replacement = self.search.replacement.clone();
         let after = range.start + replacement.len();
-        self.buffer.replace_range(range, &replacement);
+        self.area
+            .edit(&mut self.buffer, range, &replacement, Kind::Other, 0.0);
         self.refresh_matches();
         // La siguiente, desde donde acaba lo que se ha puesto.
         let next = self.search.matches.partition_point(|m| m.start < after);
         if self.search.matches.is_empty() {
-            let at = self.buffer.char_of(after);
-            self.jump = Some(at..at);
+            self.jump = Some(after..after);
         } else {
             let index = next % self.search.matches.len();
             self.search.current = Some(index);
-            let found = self.search.matches[index].clone();
-            let start = self.buffer.char_of(found.start);
-            let end = start + self.buffer.text[found].chars().count();
-            self.jump = Some(start..end);
+            self.jump = Some(self.search.matches[index].clone());
         }
     }
 
@@ -1097,28 +846,26 @@ impl TextEditorView {
             from = found.end;
         }
         text.push_str(&self.buffer.text[from..]);
-        self.buffer.replace_with(&text);
+        // Un solo cambio (lo que va de la primera a la última), que se
+        // deshace de una vez.
+        let (old, new) = self.buffer.diff(&text);
+        self.area
+            .edit(&mut self.buffer, old, &text[new], Kind::Other, 0.0);
         self.refresh_matches();
         count
     }
 
     /// Lleva el cursor a una línea (desde 1) y, si se da, a una columna.
     pub fn go_to_line(&mut self, line: usize, column: usize) {
-        let text = &self.buffer.text;
-        let mut start = 0;
-        for _ in 1..line.max(1) {
-            match text[start..].find('\n') {
-                Some(at) => start += at + 1,
-                None => break,
-            }
-        }
-        let line_text = text[start..].split('\n').next().unwrap_or("");
+        let lines = self.buffer.lines();
+        let range = lines.range(line.max(1) - 1, self.buffer.text.len());
+        let line_text = &self.buffer.text[range.clone()];
         let offset: usize = line_text
             .chars()
             .take(column.saturating_sub(1))
             .map(char::len_utf8)
             .sum();
-        let at = self.buffer.char_of(start + offset);
+        let at = range.start + offset;
         self.jump = Some(at..at);
         self.want_focus = true;
     }
@@ -1533,7 +1280,7 @@ impl TextEditorView {
             let (line, column) = self.cursor;
             ui.label(trf!("Lín. {line}, col. {column}", line, column));
             ui.separator();
-            let lines = self.layout.line_count().max(1);
+            let lines = self.buffer.lines().count();
             ui.weak(match lines {
                 1 => tr("1 línea").to_string(),
                 n => trf!("{n} líneas", n),
@@ -1598,8 +1345,7 @@ impl TextEditorView {
         ui.painter().rect_filled(area, 0.0, palette.background);
 
         // Los números de línea, en una franja fija a la izquierda.
-        let galley = self.layout.galley(ui, &self.buffer.text, &style);
-        let digits = self.layout.line_count().max(1).to_string().len().max(3);
+        let digits = self.buffer.lines().count().to_string().len().max(3);
         let char_width = ui.fonts_mut(|f| f.glyph_width(&style.font, '0'));
         let gutter_width = ((digits as f32 + 1.5) * char_width).ceil();
         let mut gutter = area;
@@ -1607,173 +1353,52 @@ impl TextEditorView {
         let mut text_rect = area;
         text_rect.min.x = gutter.max.x;
 
-        let id = self.text_id();
         if self.fresh {
-            // Texto nuevo: sin historial de deshacer anterior (que, además,
-            // guarda copias enteras: con un fichero grande, pocas) y con el
+            // Texto nuevo: sin historial de deshacer anterior y con el
             // cursor al principio.
             self.fresh = false;
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            let copies = (32 * 1024 * 1024 / self.buffer.text.len().max(1)).clamp(10, 100);
-            state.set_undoer(egui::util::undoer::Undoer::with_settings(
-                egui::util::undoer::Settings {
-                    max_undos: copies,
-                    ..Default::default()
-                },
-            ));
-            state
-                .cursor
-                .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
-            state.store(ui.ctx(), id);
+            self.area.reset(&self.buffer.text);
         }
-        let jump = self.jump.take();
-        if let Some(range) = &jump {
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            // El cursor, al final de lo seleccionado.
-            state.cursor.set_char_range(Some(CCursorRange::two(
-                CCursor::new(range.start),
-                CCursor::new(range.end),
-            )));
-            state.store(ui.ctx(), id);
+        if let Some(range) = self.jump.take() {
+            self.area.select(range, self.buffer.text.len());
         }
         if self.search.open {
             self.refresh_matches();
         }
-
-        let margin = egui::Margin::symmetric(4, 2);
-        let content_width = galley.size().x + f32::from(margin.left + margin.right) + char_width;
-        let row_height = style.row_height;
+        let marks = area::Marks {
+            found: if self.search.open {
+                &self.search.matches
+            } else {
+                &[]
+            },
+            current: self.search.current,
+            weak: mix(palette.background, warn_color(), 0.35),
+            strong: mix(palette.background, warn_color(), 0.75),
+        };
         let want_focus = std::mem::take(&mut self.want_focus);
-        let output = ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
-            egui::ScrollArea::both()
-                // (Cada editor, con su desplazamiento.)
-                .id_salt(("remote_editor_scroll", self.uid))
-                .auto_shrink([false, false])
-                .show_viewport(ui, |ui, viewport| {
-                    // Hueco, bajo el texto, para marcar lo que se busca.
-                    let marks = ui.painter().add(egui::Shape::Noop);
-                    let width = content_width.max(viewport.width());
-                    let layout = &mut self.layout;
-                    let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap: f32| {
-                        layout.galley(ui, text.as_str(), &style)
-                    };
-                    let output = egui::TextEdit::multiline(&mut self.buffer)
-                        .id(id)
-                        .font(style.font.clone())
-                        .text_color(palette.foreground)
-                        .frame(egui::Frame::NONE.inner_margin(margin))
-                        .desired_width(width)
-                        .min_size(egui::vec2(width, viewport.height()))
-                        .cursor_at_end(false)
-                        .event_filter(egui::EventFilter {
-                            tab: true,
-                            horizontal_arrows: true,
-                            vertical_arrows: true,
-                            escape: true,
-                        })
-                        .layouter(&mut layouter)
-                        .show(ui);
-                    // El foco se da después de pintar el texto, para que no
-                    // le llegue la tecla con la que se pidió (Intro en «ir a
-                    // línea»). Pero egui deshace la selección de un texto sin
-                    // foco: se vuelve a poner, y en el fotograma siguiente,
-                    // ya con el foco, se queda.
-                    if want_focus {
-                        output.response.request_focus();
-                        if let Some(range) = &jump {
-                            let mut state = output.state.clone();
-                            state.cursor.set_char_range(Some(CCursorRange::two(
-                                CCursor::new(range.start),
-                                CCursor::new(range.end),
-                            )));
-                            state.store(ui.ctx(), id);
-                        }
-                    }
-                    let origin = output.galley_pos.to_vec2();
-                    if let Some(range) = &jump {
-                        // A la vista, con algo de margen alrededor.
-                        let from = output.galley.pos_from_cursor(CCursor::new(range.start));
-                        let to = output.galley.pos_from_cursor(CCursor::new(range.end));
-                        let target = from
-                            .union(to)
-                            .translate(origin)
-                            .expand2(egui::vec2(8.0 * char_width, 3.0 * row_height));
-                        // De golpe: recorrer miles de líneas con animación marea.
-                        ui.scroll_to_rect_animation(
-                            target,
-                            Some(egui::Align::Center),
-                            egui::style::ScrollAnimation::none(),
-                        );
-                    }
-                    (output, marks)
-                })
-                .inner
-        });
-        let (edit, marks) = output.inner;
-        let galley = edit.galley.clone();
-        let origin = edit.galley_pos.to_vec2();
+        let id = self.text_id();
+        let scroll_id = ("remote_editor_scroll", self.uid);
+        let shown = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                self.area.show(
+                    ui,
+                    id,
+                    scroll_id,
+                    &mut self.buffer,
+                    &style,
+                    marks,
+                    want_focus,
+                )
+            })
+            .inner;
 
-        // Dónde está el cursor. (Sin el foco en el texto —se está en la
-        // barra de búsqueda— el editor no lo dice: vale adonde se le llevó.)
-        let cursor_range = edit.cursor_range.or_else(|| {
-            let range = jump.as_ref()?;
-            Some(CCursorRange::two(
-                CCursor::new(range.start),
-                CCursor::new(range.end),
-            ))
-        });
-        if let Some(range) = cursor_range {
-            let sorted = range.as_sorted_char_range();
-            self.selection = sorted.start.0..sorted.end.0;
-            let at = galley.layout_from_cursor(range.primary);
-            self.cursor = (at.row + 1, at.column.0 + 1);
-        }
-
-        // Líneas a la vista.
-        let visible = text_rect.intersect(ui.clip_rect());
-        let rows = galley.rows.len();
-        let first = (((visible.top() - origin.y) / row_height).floor().max(0.0) as usize).min(rows);
-        let last = ((((visible.bottom() - origin.y) / row_height).ceil().max(0.0)) as usize)
-            .min(rows)
-            .max(first);
-
-        // Lo que se busca, marcado bajo el texto.
-        if self.search.open && !self.search.matches.is_empty() {
-            let text = &self.buffer.text;
-            let weak = mix(palette.background, warn_color(), 0.35);
-            let strong = mix(palette.background, warn_color(), 0.75);
-            let mut shapes = vec![];
-            for row_index in first..last {
-                let line = self.layout.line_range(row_index, text.len());
-                let row = &galley.rows[row_index];
-                let from = self.search.matches.partition_point(|m| m.end <= line.start);
-                for (index, found) in self.search.matches.iter().enumerate().skip(from) {
-                    if found.start >= line.end {
-                        break;
-                    }
-                    let start = found.start.max(line.start);
-                    let end = found.end.min(line.end);
-                    let column = text[line.start..start].chars().count();
-                    let length = text[start..end].chars().count();
-                    let left = row.x_offset(CharIndex(column));
-                    let right = row.x_offset(CharIndex(column + length));
-                    let rect = egui::Rect::from_min_max(
-                        egui::pos2(row.pos.x + left, row.pos.y),
-                        egui::pos2(row.pos.x + right, row.pos.y + row.height()),
-                    )
-                    .translate(origin);
-                    let color = if self.search.current == Some(index) {
-                        strong
-                    } else {
-                        weak
-                    };
-                    shapes.push(egui::Shape::rect_filled(rect, 2.0, color));
-                }
-            }
-            ui.painter()
-                .with_clip_rect(visible)
-                .set(marks, egui::Shape::Vec(shapes));
-        }
+        // Dónde está el cursor.
+        self.selection = self.area.selection();
+        let lines = self.buffer.lines();
+        let line = lines.line_of(self.area.cursor);
+        let start = lines.start(line);
+        let column = self.buffer.text[start..self.area.cursor].chars().count();
+        self.cursor = (line + 1, column + 1);
 
         // Números de línea.
         let painter = ui.painter_at(gutter);
@@ -1783,16 +1408,16 @@ impl TextEditorView {
             mix(palette.background, palette.foreground, 0.06),
         );
         let dim = mix(palette.foreground, palette.background, 0.55);
-        for row_index in first..last {
-            let row = &galley.rows[row_index];
-            let current = row_index + 1 == self.cursor.0;
+        let row_height = style.row_height;
+        for line in shown.first..shown.last {
+            let current = line + 1 == self.cursor.0;
             painter.text(
                 egui::pos2(
                     gutter.max.x - 0.75 * char_width,
-                    origin.y + row.pos.y + row.height() / 2.0,
+                    shown.top + (line as f32 + 0.5) * row_height,
                 ),
                 egui::Align2::RIGHT_CENTER,
-                row_index + 1,
+                line + 1,
                 style.font.clone(),
                 if current { palette.foreground } else { dim },
             );

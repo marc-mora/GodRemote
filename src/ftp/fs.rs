@@ -386,6 +386,10 @@ impl RemoteFs for FtpFs {
     type Reader = FtpReader;
     type Writer = FtpWriter;
 
+    fn share(self: &Arc<Self>) -> crate::sftp::fs::AnyFs {
+        crate::sftp::fs::AnyFs::Ftp(self.clone())
+    }
+
     async fn canonicalize(&self, path: &str) -> Result<String> {
         if path == "." {
             return Ok(self.home.clone());

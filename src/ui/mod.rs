@@ -200,6 +200,13 @@ pub struct SavedTab {
         skip_serializing_if = "Option::is_none"
     )]
     pub tmux: Option<crate::tmux::Mode>,
+    /// Un explorador con otro servidor en su panel izquierdo: ese equipo.
+    #[serde(
+        default,
+        rename = "panel_izquierdo",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub left: Option<Uuid>,
 }
 
 enum VaultDialog {
@@ -1222,6 +1229,10 @@ impl App {
                     TabKind::Terminal(term) => term.tmux.saved(),
                     _ => None,
                 },
+                left: match &tab.kind {
+                    TabKind::Sftp(view) => view.left_session(),
+                    _ => None,
+                },
             });
             ids.push(tab.id);
         }
@@ -1285,7 +1296,12 @@ impl App {
             opened.title = title.clone();
             opened.renamed = true;
         }
-        Some(opened.id)
+        let id = opened.id;
+        // Y un explorador, el servidor de su panel izquierdo.
+        if let Some(left) = tab.left {
+            self.open_left_pane(id, left);
+        }
+        Some(id)
     }
 
     /// Registro de sesión para un terminal nuevo, si los ajustes piden
@@ -2334,6 +2350,11 @@ impl App {
                             let resp = ui
                                 .selectable_label(self.active == i, label)
                                 .interact(egui::Sense::click_and_drag());
+                            // (Un explorador con dos servidores dice cuáles.)
+                            let sftp_hint = match &tab.kind {
+                                TabKind::Sftp(view) => view.tab_hint(),
+                                _ => None,
+                            };
                             let hover = if in_group {
                                 tr("Recibe lo que se escriba con la difusión activa")
                             } else if let Some(alert) = &tab.alert {
@@ -2342,6 +2363,8 @@ impl App {
                                 tr("Ha sonado la campana en este terminal")
                             } else if tab.unseen {
                                 tr("Hay salida nueva sin ver")
+                            } else if let Some(hint) = &sftp_hint {
+                                hint.as_str()
                             } else {
                                 tr("Arrastra para cambiarla de sitio; doble clic para renombrarla")
                             };

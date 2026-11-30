@@ -396,6 +396,7 @@ mod tests {
                 kind: kind.into(),
                 title: None,
                 tmux: None,
+                left: None,
             },
             label: label.into(),
         }

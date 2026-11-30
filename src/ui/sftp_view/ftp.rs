@@ -4,7 +4,7 @@
 use egui::RichText;
 use tokio::sync::oneshot;
 
-use super::SftpView;
+use super::{Place, SftpView};
 use crate::i18n::tr;
 use crate::trf;
 
@@ -18,8 +18,12 @@ pub(super) struct PlainPrompt {
 }
 
 impl SftpView {
-    pub(super) fn plain_warning_ui(&mut self, ctx: &egui::Context) {
-        let Some(prompt) = &mut self.plain_warning else {
+    /// El aviso de FTP sin cifrar de la conexión de un panel, si lo hay.
+    pub(super) fn plain_warning_ui(&mut self, ctx: &egui::Context, place: Place) {
+        let Some(prompt) = self
+            .pane_mut(place)
+            .and_then(|pane| pane.plain_warning.as_mut())
+        else {
             return;
         };
         let mut answer = None;
@@ -63,11 +67,17 @@ impl SftpView {
         let Some(go) = answer else {
             return;
         };
-        let Some(prompt) = self.plain_warning.take() else {
+        let Some(prompt) = self
+            .pane_mut(place)
+            .and_then(|pane| pane.plain_warning.take())
+        else {
             return;
         };
         if go && prompt.dont_warn {
-            self.requests.plain_ok = true;
+            match place {
+                Place::Left => self.requests.left_plain_ok = true,
+                _ => self.requests.plain_ok = true,
+            }
         }
         let _ = prompt.reply.send(go);
     }

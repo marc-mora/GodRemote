@@ -4,36 +4,6 @@
 pub(super) const T: super::Table = &[
     // --- Copiar de un servidor a otro ------------------------------------
     ("🔀 Copiar a otro servidor…", "🔀 Copy to another server…"),
-    (
-        "Copiar la selección a otro servidor: a otra pestaña SFTP abierta o a un equipo guardado. Los datos pasan por este equipo sin guardarse en el disco",
-        "Copy the selection to another server: to another open SFTP tab or to a saved host. The data passes through this computer without being stored on disk",
-    ),
-    ("Copiar a otro servidor", "Copy to another server"),
-    (
-        "{first}, {second} y {rest} más",
-        "{first}, {second} and {rest} more",
-    ),
-    ("Destino:", "Destination:"),
-    ("Buscar equipo o pestaña…", "Search host or tab…"),
-    ("Pestañas SFTP abiertas", "Open SFTP tabs"),
-    (
-        "Equipos guardados (se conecta para la copia)",
-        "Saved hosts (connects for the copy)",
-    ),
-    (
-        "No hay otras pestañas SFTP abiertas ni equipos SSH guardados.",
-        "There are no other open SFTP tabs and no saved SSH hosts.",
-    ),
-    ("Carpeta de destino:", "Destination folder:"),
-    ("Marcadores del destino", "Bookmarks of the destination"),
-    (
-        "Los datos pasan por este equipo en flujo, sin guardarse en el disco, sobre la conexión que ya tiene esa pestaña.",
-        "The data streams through this computer, without being stored on disk, over the connection that tab already has.",
-    ),
-    (
-        "Se conectará a ese equipo solo para la copia. Los datos pasan por este equipo en flujo, sin guardarse en el disco.",
-        "It will connect to that host just for the copy. The data streams through this computer without being stored on disk.",
-    ),
     ("{name} ➡ {host}", "{name} ➡ {host}"),
     ("{n} elementos ➡ {host}", "{n} items ➡ {host}"),
     ("No se ha copiado nada", "Nothing was copied"),
@@ -41,10 +11,6 @@ pub(super) const T: super::Table = &[
     ("{n} con errores", "{n} failed"),
     ("No se han podido copiar:", "Could not be copied:"),
     ("…y {n} más", "…and {n} more"),
-    (
-        "La pestaña de destino ya no está abierta o no está conectada",
-        "The destination tab is no longer open or not connected",
-    ),
     (
         "Ese equipo ya no está en el árbol",
         "That host is no longer in the tree",

@@ -19,6 +19,7 @@ mod rdp;
 mod rdp_extra;
 mod remote_editor;
 mod sftp_extra;
+mod sftp_panes;
 mod shortcuts;
 mod sync;
 mod tags;
@@ -52,6 +53,7 @@ pub(super) fn tables() -> &'static [Table] {
         rdp_extra::T,
         remote_editor::T,
         sftp_extra::T,
+        sftp_panes::T,
         shortcuts::T,
         sync::T,
         tags::T,

@@ -375,7 +375,7 @@ fn what_is_not_text_or_is_too_big_is_refused() {
     assert!(refused(&latin1).contains("UTF-8"));
     let big = env.file("grande.log", &vec![b'x'; MAX_FILE_SIZE + 1]);
     let message = refused(&big);
-    assert!(message.contains("1,0 MB"), "{message}");
+    assert!(message.contains("4,0 MB"), "{message}");
     let folder = env.dir.path().join("carpeta");
     std::fs::create_dir(&folder).unwrap();
     assert!(refused(&folder).contains("carpeta"));

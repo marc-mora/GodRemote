@@ -20,11 +20,14 @@ use crate::sftp::{join_remote, parent_remote};
 use crate::ssh::{Endpoint, Prompter, SshHandle};
 use crate::{mark, trf};
 
-/// Tamaño máximo de un fichero que se abre en el editor. Con el editor de
-/// texto de egui cada carácter cuesta unos 200 bytes de memoria una vez
-/// maquetado y hay operaciones (seleccionarlo todo, deshacer) que recorren el
-/// texto entero: con 1 MiB sigue respondiendo bien; con más, ya no.
-pub const MAX_FILE_SIZE: usize = 1024 * 1024;
+/// Tamaño máximo de un fichero que se abre en el editor. El área de texto
+/// solo maqueta y resalta las líneas que se ven, y deshacer guarda los
+/// cambios y no copias del texto, así que lo que crece con el tamaño es poco
+/// (el texto, una copia de lo guardado y dónde empieza cada línea). Lo que
+/// sí recorre el texto entero (buscar, reemplazar todo, comparar con lo
+/// guardado) tarda unos milisegundos con 4 MiB. Más allá, lo razonable es
+/// un editor de este equipo («📝 Editar»).
+pub const MAX_FILE_SIZE: usize = 4 * 1024 * 1024;
 
 /// Línea más larga que se admite. Una línea se maqueta y se dibuja entera:
 /// las de cientos de miles de caracteres (JSON minificado, volcados) dejan
@@ -379,8 +382,8 @@ impl Syntax {
 
 // --- Búsqueda -------------------------------------------------------------
 
-/// Coincidencias que se anotan como mucho (un texto de 1 MiB puede tener
-/// cientos de miles de una letra).
+/// Coincidencias que se anotan como mucho (un texto de 4 MiB puede tener
+/// millones de una letra).
 pub const MAX_MATCHES: usize = 50_000;
 
 /// Minúscula de un carácter, si es una sola (para comparar sin distinguir
@@ -410,11 +413,8 @@ pub fn find_all(text: &str, needle: &str, case_sensitive: bool) -> Vec<Range<usi
         return found;
     }
     let pattern: Vec<char> = needle.chars().map(fold).collect();
-    let mut skip_until = 0;
-    for (start, first) in text.char_indices() {
-        if start < skip_until || fold(first) != pattern[0] {
-            continue;
-        }
+    // Dónde acaba la coincidencia que empieza en `start`, si la hay.
+    let match_at = |start: usize| {
         let mut end = start;
         let mut matched = 0;
         for c in text[start..].chars() {
@@ -424,7 +424,39 @@ pub fn find_all(text: &str, needle: &str, case_sensitive: bool) -> Vec<Range<usi
             matched += 1;
             end += c.len_utf8();
         }
-        if matched == pattern.len() {
+        (matched == pattern.len()).then_some(end)
+    };
+    let first = pattern[0];
+    // Si empieza por un carácter ASCII, solo puede empezar donde esté ese
+    // byte (en mayúscula o minúscula): se buscan esos bytes, que es mucho
+    // más rápido que mirar carácter a carácter. Ningún carácter que no sea
+    // ASCII tiene como minúscula uno ASCII, salvo el signo de kelvin, que
+    // es una «k» (lo comprueba una prueba).
+    if first.is_ascii() && first != 'k' {
+        let bytes = text.as_bytes();
+        let (lower, upper) = (first as u8, first.to_ascii_uppercase() as u8);
+        let mut at = 0;
+        while let Some(offset) = bytes[at..].iter().position(|b| *b == lower || *b == upper) {
+            let start = at + offset;
+            match match_at(start) {
+                Some(end) => {
+                    found.push(start..end);
+                    if found.len() >= MAX_MATCHES {
+                        break;
+                    }
+                    at = end;
+                }
+                None => at = start + 1,
+            }
+        }
+        return found;
+    }
+    let mut skip_until = 0;
+    for (start, c) in text.char_indices() {
+        if start < skip_until || fold(c) != first {
+            continue;
+        }
+        if let Some(end) = match_at(start) {
             found.push(start..end);
             skip_until = end;
             if found.len() >= MAX_MATCHES {
@@ -1315,6 +1347,14 @@ mod tests {
         }
         assert_eq!(find_all(text, "ñandú", true).len(), 1);
         assert_eq!(find_all(text, "🐧", false), vec![21..25]);
+        // Solo el signo de kelvin, de todo lo que no es ASCII, tiene como
+        // minúscula un carácter ASCII (la búsqueda rápida cuenta con ello).
+        let to_ascii: Vec<char> = ('\u{80}'..=char::MAX)
+            .filter(|c| fold(*c).is_ascii())
+            .collect();
+        assert_eq!(to_ascii, ['\u{212A}']);
+        assert_eq!(find_all("xÑAx ña", "ñA", false), vec![1..4, 6..9]);
+        assert_eq!(find_all("Abc aBC abd", "abc", false), vec![0..3, 4..7]);
         // Una minúscula que ocupa distinto que su mayúscula no descoloca.
         let text = "\u{212A} kelvin";
         assert_eq!(find_all(text, "k", false), vec![0..3, 4..5]);

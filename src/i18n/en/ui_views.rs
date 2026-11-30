@@ -1072,7 +1072,6 @@ pub(super) const T: super::Table = &[
     ("Sincronizar {remote}", "Sync {remote}"),
     ("Conexión cerrada: {error}", "Connection closed: {error}"),
     ("Conexión SFTP cerrada.", "SFTP connection closed."),
-    ("Equipo local", "Local computer"),
     (
         "Subir la selección a la carpeta remota",
         "Upload the selection to the remote folder",

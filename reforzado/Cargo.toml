@@ -231,6 +231,10 @@ name = "sftp_servers"
 path = "../tests/sftp_servers.rs"
 
 [[test]]
+name = "sftp_panes"
+path = "../tests/sftp_panes.rs"
+
+[[test]]
 name = "sftp_bookmarks"
 path = "../tests/sftp_bookmarks.rs"
 

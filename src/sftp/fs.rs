@@ -138,16 +138,33 @@ pub trait RemoteFs: Send + Sync + 'static {
         let _ = path;
         async { Ok(None) }
     }
+    /// El mismo sistema de ficheros, para prestarlo a otra tarea (copiar de
+    /// un servidor a otro).
+    fn share(self: &Arc<Self>) -> AnyFs;
+    /// Se sabe que la conexión se ha perdido: no vale la pena seguir.
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 /// SFTP sobre una conexión SSH.
 pub struct SftpFs {
     pub sftp: Arc<SftpSession>,
+    /// La conexión de debajo, para saber si se ha perdido.
+    pub handle: Option<crate::ssh::SshHandle>,
 }
 
 impl RemoteFs for SftpFs {
     type Reader = File;
     type Writer = File;
+
+    fn share(self: &Arc<Self>) -> AnyFs {
+        AnyFs::Sftp(self.clone())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| h.is_closed())
+    }
 
     async fn canonicalize(&self, path: &str) -> Result<String> {
         Ok(self.sftp.canonicalize(path).await?.to_string())
@@ -247,5 +264,208 @@ impl RemoteFs for SftpFs {
         writer.flush().await?;
         writer.shutdown().await?;
         Ok(())
+    }
+}
+
+// --- Cualquiera de los dos -----------------------------------------------------
+
+/// El sistema de ficheros de una pestaña del explorador, sea SFTP o FTP:
+/// lo que una tarea presta a otra para copiar de un servidor a otro
+/// ([`super::SftpCmd::ShareFs`]).
+#[derive(Clone)]
+pub enum AnyFs {
+    Sftp(Arc<SftpFs>),
+    #[cfg(feature = "ftp")]
+    Ftp(Arc<crate::ftp::FtpFs>),
+}
+
+/// Lectura de un [`AnyFs`].
+pub enum AnyReader {
+    Sftp(File),
+    #[cfg(feature = "ftp")]
+    Ftp(crate::ftp::FtpReader),
+}
+
+/// Escritura de un [`AnyFs`].
+pub enum AnyWriter {
+    Sftp(File),
+    #[cfg(feature = "ftp")]
+    Ftp(crate::ftp::FtpWriter),
+}
+
+/// Lo mismo con cualquiera de los sistemas de ficheros.
+macro_rules! each {
+    ($fs:expr, $inner:ident => $body:expr) => {
+        match $fs {
+            AnyFs::Sftp($inner) => $body,
+            #[cfg(feature = "ftp")]
+            AnyFs::Ftp($inner) => $body,
+        }
+    };
+}
+
+/// Lectura o escritura con el otro sistema de ficheros: no debería pasar.
+#[cfg(feature = "ftp")]
+fn mismatched() -> anyhow::Error {
+    anyhow::anyhow!("lectura o escritura de otra conexión")
+}
+
+impl RemoteFs for AnyFs {
+    type Reader = AnyReader;
+    type Writer = AnyWriter;
+
+    fn share(self: &Arc<Self>) -> AnyFs {
+        (**self).clone()
+    }
+
+    fn is_closed(&self) -> bool {
+        each!(self, fs => fs.is_closed())
+    }
+
+    async fn canonicalize(&self, path: &str) -> Result<String> {
+        each!(self, fs => fs.canonicalize(path).await)
+    }
+
+    async fn read_dir(&self, path: &str) -> Result<Vec<Entry>> {
+        each!(self, fs => fs.read_dir(path).await)
+    }
+
+    async fn metadata(&self, path: &str) -> Result<Meta> {
+        each!(self, fs => fs.metadata(path).await)
+    }
+
+    async fn symlink_metadata(&self, path: &str) -> Result<Meta> {
+        each!(self, fs => fs.symlink_metadata(path).await)
+    }
+
+    async fn create_dir(&self, path: &str) -> Result<()> {
+        each!(self, fs => fs.create_dir(path).await)
+    }
+
+    async fn remove_file(&self, path: &str) -> Result<()> {
+        each!(self, fs => fs.remove_file(path).await)
+    }
+
+    async fn remove_dir(&self, path: &str) -> Result<()> {
+        each!(self, fs => fs.remove_dir(path).await)
+    }
+
+    async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        each!(self, fs => fs.rename(from, to).await)
+    }
+
+    async fn rename_over(&self, from: &str, to: &str) -> Result<()> {
+        each!(self, fs => fs.rename_over(from, to).await)
+    }
+
+    async fn set_permissions(&self, path: &str, mode: u32) -> Result<()> {
+        each!(self, fs => fs.set_permissions(path, mode).await)
+    }
+
+    async fn set_attrs(
+        &self,
+        path: &str,
+        permissions: Option<u32>,
+        mtime: Option<u32>,
+    ) -> Result<()> {
+        each!(self, fs => fs.set_attrs(path, permissions, mtime).await)
+    }
+
+    async fn open_read(&self, path: &str, offset: u64) -> Result<AnyReader> {
+        match self {
+            AnyFs::Sftp(fs) => Ok(AnyReader::Sftp(fs.open_read(path, offset).await?)),
+            #[cfg(feature = "ftp")]
+            AnyFs::Ftp(fs) => Ok(AnyReader::Ftp(fs.open_read(path, offset).await?)),
+        }
+    }
+
+    async fn finish_read(&self, reader: AnyReader) -> Result<()> {
+        match (self, reader) {
+            (AnyFs::Sftp(fs), AnyReader::Sftp(reader)) => fs.finish_read(reader).await,
+            #[cfg(feature = "ftp")]
+            (AnyFs::Ftp(fs), AnyReader::Ftp(reader)) => fs.finish_read(reader).await,
+            #[cfg(feature = "ftp")]
+            _ => Err(mismatched()),
+        }
+    }
+
+    async fn create(&self, path: &str) -> Result<AnyWriter> {
+        match self {
+            AnyFs::Sftp(fs) => Ok(AnyWriter::Sftp(fs.create(path).await?)),
+            #[cfg(feature = "ftp")]
+            AnyFs::Ftp(fs) => Ok(AnyWriter::Ftp(fs.create(path).await?)),
+        }
+    }
+
+    async fn append(&self, path: &str, offset: u64) -> Result<AnyWriter> {
+        match self {
+            AnyFs::Sftp(fs) => Ok(AnyWriter::Sftp(fs.append(path, offset).await?)),
+            #[cfg(feature = "ftp")]
+            AnyFs::Ftp(fs) => Ok(AnyWriter::Ftp(fs.append(path, offset).await?)),
+        }
+    }
+
+    async fn finish_write(&self, writer: AnyWriter) -> Result<()> {
+        match (self, writer) {
+            (AnyFs::Sftp(fs), AnyWriter::Sftp(writer)) => fs.finish_write(writer).await,
+            #[cfg(feature = "ftp")]
+            (AnyFs::Ftp(fs), AnyWriter::Ftp(writer)) => fs.finish_write(writer).await,
+            #[cfg(feature = "ftp")]
+            _ => Err(mismatched()),
+        }
+    }
+
+    async fn exact_mtime(&self, path: &str) -> Result<Option<u32>> {
+        each!(self, fs => fs.exact_mtime(path).await)
+    }
+}
+
+impl AsyncRead for AnyReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            AnyReader::Sftp(file) => std::pin::Pin::new(file).poll_read(cx, buf),
+            #[cfg(feature = "ftp")]
+            AnyReader::Ftp(reader) => std::pin::Pin::new(reader).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for AnyWriter {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            AnyWriter::Sftp(file) => std::pin::Pin::new(file).poll_write(cx, buf),
+            #[cfg(feature = "ftp")]
+            AnyWriter::Ftp(writer) => std::pin::Pin::new(writer).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            AnyWriter::Sftp(file) => std::pin::Pin::new(file).poll_flush(cx),
+            #[cfg(feature = "ftp")]
+            AnyWriter::Ftp(writer) => std::pin::Pin::new(writer).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            AnyWriter::Sftp(file) => std::pin::Pin::new(file).poll_shutdown(cx),
+            #[cfg(feature = "ftp")]
+            AnyWriter::Ftp(writer) => std::pin::Pin::new(writer).poll_shutdown(cx),
+        }
     }
 }

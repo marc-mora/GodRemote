@@ -27,6 +27,8 @@ struct Harness {
     events: Sender<EditEvent>,
     /// Textos pintados en el último fotograma y dónde.
     texts: Vec<(String, egui::Rect)>,
+    /// Lo que se ha copiado al portapapeles.
+    copied: Vec<String>,
     time: f64,
 }
 
@@ -42,6 +44,7 @@ impl Harness {
             cmds,
             events,
             texts: vec![],
+            copied: vec![],
             time: 0.0,
         }
     }
@@ -89,6 +92,11 @@ impl Harness {
         let view = &mut self.view;
         let mut output = self.ctx.run_ui(input, |ui| view.ui(ui));
         output.textures_delta.clear();
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied.push(text.clone());
+            }
+        }
         fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
                 egui::Shape::Text(text) => {
@@ -223,221 +231,101 @@ fn go_to_end(h: &mut Harness) {
 
 // --- El texto ---------------------------------------------------------------
 
+/// Teclea `typed` en `at` como lo haría el área: adaptado al fichero.
+/// Devuelve los bytes puestos.
+fn type_at(buffer: &mut EditBuffer, at: usize, typed: &str) -> usize {
+    let adapted = buffer.adapt(at, typed);
+    buffer.replace(at..at, &adapted);
+    adapted.len()
+}
+
 #[test]
 fn tab_inserts_what_the_file_uses() {
     let mut spaces = EditBuffer::new("a:\n".into(), Indent::Spaces(4), true);
     // Al principio de una línea: una sangría entera.
-    assert_eq!(spaces.insert_text("\t", CharIndex(3)), 4);
+    assert_eq!(type_at(&mut spaces, 3, "\t"), 4);
     assert_eq!(spaces.text(), "a:\n    ");
     // A media línea: hasta la siguiente parada.
-    spaces.insert_text("xy", CharIndex(7));
-    assert_eq!(spaces.insert_text("\t", CharIndex(9)), 2);
+    type_at(&mut spaces, 7, "xy");
+    assert_eq!(type_at(&mut spaces, 9, "\t"), 2);
     assert_eq!(spaces.text(), "a:\n    xy  ");
+    // Las columnas son caracteres, no bytes.
     let mut two = EditBuffer::new("ñ".into(), Indent::Spaces(2), true);
-    assert_eq!(two.insert_text("\t", CharIndex(1)), 1);
+    assert_eq!(type_at(&mut two, 2, "\t"), 1);
     assert_eq!(two.text(), "ñ ");
     let mut tabs = EditBuffer::new("a".into(), Indent::Tabs, true);
-    assert_eq!(tabs.insert_text("\t", CharIndex(0)), 1);
+    assert_eq!(type_at(&mut tabs, 0, "\t"), 1);
     assert_eq!(tabs.text(), "\ta");
     // Un tabulador pegado dentro de otro texto no se toca.
-    assert_eq!(spaces.insert_text("a\tb", CharIndex(0)), 3);
+    assert_eq!(type_at(&mut spaces, 0, "a\tb"), 3);
     assert!(spaces.text().starts_with("a\tb"));
+    assert_eq!(spaces.indent_unit(), "    ");
+    assert_eq!(tabs.indent_unit(), "\t");
 }
 
 #[test]
 fn enter_keeps_the_indentation_and_shift_tab_removes_it() {
     let mut buffer = EditBuffer::new("servidor:\n    puerto: 80".into(), Indent::Spaces(4), true);
-    let end = buffer.text().chars().count();
-    assert_eq!(buffer.insert_text("\n", CharIndex(end)), 5);
+    let end = buffer.text().len();
+    assert_eq!(type_at(&mut buffer, end, "\n"), 5);
     assert_eq!(buffer.text(), "servidor:\n    puerto: 80\n    ");
     // En una línea sin sangría, solo el salto.
-    assert_eq!(buffer.insert_text("\n", CharIndex(9)), 1);
+    assert_eq!(type_at(&mut buffer, 9, "\n"), 1);
     assert_eq!(buffer.text(), "servidor:\n\n    puerto: 80\n    ");
     // Con el cursor dentro de la sangría, solo la que queda a su izquierda.
     let mut buffer = EditBuffer::new("\t\tx".into(), Indent::Tabs, true);
-    assert_eq!(buffer.insert_text("\n", CharIndex(1)), 2);
+    assert_eq!(type_at(&mut buffer, 1, "\n"), 2);
     assert_eq!(buffer.text(), "\t\n\t\tx");
 
-    let mut buffer = EditBuffer::new("a\n      b\n\tc\nd".into(), Indent::Spaces(4), true);
-    let mut cursor = CCursor::new(8);
-    buffer.decrease_indentation(&mut cursor);
-    assert_eq!(buffer.text(), "a\n  b\n\tc\nd");
-    assert_eq!(cursor.index, CharIndex(4));
-    // Quedan dos espacios: se quitan los que hay.
-    buffer.decrease_indentation(&mut cursor);
-    assert_eq!(buffer.text(), "a\nb\n\tc\nd");
-    assert_eq!(cursor.index, CharIndex(2));
-    buffer.decrease_indentation(&mut cursor);
-    assert_eq!(buffer.text(), "a\nb\n\tc\nd");
-    let mut cursor = CCursor::new(6);
-    buffer.decrease_indentation(&mut cursor);
-    assert_eq!(buffer.text(), "a\nb\nc\nd");
-    assert_eq!(cursor.index, CharIndex(5));
+    // Mayús+Tab: un nivel, o lo que haya.
+    let buffer = EditBuffer::new("a\n      b\n  c\n\td\n".into(), Indent::Spaces(4), true);
+    assert_eq!(buffer.dedent(0), 0..0);
+    assert_eq!(buffer.dedent(1), 2..6);
+    assert_eq!(buffer.dedent(2), 10..12);
+    assert_eq!(buffer.dedent(3), 14..15);
+    assert_eq!(buffer.dedent(4), 17..17);
 }
 
 #[test]
-fn the_buffer_counts_changes_and_handles_wide_characters() {
+fn the_buffer_counts_changes_and_keeps_its_lines() {
     let mut buffer = EditBuffer::new("abc".into(), Indent::Spaces(4), true);
-    assert!(buffer.ascii);
     let version = buffer.version;
-    buffer.insert_text("ñ🐧", CharIndex(1));
-    assert_eq!(buffer.text(), "añ🐧bc");
-    assert!(!buffer.ascii);
+    let change = buffer.replace(1..1, "ñ🐧\nx");
+    assert_eq!(buffer.text(), "añ🐧\nxbc");
     assert!(buffer.version > version);
-    // Posiciones en caracteres, no en bytes.
-    assert_eq!(buffer.byte_of(3), 7);
-    assert_eq!(buffer.char_of(7), 3);
-    buffer.delete_char_range(CharIndex(1)..CharIndex(3));
-    assert_eq!(buffer.text(), "abc");
-    let version = buffer.version;
-    buffer.delete_char_range(CharIndex(2)..CharIndex(2));
-    assert_eq!(buffer.version, version);
-    // Lo pegado desde Windows llega con `\r\n`.
-    buffer.insert_text("1\r\n2\r3", CharIndex(3));
-    assert_eq!(buffer.text(), "abc1\n2\n3");
-    // En un fichero con finales mezclados no se toca nada.
-    let mut mixed = EditBuffer::new(String::new(), Indent::Tabs, false);
-    mixed.insert_text("1\r\n2", CharIndex(0));
-    assert_eq!(mixed.text(), "1\r\n2");
-    // Deshacer sustituye el texto entero.
-    buffer.replace_with("ño");
-    assert_eq!(buffer.text(), "ño");
-    assert!(!buffer.ascii);
-    assert_eq!(buffer.take(), "ño");
-    assert!(buffer.text().is_empty() && buffer.ascii);
-    buffer.replace_range(0..0, "xyz");
-    buffer.replace_range(1..2, "é");
-    assert_eq!(buffer.text(), "xéz");
-    assert!(!buffer.ascii);
-}
-
-// --- Maquetado ----------------------------------------------------------------
-
-/// Ejecuta `run` dentro de un fotograma de egui, con sus tipos de letra.
-fn with_ui(mut run: impl FnMut(&egui::Ui, &Style)) {
-    let ctx = egui::Context::default();
-    let mut output = ctx.run_ui(Default::default(), |ui| {
-        let palette = crate::theme::terminal_palette();
-        let style = Style::current(ui, &palette, Syntax::Shell);
-        run(ui, &style);
-    });
-    output.textures_delta.clear();
-}
-
-fn row_texts(galley: &Galley) -> Vec<String> {
-    galley.rows.iter().map(|row| row.text()).collect()
-}
-
-#[test]
-fn every_line_is_one_row_of_the_same_height() {
-    with_ui(|ui, style| {
-        let mut cache = LayoutCache::default();
-        for text in [
-            "",
-            "\n",
-            "uno",
-            "uno\n",
-            "uno\n\ndos",
-            "\n\n\n",
-            "a\r\nb\rc\n",
-            "ñandú 🐧 中文\n\tsangrado\n",
-        ] {
-            let galley = cache.galley(ui, text, style);
-            let lines: Vec<&str> = text.split('\n').collect();
-            assert_eq!(galley.rows.len(), lines.len(), "{text:?}");
-            assert_eq!(cache.line_count(), lines.len(), "{text:?}");
-            assert_eq!(galley.text(), text);
-            for (index, row) in galley.rows.iter().enumerate() {
-                assert_eq!(row.height(), style.row_height, "{text:?} fila {index}");
-                let top = index as f32 * style.row_height;
-                assert!((row.pos.y - top).abs() < 0.01, "{text:?} fila {index}");
-                assert_eq!(row.ends_with_newline, index + 1 < lines.len());
-                // Un carácter por posición: el cursor cae donde debe.
-                assert_eq!(row.glyphs.len(), lines[index].chars().count(), "{text:?}");
-                let range = cache.line_range(index, text.len());
-                assert_eq!(&text[range], lines[index]);
-            }
+    assert_eq!(
+        change,
+        Change {
+            at: 1,
+            removed: String::new(),
+            inserted: "ñ🐧\nx".into()
         }
-    });
+    );
+    assert_eq!(buffer.lines().count(), 2);
+    assert_eq!(buffer.lines().range(1, buffer.text().len()), 8..11);
+    assert_eq!(buffer.line_start(9), 8);
+    let change = buffer.replace(1..9, "");
+    assert_eq!(change.removed, "ñ🐧\nx");
+    assert_eq!(buffer.text(), "abc");
+    assert_eq!(buffer.lines().count(), 1);
+    // Lo pegado desde Windows llega con `\r\n`.
+    assert_eq!(buffer.adapt(3, "1\r\n2\r3"), "1\n2\n3");
+    // En un fichero con finales mezclados no se toca nada.
+    let mixed = EditBuffer::new(String::new(), Indent::Tabs, false);
+    assert_eq!(mixed.adapt(0, "1\r\n2"), "1\r\n2");
+    // El cambio más pequeño entre dos textos, en límites de carácter.
+    let buffer = EditBuffer::new("uno ñandú tres".into(), Indent::Tabs, true);
+    assert_eq!(buffer.diff("uno ñu tres"), (6..11, 6..7));
+    assert_eq!(buffer.diff("uno ñandú tres"), (16..16, 16..16));
+    let buffer = EditBuffer::new("aé".into(), Indent::Tabs, true);
+    // («é» y «è» empiezan por el mismo byte: no se parte el carácter.)
+    assert_eq!(buffer.diff("aè"), (1..3, 1..3));
 }
 
-#[test]
-fn only_the_lines_that_change_are_laid_out_again() {
-    with_ui(|ui, style| {
-        let mut cache = LayoutCache::default();
-        let mut text: String = (0..500).map(|n| format!("linea {n} = valor\n")).collect();
-        cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 501);
-        // Sin cambios no se toca nada (ni se recalcula).
-        let before = cache.galley(ui, &text, style);
-        assert!(Arc::ptr_eq(&before, &cache.galley(ui, &text, style)));
-
-        // Una letra en medio.
-        let at = text.find("linea 250").unwrap();
-        text.insert(at + 3, 'X');
-        let galley = cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 1);
-        assert_eq!(galley.rows[250].text(), "linXea 250 = valor");
-        // Las demás filas son las mismas de antes, no copias.
-        assert!(Arc::ptr_eq(&galley.rows[0].row, &before.rows[0].row));
-        assert!(Arc::ptr_eq(&galley.rows[400].row, &before.rows[400].row));
-
-        // Una línea nueva: la partida y la nueva.
-        text.insert(at + 4, '\n');
-        let galley = cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 2);
-        assert_eq!(galley.rows.len(), 502);
-        assert_eq!(row_texts(&galley)[250..252], ["linX", "ea 250 = valor"]);
-        // Unir dos líneas.
-        text.remove(at + 4);
-        let galley = cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 1);
-        assert_eq!(galley.rows.len(), 501);
-        // Borrar un bloque de líneas enteras.
-        let from = text.find("linea 100").unwrap();
-        let to = text.find("linea 200").unwrap();
-        text.replace_range(from..to, "");
-        let galley = cache.galley(ui, &text, style);
-        assert!(cache.relaid <= 1, "{}", cache.relaid);
-        assert_eq!(galley.rows.len(), 401);
-        assert_eq!(galley.rows[100].text(), "linea 200 = valor");
-        // Añadir al final y al principio.
-        text.push_str("fin");
-        cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 1);
-        text.insert_str(0, "# cabecera\n");
-        let galley = cache.galley(ui, &text, style);
-        assert!(cache.relaid <= 2, "{}", cache.relaid);
-        assert_eq!(galley.rows[0].text(), "# cabecera");
-        assert_eq!(galley.rows.last().unwrap().text(), "fin");
-
-        // Abrir una cadena (shell) cambia el color de todo lo que sigue…
-        let at = text.find("linea 300").unwrap();
-        text.insert(at, '"');
-        let lines = text.split('\n').count();
-        let open_line = text[..at].matches('\n').count();
-        cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, lines - open_line);
-        // …y, dentro de ella, escribir vuelve a costar una línea.
-        text.insert(at + 1, 'z');
-        cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, 1);
-        // Al cerrarla dos líneas más abajo, el resto recupera su color.
-        let close = text.find("linea 302").unwrap();
-        text.insert(close, '"');
-        cache.galley(ui, &text, style);
-        assert_eq!(cache.relaid, lines - open_line - 2);
-
-        // Otro estilo (el resaltado, el tema): todo de nuevo.
-        let mut other = style.clone();
-        other.syntax = Syntax::Config;
-        cache.galley(ui, &text, &other);
-        assert_eq!(cache.relaid, lines);
-    });
-}
+// --- Líneas, resaltado y deshacer -------------------------------------------------
 
 #[test]
-fn updating_by_parts_gives_the_same_as_laying_out_from_scratch() {
+fn lines_and_highlighting_follow_every_change() {
     // Un generador fijo: la prueba es siempre la misma.
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move |below: usize| {
@@ -459,44 +347,93 @@ fn updating_by_parts_gives_the_same_as_laying_out_from_scratch() {
         "x=1",
         "\t",
         "if",
-        "\r\n",
         "$V",
         "\\",
         "línea entera con cosas # y comentario\n",
     ];
-    with_ui(|ui, style| {
-        let mut cache = LayoutCache::default();
-        let mut text: String = (0..40).map(|n| format!("echo \"{n}\" # nota\n")).collect();
-        for round in 0..400 {
-            let mut at = next(text.len() + 1);
-            while !text.is_char_boundary(at) {
-                at -= 1;
-            }
-            if round % 3 == 2 {
-                let mut end = (at + next(30)).min(text.len());
-                while !text.is_char_boundary(end) {
-                    end += 1;
-                }
-                text.replace_range(at..end, "");
-            } else {
-                text.insert_str(at, pieces[next(pieces.len())]);
-            }
-            if round % 50 == 49 {
-                text.clear();
-            }
-            let galley = cache.galley(ui, &text, style);
-            let fresh = LayoutCache::default().galley(ui, &text, style);
-            assert_eq!(galley.rows.len(), text.split('\n').count(), "ronda {round}");
-            assert!(
-                *galley == *fresh,
-                "ronda {round}: difiere de maquetar de cero\n{text:?}"
-            );
-            let starts: Vec<usize> = cache.lines.iter().map(|line| line.start).collect();
-            let mut expected = vec![0];
-            expected.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-            assert_eq!(starts, expected, "ronda {round}");
+    let mut buffer = EditBuffer::new(
+        (0..40).map(|n| format!("echo \"{n}\" # nota\n")).collect(),
+        Indent::Tabs,
+        true,
+    );
+    let mut spans = vec![];
+    for round in 0..600 {
+        let text = buffer.text().to_string();
+        let mut at = next(text.len() + 1);
+        while !text.is_char_boundary(at) {
+            at -= 1;
         }
-    });
+        let mut end = if round % 3 == 2 {
+            (at + next(30)).min(text.len())
+        } else {
+            at
+        };
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        if round % 100 == 99 {
+            (at, end) = (0, text.len());
+        }
+        buffer.replace(at..end, pieces[next(pieces.len())]);
+        let text = buffer.text().to_string();
+        assert_eq!(*buffer.lines(), Lines::of(&text), "ronda {round}");
+        // A veces se miran solo unas líneas de arriba: lo de debajo queda
+        // pendiente, y debe salir bien igualmente cuando se pida.
+        let lines = buffer.lines().count();
+        let upto = if round % 4 == 0 {
+            next(lines)
+        } else {
+            lines - 1
+        };
+        let (_, _, carry) = buffer.highlighted(upto, Syntax::Shell, &mut spans);
+        let carry = carry.to_vec();
+        let mut fresh = area::Carries::new(lines);
+        let expected = fresh
+            .upto(upto, &text, &Lines::of(&text), Syntax::Shell, &mut spans)
+            .to_vec();
+        assert_eq!(carry, expected, "ronda {round}\n{text:?}");
+    }
+}
+
+#[test]
+fn only_the_lines_that_change_are_highlighted_again() {
+    let text: String = (0..500).map(|n| format!("linea {n} = valor\n")).collect();
+    let mut buffer = EditBuffer::new(text, Indent::Tabs, true);
+    let mut spans = vec![];
+    let mut relaid = |buffer: &mut EditBuffer| {
+        let last = buffer.lines().count() - 1;
+        buffer.highlighted(last, Syntax::Shell, &mut spans);
+        buffer.carries.relaid
+    };
+    assert_eq!(relaid(&mut buffer), 500);
+    // Sin cambios no se mira nada.
+    assert_eq!(relaid(&mut buffer), 0);
+    // Una letra en medio: esa línea (lo que deja abierto no cambia).
+    let at = buffer.text().find("linea 250").unwrap();
+    buffer.replace(at + 3..at + 3, "X");
+    assert_eq!(relaid(&mut buffer), 1);
+    // Una línea nueva: la partida y la nueva.
+    buffer.replace(at + 4..at + 4, "\n");
+    assert_eq!(relaid(&mut buffer), 2);
+    // Borrar un bloque de líneas enteras.
+    let from = buffer.text().find("linea 100").unwrap();
+    let to = buffer.text().find("linea 200").unwrap();
+    buffer.replace(from..to, "");
+    assert!(relaid(&mut buffer) <= 1);
+    // Abrir una cadena cambia lo que recibe todo lo que sigue…
+    let at = buffer.text().find("linea 300").unwrap();
+    buffer.replace(at..at, "\"");
+    let lines = buffer.lines().count();
+    let open_line = buffer.lines().line_of(at);
+    assert_eq!(relaid(&mut buffer), lines - 1 - open_line);
+    // …y al cerrarla dos líneas más abajo, el resto vuelve a lo de antes.
+    let close = buffer.text().find("linea 302").unwrap();
+    buffer.replace(close..close, "\"");
+    assert_eq!(relaid(&mut buffer), lines - 1 - open_line - 2);
+    // Otro resaltado: todo de nuevo.
+    let last = buffer.lines().count() - 1;
+    buffer.highlighted(last, Syntax::Config, &mut spans);
+    assert_eq!(buffer.carries.relaid, last);
 }
 
 #[test]
@@ -520,7 +457,199 @@ fn common_parts_of_two_texts() {
     assert_eq!(common_suffix(&a, &b), 2000 - 1235);
 }
 
+#[test]
+fn words_are_whole_runs_of_letters_or_signs() {
+    let text = "  let año_1 = foo(bar);\nsiguiente";
+    let (_, next) = area::words_for_tests(text, 0);
+    assert_eq!(&text[..next], "  let");
+    let (_, next) = area::words_for_tests(text, 5);
+    assert_eq!(&text[5..next], " año_1");
+    let (previous, _) = area::words_for_tests(text, 13);
+    assert_eq!(&text[previous..13], "año_1 ");
+    // Al final de una línea, el salto es un paso por sí mismo.
+    let end = text.find('\n').unwrap();
+    assert_eq!(area::words_for_tests(text, end).1, end + 1);
+    assert_eq!(area::words_for_tests(text, end + 1).0, end);
+    assert_eq!(area::words_for_tests(text, 0).0, 0);
+    assert_eq!(area::words_for_tests(text, text.len()).1, text.len());
+}
+
+/// Los rectángulos de los textos pintados que son líneas del fichero.
+fn painted_lines<'a>(h: &'a Harness, lines: &[&str]) -> Vec<&'a egui::Rect> {
+    lines
+        .iter()
+        .map(|line| {
+            &h.texts
+                .iter()
+                .find(|(text, _)| text == line)
+                .unwrap_or_else(|| panic!("no se ve {line:?} entre {:?}", h.painted()))
+                .1
+        })
+        .collect()
+}
+
+#[test]
+fn every_line_is_painted_on_its_own_row_of_the_same_height() {
+    let text = "uno\n\tdos ñandú 🐧 中文\n\"cadena\nabierta\" # nota\nfin";
+    let h = Harness::open("/tmp/a.sh", text.as_bytes());
+    let rects = painted_lines(
+        &h,
+        &[
+            "uno",
+            "\tdos ñandú 🐧 中文",
+            "\"cadena",
+            "abierta\" # nota",
+            "fin",
+        ],
+    );
+    let height = rects[0].height();
+    for pair in rects.windows(2) {
+        assert!(
+            (pair[1].top() - pair[0].top() - height).abs() < 0.01,
+            "{rects:?}"
+        );
+        assert!((pair[1].left() - pair[0].left()).abs() < 0.01);
+    }
+    // Las líneas que no se ven no se maquetan ni se pintan.
+    let long: String = (1..=5000).map(|n| format!("línea {n}\n")).collect();
+    let h = Harness::open("/tmp/largo.txt", long.as_bytes());
+    assert!(h.sees("línea 1") && h.sees("línea 20"));
+    assert!(!h.sees_part("línea 200"), "{:?}", h.painted());
+    let painted = h
+        .texts
+        .iter()
+        .filter(|(t, _)| t.starts_with("línea "))
+        .count();
+    assert!(painted < 100, "{painted}");
+}
+
 // --- La vista ---------------------------------------------------------------
+
+#[test]
+fn keys_and_the_clipboard_move_select_and_edit() {
+    let mut h = Harness::open("/tmp/notas.txt", b"uno dos\ntres\ncuatro\n");
+    let shift_ctrl = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    // Mayús+Fin selecciona hasta el final de la línea, y se corta.
+    h.key(Key::End, Modifiers::SHIFT);
+    assert_eq!(h.view.selection, 0..7);
+    h.frame_with(vec![Event::Cut], Modifiers::NONE);
+    h.frame();
+    assert_eq!(h.copied, ["uno dos"]);
+    assert_eq!(h.view.text(), "\ntres\ncuatro\n");
+    // Pegar va donde está el cursor (con sus `\r\n` arreglados).
+    h.frame_with(vec![Event::Paste("uno\r\ndos".into())], Modifiers::NONE);
+    h.frame();
+    assert_eq!(h.view.text(), "uno\ndos\ntres\ncuatro\n");
+    // De palabra en palabra, seleccionando, y copiar.
+    h.key(Key::Home, CTRL);
+    h.key(Key::ArrowRight, shift_ctrl);
+    assert_eq!(h.view.selection, 0..3);
+    h.frame_with(vec![Event::Copy], Modifiers::NONE);
+    assert_eq!(h.copied.last().map(String::as_str), Some("uno"));
+    // Una flecha sola deja la selección en uno de sus extremos.
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(h.view.selection, 3..3);
+    // Ctrl+Retroceso borra la palabra; Supr, la letra siguiente (el salto).
+    h.key(Key::Backspace, CTRL);
+    assert_eq!(h.view.text(), "\ndos\ntres\ncuatro\n");
+    h.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(h.view.text(), "dos\ntres\ncuatro\n");
+    // Abajo conserva la columna (o lo más cerca que se pueda).
+    h.key(Key::End, Modifiers::NONE);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(h.sees("Lín. 2, col. 4"), "{:?}", h.painted());
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(h.sees("Lín. 3, col. 4"), "{:?}", h.painted());
+    // Varias líneas seleccionadas: Tab las sangra todas y Mayús+Tab quita
+    // lo sangrado.
+    h.key(Key::Home, CTRL);
+    h.key(Key::ArrowDown, Modifiers::SHIFT);
+    h.key(Key::ArrowDown, Modifiers::SHIFT);
+    h.key(Key::End, Modifiers::SHIFT);
+    h.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(h.view.text(), "    dos\n    tres\n    cuatro\n");
+    assert_eq!(h.view.selection, 0..27);
+    h.key(Key::Tab, Modifiers::SHIFT);
+    assert_eq!(h.view.text(), "dos\ntres\ncuatro\n");
+    // Y todo se deshace paso a paso.
+    h.key(Key::Z, CTRL);
+    assert_eq!(h.view.text(), "    dos\n    tres\n    cuatro\n");
+    h.key(Key::A, CTRL);
+    assert_eq!(h.view.selection, 0..h.view.text().len());
+    // Lo tecleado sustituye a lo seleccionado.
+    h.type_text("fin");
+    assert_eq!(h.view.text(), "fin");
+}
+
+#[test]
+fn the_mouse_places_the_cursor_and_selects() {
+    let mut h = Harness::open("/tmp/notas.txt", b"primera linea\nsegunda linea\n");
+    let rect = *painted_lines(&h, &["segunda linea"])[0];
+    let at = |column: f32| egui::pos2(rect.left() + rect.width() * column / 13.0, rect.center().y);
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    // Pulsar entre dos letras pone ahí el cursor.
+    h.frame_with(vec![Event::PointerMoved(at(8.0))], Modifiers::NONE);
+    h.frame_with(vec![press(at(8.0), true)], Modifiers::NONE);
+    h.frame_with(vec![press(at(8.0), false)], Modifiers::NONE);
+    h.settle();
+    assert!(h.sees("Lín. 2, col. 9"), "{:?}", h.painted());
+    // Arrastrar selecciona.
+    h.time += 1.0;
+    h.frame_with(vec![press(at(0.0), true)], Modifiers::NONE);
+    h.frame_with(vec![Event::PointerMoved(at(7.0))], Modifiers::NONE);
+    h.frame_with(vec![press(at(7.0), false)], Modifiers::NONE);
+    h.settle();
+    assert_eq!(&h.view.text()[h.view.selection.clone()], "segunda");
+    // Doble clic, la palabra.
+    h.time += 1.0;
+    for pressed in [true, false, true, false] {
+        h.frame_with(vec![press(at(10.0), pressed)], Modifiers::NONE);
+    }
+    h.settle();
+    assert_eq!(&h.view.text()[h.view.selection.clone()], "linea");
+}
+
+#[test]
+fn undo_keeps_the_changes_not_copies_of_the_text() {
+    let mut buffer = EditBuffer::new("x".repeat(1_000_000), Indent::Tabs, true);
+    let mut area = Area::default();
+    area.reset(buffer.text());
+    // Lo tecleado seguido es un solo paso; tras una pausa, otro.
+    for (n, time) in [(0, 0.0), (1, 0.3), (2, 0.6), (3, 3.0)] {
+        area.edit(&mut buffer, n..n, "a", Kind::Typing, time);
+    }
+    assert_eq!(area.history.size(), (2, 4));
+    // El retroceso seguido, también.
+    area.edit(&mut buffer, 3..4, "", Kind::Backspace, 3.1);
+    area.edit(&mut buffer, 2..3, "", Kind::Backspace, 3.2);
+    assert_eq!(area.history.size().0, 3);
+    area.undo(&mut buffer);
+    assert!(buffer.text().starts_with("aaaax"));
+    area.undo(&mut buffer);
+    assert!(buffer.text().starts_with("aaax"));
+    area.redo(&mut buffer);
+    assert!(buffer.text().starts_with("aaaax"));
+    // Cambiar mucho texto muchas veces no guarda copias enteras: como
+    // mucho lo que cabe en el límite, olvidando lo más antiguo.
+    for round in 0..100 {
+        let fill = if round % 2 == 0 { "y" } else { "x" };
+        let all = 0..buffer.text().len();
+        area.edit(&mut buffer, all, &fill.repeat(1_000_000), Kind::Other, 10.0);
+    }
+    let (steps, bytes) = area.history.size();
+    assert!(bytes <= area::History::MAX_BYTES, "{bytes}");
+    assert!(steps < 100, "{steps}");
+    area.undo(&mut buffer);
+    assert!(buffer.text().starts_with('y'));
+}
 
 #[test]
 fn a_file_is_loaded_shown_and_typed_into() {
@@ -970,7 +1099,8 @@ fn search_walks_the_matches_and_counts_them() {
     assert!(h.sees("3 de 3"), "{:?}", h.painted());
     h.key(Key::Escape, Modifiers::NONE);
     assert!(!h.sees("Buscar:"));
-    assert_eq!(h.view.selection, 38..44);
+    // (En bytes: la «í» de antes ocupa dos.)
+    assert_eq!(h.view.selection, 39..45);
     // Con algo seleccionado, al volver a buscar se propone eso…
     h.view.search.query.clear();
     h.key(Key::F, CTRL);
@@ -1132,10 +1262,56 @@ fn odd_files_are_shown_without_trouble() {
     }
 }
 
-/// Medida de rendimiento con un fichero del tamaño máximo. No comprueba
-/// nada que dependa del reloj: escribe lo que tarda cada cosa.
+/// Un fichero de prueba de casi [`remote_edit::MAX_FILE_SIZE`], de uno de
+/// tres tipos: un registro (muchas líneas cortas), JSON y código de shell.
+fn largest_file(kind: &str) -> (String, String) {
+    let mut text = String::with_capacity(remote_edit::MAX_FILE_SIZE);
+    let mut n = 0usize;
+    while text.len() < remote_edit::MAX_FILE_SIZE - 200 {
+        n += 1;
+        match kind {
+            "log" => text.push_str(&format!(
+                "2026-11-30T10:{:02}:{:02}.{:03}Z INFO  web[{}]: GET /api/v1/items/{n} 200 {} ms\n",
+                n / 60 % 60,
+                n % 60,
+                n % 1000,
+                1000 + n % 7,
+                n % 97
+            )),
+            "json" => text.push_str(&format!(
+                "  {{\"id\": {n}, \"nombre\": \"elemento {n}\", \"activo\": {}, \"precio\": {}.{:02}, \"etiquetas\": [\"a\", \"b\"]}},\n",
+                n.is_multiple_of(2),
+                n % 500,
+                n % 100
+            )),
+            _ => text.push_str(&match n % 6 {
+                0 => "# Comprueba el servicio y lo reinicia si hace falta\n".to_string(),
+                1 => "if [ \"$estado\" != \"activo\" ]; then\n".to_string(),
+                2 => format!("    systemctl restart \"servicio-{}\"  # reinicio\n", n % 50),
+                3 => "    echo 'reiniciado' >> /var/log/vigilante.log\n".to_string(),
+                4 => "fi\n".to_string(),
+                _ => "\n".to_string(),
+            }),
+        }
+    }
+    let name = match kind {
+        "log" => "/var/log/app.log",
+        "json" => "/srv/datos.json",
+        _ => "/usr/local/bin/vigilante.sh",
+    };
+    if kind == "json" {
+        text.insert_str(0, "[\n");
+        text.push_str("  {}\n]\n");
+    }
+    (name.to_string(), text)
+}
+
+/// Medida de rendimiento con ficheros del tamaño máximo (un registro, JSON y
+/// shell). No comprueba nada que dependa del reloj: escribe lo que tarda
+/// cada cosa y la memoria del proceso. Con el código optimizado, como en
+/// la aplicación de verdad:
 ///
-/// `cargo test --lib editor_speed -- --ignored --nocapture`
+/// `CARGO_PROFILE_TEST_OPT_LEVEL=2 cargo test --lib editor_speed -- --ignored --nocapture --test-threads=1`
 #[test]
 #[ignore = "medida de rendimiento: se lanza a mano"]
 fn editor_speed_with_the_largest_file() {
@@ -1145,101 +1321,123 @@ fn editor_speed_with_the_largest_file() {
             .and_then(|statm| statm.split(' ').nth(1)?.parse::<f64>().ok())
             .map_or(0.0, |pages| pages * 4096.0 / (1024.0 * 1024.0))
     }
-    let mut text = String::new();
-    let mut n = 0;
-    while text.len() < remote_edit::MAX_FILE_SIZE - 64 {
-        n += 1;
-        text.push_str(match n % 5 {
-            0 => "# comentario de una sección cualquiera\n",
-            1 => "[seccion]\n",
-            2 => "    clave_larga = \"un valor entre comillas\"  # nota\n",
-            3 => "    puerto = 8080\n",
-            _ => "\n",
-        });
-    }
-    let lines = text.matches('\n').count();
-    let before = rss_mb();
-    let started = Instant::now();
-    let mut h = Harness::loading("/etc/grande.conf");
-    h.load("/etc/grande.conf", text.as_bytes());
-    println!(
-        "fichero: {} bytes, {lines} líneas; abrir (4 fotogramas): {:?}; memoria: +{:.0} MB",
-        text.len(),
-        started.elapsed(),
-        rss_mb() - before
-    );
-    let time = |what: &str, frames: usize, h: &mut Harness, run: &mut dyn FnMut(&mut Harness)| {
-        let mut worst = std::time::Duration::ZERO;
-        let started = Instant::now();
-        for _ in 0..frames {
-            let frame = Instant::now();
-            run(h);
-            worst = worst.max(frame.elapsed());
-        }
-        println!(
-            "{what}: media {:?}, peor {:?}",
-            started.elapsed() / frames as u32,
-            worst
-        );
+    let key = |key: Key, modifiers: Modifiers| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
     };
-    time("fotograma sin cambios", 30, &mut h, &mut |h| h.frame());
-    h.view.go_to_line(lines / 2, 1);
-    h.settle();
-    time("teclear una letra (a mitad)", 30, &mut h, &mut |h| {
-        h.frame_with(vec![Event::Text("x".into())], Modifiers::NONE)
-    });
-    time("Intro (a mitad)", 10, &mut h, &mut |h| {
-        h.frame_with(
-            vec![Event::Key {
-                key: Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-            Modifiers::NONE,
-        )
-    });
-    time("mover el cursor", 30, &mut h, &mut |h| {
-        h.frame_with(
-            vec![Event::Key {
-                key: Key::ArrowDown,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-            Modifiers::NONE,
-        )
-    });
-    h.view.go_to_line(1, 1);
-    h.settle();
-    time("teclear al principio", 30, &mut h, &mut |h| {
-        h.frame_with(vec![Event::Text("x".into())], Modifiers::NONE)
-    });
-    h.key(Key::F, CTRL);
-    time("buscar (una letra más cada vez)", 5, &mut h, &mut |h| {
-        h.frame_with(vec![Event::Text("c".into())], Modifiers::NONE)
-    });
-    time("siguiente coincidencia", 10, &mut h, &mut |h| {
-        h.frame_with(
-            vec![Event::Key {
-                key: Key::F3,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-            Modifiers::NONE,
-        )
-    });
-    h.key(Key::Escape, Modifiers::NONE);
-    h.key(Key::A, CTRL);
-    time("todo seleccionado", 10, &mut h, &mut |h| h.frame());
-    h.key(Key::ArrowUp, Modifiers::NONE);
-    let started = Instant::now();
-    h.view.syntax = Syntax::Shell;
-    h.frame();
-    println!("cambiar de resaltado: {:?}", started.elapsed());
-    println!("memoria al final: +{:.0} MB", rss_mb() - before);
+    for kind in ["log", "json", "code"] {
+        let (path, text) = largest_file(kind);
+        let lines = text.matches('\n').count();
+        let before = rss_mb();
+        let started = Instant::now();
+        let mut h = Harness::loading(&path);
+        h.load(&path, text.as_bytes());
+        println!(
+            "\n== {kind}: {} bytes, {lines} líneas, resaltado {:?}",
+            text.len(),
+            h.view.syntax()
+        );
+        println!(
+            "abrir (hasta 4 fotogramas): {:?}; memoria del proceso: {:.0} MB (+{:.0} MB)",
+            started.elapsed(),
+            rss_mb(),
+            rss_mb() - before
+        );
+        let time =
+            |what: &str, frames: usize, h: &mut Harness, run: &mut dyn FnMut(&mut Harness)| {
+                let mut worst = std::time::Duration::ZERO;
+                let started = Instant::now();
+                for _ in 0..frames {
+                    let frame = Instant::now();
+                    run(h);
+                    worst = worst.max(frame.elapsed());
+                }
+                println!(
+                    "{what}: media {:?}, peor {:?}",
+                    started.elapsed() / frames as u32,
+                    worst
+                );
+            };
+        time("fotograma sin cambios", 30, &mut h, &mut |h| h.frame());
+        let inside = egui::pos2(600.0, 400.0);
+        time("rueda del ratón (3 líneas)", 60, &mut h, &mut |h| {
+            h.frame_with(
+                vec![
+                    Event::PointerMoved(inside),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -3.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                Modifiers::NONE,
+            )
+        });
+        time("Av Pág", 30, &mut h, &mut |h| {
+            h.frame_with(vec![key(Key::PageDown, Modifiers::NONE)], Modifiers::NONE)
+        });
+        h.view.go_to_line(lines / 2, 1);
+        h.settle();
+        time("teclear una letra (a mitad)", 30, &mut h, &mut |h| {
+            h.frame_with(vec![Event::Text("x".into())], Modifiers::NONE)
+        });
+        time("Intro (a mitad)", 10, &mut h, &mut |h| {
+            h.frame_with(vec![key(Key::Enter, Modifiers::NONE)], Modifiers::NONE)
+        });
+        time("mover el cursor", 30, &mut h, &mut |h| {
+            h.frame_with(vec![key(Key::ArrowDown, Modifiers::NONE)], Modifiers::NONE)
+        });
+        h.time += 2.0;
+        h.settle();
+        time("deshacer (Ctrl+Z)", 5, &mut h, &mut |h| {
+            h.frame_with(vec![key(Key::Z, CTRL)], CTRL)
+        });
+        h.view.go_to_line(1, 1);
+        h.settle();
+        time("teclear al principio", 30, &mut h, &mut |h| {
+            h.frame_with(vec![Event::Text("x".into())], Modifiers::NONE)
+        });
+        h.key(Key::F, CTRL);
+        time("buscar (una letra más cada vez)", 3, &mut h, &mut |h| {
+            h.frame_with(vec![Event::Text("e".into())], Modifiers::NONE)
+        });
+        time("siguiente coincidencia (F3)", 10, &mut h, &mut |h| {
+            h.frame_with(vec![key(Key::F3, Modifiers::NONE)], Modifiers::NONE)
+        });
+        h.view.search.query = "1".into();
+        h.view.search.replacement = "uno".into();
+        h.view.search.case_sensitive = true;
+        h.settle();
+        let started = Instant::now();
+        let replaced = h.view.replace_all();
+        h.frame();
+        println!(
+            "reemplazar todo ({replaced} coincidencias) y pintar: {:?}",
+            started.elapsed()
+        );
+        h.key(Key::Escape, Modifiers::NONE);
+        h.time += 2.0;
+        h.settle();
+        let started = Instant::now();
+        h.frame_with(vec![key(Key::Z, CTRL)], CTRL);
+        h.frame();
+        println!("deshacer el reemplazo: {:?}", started.elapsed());
+        h.key(Key::A, CTRL);
+        time("todo seleccionado", 10, &mut h, &mut |h| h.frame());
+        h.key(Key::ArrowUp, Modifiers::NONE);
+        let started = Instant::now();
+        h.view.syntax = Syntax::Shell;
+        h.frame();
+        println!("cambiar de resaltado: {:?}", started.elapsed());
+        println!(
+            "memoria del proceso al final: {:.0} MB (+{:.0} MB)",
+            rss_mb(),
+            rss_mb() - before
+        );
+    }
 }

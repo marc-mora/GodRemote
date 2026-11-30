@@ -2,7 +2,9 @@
 //!
 //! Las operaciones del explorador están escritas sobre [`fs::RemoteFs`] y
 //! valen también para FTP (`crate::ftp`, solo en la edición completa), que
-//! usa las mismas órdenes y avisos ([`SftpCmd`], [`SftpEvent`]).
+//! usa las mismas órdenes y avisos ([`SftpCmd`], [`SftpEvent`]). Una tarea
+//! puede prestar su sistema de ficheros a otra ([`SftpCmd::ShareFs`]) para
+//! copiar de un servidor a otro, sean SFTP o FTP.
 
 pub mod bookmarks;
 pub mod compare;
@@ -194,10 +196,14 @@ pub enum SftpCmd {
     /// Entrega la conexión SSH sobre la que va esta sesión, para quien
     /// quiera abrir otro canal sobre ella (el editor de ficheros).
     Share(oneshot::Sender<SshHandle>),
-    /// Copia ficheros o carpetas de este servidor a otro. Los datos pasan
-    /// por este equipo en flujo (se leen de aquí y se escriben allí, sin
-    /// fichero temporal). Un fichero que falle no detiene la copia: se
-    /// anota con [`SftpEvent::FileFailed`] y se sigue con el resto.
+    /// Entrega el sistema de ficheros de esta tarea (SFTP o FTP), para que
+    /// otra copie en él ([`RemoteTarget::Fs`]).
+    ShareFs(oneshot::Sender<fs::AnyFs>),
+    /// Copia ficheros o carpetas de este servidor a otro (SFTP o FTP, en
+    /// los dos lados). Los datos pasan por este equipo en flujo (se leen de
+    /// aquí y se escriben allí, sin fichero temporal). Un fichero que falle
+    /// no detiene la copia: se anota con [`SftpEvent::FileFailed`] y se
+    /// sigue con el resto.
     CopyRemote {
         id: u64,
         /// Rutas de este servidor.
@@ -780,10 +786,12 @@ async fn run(
 
     emit(SftpEvent::Status(tr("Iniciando SFTP…").into()));
     let sftp = Arc::new(open_session(&handle).await?);
-    let fs = Arc::new(fs::SftpFs { sftp: sftp.clone() });
+    let fs = Arc::new(fs::SftpFs {
+        sftp: sftp.clone(),
+        handle: Some(handle.clone()),
+    });
     let ssh = SshParts {
         handle: handle.clone(),
-        sftp: sftp.clone(),
         prompter: prompter.clone(),
     };
     serve(fs, Some(ssh), cmd_rx, emit).await;
@@ -798,7 +806,6 @@ async fn run(
 /// Lo que solo tiene una pestaña SFTP: la conexión SSH de debajo.
 pub(crate) struct SshParts {
     handle: SshHandle,
-    sftp: Arc<SftpSession>,
     prompter: Prompter,
 }
 
@@ -893,6 +900,9 @@ pub(crate) async fn serve<F: RemoteFs>(
                     let _ = reply.send(ssh.handle.clone());
                 }
             }
+            SftpCmd::ShareFs(reply) => {
+                let _ = reply.send(fs.share());
+            }
             SftpCmd::Download {
                 id,
                 remote,
@@ -948,21 +958,19 @@ pub(crate) async fn serve<F: RemoteFs>(
                 host,
                 on_conflict,
             } => {
-                let (transfer, _, cancels, emit) = start(id, on_conflict);
-                let Some(ssh) = &ssh else {
-                    transfer.finish(Err(anyhow!("{}", unsupported())), &cancels, &emit);
-                    continue;
-                };
-                let (sftp, source, prompter) =
-                    (ssh.sftp.clone(), ssh.handle.clone(), ssh.prompter.clone());
+                let (transfer, fs, cancels, emit) = start(id, on_conflict);
+                // (Conectar a un equipo para la copia necesita poder
+                // preguntar; FTP no lo hace.)
+                let prompter = ssh.as_ref().map(|ssh| ssh.prompter.clone());
                 tokio::spawn(async move {
                     let copy = copy::Copier {
-                        source: &sftp,
-                        source_handle: &source,
+                        source: &*fs,
                         host: &host,
                         t: &transfer,
                     };
-                    let res = copy.run(&sources, target, &dest_dir, &prompter).await;
+                    let res = copy
+                        .run(&sources, target, &dest_dir, prompter.as_ref())
+                        .await;
                     transfer.finish(res, &cancels, &emit);
                 });
             }

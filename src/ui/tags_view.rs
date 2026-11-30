@@ -331,6 +331,19 @@ impl Organizer {
         self.editor.is_some()
     }
 
+    /// Los equipos del árbol a los que se ha conectado últimamente, el más
+    /// reciente primero (para el selector del explorador de ficheros).
+    pub(super) fn recent_hosts(&self) -> Vec<Uuid> {
+        self.local
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Recent::Host(id) => Some(*id),
+                Recent::Quick(_) => None,
+            })
+            .collect()
+    }
+
     fn save_local(&self) {
         // Es una comodidad: si no se puede guardar, se pierde al salir.
         let _ = self.local.save(&Recents::file(&crate::paths::data_dir()));
