@@ -467,3 +467,60 @@ fn help_and_version_mention_what_matters() {
         assert!(!notice.text().is_empty());
     }
 }
+
+#[test]
+fn workspaces_are_opened_by_name() {
+    let requests = open(&[
+        "--espacio",
+        "Guardia",
+        "--workspace=Noche de guardia",
+        "--espacio= Con espacios ",
+        "ssh://ana@equipo",
+    ]);
+    let targets: Vec<&Target> = requests.iter().map(|r| &r.target).collect();
+    let link = parse_url("ssh://ana@equipo").unwrap().target;
+    assert_eq!(
+        targets,
+        [
+            &Target::Workspace("Guardia".into()),
+            &Target::Workspace("Noche de guardia".into()),
+            &Target::Workspace("Con espacios".into()),
+            &link,
+        ]
+    );
+    // Se teclea: no se confirma, como `--abrir`.
+    assert!(requests[..3].iter().all(|r| r.origin == Origin::Typed));
+    assert_eq!(
+        open(&["--workspace", "Guardia"])[0].target,
+        Target::Workspace("Guardia".into())
+    );
+    for args in [
+        &["--espacio"][..],
+        &["--espacio", ""],
+        &["--espacio", "   "],
+        &["--espacio="],
+        &["--workspace", "con\ncontrol"],
+        &["--espacio", "invisible\u{200b}"],
+        &[LINK_FLAG, "ssh://x", "--espacio", "Guardia"],
+    ] {
+        assert!(parse_args(args).is_err(), "se aceptó {args:?}");
+    }
+    // Lo que va detrás de --espacio es el nombre, aunque parezca otra cosa.
+    assert_eq!(
+        open(&["--espacio", "--help"])[0].target,
+        Target::Workspace("--help".into())
+    );
+    let long = "x".repeat(MAX_NAME + 1);
+    assert!(parse_args(&["--espacio", long.as_str()]).is_err());
+    assert!(help("godremote").contains("--espacio"));
+
+    // Al arrancar se comprueba que existe.
+    let mut store = crate::workspaces::WorkspaceStore::default();
+    store.upsert(crate::workspaces::Workspace::new("Guardia"));
+    assert_eq!(
+        check_workspaces(&open(&["--espacio", "guardia"]), &store),
+        Ok(())
+    );
+    let error = check_workspaces(&open(&["--espacio", "Otro"]), &store).unwrap_err();
+    assert!(error.contains("«Otro»"), "{error}");
+}

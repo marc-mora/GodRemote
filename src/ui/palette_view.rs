@@ -44,6 +44,10 @@ pub enum Command {
     EditRemoteFile,
     NewInventory,
     RefreshInventories,
+    /// Guardar lo abierto como espacio de trabajo.
+    SaveWorkspace,
+    /// La ventana de los espacios de trabajo.
+    Workspaces,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +60,8 @@ pub enum PaletteAction {
     /// Escribir en el terminal activo una orden de su historial.
     TypeCommand(String),
     Command(Command),
+    /// Abrir un espacio de trabajo.
+    OpenWorkspace(Uuid),
 }
 
 pub struct PaletteItem {

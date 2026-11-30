@@ -132,6 +132,12 @@ impl DashboardWindow {
         }
     }
 
+    /// Lo que vigila: su carpeta (`None`, todos los equipos) y, si es el de
+    /// una vista guardada, cuál (para los espacios de trabajo).
+    pub(super) fn watches(&self) -> (Option<Uuid>, Option<&crate::views::View>) {
+        (self.folder, self.saved_view.as_ref())
+    }
+
     /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
     /// vista.
     fn hosts(&self, tree: &Tree) -> Vec<Uuid> {

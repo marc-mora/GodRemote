@@ -1239,6 +1239,10 @@ pub struct Settings {
     /// Reabrir al arrancar las pestañas que había al cerrar.
     #[serde(rename = "restaurar_pestanas")]
     pub restore_tabs: bool,
+    /// Espacio de trabajo que se abre al arrancar, en lugar de las pestañas
+    /// de la última vez ([`crate::workspaces`]).
+    #[serde(rename = "espacio_al_arrancar")]
+    pub startup_workspace: Option<uuid::Uuid>,
     /// Orden del editor para los ficheros remotos (vacía = el del sistema).
     #[serde(rename = "editor")]
     pub editor: String,
@@ -1361,6 +1365,7 @@ impl Default for Settings {
             reconnect: true,
             reconnect_attempts: 6,
             restore_tabs: false,
+            startup_workspace: None,
             editor: String::new(),
             activity_notice: true,
             highlight: Default::default(),
@@ -1669,6 +1674,7 @@ mod tests {
             reconnect: false,
             reconnect_attempts: 3,
             restore_tabs: true,
+            startup_workspace: Some(uuid::Uuid::new_v4()),
             editor: "code -w".into(),
             proxy: crate::proxy::ProxySettings {
                 kind: crate::proxy::ProxyKind::Socks5,

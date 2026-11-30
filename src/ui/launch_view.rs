@@ -72,6 +72,8 @@ impl App {
             listener.set_waker(self.waker.clone());
         }
         self.launch.listener = startup.listener;
+        // Un espacio de trabajo pedido al arrancar es lo que se abre.
+        self.workspaces_requested_at_launch(&startup.requests);
         self.launch.queue.extend(startup.requests);
         self
     }
@@ -118,6 +120,7 @@ impl App {
         if self.vault_dialog.is_some()
             || self.pending_restore.is_some()
             || self.pending_quit.is_some()
+            || self.workspaces_busy()
         {
             // Cuando vuelva a enseñarse, el foco irá otra vez a su sitio (al
             // cerrarse esas preguntas se lo queda el terminal).
@@ -127,6 +130,7 @@ impl App {
             return;
         }
         while self.launch.asking.is_none()
+            && !self.workspaces_busy()
             && let Some(request) = self.launch.queue.pop_front()
         {
             self.launch.asking = self.open_request(request);
@@ -163,6 +167,10 @@ impl App {
                     }
                     Err(e) => self.notify(e, true),
                 }
+                return None;
+            }
+            Target::Workspace(name) => {
+                self.request_workspace_by_name(&name);
                 return None;
             }
             Target::Address(address) => address,

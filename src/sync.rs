@@ -431,6 +431,7 @@ pub fn fingerprint(data: &[u8]) -> String {
 ///   `orden/t`, su orden.
 /// - `v/<id>`: una vista guardada del árbol (se enseñan por orden alfabético:
 ///   no tienen un orden que sincronizar).
+/// - `e/<id>`: un espacio de trabajo; `orden/e`, su orden.
 /// - `tema/<nombre>`: un tema del usuario.
 /// - `a/<campo>`: un ajuste.
 /// - `baul`: el baúl, tal cual está en disco (cifrado con su contraseña).
@@ -441,6 +442,7 @@ const PARENT: &str = "@en";
 const ROOT_ORDER: &str = "orden/raiz";
 const MACRO_ORDER: &str = "orden/m";
 const TUNNEL_ORDER: &str = "orden/t";
+const WORKSPACE_ORDER: &str = "orden/e";
 const VAULT: &str = "baul";
 /// Profundidad máxima del árbol que se reconstruye.
 const MAX_DEPTH: usize = 64;
@@ -604,6 +606,9 @@ fn roundtrip(key: &str, value: &Value) -> Option<Value> {
     } else if let Some(id) = key_id(key, "v") {
         let item: crate::views::View = serde_json::from_value(value.clone()).ok()?;
         (item.id == id).then(|| json(&item).ok()).flatten()
+    } else if let Some(id) = key_id(key, "e") {
+        let item: crate::workspaces::Workspace = serde_json::from_value(value.clone()).ok()?;
+        (item.id == id).then(|| json(&item).ok()).flatten()
     } else if let Some(name) = key.strip_prefix("tema/") {
         let theme = Theme::from_json(&value.to_string()).ok()?;
         (theme.name == name).then(|| json(&theme).ok()).flatten()
@@ -743,6 +748,22 @@ fn read_local(dir: &Path) -> Result<LocalRead, SyncError> {
         .map_err(|e| local_error(crate::views::FILE, e))?;
     for item in &views.views {
         items.insert(format!("v/{}", item.id), json(item)?);
+    }
+
+    let workspaces =
+        crate::workspaces::WorkspaceStore::load(&crate::workspaces::WorkspaceStore::file(dir))
+            .map_err(|e| local_error(crate::workspaces::FILE, e))?;
+    let mut order = vec![];
+    for item in &workspaces.workspaces {
+        if items
+            .insert(format!("e/{}", item.id), json(item)?)
+            .is_none()
+        {
+            order.push(item.id.to_string());
+        }
+    }
+    if !order.is_empty() {
+        items.insert(WORKSPACE_ORDER.to_string(), to_list(order));
     }
 
     let themes = ThemeStore::load(&dir.join("themes"));
@@ -911,7 +932,11 @@ fn normalize_tree(items: &mut Items) -> usize {
         let order = normalized_order(string_list(items.get(&key)), members);
         items.insert(key, to_list(order));
     }
-    for (prefix, key) in [("m", MACRO_ORDER), ("t", TUNNEL_ORDER)] {
+    for (prefix, key) in [
+        ("m", MACRO_ORDER),
+        ("t", TUNNEL_ORDER),
+        ("e", WORKSPACE_ORDER),
+    ] {
         let mut members: Vec<(String, String)> = items
             .iter()
             .filter_map(|(k, v)| {
@@ -996,6 +1021,8 @@ pub struct Applied {
     pub vault: bool,
     /// Las vistas guardadas del árbol (`vistas.json`).
     pub views: bool,
+    /// Los espacios de trabajo (`espacios.json`).
+    pub workspaces: bool,
 }
 
 impl Applied {
@@ -1007,6 +1034,7 @@ impl Applied {
             || self.settings
             || self.vault
             || self.views
+            || self.workspaces
     }
 }
 
@@ -1024,7 +1052,10 @@ fn differs(before: &Items, after: &Items, belongs: impl Fn(&str) -> bool) -> boo
 fn is_tree_key(key: &str) -> bool {
     is_node(key)
         || key == ROOT_ORDER
-        || (key.starts_with("orden/") && key != MACRO_ORDER && key != TUNNEL_ORDER)
+        || (key.starts_with("orden/")
+            && key != MACRO_ORDER
+            && key != TUNNEL_ORDER
+            && key != WORKSPACE_ORDER)
 }
 
 /// Lleva a la carpeta de datos lo que ha cambiado entre `before` y `after`.
@@ -1145,6 +1176,24 @@ fn apply_local(
             .save(&crate::views::ViewStore::file(dir))
             .map_err(|e| io(crate::views::FILE, &format!("{e:#}")))?;
         applied.views = true;
+    }
+
+    if differs(before, after, |k| {
+        key_id(k, "e").is_some() || k == WORKSPACE_ORDER
+    }) {
+        use crate::workspaces::{FILE, WorkspaceStore};
+        let mut store = WorkspaceStore {
+            workspaces: string_list(after.get(WORKSPACE_ORDER))
+                .iter()
+                .filter_map(|id| after.get(&format!("e/{id}")))
+                .filter_map(|value| serde_json::from_value(value.clone()).ok())
+                .collect(),
+        };
+        store.sanitize();
+        store
+            .save(&WorkspaceStore::file(dir))
+            .map_err(|e| io(FILE, &format!("{e:#}")))?;
+        applied.workspaces = true;
     }
 
     if differs(before, after, |k| k.starts_with("a/")) {
@@ -1461,13 +1510,18 @@ fn field_label(field: &str) -> &str {
         "inventario" => tr("inventario"),
         "tmux" => "tmux",
         "sudo_contenedores" => tr("sudo para contenedores"),
+        "pestanas" => tr("pestañas"),
+        "activa" => tr("pestaña activa"),
+        "mosaico" => tr("vista dividida"),
+        "tuneles" => tr("túneles"),
+        "paneles" => tr("paneles de estado"),
         other => other,
     }
 }
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 22] = [
+const SETTING_LABELS: [&str; 23] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1490,6 +1544,7 @@ const SETTING_LABELS: [&str; 22] = [
     mark!("historial"),
     mark!("una sola ventana"),
     mark!("integracion terminal"),
+    mark!("espacio al arrancar"),
 ];
 
 /// Nombre de un ajuste para el usuario. Uno que esta versión no conozca se
@@ -1548,7 +1603,7 @@ fn item_name(key: &str, value: Option<&Value>) -> String {
         &["name", "host"]
     } else if key_id(key, "c").is_some() || key_id(key, "m").is_some() {
         &["name"]
-    } else if key_id(key, "t").is_some() {
+    } else if key_id(key, "t").is_some() || key_id(key, "e").is_some() {
         &["nombre"]
     } else if key_id(key, "v").is_some() {
         &["nombre", "busqueda"]
@@ -1581,6 +1636,8 @@ fn conflict_title(key: &str, name: &str) -> String {
         trf!("Túnel «{name}»", name)
     } else if key_id(key, "v").is_some() {
         trf!("Vista «{name}»", name)
+    } else if key_id(key, "e").is_some() {
+        trf!("Espacio de trabajo «{name}»", name)
     } else if let Some(name) = key.strip_prefix("tema/") {
         trf!("Tema «{name}»", name)
     } else if let Some(setting) = key.strip_prefix("a/") {
@@ -2461,6 +2518,7 @@ pub fn local_stamp(dir: &Path) -> Vec<(String, Stamp)> {
         "settings.json",
         "vault.json",
         crate::views::FILE,
+        crate::workspaces::FILE,
     ]
     .iter()
     .map(|name| (name.to_string(), stamp(&dir.join(name))))
@@ -3015,6 +3073,96 @@ mod tests {
         assert_eq!((merged.pulled, merged.pushed), (0, 1));
         // No son parte del árbol: cambiarlas no reescribe sessions.json.
         assert!(!is_tree_key(&key));
+    }
+
+    #[test]
+    fn workspaces_merge_field_by_field_and_keep_their_order() {
+        use crate::workspaces::{Mosaic, Workspace, WorkspaceStore};
+        let dir = tempfile::tempdir().unwrap();
+        let file = WorkspaceStore::file(dir.path());
+        let mut guardia = Workspace::new("Guardia");
+        guardia.mosaic = Some(Mosaic {
+            all: true,
+            tabs: vec![],
+            columns: 2,
+        });
+        let noche = Workspace::new("Noche");
+        WorkspaceStore {
+            workspaces: vec![noche.clone(), guardia.clone()],
+        }
+        .save(&file)
+        .unwrap();
+        let base = read_local(dir.path()).unwrap().items;
+        let key = format!("e/{}", guardia.id);
+        assert_eq!(roundtrip(&key, &base[&key]), Some(base[&key].clone()));
+        let order = |items: &Items| string_list(items.get(WORKSPACE_ORDER));
+        assert_eq!(order(&base), [noche.id.to_string(), guardia.id.to_string()]);
+        assert!(!is_tree_key(&key) && !is_tree_key(WORKSPACE_ORDER));
+
+        // Uno lo renombra y otro le cambia las columnas: las dos cosas.
+        let mut local = base.clone();
+        local.get_mut(&key).unwrap()["nombre"] = Value::from("Guardia 24 h");
+        let mut remote = base.clone();
+        remote.get_mut(&key).unwrap()["mosaico"]["columnas"] = Value::from(3);
+        let merged = merge(&base, &local, &remote, &none());
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        let both: Workspace = serde_json::from_value(merged.local[&key].clone()).unwrap();
+        assert_eq!(
+            (both.name.as_str(), both.mosaic.unwrap().columns),
+            ("Guardia 24 h", 3)
+        );
+        assert_eq!(merged.local, merged.remote);
+
+        // Los dos cambian lo mismo de forma distinta: se pregunta, con su
+        // nombre.
+        let mut other = base.clone();
+        other.get_mut(&key).unwrap()["nombre"] = Value::from("Retén");
+        let merged = merge(&base, &local, &other, &none());
+        assert_eq!(merged.conflicts.len(), 1);
+        assert_eq!(
+            merged.conflicts[0].title,
+            "Espacio de trabajo «Guardia 24 h»"
+        );
+        assert!(merged.conflicts[0].detail.contains("Retén"));
+
+        // El orden viaja: reordenados en la carpeta, llegan reordenados (y
+        // sin tocar el árbol).
+        let mut reordered = base.clone();
+        reordered.insert(
+            WORKSPACE_ORDER.to_string(),
+            to_list(vec![guardia.id.to_string(), noche.id.to_string()]),
+        );
+        let merged = merge(&base, &base, &reordered, &none());
+        assert_eq!(order(&merged.local), order(&reordered));
+        let mut notes = vec![];
+        let applied = apply_local(dir.path(), &base, &merged.local, &mut notes).unwrap();
+        assert!(applied.workspaces && !applied.tree && notes.is_empty());
+        let names: Vec<String> = WorkspaceStore::load(&file)
+            .unwrap()
+            .workspaces
+            .into_iter()
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(names, ["Guardia", "Noche"]);
+
+        // Uno nuevo en la carpeta llega al final; uno borrado se borra.
+        let extra = Workspace::new("Despliegue");
+        let mut with_extra = merged.local.clone();
+        with_extra.insert(format!("e/{}", extra.id), json(&extra).unwrap());
+        with_extra.remove(&format!("e/{}", noche.id));
+        let merged = merge(&reordered, &reordered, &with_extra, &none());
+        assert_eq!(
+            order(&merged.local),
+            [guardia.id.to_string(), extra.id.to_string()]
+        );
+
+        // Un fichero dañado no se toma por «los he borrado todos».
+        std::fs::write(&file, "{\"espacios\": [{\"nombre\": 3}]}").unwrap();
+        let error = match read_local(dir.path()) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("se ha leído un fichero dañado"),
+        };
+        assert!(error.contains(crate::workspaces::FILE), "{error}");
     }
 
     #[test]

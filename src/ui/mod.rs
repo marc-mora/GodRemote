@@ -37,6 +37,7 @@ pub mod triggers_view;
 pub mod tunnels_view;
 pub mod util;
 pub mod vault_view;
+mod workspaces_view;
 pub mod xwindows_view;
 
 use std::collections::{HashMap, VecDeque};
@@ -160,24 +161,26 @@ fn worth_retrying(error: &str) -> bool {
 
 /// Pestañas abiertas, para reabrirlas al arrancar.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-struct SavedTabs {
+pub struct SavedTabs {
     #[serde(default, rename = "pestanas")]
-    tabs: Vec<SavedTab>,
+    pub tabs: Vec<SavedTab>,
     #[serde(default, rename = "activa")]
-    active: usize,
+    pub active: usize,
 }
 
+/// Una pestaña que se puede reabrir (al arrancar, o desde un espacio de
+/// trabajo: [`crate::workspaces`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct SavedTab {
+pub struct SavedTab {
     /// Sesión del árbol; `None` es un terminal local.
     #[serde(rename = "sesion")]
-    session: Option<Uuid>,
+    pub session: Option<Uuid>,
     /// `terminal`, `sftp` o `escritorio`.
     #[serde(rename = "tipo")]
-    kind: String,
+    pub kind: String,
     /// Nombre que le puso el usuario, si la renombró.
     #[serde(default, rename = "titulo", skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
+    pub title: Option<String>,
     /// Un terminal con tmux: la sesión en la que estaba (se vuelve a ella)
     /// o «no», si se eligió no usarlo.
     #[serde(
@@ -186,7 +189,7 @@ struct SavedTab {
         deserialize_with = "crate::tmux::lenient",
         skip_serializing_if = "Option::is_none"
     )]
-    tmux: Option<crate::tmux::Mode>,
+    pub tmux: Option<crate::tmux::Mode>,
 }
 
 enum VaultDialog {
@@ -378,6 +381,8 @@ pub struct App {
     inventory: inventory_view::InventoryUi,
     /// Ventanas de contenedores y las pestañas abiertas dentro de ellos.
     containers: containers_view::ContainersUi,
+    /// Espacios de trabajo: conjuntos de pestañas con nombre.
+    workspaces: workspaces_view::WorkspacesUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -608,6 +613,7 @@ impl App {
             launch: Default::default(),
             inventory: inventory_view::InventoryUi::new(),
             containers: Default::default(),
+            workspaces: workspaces_view::WorkspacesUi::load(),
         }
     }
 
@@ -1106,8 +1112,15 @@ impl App {
     /// Pestañas que se pueden reabrir: las de sesiones del árbol y los
     /// terminales locales.
     fn tabs_snapshot(&self) -> SavedTabs {
+        self.tabs_snapshot_with_ids().0
+    }
+
+    /// Lo mismo, con el identificador de la pestaña abierta de la que sale
+    /// cada una (para los espacios de trabajo).
+    fn tabs_snapshot_with_ids(&self) -> (SavedTabs, Vec<u64>) {
         let mut active = 0;
         let mut tabs = vec![];
+        let mut ids = vec![];
         for (index, tab) in self.tabs.iter().enumerate() {
             // (Las de un contenedor no se reabren: serían la shell del equipo.)
             if self.containers.owns_tab(tab.id) {
@@ -1136,8 +1149,9 @@ impl App {
                     _ => None,
                 },
             });
+            ids.push(tab.id);
         }
-        SavedTabs { tabs, active }
+        (SavedTabs { tabs, active }, ids)
     }
 
     /// Guarda las pestañas abiertas cuando cambian y, al arrancar, reabre
@@ -1152,26 +1166,7 @@ impl App {
             // (Reabrirlas no es conectarse ahora: no cambia los recientes.)
             self.org.restoring = true;
             for tab in &saved.tabs {
-                let before = self.tabs.len();
-                match (
-                    tab.session.and_then(|id| self.tree.resolved_session(id)),
-                    tab.kind.as_str(),
-                ) {
-                    (None, "terminal") if tab.session.is_none() => self.open_local_terminal(),
-                    (Some(session), "terminal") => {
-                        self.open_terminal(crate::tmux::restored(session, tab.tmux.as_ref()))
-                    }
-                    (Some(session), "sftp") => self.open_sftp(session, None),
-                    (Some(session), "escritorio") => self.connect(session, None),
-                    _ => {}
-                }
-                // La pestaña recupera el nombre que se le hubiera puesto.
-                if self.tabs.len() > before
-                    && let (Some(title), Some(opened)) = (&tab.title, self.tabs.last_mut())
-                {
-                    opened.title = title.clone();
-                    opened.renamed = true;
-                }
+                self.reopen_tab(tab);
             }
             self.org.restoring = false;
             if !self.tabs.is_empty() {
@@ -1186,6 +1181,36 @@ impl App {
             }
             self.saved_tabs = snapshot;
         }
+    }
+
+    /// Reabre una pestaña guardada, con el nombre que se le hubiera puesto.
+    /// Devuelve la pestaña nueva; `None` si no se ha abierto ninguna (su
+    /// equipo ya no existe, es de un tipo que esta versión no conoce, o
+    /// abrirla ha fallado y ya se ha avisado).
+    fn reopen_tab(&mut self, tab: &SavedTab) -> Option<u64> {
+        let before = self.tabs.len();
+        match (
+            tab.session.and_then(|id| self.tree.resolved_session(id)),
+            tab.kind.as_str(),
+        ) {
+            (None, "terminal") if tab.session.is_none() => self.open_local_terminal(),
+            (Some(session), "terminal") => {
+                self.open_terminal(crate::tmux::restored(session, tab.tmux.as_ref()))
+            }
+            (Some(session), "sftp") => self.open_sftp(session, None),
+            (Some(session), "escritorio") => self.connect(session, None),
+            _ => {}
+        }
+        if self.tabs.len() <= before {
+            return None;
+        }
+        let opened = self.tabs.last_mut()?;
+        // La pestaña recupera el nombre que se le hubiera puesto.
+        if let Some(title) = &tab.title {
+            opened.title = title.clone();
+            opened.renamed = true;
+        }
+        Some(opened.id)
     }
 
     /// Registro de sesión para un terminal nuevo, si los ajustes piden
@@ -1447,6 +1472,7 @@ impl App {
         self.tunnels_window = None;
         self.dashboard_window = None;
         self.org.reload_views();
+        self.workspaces_reload();
         self.vault = None;
         self.selected = None;
         self.editor = None;
@@ -1689,6 +1715,7 @@ impl App {
             {
                 self.tunnels_window = Some(TunnelsWindow::new(&self.tunnel_store));
             }
+            self.workspaces_menu(ui);
             if ui
                 .button(tr("🎨 Temas"))
                 .on_hover_text(tr("Cambiar o personalizar el aspecto"))
@@ -2562,6 +2589,7 @@ impl App {
                 Command::VaultUnlock,
             );
         }
+        self.workspace_palette_items(&mut items);
         // (Con sus etiquetas: la paleta también busca por ellas.)
         let tag_labels = crate::tags::labels(&self.tree);
         for (id, path) in self.tree.session_paths() {
@@ -2652,6 +2680,7 @@ impl App {
             PaletteAction::StopTunnel(id) => self.stop_tunnel(id),
             PaletteAction::TypeCommand(command) => self.type_in_terminal(&command, false),
             PaletteAction::Command(command) => self.run_command(command),
+            PaletteAction::OpenWorkspace(id) => self.request_workspace(id),
         }
     }
 
@@ -2688,6 +2717,8 @@ impl App {
             Command::RefreshInventories => {
                 self.inventory_action(inventory_view::Action::RefreshAll)
             }
+            Command::SaveWorkspace => self.open_save_workspace(None),
+            Command::Workspaces => self.open_workspaces_window(),
             Command::VaultLock => self.vault = None,
             Command::VaultUnlock => {
                 self.vault_dialog = Some(VaultDialog::Unlock {
@@ -4792,6 +4823,7 @@ impl eframe::App for App {
         self.sync_sftp_views();
         self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
+        self.workspaces_tick();
         self.sync_saved_tabs();
 
         // --- Disposición --------------------------------------------------
@@ -5038,6 +5070,7 @@ impl eframe::App for App {
         self.palette_ui(&ctx);
         self.editor_dialogs_ui(&ctx);
         self.close_confirm_ui(&ctx);
+        self.workspaces_ui(&ctx);
         self.quit_guard(&ctx);
         self.launch_ui(&ctx);
         self.recorded_macro_ui(&ctx);

@@ -57,6 +57,7 @@ pub mod update_check;
 pub mod vault;
 pub mod views;
 pub mod vnc;
+pub mod workspaces;
 pub mod x11;
 pub mod xhost;
 pub mod xserver;

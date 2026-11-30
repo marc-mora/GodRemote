@@ -98,6 +98,7 @@ impl SettingsWindow {
                             &mut settings.restore_tabs,
                             tr("Al arrancar, reabrir las pestañas que había al cerrar"),
                         );
+                        super::workspaces_view::startup_note(ui, settings);
                         ui.checkbox(
                             &mut settings.activity_notice,
                             tr("Destacar las pestañas de terminal con salida nueva sin ver"),

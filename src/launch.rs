@@ -4,6 +4,8 @@
 //! - `godremote ssh://ana@equipo:2222` (y los demás esquemas): un enlace.
 //! - `godremote ssh ana@equipo[:puerto]`: lo mismo, tecleado a mano.
 //! - `godremote --abrir "Nombre"`: un equipo guardado en el árbol.
+//! - `godremote --espacio "Nombre"`: un espacio de trabajo guardado
+//!   ([`crate::workspaces`]).
 //!
 //! Un enlace puede venir de una página web, así que se trata como entrada
 //! hostil: no se ejecuta nada de lo que traiga ni se acepta nada que cambie
@@ -98,6 +100,8 @@ pub enum Target {
     Address(Address),
     /// Un equipo guardado, por su nombre, su ruta o su identificador.
     Saved(String),
+    /// Un espacio de trabajo, por su nombre o su identificador.
+    Workspace(String),
 }
 
 /// Una pestaña que se ha pedido abrir.
@@ -592,6 +596,22 @@ fn saved(name: &str) -> Result<Request, String> {
     })
 }
 
+/// `--espacio "Nombre"`: un espacio de trabajo.
+fn workspace(name: &str) -> Result<Request, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(is_hidden) {
+        return Err(trf!(
+            "«{nombre}» no es un nombre de espacio de trabajo válido",
+            nombre = shown(name)
+        ));
+    }
+    Ok(Request {
+        target: Target::Workspace(name.to_string()),
+        origin: Origin::Typed,
+        notices: vec![],
+    })
+}
+
 /// Lee los argumentos de la línea de órdenes (sin el del programa).
 pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Result<Command, String> {
     if args.len() > MAX_ARGS {
@@ -633,6 +653,19 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> Result<Command, String> {
             _ if arg.starts_with("--abrir=") || arg.starts_with("--open=") => {
                 let (_, name) = arg.split_once('=').unwrap_or_default();
                 requests.push(saved(name)?);
+            }
+            "--espacio" | "--workspace" => {
+                let name = args.next().ok_or_else(|| {
+                    trf!(
+                        "Falta el nombre del espacio de trabajo detrás de {opcion}",
+                        opcion = arg
+                    )
+                })?;
+                requests.push(workspace(name)?);
+            }
+            _ if arg.starts_with("--espacio=") || arg.starts_with("--workspace=") => {
+                let (_, name) = arg.split_once('=').unwrap_or_default();
+                requests.push(workspace(name)?);
             }
             _ if arg.starts_with('-') => {
                 return Err(trf!("Opción desconocida: {opcion}", opcion = shown(arg)));
@@ -756,6 +789,19 @@ pub fn check_saved(requests: &[Request], tree: &Tree) -> Result<(), String> {
     Ok(())
 }
 
+/// Comprueba que los espacios de trabajo que se piden existen.
+pub fn check_workspaces(
+    requests: &[Request],
+    store: &crate::workspaces::WorkspaceStore,
+) -> Result<(), String> {
+    for request in requests {
+        if let Target::Workspace(name) = &request.target {
+            store.find(name)?;
+        }
+    }
+    Ok(())
+}
+
 /// Un equipo de la misma familia de protocolos (SSH y SFTP van juntos).
 fn same_family(a: Protocol, b: Protocol) -> bool {
     a == b || (a.is_ssh() && b.is_ssh())
@@ -829,6 +875,19 @@ pub fn startup(single_window: bool, relaunched: bool) -> Launch {
     {
         let tree = Tree::load(&crate::paths::sessions_file()).unwrap_or_default();
         if let Err(e) = check_saved(&requests, &tree) {
+            return Launch::Done(fail(&e));
+        }
+    }
+    if requests
+        .iter()
+        .any(|r| matches!(r.target, Target::Workspace(_)))
+    {
+        use crate::workspaces::WorkspaceStore;
+        let file = WorkspaceStore::file(&crate::paths::data_dir());
+        let store = WorkspaceStore::load_lenient(&file)
+            .map(|(store, _)| store)
+            .unwrap_or_default();
+        if let Err(e) = check_workspaces(&requests, &store) {
             return Launch::Done(fail(&e));
         }
     }
@@ -941,6 +1000,11 @@ pub fn help(program: &str) -> String {
          -V, --version                  la versión\n  \
          --enlace URL                   lo usa el sistema para pasar un enlace\n",
         programa = program
+    ));
+    out.push_str(&format!(
+        "  {:<31}{}\n",
+        tr("--espacio \"Nombre\""),
+        tr("un espacio de trabajo guardado, por su nombre (también --workspace)")
     ));
     for line in [
         tr("Los enlaces se confirman antes de conectar, y la contraseña que traigan se ignora."),

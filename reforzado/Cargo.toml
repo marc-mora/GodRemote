@@ -239,6 +239,10 @@ path = "../tests/containers.rs"
 name = "terminal_osc"
 path = "../tests/terminal_osc.rs"
 
+[[test]]
+name = "workspaces"
+path = "../tests/workspaces.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

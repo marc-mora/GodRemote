@@ -315,6 +315,8 @@ impl App {
             Some(tr("el gestor de túneles"))
         } else if self.org.is_editing() {
             Some(tr("el editor de vistas"))
+        } else if self.workspaces_editing() {
+            Some(tr("la ventana de los espacios de trabajo"))
         } else if self.confirm_delete.is_some() || self.vault_dialog.is_some() {
             Some(tr("un diálogo"))
         } else {
@@ -437,6 +439,9 @@ impl App {
         }
         if applied.views {
             self.org.reload_views();
+        }
+        if applied.workspaces {
+            self.workspaces_reload();
         }
         if applied.tunnels {
             self.tunnel_store = TunnelStore::load(&crate::paths::tunnels_file());
