@@ -38,6 +38,11 @@ pub struct SessionEditor {
     pub embedded_rdp: bool,
     /// Se ha pulsado «🩺 Probar conexión…» (lo atiende la aplicación).
     pub diagnose: bool,
+    /// «Guardar como credencial del baúl…».
+    save_as: super::credentials_view::SaveAs,
+    /// Nombre de la credencial que se ha pedido crear con la contraseña (o
+    /// la passphrase) de este equipo.
+    new_credential: Option<String>,
 }
 
 pub enum EditorResult {
@@ -194,6 +199,8 @@ impl SessionEditor {
             keepass: Default::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
             diagnose: false,
+            save_as: Default::default(),
+            new_credential: None,
         }
     }
 
@@ -223,8 +230,17 @@ impl SessionEditor {
                     .max_height(max_height)
                     .show(ui, |ui| {
                         self.form(ui, tree, vault.as_ref());
+                        if let Some(name) = self.new_credential.take() {
+                            self.create_credential(&name, vault.as_mut());
+                        }
                         if self.session.protocol.uses_network() {
                             self.jumps_ui(ui, tree);
+                            let inherited = tree.inherited(self.parent).keepalive;
+                            super::keepalive_view::host_section(
+                                ui,
+                                &mut self.session.keepalive,
+                                inherited.as_ref(),
+                            );
                         }
                         if self.session.protocol == Protocol::Ssh {
                             self.advanced_ssh(ui);
@@ -406,9 +422,10 @@ impl SessionEditor {
                             ui,
                             &mut s.keepass,
                             &mut s.bitwarden,
+                            &mut s.credential,
                             super::keepass_view::Purpose::Password,
                             ssh,
-                            vault.is_some(),
+                            vault,
                             FIELD_WIDTH,
                         ) {
                             return;
@@ -432,6 +449,10 @@ impl SessionEditor {
                                     &mut self.forget_password,
                                     tr("Olvidar la contraseña guardada"),
                                 );
+                            }
+                            let available = !self.password.is_empty() || stored;
+                            if let Some(name) = self.save_as.ui(ui, available) {
+                                self.new_credential = Some(name);
                             }
                         } else {
                             ui.weak(tr("Baúl bloqueado: la contraseña no se guardará."));
@@ -482,9 +503,10 @@ impl SessionEditor {
                             ui,
                             &mut s.keepass,
                             &mut s.bitwarden,
+                            &mut s.credential,
                             super::keepass_view::Purpose::Passphrase,
                             true,
-                            vault.is_some(),
+                            vault,
                             FIELD_WIDTH,
                         ) {
                             return;
@@ -507,6 +529,10 @@ impl SessionEditor {
                                     &mut self.forget_passphrase,
                                     tr("Olvidar la passphrase guardada"),
                                 );
+                            }
+                            let available = !self.passphrase.is_empty() || stored;
+                            if let Some(name) = self.save_as.ui(ui, available) {
+                                self.new_credential = Some(name);
                             }
                         } else {
                             ui.weak(tr("Baúl bloqueado: la passphrase no se guardará."));
@@ -982,6 +1008,39 @@ impl SessionEditor {
     }
 
     /// Valida y guarda la sesión (y sus secretos en el baúl).
+    /// «Guardar como credencial del baúl…»: crea la credencial con la
+    /// contraseña (o la passphrase) escrita o la que ya tenía en el baúl, y
+    /// el equipo pasa a usarla.
+    fn create_credential(&mut self, name: &str, vault: Option<&mut Vault>) {
+        let Some(vault) = vault else {
+            return;
+        };
+        let s = &mut self.session;
+        let (typed, stored) = if s.protocol.is_ssh() && s.auth == AuthMethod::Key {
+            (&self.passphrase, s.own_passphrase_key())
+        } else {
+            (&self.password, s.own_password_key())
+        };
+        let created = super::credentials_view::create_from_form(
+            vault,
+            name,
+            s.username.trim(),
+            typed,
+            &stored,
+        );
+        match created {
+            Ok(id) => {
+                s.credential = Some(id);
+                s.keepass = None;
+                s.bitwarden = None;
+                self.password.clear();
+                self.passphrase.clear();
+                self.save_as.done();
+            }
+            Err(e) => self.save_as.failed(e),
+        }
+    }
+
     fn commit(&mut self, tree: &mut Tree, vault: &mut Option<Vault>) -> Result<(), String> {
         let mut s = self.session.clone();
         s.name = s.name.trim().to_string();
@@ -1021,24 +1080,26 @@ impl SessionEditor {
         let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
         super::keepass_view::commit(&mut s, own_auth)?;
         super::bitwarden_view::commit(&mut s, own_auth)?;
-        // Lo que sale de KeePass o de Bitwarden no se guarda (ni se
-        // conserva) en el baúl.
-        let in_vault = s.keepass.is_none() && s.bitwarden.is_none();
+        // Lo que sale de KeePass, de Bitwarden o de una credencial guardada
+        // no se guarda (ni se conserva) en el baúl como propio del equipo.
+        // (Las claves propias: con una credencial, `password_key` es la de
+        // la credencial, que la ficha no toca nunca.)
+        let in_vault = s.keepass.is_none() && s.bitwarden.is_none() && s.credential.is_none();
 
         if let Some(vault) = vault {
             let with_password = uses_password(&s) && own_auth && in_vault;
             let res = (|| -> anyhow::Result<()> {
                 if with_password && !self.password.is_empty() && self.save_password {
-                    vault.set(&s.password_key(), &self.password)?;
+                    vault.set(&s.own_password_key(), &self.password)?;
                 } else if self.forget_password || !with_password {
-                    vault.remove(&s.password_key())?;
+                    vault.remove(&s.own_password_key())?;
                 }
                 let uses_key =
                     s.protocol.is_ssh() && s.auth == AuthMethod::Key && own_auth && in_vault;
                 if uses_key && !self.passphrase.is_empty() {
-                    vault.set(&s.passphrase_key(), &self.passphrase)?;
+                    vault.set(&s.own_passphrase_key(), &self.passphrase)?;
                 } else if self.forget_passphrase || !uses_key {
-                    vault.remove(&s.passphrase_key())?;
+                    vault.remove(&s.own_passphrase_key())?;
                 }
                 Ok(())
             })();

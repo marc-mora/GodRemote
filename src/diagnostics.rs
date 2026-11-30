@@ -235,6 +235,10 @@ pub struct Plan {
     pub origins: Origins,
     /// Un equipo RDP se abriría con el cliente integrado.
     pub embedded_rdp: bool,
+    /// Nombre de la credencial guardada del baúl de la que sale la
+    /// contraseña (o la passphrase), si el equipo usa una y se ha podido
+    /// leer (con el baúl bloqueado, o si ya no existe, no).
+    pub credential: Option<String>,
 }
 
 impl Plan {
@@ -247,6 +251,7 @@ impl Plan {
             test_auth: false,
             origins: Origins::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
+            credential: None,
         }
     }
 }
@@ -367,6 +372,10 @@ impl Report {
                     );
                 }
             }
+        }
+        // El nombre de la credencial guardada (su secreto no sale nunca).
+        if let Some(name) = &plan.credential {
+            add(Kind::Entry, name);
         }
         if let Some(proxy) = crate::proxy::current() {
             add(Kind::Host, &proxy.settings.host);
@@ -806,12 +815,14 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                     ));
                 }
                 done = done.line(match manager {
-                    Some(Manager::KeePass) => tr("Passphrase: de KeePass"),
-                    Some(Manager::Bitwarden) => tr("Passphrase: de Bitwarden"),
+                    Some(Manager::KeePass) => tr("Passphrase: de KeePass").to_string(),
+                    Some(Manager::Bitwarden) => tr("Passphrase: de Bitwarden").to_string(),
+                    None if session.credential.is_some() => credential_line(plan, true),
                     None if plan.creds.passphrase.is_some() => {
-                        tr("Passphrase: guardada en el baúl")
+                        tr("Passphrase: guardada en el baúl").to_string()
                     }
-                    None => tr("Passphrase: no guardada (se preguntará si la clave la tiene)"),
+                    None => tr("Passphrase: no guardada (se preguntará si la clave la tiene)")
+                        .to_string(),
                 });
             }
             AuthMethod::Password => done = done.line(password_line(manager, plan)),
@@ -904,12 +915,38 @@ impl Manager {
 }
 
 /// De dónde sale la contraseña.
-fn password_line(manager: Option<Manager>, plan: &Plan) -> &'static str {
+fn password_line(manager: Option<Manager>, plan: &Plan) -> String {
     match manager {
-        Some(Manager::KeePass) => tr("Contraseña: de KeePass"),
-        Some(Manager::Bitwarden) => tr("Contraseña: de Bitwarden"),
-        None if plan.creds.password.is_some() => tr("Contraseña: guardada en el baúl"),
-        None => tr("Contraseña: no guardada (se preguntará)"),
+        Some(Manager::KeePass) => tr("Contraseña: de KeePass").into(),
+        Some(Manager::Bitwarden) => tr("Contraseña: de Bitwarden").into(),
+        None if plan.session.credential.is_some() => credential_line(plan, false),
+        None if plan.creds.password.is_some() => tr("Contraseña: guardada en el baúl").into(),
+        None => tr("Contraseña: no guardada (se preguntará)").into(),
+    }
+}
+
+/// La contraseña (o la passphrase) sale de una credencial guardada del
+/// baúl: su nombre, nunca su secreto.
+fn credential_line(plan: &Plan, passphrase: bool) -> String {
+    match (&plan.credential, passphrase) {
+        (Some(name), false) => trf!(
+            "Contraseña: de la credencial «{name}» del baúl",
+            name = v(name)
+        ),
+        (Some(name), true) => trf!(
+            "Passphrase: de la credencial «{name}» del baúl",
+            name = v(name)
+        ),
+        (None, false) => tr(
+            "Contraseña: de una credencial del baúl que no se puede leer (baúl bloqueado o \
+             credencial borrada): se preguntará",
+        )
+        .into(),
+        (None, true) => tr(
+            "Passphrase: de una credencial del baúl que no se puede leer (baúl bloqueado o \
+             credencial borrada): se preguntará",
+        )
+        .into(),
     }
 }
 

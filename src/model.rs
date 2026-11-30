@@ -462,6 +462,14 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub tmux: Option<crate::tmux::Mode>,
+    /// Keepalive propio (sin él, el de su carpeta o el de los ajustes).
+    #[serde(rename = "keepalive", skip_serializing_if = "Option::is_none")]
+    pub keepalive: Option<crate::keepalive::Keepalive>,
+    /// La contraseña (o la passphrase) es la de esta credencial guardada en
+    /// el baúl (véase [`crate::credentials`]): solo se guarda su
+    /// identificador. No viaja en las carpetas compartidas.
+    #[serde(rename = "credencial", skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Uuid>,
     pub notes: String,
 }
 
@@ -501,6 +509,8 @@ impl Default for Session {
             bitwarden: None,
             bookmarks: vec![],
             tmux: None,
+            keepalive: None,
+            credential: None,
             notes: String::new(),
         }
     }
@@ -522,13 +532,32 @@ impl Session {
     }
 
     /// Clave del baúl para la contraseña de esta sesión (o la de la
-    /// carpeta de la que hereda la autenticación).
+    /// carpeta de la que hereda la autenticación). Con una credencial
+    /// guardada, la de la credencial.
     pub fn password_key(&self) -> String {
+        match self.credential {
+            Some(id) => crate::credentials::secret_key(id),
+            None => self.own_password_key(),
+        }
+    }
+
+    /// Clave del baúl para la passphrase de la clave privada (con una
+    /// credencial guardada, su secreto).
+    pub fn passphrase_key(&self) -> String {
+        match self.credential {
+            Some(id) => crate::credentials::secret_key(id),
+            None => self.own_passphrase_key(),
+        }
+    }
+
+    /// La contraseña propia del equipo (o de su carpeta) en el baúl, use o
+    /// no una credencial: la que escribe y borra su ficha.
+    pub fn own_password_key(&self) -> String {
         format!("{}/password", self.secret_owner.unwrap_or(self.id))
     }
 
-    /// Clave del baúl para la passphrase de la clave privada.
-    pub fn passphrase_key(&self) -> String {
+    /// La passphrase propia del equipo (o de su carpeta) en el baúl.
+    pub fn own_passphrase_key(&self) -> String {
         format!("{}/passphrase", self.secret_owner.unwrap_or(self.id))
     }
 
@@ -580,8 +609,12 @@ impl Session {
             return Err(tr("El puerto no es válido").into());
         }
         if self.protocol.is_ssh() {
-            // (Con KeePass o Bitwarden, el usuario puede ser el de la entrada.)
-            if self.username.trim().is_empty() && self.keepass.is_none() && self.bitwarden.is_none()
+            // (Con KeePass, Bitwarden o una credencial guardada, el usuario
+            // puede ser el de la entrada o el de la credencial.)
+            if self.username.trim().is_empty()
+                && self.keepass.is_none()
+                && self.bitwarden.is_none()
+                && self.credential.is_none()
             {
                 return Err(tr("El usuario no puede estar vacío").into());
             }
@@ -597,6 +630,7 @@ impl Session {
             && self.username.trim().is_empty()
             && self.keepass.is_none()
             && self.bitwarden.is_none()
+            && self.credential.is_none()
         {
             return Err(tr("Indica el usuario o marca «Anónimo»").into());
         }
@@ -624,6 +658,7 @@ impl Session {
         }
         crate::tags::sanitize(&mut self.tags);
         crate::sftp::bookmarks::sanitize(&mut self.bookmarks);
+        self.keepalive = self.keepalive.map(crate::keepalive::Keepalive::sanitized);
     }
 }
 
@@ -670,6 +705,13 @@ pub struct FolderDefaults {
         skip_serializing_if = "Option::is_none"
     )]
     pub tmux: Option<crate::tmux::Mode>,
+    /// Keepalive de los equipos que no tengan el suyo.
+    #[serde(rename = "keepalive", skip_serializing_if = "Option::is_none")]
+    pub keepalive: Option<crate::keepalive::Keepalive>,
+    /// Credencial guardada del baúl de esa autenticación (véase
+    /// [`Session::credential`]).
+    #[serde(rename = "credencial", skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Uuid>,
 }
 
 impl FolderDefaults {
@@ -693,6 +735,8 @@ pub struct Inherited {
     pub color: Option<(String, crate::theme::Rgb)>,
     /// (carpeta, tmux de sus equipos).
     pub tmux: Option<(String, crate::tmux::Mode)>,
+    /// (carpeta, keepalive de sus equipos).
+    pub keepalive: Option<(String, crate::keepalive::Keepalive)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -770,6 +814,10 @@ impl Tree {
                         if let Some(backdrop) = &mut f.defaults.backdrop {
                             backdrop.sanitize();
                         }
+                        f.defaults.keepalive = f
+                            .defaults
+                            .keepalive
+                            .map(crate::keepalive::Keepalive::sanitized);
                         crate::tags::sanitize(&mut f.defaults.tags);
                         if let Some(inventory) = &mut f.inventory {
                             inventory.sanitize();
@@ -889,6 +937,11 @@ impl Tree {
             {
                 out.tmux = Some((name.clone(), tmux.clone()));
             }
+            if out.keepalive.is_none()
+                && let Some(keepalive) = d.keepalive
+            {
+                out.keepalive = Some((name.clone(), keepalive));
+            }
             if out.server_info_off.is_none() && d.server_info == Some(false) {
                 out.server_info_off = Some(name);
             }
@@ -919,6 +972,7 @@ impl Tree {
                 if out.protocol.is_ssh() {
                     out.keepass = d.keepass.clone();
                     out.bitwarden = d.bitwarden.clone();
+                    out.credential = d.credential;
                 }
                 // El certificado propio era de la clave propia.
                 out.cert_path.clear();
@@ -941,6 +995,9 @@ impl Tree {
             }
             if out.tmux.is_none() {
                 out.tmux = d.tmux.clone();
+            }
+            if out.keepalive.is_none() {
+                out.keepalive = d.keepalive;
             }
             if d.server_info == Some(false) {
                 out.server_info = false;
@@ -1320,6 +1377,8 @@ mod tests {
                 tags: vec![],
                 keepass: None,
                 bitwarden: None,
+                keepalive: None,
+                credential: None,
                 tmux: None,
             };
         }

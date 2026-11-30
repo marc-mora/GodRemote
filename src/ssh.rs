@@ -300,6 +300,8 @@ pub struct Route {
     last_hop: Option<SshHandle>,
     /// Conectar directamente aunque haya un proxy de salida.
     bypass_proxy: bool,
+    /// Keepalive de TCP de la conexión directa (Telnet, VNC, RDP, FTP).
+    keepalive: crate::keepalive::Keepalive,
 }
 
 impl Route {
@@ -315,6 +317,7 @@ impl Route {
                 Self {
                     last_hop: None,
                     bypass_proxy: false,
+                    keepalive: crate::keepalive::current(),
                 },
                 vec![],
             )),
@@ -328,6 +331,7 @@ impl Route {
                     Self {
                         last_hop: Some(connected.handle),
                         bypass_proxy: false,
+                        keepalive: crate::keepalive::current(),
                     },
                     connected.to_save,
                 ))
@@ -342,6 +346,13 @@ impl Route {
     /// Pide que la conexión directa no pase por el proxy de salida.
     pub fn without_proxy(mut self, bypass: bool) -> Self {
         self.bypass_proxy = bypass;
+        self
+    }
+
+    /// El keepalive de TCP de la conexión directa: el del equipo al que se
+    /// conecta. (Por un salto, ya lo mantiene el keepalive SSH del salto.)
+    pub fn with_keepalive(mut self, keepalive: crate::keepalive::Keepalive) -> Self {
+        self.keepalive = keepalive;
         self
     }
 
@@ -363,10 +374,13 @@ impl Route {
         let hop = self.last_hop.clone();
         let host = host.to_string();
         let bypass = self.bypass_proxy;
+        let keepalive = self.keepalive;
         async move {
             match hop {
                 None => {
                     let stream = crate::proxy::dial(&host, port, bypass, CONNECT_TIMEOUT).await?;
+                    // (Si el sistema no lo admite, se sigue sin él.)
+                    let _ = keepalive.apply_tcp(&stream);
                     Ok(RouteStream {
                         local_addr: stream.local_addr().ok(),
                         peer_addr: stream.peer_addr().ok(),
@@ -705,6 +719,9 @@ async fn connect_via(
         Some(filled) => (&filled.session, &filled.prompter),
         None => (session, prompter),
     };
+    // El usuario lo ponía una credencial del baúl que no se ha podido leer.
+    let asked = crate::credentials::ask_username(session, prompter).await;
+    let session = asked.as_ref().unwrap_or(session);
     let host = session.host.trim().to_string();
 
     let (mut handle, shared) = match &jump {
@@ -762,11 +779,9 @@ pub async fn handshake<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let config = Arc::new(client::Config {
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 4,
-        ..Default::default()
-    });
+    // Keepalive del equipo (o de su carpeta, o el de los ajustes). Sin
+    // `inactivity_timeout`: véase `crate::keepalive`.
+    let config = Arc::new(crate::keepalive::for_session(session).ssh_config());
     let shared = Arc::new(ConnShared::default());
     let handler = ClientHandler {
         host: session.host.trim().to_string(),
@@ -993,12 +1008,15 @@ async fn auth_password(
                 } else {
                     trf!("Contraseña incorrecta. Contraseña para {target}", target)
                 };
+                // (Lo que se teclea no cambia una credencial guardada: esa
+                // se cambia en el baúl.)
+                let can_save = asker.session.credential.is_none();
                 match asker
                     .prompter
-                    .secret(tr("Autenticación SSH"), &msg, false, true)
+                    .secret(tr("Autenticación SSH"), &msg, false, can_save)
                     .await
                 {
-                    Some(a) => (a.value, a.save, false),
+                    Some(a) => (a.value, a.save && can_save, false),
                     None => bail!("{}", tr("Autenticación cancelada")),
                 }
             }
@@ -1079,12 +1097,13 @@ async fn second_factor(
                     } else {
                         trf!("Contraseña incorrecta. Contraseña para {target}", target)
                     };
+                    let can_save = asker.session.credential.is_none();
                     match asker
                         .prompter
-                        .secret(tr("Autenticación SSH"), &msg, false, true)
+                        .secret(tr("Autenticación SSH"), &msg, false, can_save)
                         .await
                     {
-                        Some(a) => (a.value, a.save),
+                        Some(a) => (a.value, a.save && can_save),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
@@ -1414,11 +1433,12 @@ async fn auth_key(
                             target
                         )
                     };
+                    let can_save = session.credential.is_none();
                     match prompter
-                        .secret(tr("Clave privada"), &msg, false, true)
+                        .secret(tr("Clave privada"), &msg, false, can_save)
                         .await
                     {
-                        Some(a) => (a.value, a.save),
+                        Some(a) => (a.value, a.save && can_save),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
@@ -1883,6 +1903,9 @@ async fn run_shell(
     let mut exit_status = None;
     // La pestaña se cerró desde aquí (no es una caída de la conexión).
     let mut closed_by_user = false;
+    // Lo último que ha llegado, para explicar un cierre por inactividad de
+    // la propia shell del servidor.
+    let mut tail = crate::keepalive::OutputTail::default();
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => match cmd {
@@ -1897,8 +1920,12 @@ async fn run_shell(
                 }
             },
             msg = channel.wait() => match msg {
-                Some(ChannelMsg::Data { data }) => emit(TermEvent::Data(data.to_vec())),
+                Some(ChannelMsg::Data { data }) => {
+                    tail.push(&data);
+                    emit(TermEvent::Data(data.to_vec()))
+                }
                 Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    tail.push(&data);
                     emit(TermEvent::Data(data.to_vec()))
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
@@ -1916,6 +1943,19 @@ async fn run_shell(
     // Si SFTP comparte la conexión, sigue viva; si no, se cierra aquí.
     if Arc::strong_count(&handle) == 1 {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+    }
+    // La shell del servidor se ha ido sola por llevar un rato sin teclear
+    // nada (TMOUT de bash, autologout…): el keepalive no lo evita.
+    if !closed_by_user && tail.idle_logout() {
+        emit(TermEvent::Status(
+            tr(
+                "La shell del servidor ha cerrado la sesión por llevar un rato sin teclear \
+                nada (TMOUT o autologout del servidor). El keepalive mantiene viva la conexión, \
+                pero no puede evitar esto; con tmux la sesión sigue en el servidor y se vuelve \
+                a ella al reconectar",
+            )
+            .into(),
+        ));
     }
     match exit_status {
         // Sin código de salida y sin haberlo cerrado nosotros, el canal se

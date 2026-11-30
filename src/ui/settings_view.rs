@@ -47,6 +47,8 @@ pub struct SettingsWindow {
     bitwarden: super::bitwarden_view::SettingsPart,
     /// Teclado: el editor de los atajos.
     keymap: super::keymap_view::KeymapEditor,
+    /// Minutos del bloqueo del baúl mientras está elegido «solo al cerrar».
+    vault_minutes: u32,
 }
 
 impl SettingsWindow {
@@ -108,6 +110,7 @@ impl SettingsWindow {
                     "Con esperas cada vez más largas. No se reintenta si lo que falla es la \
                      contraseña o la clave, ni si cierras tú la sesión",
                 ));
+                        super::keepalive_view::settings_ui(ui, &mut settings.keepalive);
                         ui.checkbox(
                             &mut settings.restore_tabs,
                             tr("Al arrancar, reabrir las pestañas que había al cerrar"),
@@ -162,27 +165,11 @@ impl SettingsWindow {
                                  la petición, por el proxy de salida si lo hay",
                             ));
                         }
-                        ui.horizontal(|ui| {
-                            let mut auto = settings.vault_autolock > 0;
-                            if ui
-                                .checkbox(&mut auto, tr("Bloquear el baúl tras"))
-                                .on_hover_text(tr(
-                                    "Sin teclado ni ratón en GodRemote durante ese tiempo, el \
-                                     baúl se bloquea. Las sesiones abiertas siguen; para \
-                                     conectar o reconectar con una contraseña guardada habrá \
-                                     que desbloquearlo",
-                                ))
-                                .changed()
-                            {
-                                settings.vault_autolock = if auto { 15 } else { 0 };
-                            }
-                            ui.add_enabled(
-                                auto,
-                                egui::DragValue::new(&mut settings.vault_autolock)
-                                    .range(1..=1440)
-                                    .suffix(tr(" min sin actividad")),
-                            );
-                        });
+                        super::vault_lock_view::settings_ui(
+                            ui,
+                            &mut settings.vault_autolock,
+                            &mut self.vault_minutes,
+                        );
                         request.os_unlock =
                             self.os_unlock.ui(ui, settings.vault_os_unlock, vault.open);
                         ui.separator();

@@ -60,6 +60,8 @@ sha1 = "0.11"
 sha2 = "0.11.2"
 # Lectura de los nombres de los tipos de letra del sistema (ya lo usa egui).
 skrifa = "0.44"
+# Keepalive de TCP con intervalo y número de pruebas (ya lo trae tokio).
+socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "fs", "net", "time"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 vt100 = "0.18"
@@ -263,6 +265,14 @@ path = "../tests/terminal_images.rs"
 [[test]]
 name = "diagnostics_ftp"
 path = "../tests/diagnostics_ftp.rs"
+
+[[test]]
+name = "keepalive"
+path = "../tests/keepalive.rs"
+
+[[test]]
+name = "credentials"
+path = "../tests/credentials.rs"
 
 [profile.release]
 opt-level = 3

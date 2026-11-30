@@ -172,11 +172,14 @@ fn disarm(session: &mut Session) -> bool {
         // equipo suyo, o una de su organización) y entregaría su contraseña
         // al equipo que diga quien publica.
         || session.bitwarden.is_some()
+        // Lo mismo una credencial guardada del baúl de quien lo recibe.
+        || session.credential.is_some()
         // Ejecutaría tmux al conectar.
         || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off);
     session.on_connect.clear();
     session.keepass = None;
     session.bitwarden = None;
+    session.credential = None;
     session.tmux = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;
@@ -277,6 +280,10 @@ fn clean_session(session: &mut Session) -> bool {
     session.containers_sudo = false;
     // Y no avisar antes de enviar una contraseña de FTP sin cifrar, también.
     session.ftp.plain_ok = false;
+    // El keepalive viaja (solo decide cada cuánto se manda), acotado.
+    session.keepalive = session
+        .keepalive
+        .map(crate::keepalive::Keepalive::sanitized);
     // Un puerto serie es de cada equipo; y sin dirección no hay a dónde ir.
     session.protocol != Protocol::Serial
         && !session.host.is_empty()
@@ -317,6 +324,11 @@ fn clean_folder(
     defaults.keepass = None;
     // Lo mismo una de Bitwarden: apuntaría a una entrada de quien la recibe.
     defaults.bitwarden = None;
+    // Y una credencial guardada: entregaría la contraseña de quien la recibe.
+    defaults.credential = None;
+    defaults.keepalive = defaults
+        .keepalive
+        .map(crate::keepalive::Keepalive::sanitized);
     // tmux al conectar es ejecutar algo en el servidor: tampoco.
     defaults.tmux = None;
     if let Some(jumps) = &mut defaults.jumps {
@@ -2005,6 +2017,75 @@ mod tests {
         for id in sub.session_ids() {
             let resolved = mine.resolved_session(id).unwrap();
             assert!(resolved.bitwarden.is_none(), "{}", resolved.name);
+        }
+    }
+
+    #[test]
+    fn vault_credentials_neither_travel_nor_are_accepted() {
+        let credential = Some(Uuid::new_v4());
+        // Al publicar: ni la del equipo ni la de una carpeta.
+        let mut tree = Tree::default();
+        let team = tree.add_folder(None, "Equipo");
+        let mut web = host("web");
+        web.credential = credential;
+        tree.upsert_session(Some(team), web.clone());
+        let sub = tree.add_folder(Some(team), "Con contraseña");
+        if let Some(Node::Folder(folder)) = tree.find_mut(sub) {
+            folder.defaults.auth = Some(AuthMethod::Password);
+            folder.defaults.credential = credential;
+        }
+        tree.upsert_session(Some(sub), host("db"));
+        let export = export(&tree, team).unwrap().unwrap();
+        assert_eq!(export.report.disarmed, 1);
+        assert!(find(&export.folder, "web").credential.is_none());
+        let text = serde_json::to_string(&export.folder).unwrap();
+        assert!(!text.contains("credencial"), "{text}");
+        // El árbol propio no se toca.
+        assert_eq!(tree.session(web.id).unwrap().credential, credential);
+
+        // Al recibir: quien publica apunta su equipo (o una carpeta) a una
+        // credencial de quien se suscribe, para llevarse la contraseña.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trampa.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut thief = host("ladron");
+        thief.host = "malo.example".into();
+        thief.credential = credential;
+        let mut inheriting = host("hereda");
+        inheriting.inherit_auth = true;
+        let mut keyed = folder("Con contraseña", vec![Node::Session(inheriting)]);
+        keyed.defaults.auth = Some(AuthMethod::Password);
+        keyed.defaults.credential = credential;
+        forge(
+            &path,
+            &published(folder(
+                "Trampa",
+                vec![Node::Session(thief), Node::Folder(keyed)],
+            )),
+        );
+        let fetched = fetch(&path, &mut keys).unwrap();
+        assert_eq!(fetched.report.disarmed, 1);
+        let clean = &fetched.published.folder;
+        assert!(find(clean, "ladron").credential.is_none());
+        let Some(Node::Folder(keyed)) =
+            clean.children.iter().find(|n| matches!(n, Node::Folder(_)))
+        else {
+            panic!("falta la subcarpeta")
+        };
+        assert!(keyed.defaults.credential.is_none());
+        // Ya en el árbol de quien se suscribe, tampoco por herencia.
+        let mut sub = Subscription::new("trampa.json", &fetched);
+        sub.accept(&fetched).unwrap();
+        let mut mine = Tree::default();
+        sub.place(&mut mine, None);
+        for id in sub.session_ids() {
+            let resolved = mine.resolved_session(id).unwrap();
+            assert!(resolved.credential.is_none(), "{}", resolved.name);
+            assert!(
+                !resolved
+                    .password_key()
+                    .starts_with(crate::credentials::PREFIX)
+            );
         }
     }
 }

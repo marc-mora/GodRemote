@@ -36,6 +36,13 @@ pub struct FolderEditor {
     tags: Vec<String>,
     tags_ui: super::tags_view::TagsField,
     tmux: Option<crate::tmux::Mode>,
+    /// Keepalive de sus equipos (sin él, el de los ajustes).
+    keepalive: Option<crate::keepalive::Keepalive>,
+    /// Credencial guardada del baúl de la autenticación que define.
+    credential: Option<Uuid>,
+    /// «Guardar como credencial del baúl…» y el nombre pedido.
+    save_as: super::credentials_view::SaveAs,
+    new_credential: Option<String>,
     define_backdrop: bool,
     backdrop: Backdrop,
     backdrop_ui: BackdropEditor,
@@ -86,6 +93,10 @@ impl FolderEditor {
             tags: d.tags.clone(),
             tags_ui: Default::default(),
             tmux: d.tmux.clone(),
+            keepalive: d.keepalive,
+            credential: d.credential,
+            save_as: Default::default(),
+            new_credential: None,
             define_backdrop: d.backdrop.is_some(),
             backdrop: d.backdrop.clone().unwrap_or_default(),
             backdrop_ui: BackdropEditor::default(),
@@ -116,6 +127,13 @@ impl FolderEditor {
             reference.clean();
             keepass = None;
         }
+        // (Y una credencial guardada, si no hay ninguna de las dos.)
+        let credential = self.credential.filter(|_| {
+            self.define_auth
+                && self.auth != AuthMethod::Agent
+                && keepass.is_none()
+                && bitwarden.is_none()
+        });
         FolderDefaults {
             keepass,
             bitwarden,
@@ -132,6 +150,8 @@ impl FolderEditor {
             color: self.color,
             tags: self.tags.clone(),
             tmux: self.tmux.clone(),
+            keepalive: self.keepalive,
+            credential,
         }
     }
 
@@ -160,7 +180,12 @@ impl FolderEditor {
                 ui.set_width(470.0);
                 egui::ScrollArea::vertical()
                     .max_height(max_height)
-                    .show(ui, |ui| self.form(ui, tree, vault.as_ref()));
+                    .show(ui, |ui| {
+                        self.form(ui, tree, vault.as_ref());
+                        if let Some(name) = self.new_credential.take() {
+                            self.create_credential(&name, vault.as_mut());
+                        }
+                    });
                 ui.add_space(6.0);
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
@@ -249,6 +274,7 @@ impl FolderEditor {
                     tr("Sin barra de información del servidor en estos equipos"),
                 );
                 super::tmux_view::folder_ui(ui, &mut self.tmux);
+                super::keepalive_view::folder_ui(ui, &mut self.keepalive);
                 super::util::tab_color_ui(
                     ui,
                     tr("Marcar con un color las pestañas de estos equipos"),
@@ -289,9 +315,10 @@ impl FolderEditor {
                         ui,
                         &mut self.keepass,
                         &mut self.bitwarden,
+                        &mut self.credential,
                         super::keepass_view::Purpose::Password,
                         true,
-                        vault.is_some(),
+                        vault,
                         FIELD_WIDTH,
                     ) {
                         return;
@@ -309,6 +336,11 @@ impl FolderEditor {
                     );
                     if vault.is_none() {
                         ui.weak(tr("Baúl bloqueado: la contraseña no se guardará."));
+                    } else {
+                        let available = !self.password.is_empty() || stored("password");
+                        if let Some(name) = self.save_as.ui(ui, available) {
+                            self.new_credential = Some(name);
+                        }
                     }
                 }
                 AuthMethod::Key => {
@@ -347,9 +379,10 @@ impl FolderEditor {
                         ui,
                         &mut self.keepass,
                         &mut self.bitwarden,
+                        &mut self.credential,
                         super::keepass_view::Purpose::Passphrase,
                         true,
-                        vault.is_some(),
+                        vault,
                         FIELD_WIDTH,
                     ) {
                         return;
@@ -367,6 +400,11 @@ impl FolderEditor {
                     );
                     if vault.is_none() {
                         ui.weak(tr("Baúl bloqueado: la passphrase no se guardará."));
+                    } else {
+                        let available = !self.passphrase.is_empty() || stored("passphrase");
+                        if let Some(name) = self.save_as.ui(ui, available) {
+                            self.new_credential = Some(name);
+                        }
                     }
                 }
                 AuthMethod::Agent => {
@@ -374,6 +412,41 @@ impl FolderEditor {
                 }
             }
         });
+    }
+
+    /// «Guardar como credencial del baúl…»: crea la credencial con la
+    /// contraseña (o la passphrase) escrita o la que la carpeta ya tenía en
+    /// el baúl, y la carpeta pasa a usarla.
+    fn create_credential(&mut self, name: &str, vault: Option<&mut Vault>) {
+        let Some(vault) = vault else {
+            return;
+        };
+        let (typed, suffix) = match self.auth {
+            AuthMethod::Key => (&self.passphrase, "passphrase"),
+            _ => (&self.password, "password"),
+        };
+        let stored = match self.id {
+            Some(id) => format!("{id}/{suffix}"),
+            None => String::new(),
+        };
+        let created = super::credentials_view::create_from_form(
+            vault,
+            name,
+            self.username.trim(),
+            typed,
+            &stored,
+        );
+        match created {
+            Ok(id) => {
+                self.credential = Some(id);
+                self.keepass = None;
+                self.bitwarden = None;
+                self.password.clear();
+                self.passphrase.clear();
+                self.save_as.done();
+            }
+            Err(e) => self.save_as.failed(e),
+        }
     }
 
     /// Valida y guarda la carpeta (y sus secretos en el baúl).
@@ -393,6 +466,7 @@ impl FolderEditor {
         if let Some(reference) = &defaults.bitwarden {
             reference.validate()?;
         }
+        super::credentials_view::validate(defaults.credential)?;
         if let Some(jumps) = &defaults.jumps {
             for id in jumps {
                 match tree.session(*id) {
@@ -424,7 +498,9 @@ impl FolderEditor {
             let result = (|| -> anyhow::Result<()> {
                 // (Lo que sale de KeePass o de Bitwarden no se guarda en el
                 // baúl.)
-                let external = defaults.keepass.is_some() || defaults.bitwarden.is_some();
+                let external = defaults.keepass.is_some()
+                    || defaults.bitwarden.is_some()
+                    || defaults.credential.is_some();
                 match defaults.auth.filter(|_| !external) {
                     Some(AuthMethod::Password) => {
                         if !self.password.is_empty() {

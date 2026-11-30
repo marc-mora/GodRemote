@@ -369,7 +369,9 @@ async fn connect_and_run(
         None => (session, prompter),
     };
     let (route, to_save) = Route::establish(via.as_ref(), prompter, &status).await?;
-    let route = route.without_proxy(session.bypass_proxy);
+    let route = route
+        .without_proxy(session.bypass_proxy)
+        .with_keepalive(crate::keepalive::for_session(session));
     if !to_save.is_empty() {
         emit(DesktopEvent::SaveSecrets(to_save));
     }
@@ -509,7 +511,10 @@ where
                         host = session.host.trim(),
                         port = session.port
                     );
-                    match prompter.secret("VNC", &msg, false, true).await {
+                    match prompter
+                        .secret("VNC", &msg, false, session.credential.is_none())
+                        .await
+                    {
                         Some(a) => (a.value, a.save),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }

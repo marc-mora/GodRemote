@@ -533,7 +533,9 @@ async fn connect(
         None => (session, emit),
     };
     let (route, hop_secrets) = Route::establish(via, &emit.prompter, &status).await?;
-    let route = route.without_proxy(session.bypass_proxy);
+    let route = route
+        .without_proxy(session.bypass_proxy)
+        .with_keepalive(crate::keepalive::for_session(session));
     if !hop_secrets.is_empty() {
         emit.emit(DesktopEvent::SaveSecrets(hop_secrets));
     }
@@ -605,14 +607,16 @@ async fn ask_password(target: &Target<'_>, secret: &mut Secret) -> Result<()> {
             host
         )
     };
+    // (Una credencial guardada se cambia en el baúl, no aquí.)
+    let can_save = target.session.credential.is_none();
     let answer = target
         .emit
         .prompter
-        .secret(tr("Escritorio remoto"), &message, false, true)
+        .secret(tr("Escritorio remoto"), &message, false, can_save)
         .await
         .ok_or_else(|| anyhow!("{}", tr("Autenticación cancelada")))?;
     secret.password = Some(answer.value);
-    secret.save = answer.save;
+    secret.save = answer.save && can_save;
     Ok(())
 }
 

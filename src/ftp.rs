@@ -114,7 +114,11 @@ async fn run(
         None => (session, prompter),
     };
     let (route, to_save) = Route::establish(via.as_ref(), &prompter, &status).await?;
-    let route = Arc::new(route.without_proxy(session.bypass_proxy));
+    let route = Arc::new(
+        route
+            .without_proxy(session.bypass_proxy)
+            .with_keepalive(crate::keepalive::for_session(&session)),
+    );
     if !to_save.is_empty() {
         emit(SftpEvent::SaveSecrets(to_save));
     }
@@ -126,6 +130,19 @@ async fn run(
         security,
         bypass_proxy: session.bypass_proxy,
     };
+    // El usuario lo ponía una credencial del baúl que no se ha podido leer:
+    // se pregunta (y sin él no se entra como `anonymous` a escondidas).
+    let session = match crate::credentials::ask_username(&session, &prompter).await {
+        Some(asked) => asked,
+        None => session,
+    };
+    if session.credential.is_some() && !session.ftp.anonymous && session.username.trim().is_empty()
+    {
+        bail!(
+            "{}",
+            tr("Falta el usuario: no lo indican ni el equipo ni la entrada")
+        );
+    }
     let anonymous = is_anonymous(&session);
     let user = if anonymous {
         "anonymous".to_string()
@@ -156,7 +173,8 @@ async fn run(
         user: &user,
     };
     let (first, password, save) = login.run(anonymous, creds.password).await?;
-    if save {
+    // (Una credencial guardada se cambia en el baúl, no al conectar.)
+    if save && session.credential.is_none() {
         emit(SftpEvent::SaveSecrets(vec![(
             session.password_key(),
             password.to_string(),

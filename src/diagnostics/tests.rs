@@ -275,6 +275,49 @@ fn known_secrets_never_reach_the_report() {
     assert!(text.contains("••••"), "{text}");
 }
 
+/// La configuración resuelta dice de qué credencial guardada sale la
+/// contraseña (sin el secreto) y su nombre se oculta al ocultar nombres.
+#[test]
+fn the_vault_credential_is_named_but_hidden_when_asked() {
+    let session = Session {
+        host: "web.lan".into(),
+        username: "root".into(),
+        auth: AuthMethod::Password,
+        credential: Some(uuid::Uuid::new_v4()),
+        ..Default::default()
+    };
+    let run = |plan: &Plan| {
+        let report = Arc::new(Mutex::new(Report::new(plan)));
+        let rec = Recorder::new(
+            plan,
+            report.clone(),
+            Arc::new(Mutex::new(vec![])),
+            Arc::new(|| {}),
+        );
+        configuration(plan, &rec);
+        let report = lock(&report);
+        (report.text(false), report.text(true))
+    };
+    let mut plan = Plan::new(session.clone(), Credentials::default());
+    plan.creds.password = Some("secreto-de-la-credencial".into());
+    plan.credential = Some("Administrador del dominio".into());
+    let (shown, hidden) = run(&plan);
+    assert!(
+        shown.contains("Contraseña: de la credencial «Administrador del dominio» del baúl"),
+        "{shown}"
+    );
+    assert!(!shown.contains("secreto-de-la-credencial"), "{shown}");
+    assert!(!hidden.contains("Administrador del dominio"), "{hidden}");
+    assert!(hidden.contains("«entrada-1»"), "{hidden}");
+    // Con el baúl bloqueado no se sabe cuál es: se dice que se preguntará.
+    let plan = Plan::new(session, Credentials::default());
+    let (shown, _) = run(&plan);
+    assert!(
+        shown.contains("de una credencial del baúl que no se puede leer"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn tcp_failures_are_told_apart() {
     use std::io::{Error, ErrorKind};

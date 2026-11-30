@@ -1368,6 +1368,10 @@ pub struct Settings {
     /// de cada máquina: no se sincroniza.
     #[serde(rename = "barra_titulo_integrada")]
     pub integrated_titlebar: bool,
+    /// Keepalive de las conexiones (cada equipo o carpeta puede tener el
+    /// suyo): véase [`crate::keepalive`].
+    #[serde(rename = "keepalive")]
+    pub keepalive: crate::keepalive::Keepalive,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1441,6 +1445,7 @@ impl Default for Settings {
             term_images: true,
             tree_marks: true,
             integrated_titlebar: cfg!(windows),
+            keepalive: Default::default(),
         }
     }
 }
@@ -1459,6 +1464,7 @@ impl Settings {
         crate::sftp::bookmarks::sanitize(&mut settings.local_bookmarks);
         settings.reconnect_attempts = settings.reconnect_attempts.clamp(1, 50);
         settings.vault_autolock = settings.vault_autolock.min(24 * 60);
+        settings.keepalive = settings.keepalive.sanitized();
         settings
     }
 
@@ -1831,6 +1837,10 @@ mod tests {
             tree_marks: false,
             // Lo contrario de lo de fábrica en cada sistema.
             integrated_titlebar: !cfg!(windows),
+            keepalive: crate::keepalive::Keepalive {
+                interval: 15,
+                max: 0,
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

@@ -6,6 +6,7 @@ pub mod bitwarden_view;
 pub mod cast_view;
 mod chrome;
 mod containers_view;
+mod credentials_view;
 pub mod dashboard_view;
 pub mod desktop_view;
 mod diagnostics_view;
@@ -15,6 +16,7 @@ pub mod folder_editor;
 mod ftp_ui;
 pub mod history_view;
 mod inventory_view;
+mod keepalive_view;
 pub mod keepass_view;
 mod keymap_view;
 pub mod keys_view;
@@ -43,6 +45,7 @@ mod tree_look_view;
 pub mod triggers_view;
 pub mod tunnels_view;
 pub mod util;
+mod vault_lock_view;
 pub mod vault_view;
 mod workspaces_view;
 pub mod xwindows_view;
@@ -354,6 +357,11 @@ pub struct App {
     vault_window: Option<vault_view::VaultWindow>,
     /// Última vez que el usuario tocó el teclado o el ratón.
     last_activity: Instant,
+    /// Última vez que se pintó la ventana (véase `keepalive_view`).
+    painted_at: Instant,
+    /// Conexiones que esperan a que se desbloquee el baúl (usan una
+    /// credencial guardada: véase `credentials_view`).
+    after_unlock: Vec<credentials_view::AfterUnlock>,
     /// Proxy de salida que está en vigor ahora mismo.
     applied_proxy: Option<crate::proxy::ProxyConfig>,
     pending_close: Option<PendingClose>,
@@ -620,6 +628,8 @@ impl App {
             dashboard_window: None,
             vault_window: None,
             last_activity: Instant::now(),
+            painted_at: Instant::now(),
+            after_unlock: vec![],
             applied_proxy: None,
             pending_close: None,
             pending_quit: None,
@@ -660,11 +670,23 @@ impl App {
 
     fn creds_for(&self, session: &Session) -> Credentials {
         match &self.vault {
-            Some(v) => Credentials {
-                password: v.get(&session.password_key()).map(str::to_string),
-                passphrase: v.get(&session.passphrase_key()).map(str::to_string),
-                totp: crate::totp::stored(session, v),
-            },
+            Some(v) => {
+                let mut creds = Credentials {
+                    password: v.get(&session.password_key()).map(str::to_string),
+                    passphrase: v.get(&session.passphrase_key()).map(str::to_string),
+                    totp: crate::totp::stored(session, v),
+                };
+                // El único secreto de una credencial guardada es la
+                // passphrase con clave privada y, si no, la contraseña.
+                if session.credential.is_some() {
+                    if session.protocol.is_ssh() && session.auth == AuthMethod::Key {
+                        creds.password = None;
+                    } else {
+                        creds.passphrase = None;
+                    }
+                }
+                creds
+            }
             None => Credentials::default(),
         }
     }
@@ -714,7 +736,8 @@ impl App {
     /// `None` si la conexión es directa.
     fn route_for(&self, session: &Session) -> Result<Option<Endpoint>, String> {
         let hops = self.tree.jump_path(session)?;
-        Ok(Endpoint::route(hops.into_iter().map(|hop| {
+        Ok(Endpoint::route(hops.into_iter().map(|mut hop| {
+            crate::credentials::fill_username(&mut hop, self.vault.as_ref());
             let creds = self.creds_for(&hop);
             (hop, creds)
         })))
@@ -723,6 +746,9 @@ impl App {
     /// Reúne lo necesario para conectar por SSH: secretos de la sesión y de
     /// cada salto (bastión) de su cadena.
     fn endpoint_for(&self, session: &Session) -> Result<Endpoint, String> {
+        let mut session = session.clone();
+        crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        let session = &session;
         Ok(Endpoint {
             session: session.clone(),
             creds: self.creds_for(session),
@@ -746,10 +772,9 @@ impl App {
     /// Abre la conexión de un terminal según el protocolo de la sesión.
     fn terminal_backend(&self, session: &Session) -> Result<TermBackend, String> {
         Ok(match session.protocol {
-            Protocol::Telnet => crate::telnet::spawn_via(
+            Protocol::Telnet => crate::telnet::spawn_session(
                 self.rt.handle(),
-                session.host.trim().to_string(),
-                session.port,
+                session,
                 self.route_for(session)?,
                 self.prompter.clone(),
                 INITIAL_COLS,
@@ -1102,6 +1127,8 @@ impl App {
                                 attempt: 0,
                                 next: Some(now + reconnect_delay(0)),
                             });
+                            // Sin actividad no habría otro fotograma.
+                            ctx.request_repaint_after(reconnect_delay(0));
                         }
                         None => {}
                         Some(r) => match r.next {
@@ -1118,18 +1145,38 @@ impl App {
             }
         }
         for (index, attempt) in due {
-            let message = trf!("[Reconectando… intento {attempt} de {max}]", attempt, max);
-            match self.restart_terminal(index, &message) {
-                Ok(()) => {
-                    self.tabs[index].reconnect = Some(Reconnect {
-                        attempt,
-                        next: None,
-                    });
-                }
-                Err(e) => {
-                    self.tabs[index].reconnect = None;
-                    self.notify(e, true);
-                }
+            let tab = self.tabs[index].id;
+            // Con una credencial guardada y el baúl bloqueado, se espera a
+            // que se desbloquee (o se decida seguir sin él).
+            if self.reconnect_waits_for_unlock(tab) {
+                continue;
+            }
+            if let Some(session) = self.tabs[index].session.clone()
+                && self.wait_for_unlock(
+                    &session,
+                    credentials_view::AfterUnlock::Reconnect { tab, attempt },
+                )
+            {
+                continue;
+            }
+            self.reconnect_tab(index, attempt);
+        }
+    }
+
+    /// Intento `attempt` de reconexión del terminal de una pestaña.
+    fn reconnect_tab(&mut self, index: usize, attempt: u32) {
+        let max = self.settings.reconnect_attempts;
+        let message = trf!("[Reconectando… intento {attempt} de {max}]", attempt, max);
+        match self.restart_terminal(index, &message) {
+            Ok(()) => {
+                self.tabs[index].reconnect = Some(Reconnect {
+                    attempt,
+                    next: None,
+                });
+            }
+            Err(e) => {
+                self.tabs[index].reconnect = None;
+                self.notify(e, true);
             }
         }
     }
@@ -1530,6 +1577,17 @@ impl App {
 
     /// Abre una sesión con el protocolo indicado (o el suyo propio).
     fn connect(&mut self, session: Session, protocol: Option<Protocol>) {
+        // Con una credencial guardada y el baúl bloqueado, primero el baúl.
+        let then = credentials_view::AfterUnlock::Connect(Box::new(session.clone()), protocol);
+        if self.wait_for_unlock(&session, then) {
+            return;
+        }
+        self.connect_now(session, protocol);
+    }
+
+    /// Abre la sesión ya, con el baúl como esté (sin él, se pregunta).
+    fn connect_now(&mut self, mut session: Session, protocol: Option<Protocol>) {
+        crate::credentials::fill_username(&mut session, self.vault.as_ref());
         self.note_recent(&session);
         match protocol.unwrap_or(session.protocol) {
             Protocol::Ssh | Protocol::Telnet | Protocol::Serial => self.open_terminal(session),
@@ -2914,6 +2972,8 @@ impl App {
                 Some(vault) => window.show(ctx, vault, &self.tree),
                 None => false,
             };
+            let deleted = window.credentials.take_deleted();
+            self.forget_deleted_credentials(deleted);
             if !open {
                 self.vault_window = None;
                 self.focus_active_terminal();
@@ -4510,7 +4570,12 @@ impl App {
         if launch {
             if let Some(prompt) = self.rdp_prompt.take() {
                 // Solo se guarda si la sesión pertenece al árbol.
-                if prompt.save && vault_open && self.tree.session(prompt.session.id).is_some() {
+                // (Ni en una credencial guardada: esa se cambia en el baúl.)
+                if prompt.save
+                    && vault_open
+                    && prompt.session.credential.is_none()
+                    && self.tree.session(prompt.session.id).is_some()
+                {
                     self.store_secrets(vec![(
                         prompt.session.password_key(),
                         prompt.password.clone(),
@@ -4804,6 +4869,7 @@ fn tree_ui(
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // También con la ventana minimizada u oculta, que no se pinta.
+        self.connections_tick(ctx);
         self.sync_tick(ctx);
         self.share_tick(ctx);
         self.launch_poll(ctx);
@@ -4811,6 +4877,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.painted();
         // Los atajos de los snippets se miran antes de que el terminal vea
         // las teclas.
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);

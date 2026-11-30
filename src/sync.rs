@@ -1520,13 +1520,15 @@ fn field_label(field: &str) -> &str {
         "mosaico" => tr("vista dividida"),
         "tuneles" => tr("túneles"),
         "paneles" => tr("paneles de estado"),
+        "keepalive" => "keepalive",
+        "credencial" => tr("credencial del baúl"),
         other => other,
     }
 }
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 26] = [
+const SETTING_LABELS: [&str; 27] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1553,6 +1555,7 @@ const SETTING_LABELS: [&str; 26] = [
     mark!("imagenes terminal"),
     mark!("marcas arbol"),
     mark!("teclado"),
+    mark!("keepalive"),
 ];
 
 /// Nombre de un ajuste para el usuario. Uno que esta versión no conozca se

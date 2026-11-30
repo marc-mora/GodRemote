@@ -234,6 +234,36 @@ pub fn spawn_via(
     cols: u16,
     rows: u16,
 ) -> TermBackend {
+    let keepalive = crate::keepalive::current();
+    spawn_with(rt, host, port, via, keepalive, prompter, cols, rows)
+}
+
+/// La sesión Telnet de un equipo: a su host y puerto, con su keepalive (el
+/// suyo, el de su carpeta o el de los ajustes).
+pub fn spawn_session(
+    rt: &tokio::runtime::Handle,
+    session: &crate::model::Session,
+    via: Option<Endpoint>,
+    prompter: Prompter,
+    cols: u16,
+    rows: u16,
+) -> TermBackend {
+    let host = session.host.trim().to_string();
+    let keepalive = crate::keepalive::for_session(session);
+    spawn_with(rt, host, session.port, via, keepalive, prompter, cols, rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_with(
+    rt: &tokio::runtime::Handle,
+    host: String,
+    port: u16,
+    via: Option<Endpoint>,
+    keepalive: crate::keepalive::Keepalive,
+    prompter: Prompter,
+    cols: u16,
+    rows: u16,
+) -> TermBackend {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
     rt.spawn(async move {
@@ -244,7 +274,10 @@ pub fn spawn_via(
                 prompter.wake();
             }
         };
-        let result = run(&host, port, via, &prompter, cmd_rx, cols, rows, &emit).await;
+        let result = run(
+            &host, port, via, keepalive, &prompter, cmd_rx, cols, rows, &emit,
+        )
+        .await;
         emit(TermEvent::Closed(result.err().map(|e| format!("{e:#}"))));
     });
     TermBackend {
@@ -258,6 +291,7 @@ async fn run(
     host: &str,
     port: u16,
     via: Option<Endpoint>,
+    keepalive: crate::keepalive::Keepalive,
     prompter: &Prompter,
     mut cmd_rx: mpsc::UnboundedReceiver<TermCmd>,
     cols: u16,
@@ -267,6 +301,7 @@ async fn run(
     // La cadena de saltos (si la hay) vive mientras dure la sesión.
     let status = |s: String| emit(TermEvent::Status(s));
     let (route, to_save) = Route::establish(via.as_ref(), prompter, &status).await?;
+    let route = route.with_keepalive(keepalive);
     if !to_save.is_empty() {
         emit(TermEvent::SaveSecrets(to_save));
     }

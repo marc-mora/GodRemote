@@ -54,10 +54,19 @@ pub fn commit(session: &mut Session, own_auth: bool) -> Result<(), String> {
     }
     if let Some(reference) = &mut session.bitwarden {
         session.keepass = None;
+        session.credential = None;
         reference.clean();
         if own_auth {
             reference.validate()?;
         }
+    }
+    // Una credencial guardada, lo mismo: solo donde hay contraseña, sola
+    // (KeePass y Bitwarden mandan, como al elegir) y elegida.
+    if !super::keepass_view::can_use(session) || session.keepass.is_some() {
+        session.credential = None;
+    }
+    if own_auth {
+        super::credentials_view::validate(session.credential)?;
     }
     Ok(())
 }
@@ -69,13 +78,15 @@ pub fn commit(session: &mut Session, own_auth: bool) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Vault,
+    /// Una credencial guardada del baúl (véase `credentials_view`).
+    Credential,
     KeePass,
     Bitwarden,
 }
 
 /// Campo «de dónde sale la contraseña» de la ficha de un equipo o de una
-/// carpeta: del baúl (o se pregunta), de una entrada de KeePass o de una de
-/// Bitwarden.
+/// carpeta: del baúl (o se pregunta), de una credencial guardada del baúl,
+/// de una entrada de KeePass o de una de Bitwarden.
 #[derive(Default)]
 pub struct SourceField {
     keepass: KeePassField,
@@ -94,15 +105,19 @@ impl SourceField {
         ui: &mut egui::Ui,
         keepass: &mut Option<KeePassRef>,
         bitwarden: &mut Option<BitwardenRef>,
+        credential: &mut Option<Uuid>,
         purpose: Purpose,
         second_factor: bool,
-        vault_open: bool,
+        vault: Option<&crate::vault::Vault>,
         width: f32,
     ) -> bool {
+        let vault_open = vault.is_some();
         let current = if bitwarden.is_some() {
             Source::Bitwarden
         } else if keepass.is_some() {
             Source::KeePass
+        } else if credential.is_some() {
+            Source::Credential
         } else {
             Source::Vault
         };
@@ -119,6 +134,11 @@ impl SourceField {
                          pregunta al conectar",
                     ),
                 });
+            ui.selectable_value(&mut chosen, Source::Credential, tr("Credencial del baúl"))
+                .on_hover_text(tr(
+                    "Una credencial guardada en el baúl con nombre, que pueden usar varios \
+                     equipos: cambiarla la cambia en todos",
+                ));
             ui.selectable_value(&mut chosen, Source::KeePass, tr("De KeePass"))
                 .on_hover_text(tr(
                     "Se lee, al conectar, de una entrada de una base de KeePass (.kdbx). \
@@ -134,6 +154,7 @@ impl SourceField {
         if chosen != current {
             *keepass = (chosen == Source::KeePass).then(KeePassRef::default);
             *bitwarden = (chosen == Source::Bitwarden).then(BitwardenRef::default);
+            *credential = (chosen == Source::Credential).then(Uuid::nil);
             self.keepass.reset();
             self.bitwarden.picker = None;
         }
@@ -145,6 +166,10 @@ impl SourceField {
         if let Some(reference) = keepass {
             self.keepass
                 .body(ui, reference, purpose, second_factor, vault_open, width);
+            return true;
+        }
+        if credential.is_some() {
+            super::credentials_view::picker_ui(ui, credential, purpose, vault, width);
             return true;
         }
         false

@@ -401,7 +401,13 @@ impl App {
 
     /// Lo que hace falta para diagnosticar el equipo de una ventana.
     fn diagnosis_plan(&self, window: &DiagnosticsWindow) -> Plan {
-        let session = self.tree.resolve(&window.raw, window.parent);
+        let mut session = self.tree.resolve(&window.raw, window.parent);
+        crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        let credential = session
+            .credential
+            .zip(self.vault.as_ref())
+            .and_then(|(id, vault)| crate::credentials::get(vault, id))
+            .map(|c| c.name);
         let creds = self.creds_for(&session);
         let (hops, route_error) = match self.tree.jump_path(&session) {
             Ok(hops) => (
@@ -438,6 +444,7 @@ impl App {
         plan.test_auth = window.test_auth;
         plan.origins = origins;
         plan.embedded_rdp = embedded_rdp;
+        plan.credential = credential;
         plan
     }
 

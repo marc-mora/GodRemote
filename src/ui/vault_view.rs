@@ -25,6 +25,8 @@ pub struct VaultWindow {
     /// Entrada que se ha pedido borrar y falta confirmar.
     deleting: Option<String>,
     message: Option<(String, bool)>,
+    /// Apartado de las credenciales guardadas.
+    pub(super) credentials: super::credentials_view::CredentialsPanel,
 }
 
 /// A quién pertenece una entrada del baúl y qué guarda.
@@ -89,12 +91,15 @@ impl VaultWindow {
     pub fn show(&mut self, ctx: &egui::Context, vault: &mut Vault, tree: &Tree) -> bool {
         let mut open = true;
         let paths = tree.session_paths();
+        // (Las credenciales guardadas van en su apartado.)
         let mut entries: Vec<Entry> = vault
             .keys()
+            .filter(|key| crate::credentials::parse_key(key).is_none())
             .map(|key| describe(key, tree, &paths))
             .collect();
         entries.sort_by(|a, b| (a.orphan, &a.owner, a.kind).cmp(&(b.orphan, &b.owner, b.kind)));
         let orphans = entries.iter().filter(|e| e.orphan).count();
+        let anything = !entries.is_empty() || !crate::credentials::list(vault).is_empty();
         let mut remove: Vec<String> = vec![];
         egui::Window::new(tr("Baúl: lo guardado"))
             .id(egui::Id::unique("vault_window"))
@@ -106,13 +111,14 @@ impl VaultWindow {
                 ui.set_width(640.0);
                 ui.horizontal(|ui| {
                     ui.strong(match entries.len() {
+                        0 if anything => tr("Solo hay credenciales guardadas").to_string(),
                         0 => tr("El baúl está vacío").to_string(),
                         1 => tr("1 secreto guardado").to_string(),
                         n => trf!("{n} secretos guardados", n),
                     });
                     if self.verified {
                         ui.colored_label(ok_color(), tr("Se pueden ver y copiar"));
-                    } else if !entries.is_empty()
+                    } else if anything
                         && !self.asking
                         && ui
                             .button(tr("Ver o copiar las contraseñas…"))
@@ -153,6 +159,8 @@ impl VaultWindow {
                         }
                     });
                 }
+                ui.separator();
+                self.credentials.ui(ui, vault, tree, self.verified);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(380.0)
