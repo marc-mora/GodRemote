@@ -432,3 +432,37 @@ fn the_right_ctrl_can_have_its_own_shortcuts() {
     ));
     assert!(!right_ctrl_after(&Event::WindowFocused(false), true));
 }
+
+#[test]
+fn option_shortcuts_are_warned_about_on_macos() {
+    let mac = AltKeys {
+        system: System::Mac,
+        option: OptionKey::Characters,
+    };
+    let other = AltKeys {
+        system: System::Other,
+        option: OptionKey::Characters,
+    };
+    let meta = AltKeys {
+        system: System::Mac,
+        option: OptionKey::Meta,
+    };
+    // Alt+número para cambiar de pestaña: en macOS, Opción+2 escribe @.
+    let warned = warning_with(mac, Action::NextTab, &s("Alt+2")).unwrap();
+    assert!(
+        warned.contains("Alt+2") && warned.contains("macOS"),
+        "{warned}"
+    );
+    assert!(warning_with(other, Action::NextTab, &s("Alt+2")).is_none());
+    assert!(warning_with(meta, Action::NextTab, &s("Alt+2")).is_none());
+    // Alt+letra: en macOS, lo mismo; fuera, el aviso de siempre (bash).
+    let warned = warning_with(mac, Action::Search, &s("Alt+F")).unwrap();
+    assert!(warned.contains("macOS"), "{warned}");
+    let warned = warning_with(other, Action::Search, &s("Alt+F")).unwrap();
+    assert!(!warned.contains("macOS"), "{warned}");
+    // Con Ctrl o Comando, o una tecla que no escribe, no.
+    for text in ["Ctrl+Alt+2", "Alt+F4", "Cmd+Alt+T"] {
+        let warned = warning_with(mac, Action::NextTab, &s(text));
+        assert!(!warned.is_some_and(|w| w.contains("macOS")), "{text}");
+    }
+}

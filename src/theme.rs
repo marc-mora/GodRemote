@@ -1306,6 +1306,11 @@ pub struct Settings {
     /// terminal ([`crate::keymap`]).
     #[serde(rename = "teclado")]
     pub keyboard: crate::keymap::KeyboardSettings,
+    /// Qué hace la tecla Opción en macOS: escribir los caracteres de la
+    /// distribución (de fábrica) o funcionar como Meta (véase
+    /// [`crate::keymap::OptionKey`]). Es de cada máquina: no se sincroniza.
+    #[serde(rename = "tecla_opcion")]
+    pub option_key: crate::keymap::OptionKey,
     /// Preguntar antes de pegar varias líneas en un terminal.
     #[serde(rename = "confirmar_pegado")]
     pub confirm_paste: bool,
@@ -1433,6 +1438,7 @@ impl Default for Settings {
             vault_os_unlock: false,
             app_shortcuts: true,
             keyboard: Default::default(),
+            option_key: Default::default(),
             confirm_paste: true,
             confirm_close: true,
             check_updates: true,
@@ -1762,6 +1768,7 @@ mod tests {
                 copy_on_select: true,
                 word_chars: "-_./".into(),
             },
+            option_key: crate::keymap::OptionKey::Meta,
             confirm_paste: false,
             confirm_close: false,
             check_updates: false,

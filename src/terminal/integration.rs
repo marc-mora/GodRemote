@@ -175,6 +175,7 @@ impl TerminalView {
                 .callbacks_mut()
                 .prompts
                 .forget_before(scrolled.main);
+            self.forget_lost_selection();
         }
     }
 
@@ -201,17 +202,20 @@ impl TerminalView {
             self.extras.links.erase(&erased);
             self.parser.callbacks_mut().prompts.erase(&erased);
             self.extras.images.erase(&erased, &view);
+            self.selection_erased(sequence, &erased);
         }
         if sequence == b"\x1bc" {
             // Reinicio completo: no queda nada de lo de antes.
             self.extras.links.clear();
             self.parser.callbacks_mut().prompts.clear();
             self.extras.images.clear();
+            self.selection = None;
         } else if self.parser.screen().alternate_screen() != alternate {
             // La pantalla alternativa empieza vacía cada vez.
             let scrolled = self.parser.callbacks().scrolled;
             self.extras.links.forget(scrolled, true);
             self.extras.images.screen_switched();
+            self.selection = None;
         }
         self.extras.images.track_modes(sequence);
     }
@@ -345,9 +349,11 @@ impl TerminalView {
         }
         self.parser.screen_mut().clear_scrollback();
         self.generation += 1;
-        // Las imágenes que estaban en el historial, también.
+        // Las imágenes que estaban en el historial, también, y lo que
+        // hubiera seleccionado en él.
         let scrolled = self.parser.callbacks().scrolled;
         self.extras.images.forget(scrolled);
+        self.forget_lost_selection();
     }
 
     /// La shell marca sus órdenes (OSC 133).
@@ -376,8 +382,8 @@ impl TerminalView {
         if offset == view.offset {
             return false;
         }
+        // (La selección, atada a su texto, se queda.)
         self.parser.screen_mut().set_scrollback(offset);
-        self.selection = None;
         true
     }
 
@@ -459,8 +465,19 @@ impl TerminalView {
     /// con las líneas que no cabían en una fila juntadas. Lo que ya se haya
     /// caído del historial no está.
     pub(super) fn text_between(&mut self, from: Pos, to: Pos) -> String {
+        if self.cell_view().alternate {
+            return String::new();
+        }
+        self.read_text(from, to)
+    }
+
+    /// El texto entre dos posiciones (filas absolutas de la pantalla en
+    /// uso; `to.col` es la columna siguiente a la última), con las líneas
+    /// que no cabían en una fila juntadas. Se leen solo esas filas, página a
+    /// página. Lo que ya se haya caído del historial no está.
+    pub(super) fn read_text(&mut self, from: Pos, to: Pos) -> String {
         let view = self.cell_view();
-        if view.alternate || to.row < view.first {
+        if to.row < view.first {
             return String::new();
         }
         let (first, first_col) = if from.row < view.first {

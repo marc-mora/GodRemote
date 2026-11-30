@@ -273,9 +273,30 @@ pub struct KeyRelay {
     /// ficheros: se reenvía tras la oferta (si fuera antes, el remoto
     /// pegaría lo que tuviera antes).
     paste_after_offer: bool,
+    /// Cómo se trata Alt (la tecla Opción de macOS); `None`: como en este
+    /// sistema y con el ajuste en vigor (las pruebas eligen otro).
+    alt_keys: Option<crate::keymap::AltKeys>,
 }
 
 impl KeyRelay {
+    /// Los modificadores que se pulsan en el equipo remoto. Opción en macOS,
+    /// mientras escriba caracteres, es como AltGr: el carácter llega como
+    /// texto y Alt no se pulsa allí (solo con una tecla que no escribe, como
+    /// Opción+F4, que se envía con Alt).
+    pub fn remote_modifiers(&self, modifiers: egui::Modifiers) -> egui::Modifiers {
+        let alt_keys = self
+            .alt_keys
+            .unwrap_or_else(crate::keymap::AltKeys::current);
+        if alt_keys.composes(modifiers) {
+            egui::Modifiers {
+                alt: false,
+                ..modifiers
+            }
+        } else {
+            modifiers
+        }
+    }
+
     /// Queda alguna tecla pulsada en el equipo remoto.
     pub fn any_pressed(&self) -> bool {
         !self.pressed_keys.is_empty()
@@ -401,7 +422,9 @@ impl KeyRelay {
     ) -> bool {
         match event {
             Event::Text(text) => {
-                // Alt+tecla ya se envía como tecla (atajos de menú).
+                // Alt+tecla ya se envía como tecla (atajos de menú), salvo
+                // la tecla Opción de macOS escribiendo caracteres.
+                let held = self.remote_modifiers(held);
                 if !(held.alt && !held.ctrl) {
                     send(DesktopInput::Text(text.clone()));
                 }
@@ -452,7 +475,14 @@ impl KeyRelay {
                     self.key(code, false, send);
                     return true;
                 }
-                self.sync_modifiers(*modifiers, send);
+                // (Opción+tecla que escribe, en macOS: su carácter llega
+                // como texto, sin Alt.)
+                let modifiers = if is_text_key(code) {
+                    self.remote_modifiers(*modifiers)
+                } else {
+                    *modifiers
+                };
+                self.sync_modifiers(modifiers, send);
                 let altgr = modifiers.ctrl && modifiers.alt;
                 let shortcut = (modifiers.ctrl || modifiers.alt || modifiers.mac_cmd) && !altgr;
                 if !is_text_key(code) || shortcut {
@@ -913,6 +943,7 @@ impl DesktopView {
         }
         if has_focus {
             let mut send = self.sender();
+            let modifiers = self.keys.remote_modifiers(modifiers);
             self.keys.sync_modifiers(modifiers, &mut send);
         }
         self.flush_pending_offer(ui);
@@ -1064,6 +1095,69 @@ mod tests {
             relay(&mut other, &[key_event(Key::End, true, false, both)]),
             keys(&[(KeyCode::End, true)])
         );
+    }
+
+    #[test]
+    fn the_mac_option_key_types_characters_on_the_remote() {
+        use crate::keymap::{AltKeys, OptionKey, System};
+        let option = mods(false, true);
+        // Una tecla con Opción y su texto, y lo que queda pulsado al acabar
+        // el fotograma.
+        let typed = |alt_keys: AltKeys, key: Key, text: Option<&str>| {
+            let mut keys = KeyRelay {
+                alt_keys: Some(alt_keys),
+                ..Default::default()
+            };
+            let mut sent = vec![];
+            let mut events = vec![key_event(key, true, false, option)];
+            events.extend(text.map(|t| Event::Text(t.into())));
+            for event in &events {
+                keys.event(event, option, true, 10.0, &mut |input| sent.push(input));
+            }
+            let held = keys.remote_modifiers(option);
+            keys.sync_modifiers(held, &mut |input| sent.push(input));
+            sent
+        };
+        let mac = AltKeys {
+            system: System::Mac,
+            option: OptionKey::Characters,
+        };
+        // Opción+2 en un Mac español: la @ llega como texto (el remoto la
+        // teclea con su distribución) y Alt no se pulsa allí.
+        assert_eq!(
+            typed(mac, Key::Num2, Some("@")),
+            vec![DesktopInput::Text("@".into())]
+        );
+        assert_eq!(
+            typed(mac, Key::Pipe, Some("|")),
+            vec![DesktopInput::Text("|".into())]
+        );
+        // Opción+F4 sí lleva Alt.
+        assert_eq!(
+            typed(mac, Key::F4, None),
+            keys(&[
+                (KeyCode::Alt, true),
+                (KeyCode::F(4), true),
+                (KeyCode::Alt, false)
+            ])
+        );
+        // Con Opción como Meta, o fuera de macOS, Alt+2 es Alt+2 (un atajo
+        // de menú), como siempre.
+        for system in [System::Mac, System::Other] {
+            let alt_keys = AltKeys {
+                system,
+                option: if system == System::Mac {
+                    OptionKey::Meta
+                } else {
+                    OptionKey::Characters
+                },
+            };
+            assert_eq!(
+                typed(alt_keys, Key::Num2, Some("2")),
+                keys(&[(KeyCode::Alt, true), (KeyCode::Digit(2), true)]),
+                "{system:?}"
+            );
+        }
     }
 
     #[test]

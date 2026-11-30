@@ -468,10 +468,10 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// (lo guardado está en el almacén de cada máquina), los marcadores del
 /// panel local del explorador SFTP (son rutas de esta máquina), el programa
 /// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina), la
-/// barra de título integrada (lo de fábrica depende del sistema) y la
+/// barra de título integrada (lo de fábrica depende del sistema), la
 /// distribución de teclado del RDP integrado (depende del teclado de cada
-/// máquina).
-pub const LOCAL_SETTINGS: [&str; 12] = [
+/// máquina) y la tecla Opción (solo cuenta en macOS).
+pub const LOCAL_SETTINGS: [&str; 13] = [
     "registro",
     "editor",
     "shell_local",
@@ -484,6 +484,7 @@ pub const LOCAL_SETTINGS: [&str; 12] = [
     "ruta_agente_ssh",
     "barra_titulo_integrada",
     "teclado_rdp",
+    "tecla_opcion",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden

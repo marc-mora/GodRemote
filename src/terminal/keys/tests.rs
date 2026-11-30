@@ -6,7 +6,23 @@ use tokio::sync::mpsc;
 
 use super::super::{TermBackend, TermCmd, TermEvent};
 use super::*;
-use crate::keymap::KeyboardSettings;
+use crate::keymap::{KeyboardSettings, OptionKey};
+
+/// Alt en Windows y Linux (AltGr no llega como Alt).
+const LINUX: AltKeys = AltKeys {
+    system: System::Other,
+    option: OptionKey::Characters,
+};
+/// macOS de fábrica: Opción escribe caracteres.
+const MAC: AltKeys = AltKeys {
+    system: System::Mac,
+    option: OptionKey::Characters,
+};
+/// macOS con Opción como Meta.
+const MAC_META: AltKeys = AltKeys {
+    system: System::Mac,
+    option: OptionKey::Meta,
+};
 
 const CTRL_SHIFT: Modifiers = Modifiers {
     alt: false,
@@ -54,7 +70,7 @@ impl Fake {
     /// «hola mundo» en pantalla, con «hola» seleccionado.
     fn with_selection(&mut self) {
         self.feed(b"hola mundo");
-        self.view.selection = Some(((0, 0), (0, 3)));
+        self.view.select_cells((0, 0), (0, 3));
     }
 
     fn key(&mut self, keymap: &Keymap, key: Key, modifiers: Modifiers, now: f64) -> Clip {
@@ -62,7 +78,12 @@ impl Fake {
     }
 
     fn press(&mut self, keymap: &Keymap, press: KeyPress, now: f64) -> Clip {
-        self.view.key_pressed(keymap, press, 10, now)
+        self.press_with(keymap, LINUX, press, now)
+    }
+
+    /// Con Alt (Opción) tratado como en ese sistema y con ese ajuste.
+    fn press_with(&mut self, keymap: &Keymap, alt: AltKeys, press: KeyPress, now: f64) -> Clip {
+        self.view.key_pressed(keymap, alt, press, 10, now)
     }
 
     fn clipboard(&mut self, keymap: &Keymap, event: Event, modifiers: Modifiers, now: f64) -> Clip {
@@ -74,6 +95,7 @@ impl Fake {
 fn press(key: Key, modifiers: Modifiers) -> KeyPress {
     KeyPress {
         key,
+        physical: Some(key),
         modifiers,
         repeat: false,
         right_ctrl: false,
@@ -118,7 +140,7 @@ fn ctrl_shift_c_copies_the_selection_and_never_interrupts() {
     );
     assert!(fake.sent().is_empty());
     // Con Ctrl+Insert, igual.
-    fake.view.selection = Some(((0, 5), (0, 9)));
+    fake.view.select_cells((0, 5), (0, 9));
     assert_eq!(
         fake.key(&keymap, Key::Insert, Modifiers::CTRL, 1.0),
         Clip::Copy("mundo".into())
@@ -352,4 +374,235 @@ fn the_right_ctrl_leaves_the_left_one_to_the_shell() {
     fake.press(&keymap, right, 1.0);
     assert!(fake.view.is_searching());
     assert!(fake.sent().is_empty());
+}
+
+// --- Alt, la tecla Opción de macOS y AltGr ----------------------------------
+
+impl Fake {
+    /// Los eventos de un fotograma, en orden, como los da egui-winit; con
+    /// Alt (Opción) tratado como en `alt`. Devuelve lo que se envía.
+    fn frame(&mut self, alt: AltKeys, end: Modifiers, events: Vec<Event>) -> Vec<u8> {
+        let keymap = usual();
+        self.frame_with(&keymap, alt, end, events)
+    }
+
+    fn frame_with(
+        &mut self,
+        keymap: &Keymap,
+        alt: AltKeys,
+        end: Modifiers,
+        events: Vec<Event>,
+    ) -> Vec<u8> {
+        let mut typing = Typing::new(end, false);
+        for event in events {
+            self.view
+                .keyboard_event(keymap, alt, &mut typing, event, 10, 1.0);
+        }
+        self.sent()
+    }
+
+    /// Una tecla con su texto, si lo da, con los modificadores pulsados.
+    /// `key` es la tecla que egui deduce del carácter (o la física, si no
+    /// tiene tecla propia), y `physical`, la de su posición.
+    fn typed(
+        &mut self,
+        alt: AltKeys,
+        key: Key,
+        physical: Key,
+        modifiers: Modifiers,
+        text: Option<&str>,
+    ) -> Vec<u8> {
+        let mut events = vec![key_event(key, physical, modifiers)];
+        events.extend(text.map(|t| Event::Text(t.into())));
+        self.frame(alt, modifiers, events)
+    }
+}
+
+fn key_event(key: Key, physical: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(physical),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+const ALT_SHIFT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: false,
+    shift: true,
+    mac_cmd: false,
+    command: false,
+};
+
+#[test]
+fn option_types_the_layout_characters_on_macos() {
+    let mut fake = Fake::new();
+    let alt = Modifiers::ALT;
+    // Un Mac con teclado español: Opción+2 = @, Opción+3 = #, Opción+1 = |,
+    // Opción+º = \, Opción+ç = }, Opción+e = €.
+    for (key, physical, text) in [
+        (Key::Num2, Key::Num2, "@"),
+        (Key::Num3, Key::Num3, "#"),
+        (Key::Pipe, Key::Num1, "|"),
+        (Key::Backslash, Key::Backtick, "\\"),
+        (Key::CloseCurlyBracket, Key::Backslash, "}"),
+        (Key::OpenBracket, Key::OpenBracket, "["),
+        (Key::E, Key::E, "€"),
+    ] {
+        assert_eq!(
+            fake.typed(MAC, key, physical, alt, Some(text)),
+            text.as_bytes(),
+            "{text}"
+        );
+    }
+    // Con Mayús también (Opción+Mayús+8 = {); y una letra no manda además
+    // Esc+letra (Opción+f = ƒ en un teclado estadounidense).
+    assert_eq!(
+        fake.typed(MAC, Key::Num8, Key::Num8, ALT_SHIFT, Some("{")),
+        b"{"
+    );
+    assert_eq!(
+        fake.typed(MAC, Key::F, Key::F, alt, Some("ƒ")),
+        "ƒ".as_bytes()
+    );
+    // Una tecla muerta (Opción+n, la ~ que espera a la siguiente) no manda
+    // nada.
+    assert!(fake.typed(MAC, Key::N, Key::N, alt, None).is_empty());
+    // Las que no escriben siguen llevando Alt, como siempre.
+    assert_eq!(
+        fake.typed(MAC, Key::Backspace, Key::Backspace, alt, None),
+        b"\x1b\x7f"
+    );
+    assert_eq!(
+        fake.typed(MAC, Key::ArrowLeft, Key::ArrowLeft, alt, None),
+        b"\x1b[1;3D"
+    );
+    // Un atajo del terminal con Alt+letra no se queda la tecla en macOS…
+    let mut settings = KeyboardSettings::default();
+    settings.set(Action::Search, vec![s("Alt+F")]);
+    let keymap = Keymap::new(&settings);
+    let option_f = |text: &str| vec![key_event(Key::F, Key::F, alt), Event::Text(text.into())];
+    assert_eq!(
+        fake.frame_with(&keymap, MAC, alt, option_f("ƒ")),
+        "ƒ".as_bytes()
+    );
+    assert!(!fake.view.is_searching());
+    // …pero sí con Opción como Meta, o en Windows y Linux.
+    for (alt_keys, text) in [(MAC_META, "ƒ"), (LINUX, "f")] {
+        assert!(
+            fake.frame_with(&keymap, alt_keys, alt, option_f(text))
+                .is_empty()
+        );
+        assert!(fake.view.is_searching(), "{alt_keys:?}");
+        fake.view.search = None;
+    }
+}
+
+#[test]
+fn option_as_meta_sends_escape_and_the_key_on_macos() {
+    let mut fake = Fake::new();
+    let alt = Modifiers::ALT;
+    // Opción+b (∫) es Esc b, con su mayúscula si va con Mayús.
+    assert_eq!(
+        fake.typed(MAC_META, Key::B, Key::B, alt, Some("∫")),
+        b"\x1bb"
+    );
+    assert_eq!(
+        fake.typed(MAC_META, Key::B, Key::B, ALT_SHIFT, Some("ı")),
+        b"\x1bB"
+    );
+    // Los números, por su posición, aunque Opción dé ahí otra cosa.
+    assert_eq!(
+        fake.typed(MAC_META, Key::Num2, Key::Num2, alt, Some("@")),
+        b"\x1b2"
+    );
+    assert_eq!(
+        fake.typed(MAC_META, Key::Pipe, Key::Num1, alt, Some("|")),
+        b"\x1b1"
+    );
+    // Los signos, el de la tecla (Opción+. es Esc .: el último argumento).
+    assert_eq!(
+        fake.typed(MAC_META, Key::Period, Key::Period, alt, Some("…")),
+        b"\x1b."
+    );
+    // Sin Opción, todo como siempre.
+    assert_eq!(
+        fake.typed(MAC_META, Key::Num2, Key::Num2, Modifiers::NONE, Some("2")),
+        b"2"
+    );
+}
+
+#[test]
+fn alt_is_meta_on_windows_and_linux() {
+    let mut fake = Fake::new();
+    let alt = Modifiers::ALT;
+    assert_eq!(fake.typed(LINUX, Key::B, Key::B, alt, Some("b")), b"\x1bb");
+    assert_eq!(
+        fake.typed(LINUX, Key::B, Key::B, ALT_SHIFT, Some("B")),
+        b"\x1bB"
+    );
+    // Alt+. (el último argumento en bash) y Alt+número (repetir), que antes
+    // no enviaban nada.
+    assert_eq!(
+        fake.typed(LINUX, Key::Period, Key::Period, alt, Some(".")),
+        b"\x1b."
+    );
+    assert_eq!(
+        fake.typed(LINUX, Key::Num2, Key::Num2, alt, Some("2")),
+        b"\x1b2"
+    );
+    // Lo que no es ASCII llega tal cual (la ñ de un teclado español no
+    // tiene tecla en egui: llega la de su posición).
+    assert_eq!(
+        fake.typed(LINUX, Key::Semicolon, Key::Semicolon, alt, Some("ñ")),
+        "ñ".as_bytes()
+    );
+    // Si Alt se suelta en el mismo fotograma, el texto va con su tecla: no
+    // se escribe además la letra.
+    let events = vec![
+        key_event(Key::B, Key::B, alt),
+        Event::Text("b".into()),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ];
+    assert_eq!(fake.frame(LINUX, Modifiers::NONE, events), b"\x1bb");
+}
+
+#[test]
+fn altgr_types_its_characters() {
+    // AltGr no llega como Alt (winit lo quita en Windows; en Linux es otra
+    // tecla): la tecla viene sin modificadores y el carácter, como texto.
+    // Teclado español: AltGr+2 = @, AltGr+3 = #, AltGr+e = €, AltGr+` = [,
+    // AltGr++ = ], AltGr+º = \, AltGr+1 = |, AltGr+´ = {.
+    let mut fake = Fake::new();
+    let keymap = Keymap::default();
+    for (key, physical, text) in [
+        (Key::Num2, Key::Num2, "@"),
+        (Key::Num3, Key::Num3, "#"),
+        (Key::E, Key::E, "€"),
+        (Key::OpenBracket, Key::OpenBracket, "["),
+        (Key::CloseBracket, Key::CloseBracket, "]"),
+        (Key::Backslash, Key::Backtick, "\\"),
+        (Key::Pipe, Key::Num1, "|"),
+        (Key::OpenCurlyBracket, Key::Quote, "{"),
+    ] {
+        for alt in [LINUX, MAC, MAC_META] {
+            assert_eq!(
+                fake.typed(alt, key, physical, Modifiers::NONE, Some(text)),
+                text.as_bytes(),
+                "{text} {alt:?}"
+            );
+        }
+        // Ningún atajo de fábrica es una de esas teclas sin modificadores.
+        assert_eq!(keymap.lookup(key, Modifiers::NONE, false), None, "{text}");
+    }
+    // Si el sistema lo presentara como Ctrl+Alt, egui no da el texto: no se
+    // envía nada raro (ni Esc ni un carácter de control).
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+    assert!(
+        fake.typed(LINUX, Key::Num2, Key::Num2, ctrl_alt, None)
+            .is_empty()
+    );
+    assert_eq!(keymap.lookup(Key::Num2, ctrl_alt, false), None);
 }

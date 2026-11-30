@@ -6,13 +6,15 @@
 //! «Palabra»: letras y números (de cualquier alfabeto) y los caracteres que
 //! diga el ajuste ([`crate::keymap::WORD_CHARS`] de fábrica, como el
 //! terminal de GNOME más los dos puntos), para que un doble clic coja de una
-//! vez `usuario@servidor:/var/log/syslog`, una IP o una dirección web. Las
-//! posiciones son de la pantalla que se ve (también con el historial
-//! desplazado), como el resto de la selección.
+//! vez `usuario@servidor:/var/log/syslog`, una IP o una dirección web. Se
+//! busca en la pantalla que se ve (también con el historial desplazado) y
+//! lo elegido se guarda atado al texto, como el resto de la selección
+//! (véase [`super::selection`]).
 
 use egui::Pos2;
 
 use super::TerminalView;
+use super::selection::{Point, Selection};
 
 /// Una celda: fila y columna de lo que se ve.
 pub(super) type Cell = (u16, u16);
@@ -33,8 +35,8 @@ pub(super) struct Picking {
     /// Última pulsación: cuándo, dónde y cuántas van seguidas.
     last: Option<(f64, Pos2, u8)>,
     pub unit: Unit,
-    /// La palabra o la línea del doble o el triple clic.
-    anchor: Option<(Cell, Cell)>,
+    /// La palabra o la línea del doble o el triple clic (atada al texto).
+    anchor: Option<(Point, Point)>,
 }
 
 /// Distancia máxima (en puntos) entre dos pulsaciones para que cuenten
@@ -189,14 +191,20 @@ impl TerminalView {
             self.picking.anchor = None;
             return;
         }
-        let range = unit_at(self.parser.screen(), unit, cell, word_chars);
+        let (start, end) = unit_at(self.parser.screen(), unit, cell, word_chars);
+        let range = (self.point_at(start), self.point_at(end));
         self.picking.anchor = Some(range);
-        self.selection = Some(range);
+        self.selection = Some(Selection {
+            alternate: self.cell_view().alternate,
+            anchor: range.0,
+            head: range.1,
+        });
     }
 
     /// Arrastrando tras un doble o un triple clic: la selección va de la
     /// palabra (o la línea) de partida a la que hay bajo `cell`. Devuelve
-    /// `false` si la selección es de carácter en carácter.
+    /// `false` si la selección es de carácter en carácter. (Si se ha
+    /// soltado entretanto, porque su texto ya no está, no vuelve.)
     pub(super) fn pick_drag(&mut self, cell: Cell, word_chars: &str) -> bool {
         let Some((anchor_start, anchor_end)) = self.picking.anchor else {
             return false;
@@ -205,7 +213,11 @@ impl TerminalView {
             return false;
         }
         let (start, end) = unit_at(self.parser.screen(), self.picking.unit, cell, word_chars);
-        self.selection = Some((start.min(anchor_start), end.max(anchor_end)));
+        let (start, end) = (self.point_at(start), self.point_at(end));
+        if let Some(selection) = &mut self.selection {
+            selection.anchor = start.min(anchor_start);
+            selection.head = end.max(anchor_end);
+        }
         true
     }
 

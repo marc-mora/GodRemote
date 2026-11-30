@@ -26,6 +26,7 @@ mod launch_view;
 pub mod macros_view;
 mod menu_bar;
 mod menu_editor;
+mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
 pub mod probe;
@@ -146,6 +147,8 @@ enum TabAction {
     CloseRight(usize),
     /// Llevarla a su propia ventana (véase `detach`).
     Detach(usize),
+    /// Abrir SFTP sobre su conexión SSH (véase `tab_strip::offers_sftp`).
+    OpenSftp(usize),
 }
 
 /// Reconexión automática de un terminal cuya conexión se cayó.
@@ -2287,6 +2290,9 @@ impl App {
                                 };
                                 item(ui, tr("✏ Renombrar…"), TabAction::Rename(i));
                                 item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                if tab_strip::offers_sftp(tab) {
+                                    item(ui, tr("📂 Abrir SFTP"), TabAction::OpenSftp(i));
+                                }
                                 detach_chosen = detach::menu_entry(ui, why_not);
                                 ui.separator();
                                 ui.add_enabled_ui(before, |ui| {
@@ -2465,6 +2471,7 @@ impl App {
                 self.request_close(&right);
             }
             TabAction::Detach(i) => self.detach_tab(i, None),
+            TabAction::OpenSftp(i) => self.open_sftp_from_tab(i),
         }
     }
 
@@ -3902,6 +3909,12 @@ impl App {
                 term.mirror = sending.then(Vec::new);
                 // Sin diálogos abiertos, el teclado es del terminal.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(term_rect), |ui| term.ui(ui));
+                // «📂 Abrir SFTP» del menú del terminal: como el botón.
+                if term.take_sftp_request()
+                    && let Some(s) = &tab.session
+                {
+                    open_sftp = Some((s.clone(), term.ssh.clone()));
+                }
                 mirrored = term.mirror.take().unwrap_or_default();
                 if sending {
                     // Un marco bien visible: escribir en varios servidores a
@@ -4831,6 +4844,7 @@ impl eframe::App for App {
         self.detach_begin(ui.ctx());
         // Los atajos de los snippets se miran antes de que el terminal vea
         // las teclas.
+        crate::keymap::set_option_key(self.settings.option_key);
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
         self.dispatch_shortcuts(ui.ctx());
         // Antes de abrir ninguna conexión en este fotograma.

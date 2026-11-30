@@ -138,6 +138,7 @@ impl SettingsWindow {
                         self.bitwarden.ui(ui, settings);
                         ui.separator();
                         self.keymap.ui(ui, settings);
+                        super::option_key_view::option_key_ui(ui, settings);
                         ui.separator();
                         self.menu.ui(ui, &mut settings.top_bar);
                         ui.separator();

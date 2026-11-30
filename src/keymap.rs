@@ -27,6 +27,10 @@ use crate::i18n::tr;
 use crate::macros::Shortcut;
 use crate::{mark, trf};
 
+// La tecla Alt y la tecla Opción de macOS (y su ajuste).
+mod alt;
+pub use alt::{AltKeys, OptionKey, System, key_char, option_types, set_option_key, types_text};
+
 /// Lo que puede hacer un atajo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -423,8 +427,21 @@ pub fn terminal_use(s: &Shortcut) -> Option<&'static str> {
 }
 
 /// Aviso al asignar una combinación que hoy usa el terminal: desde ese
-/// momento ya no le llega.
+/// momento ya no le llega. En macOS, también si es de las que la tecla
+/// Opción usa para escribir caracteres.
 pub fn warning(action: Action, s: &Shortcut) -> Option<String> {
+    warning_with(AltKeys::current(), action, s)
+}
+
+fn warning_with(alt: AltKeys, action: Action, s: &Shortcut) -> Option<String> {
+    // En macOS, mientras Opción escriba caracteres, el atajo no actúa.
+    if option_types(alt, s) {
+        return Some(trf!(
+            "En macOS, {shortcut} escribe un carácter (@, #, €…): no actuará como atajo \
+             mientras el ajuste «Tecla Opción (macOS)» sea «Escribe caracteres».",
+            shortcut = s
+        ));
+    }
     // Copiar con Ctrl+letra (Ctrl+C) sigue llegando al terminal cuando no
     // hay nada seleccionado.
     if action == Action::Copy && s.is_plain_ctrl() && is_letter(s.key) {
@@ -583,6 +600,8 @@ impl Keymap {
 
     /// La acción de una tecla pulsada (`right_ctrl`: con el Ctrl derecho):
     /// primero la del Ctrl derecho, si lo es, y si no la de Ctrl a secas.
+    /// (Opción+tecla en macOS, si escribe caracteres, no es un atajo: lo
+    /// mira quien llama, véase [`option_types`].)
     pub fn lookup(
         &self,
         key: Key,

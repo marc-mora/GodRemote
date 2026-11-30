@@ -159,6 +159,6 @@ fn a_one_letter_word_can_be_picked() {
     assert_eq!(view.selected_text().as_deref(), Some("a"));
     // Un clic solo en una celda no es una selección.
     view.pick_press(1, (0, 3), WORD_CHARS);
-    view.selection = Some(((0, 3), (0, 3)));
+    view.select_cells((0, 3), (0, 3));
     assert_eq!(view.selected_text(), None);
 }

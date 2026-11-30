@@ -7,14 +7,47 @@
 //! dibuja quien llama; aquí solo se maneja el desplazamiento. La lista
 //! incluye también las pestañas sueltas, que van en su propia ventana
 //! (`detach`): salen marcadas y al elegirlas se trae su ventana al frente.
+//!
+//! También, lo que hace la entrada «📂 Abrir SFTP» del menú de una pestaña
+//! de terminal SSH.
 
 use std::time::Duration;
 
 use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 
 use super::chrome::{self, Icon};
+use super::{App, Tab, TabKind};
 use crate::i18n::tr;
 use crate::trf;
+
+/// La pestaña es un terminal de un equipo SSH: su menú ofrece abrir SFTP.
+/// (Los equipos FTP se abren ya en el explorador, nunca en un terminal; los
+/// de telnet, serie, los terminales locales y los escritorios remotos no
+/// tienen explorador.)
+pub(super) fn offers_sftp(tab: &Tab) -> bool {
+    matches!(tab.kind, TabKind::Terminal(_))
+        && tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh())
+}
+
+impl App {
+    /// «📂 Abrir SFTP» en el menú de la pestaña `index`: lo mismo que el
+    /// botón SFTP del terminal, sobre su misma conexión si sigue viva (y, si
+    /// no, con una nueva).
+    pub(super) fn open_sftp_from_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).filter(|tab| offers_sftp(tab)) else {
+            return;
+        };
+        let TabKind::Terminal(term) = &tab.kind else {
+            return;
+        };
+        let Some(session) = tab.session.clone() else {
+            return;
+        };
+        let handle = term.ssh.clone().filter(|_| term.is_connected());
+        let id = tab.id;
+        self.open_sftp_for_terminal(session, handle, id);
+    }
+}
 
 /// Una pestaña tal como sale en la lista de todas.
 pub(super) struct Entry {

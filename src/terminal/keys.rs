@@ -1,11 +1,15 @@
 //! El teclado del terminal con el mapa de teclas ([`crate::keymap`]):
-//! copiar, pegar, buscar y saltar entre indicadores; y lo que llega ya
-//! convertido por el sistema (Ctrl+C, Ctrl+V…).
+//! copiar, pegar, buscar y saltar entre indicadores; lo que llega ya
+//! convertido por el sistema (Ctrl+C, Ctrl+V…); y Alt, que es Meta
+//! (Esc+tecla) salvo la tecla Opción de macOS mientras escriba caracteres
+//! (véase `crate::keymap::AltKeys`).
 
 use egui::{Event, Key, Modifiers};
 
 use super::{TermInput, TerminalView};
-use crate::keymap::{Action, Keymap, clipboard_combos, is_control_key};
+use crate::keymap::{
+    Action, AltKeys, Keymap, System, clipboard_combos, is_control_key, key_char, types_text,
+};
 use crate::macros::Shortcut;
 
 /// Lo que el terminal pide a la interfaz tras una pulsación.
@@ -29,10 +33,12 @@ impl Clip {
 }
 
 /// Una tecla pulsada: con qué modificadores, si es una repetición por
-/// mantenerla y si el Ctrl es el de la derecha.
+/// mantenerla y si el Ctrl es el de la derecha. `physical`: la tecla en la
+/// posición de un teclado estadounidense (para Opción como Meta en macOS).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct KeyPress {
     pub key: Key,
+    pub physical: Option<Key>,
     pub modifiers: Modifiers,
     pub repeat: bool,
     pub right_ctrl: bool,
@@ -42,12 +48,133 @@ pub(super) struct KeyPress {
 /// sistema no tiene texto que dar, no llega nada.
 const PASTE_WAIT: f64 = 2.0;
 
+/// Lo que se envía por un texto tecleado (`Event::Text`, que llega aparte de
+/// la tecla) con estos modificadores; `None`: nada, porque ya lo ha enviado
+/// la tecla.
+///
+/// - Sin Alt, o con Opción escribiendo caracteres en macOS (`@` con
+///   Opción+2 en un Mac español), o con AltGr (que no llega como Alt): el
+///   texto tal cual.
+/// - Alt como Meta en Windows y Linux: con una letra, nada (la tecla ya ha
+///   enviado Esc+letra, con su mayúscula si la lleva); con otro carácter
+///   ASCII (`Alt+.`, `Alt+2`, `Alt+_`), Esc y el carácter; lo demás, tal
+///   cual.
+/// - Opción como Meta en macOS: nada. El texto es el carácter que habría
+///   compuesto Opción; Esc y la tecla los envía la propia tecla.
+pub(super) fn typed_text(alt: AltKeys, modifiers: Modifiers, text: &str) -> Option<Vec<u8>> {
+    if !alt.is_meta(modifiers) {
+        return Some(text.as_bytes().to_vec());
+    }
+    if alt.system == System::Mac {
+        return None;
+    }
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => None,
+        (Some(c), None) if c == ' ' || c.is_ascii_graphic() => Some(vec![0x1b, c as u8]),
+        _ => Some(text.as_bytes().to_vec()),
+    }
+}
+
+/// Opción como Meta en macOS, con una tecla que escribe y no es una letra
+/// (las letras ya las envía `key_bytes` como Esc+letra): Esc y lo que da la
+/// tecla sin Opción. Los números, por su posición (Opción+2 es Esc 2 aunque
+/// la distribución ponga ahí otra cosa con Opción).
+fn mac_meta_bytes(alt: AltKeys, press: &KeyPress) -> Option<Vec<u8>> {
+    if alt.system != System::Mac || !alt.is_meta(press.modifiers) {
+        return None;
+    }
+    let digit = press
+        .physical
+        .and_then(key_char)
+        .filter(|c| c.is_ascii_digit() && !press.modifiers.shift);
+    let c = digit.or_else(|| key_char(press.key).filter(|c| !c.is_ascii_alphabetic()))?;
+    Some(vec![0x1b, c as u8])
+}
+
+/// Lo que se sigue de un evento de teclado al siguiente en un fotograma.
+pub(super) struct Typing {
+    /// Los modificadores al final del fotograma (para copiar y pegar, que
+    /// llegan sin los suyos).
+    frame: Modifiers,
+    /// Los de la última tecla: el texto llega detrás de su tecla y vale con
+    /// ellos, no con los del final del fotograma (Alt puede haberse soltado
+    /// ya).
+    text: Modifiers,
+    /// Con qué Ctrl se pulsa cada combinación (véase
+    /// [`crate::keymap::right_ctrl_after`]).
+    right_ctrl: bool,
+}
+
+impl Typing {
+    /// Al empezar a mirar los eventos del fotograma.
+    pub(super) fn new(frame: Modifiers, right_ctrl: bool) -> Self {
+        Self {
+            frame,
+            text: frame,
+            right_ctrl,
+        }
+    }
+}
+
 impl TerminalView {
-    /// Una tecla pulsada con el foco en el terminal. `rows`: filas que se
-    /// ven; `now`: la hora de egui (segundos).
+    /// Un evento de teclado (o de copiar y pegar) con el foco en el
+    /// terminal, en el orden en que llegan. `alt`: cómo se trata Alt
+    /// (Opción en macOS); `rows`: filas que se ven; `now`: la hora de egui.
+    pub(super) fn keyboard_event(
+        &mut self,
+        keymap: &Keymap,
+        alt: AltKeys,
+        typing: &mut Typing,
+        event: Event,
+        rows: u16,
+        now: f64,
+    ) -> Clip {
+        typing.right_ctrl = crate::keymap::right_ctrl_after(&event, typing.right_ctrl);
+        match event {
+            Event::Text(text) => {
+                if let Some(bytes) = typed_text(alt, typing.text, &text) {
+                    self.input(TermInput::Bytes(bytes));
+                }
+                Clip::Nothing
+            }
+            // Copiar, cortar y pegar con la tecla del sistema (Ctrl+C…), y
+            // el portapapeles pedido para pegar.
+            Event::Copy | Event::Cut | Event::Paste(_) => {
+                self.clipboard_event(keymap, event, typing.frame, typing.right_ctrl, now)
+            }
+            Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers,
+                repeat,
+            } => {
+                typing.text = modifiers;
+                let press = KeyPress {
+                    key,
+                    physical: physical_key,
+                    modifiers,
+                    repeat,
+                    right_ctrl: typing.right_ctrl,
+                };
+                self.key_pressed(keymap, alt, press, rows, now)
+            }
+            Event::ModifiersChanged(modifiers) => {
+                typing.text = modifiers;
+                Clip::Nothing
+            }
+            _ => Clip::Nothing,
+        }
+    }
+
+    /// Una tecla pulsada con el foco en el terminal. `alt`: cómo se trata
+    /// Alt (Opción en macOS); `rows`: filas que se ven; `now`: la hora de
+    /// egui (segundos).
     pub(super) fn key_pressed(
         &mut self,
         keymap: &Keymap,
+        alt: AltKeys,
         press: KeyPress,
         rows: u16,
         now: f64,
@@ -57,14 +184,22 @@ impl TerminalView {
             modifiers,
             repeat,
             right_ctrl,
+            ..
         } = press;
+        // Opción escribiendo caracteres (macOS): lo que escribe llega como
+        // texto; la tecla no es Meta ni un atajo.
+        if alt.composes(modifiers) && types_text(key) {
+            return Clip::Nothing;
+        }
         if let Some((shortcut, action)) = keymap
             .lookup(key, modifiers, right_ctrl)
             .filter(|(_, a)| a.in_terminal())
         {
             return self.key_action(action, &shortcut, modifiers, repeat, now);
         }
-        if modifiers.shift && key == Key::PageUp {
+        if let Some(bytes) = mac_meta_bytes(alt, &press) {
+            self.input(TermInput::Bytes(bytes));
+        } else if modifiers.shift && key == Key::PageUp {
             let cur = self.parser.screen().scrollback();
             self.parser
                 .screen_mut()
@@ -189,7 +324,7 @@ impl TerminalView {
 
     /// Al soltar el ratón tras seleccionar: copiar lo seleccionado si el
     /// ajuste lo pide.
-    pub(super) fn selection_finished(&self, keymap: &Keymap) -> Clip {
+    pub(super) fn selection_finished(&mut self, keymap: &Keymap) -> Clip {
         match self.selected_text() {
             Some(text) if keymap.copy_on_select => Clip::Copy(text),
             _ => Clip::Nothing,

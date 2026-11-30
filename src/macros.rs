@@ -145,6 +145,11 @@ impl Shortcut {
     /// para la pulsación inicial, no para las repeticiones por mantener la
     /// tecla.
     pub fn consume(&self, events: &mut Vec<Event>) -> bool {
+        // En macOS, mientras Opción escriba caracteres, Opción+tecla es lo
+        // que se escribe (@, #, €…), no un atajo.
+        if crate::keymap::option_types(crate::keymap::AltKeys::current(), self) {
+            return false;
+        }
         let mut fired = false;
         let mut matched = false;
         // (Con qué Ctrl, siguiendo los eventos en orden.)

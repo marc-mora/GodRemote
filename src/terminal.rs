@@ -32,10 +32,12 @@ mod images;
 mod iterm;
 mod kitty;
 mod sixel;
-// Copiar, pegar y los demás atajos del terminal (mapa de teclas), y la
-// selección por palabras y líneas (doble y triple clic).
+// Copiar, pegar y los demás atajos del terminal (mapa de teclas), la
+// selección atada al texto (también al desplazar el historial) y por
+// palabras y líneas (doble y triple clic).
 mod keys;
 mod select;
+mod selection;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
@@ -804,10 +806,14 @@ pub struct TerminalView {
     pub secrets_to_save: Vec<(String, String)>,
     /// Estado de los túneles de la sesión (por índice).
     pub tunnels: Vec<Option<crate::tunnels::TunnelStatus>>,
-    /// Selección: (fila, columna) inicial y final, en coordenadas de pantalla.
-    selection: Option<((u16, u16), (u16, u16))>,
+    /// Selección, atada al texto (véase `selection`).
+    selection: Option<selection::Selection>,
+    /// El arrastre con el que se está seleccionando, si lo hay.
+    drag: selection::Drag,
     /// Doble y triple clic: por palabras o por líneas.
     picking: select::Picking,
+    /// Se ha pedido «Abrir SFTP» en el menú (lo recoge la aplicación).
+    sftp_requested: bool,
     /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−).
     pub font_delta: f32,
     scroll_accum: f32,
@@ -912,7 +918,9 @@ impl TerminalView {
             secrets_to_save: vec![],
             tunnels: vec![],
             selection: None,
+            drag: Default::default(),
             picking: Default::default(),
+            sftp_requested: false,
             font_delta: 0.0,
             scroll_accum: 0.0,
             want_focus: true,
@@ -1553,7 +1561,6 @@ impl TerminalView {
         // La línea encontrada, hacia el centro de la pantalla.
         let offset = current.0.saturating_sub(rows / 2);
         self.parser.screen_mut().set_scrollback(offset);
-        self.selection = None;
     }
 
     /// Coincidencias de la búsqueda en las filas visibles: por fila, los
@@ -1763,23 +1770,10 @@ impl TerminalView {
         let _ = self.backend.cmd.send(TermCmd::Close);
     }
 
-    fn selection_ordered(&self) -> Option<((u16, u16), (u16, u16))> {
-        let (a, b) = self.selection?;
-        // (Una celda sola es un clic, salvo que sea una palabra de una
-        // letra elegida con doble clic.)
-        if a == b && !self.picking_by_unit() {
-            return None;
-        }
-        Some(if a <= b { (a, b) } else { (b, a) })
-    }
-
-    pub fn selected_text(&self) -> Option<String> {
-        let (start, end) = self.selection_ordered()?;
-        let text = self
-            .parser
-            .screen()
-            .contents_between(start.0, start.1, end.0, end.1 + 1);
-        (!text.is_empty()).then_some(text)
+    /// Se ha pedido «Abrir SFTP» desde el menú del terminal (lo recoge la
+    /// aplicación, que sabe abrirlo sobre esta misma conexión).
+    pub fn take_sftp_request(&mut self) -> bool {
+        std::mem::take(&mut self.sftp_requested)
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
@@ -1879,15 +1873,16 @@ impl TerminalView {
         };
 
         let origin = rect.min + Vec2::splat(pad);
-        let to_cell = |pos: Pos2| -> (u16, u16) {
-            let col = ((pos.x - origin.x) / cell_w)
-                .floor()
-                .clamp(0.0, (cols - 1) as f32) as u16;
-            let row = ((pos.y - origin.y) / cell_h)
-                .floor()
-                .clamp(0.0, (rows - 1) as f32) as u16;
-            (row, col)
+        let cells = selection::Grid {
+            origin,
+            cell: Vec2::new(cell_w, cell_h),
+            rows,
+            cols,
         };
+        let to_cell = |pos: Pos2| cells.cell_at(pos);
+        // Lo que se haya caído del historial o de la pantalla ya no está
+        // seleccionado.
+        self.forget_lost_selection();
 
         // --- Foco y ratón -------------------------------------------------
         // Atajos de copiar y pegar, buscar…, y lo que hacen los botones.
@@ -1931,6 +1926,7 @@ impl TerminalView {
                                 continue;
                             }
                             self.selection = None;
+                            self.drag_end();
                             self.mouse_down = Some(code);
                             self.mouse_cell = (row, col);
                             if let Some(r) =
@@ -1976,9 +1972,9 @@ impl TerminalView {
             self.mouse_down = None;
             // Doble clic: la palabra; triple clic: la línea. Se elige al
             // pulsar, para poder arrastrar después de palabra en palabra.
-            // (De los eventos: pulsar y soltar pueden llegar en el mismo
-            // fotograma.)
-            let presses: Vec<Pos2> = ui.input(|i| {
+            // Mayús+clic amplía lo que ya hubiera seleccionado. (De los
+            // eventos: pulsar y soltar pueden llegar en el mismo fotograma.)
+            let presses: Vec<(Pos2, bool)> = ui.input(|i| {
                 i.events
                     .iter()
                     .filter_map(|event| match event {
@@ -1986,47 +1982,30 @@ impl TerminalView {
                             pos,
                             button: egui::PointerButton::Primary,
                             pressed: true,
-                            ..
-                        } if rect.contains(*pos) => Some(*pos),
+                            modifiers,
+                        } if rect.contains(*pos) => Some((*pos, modifiers.shift)),
                         _ => None,
                     })
                     .collect()
             });
             if response.hovered() {
                 let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
-                for pos in presses {
+                for (pos, shift) in presses {
+                    self.drag.extending = false;
+                    if shift && self.extend_selection(to_cell(pos), &keymap.word_chars) {
+                        continue;
+                    }
                     let count = self.picking.press(now, pos, delay);
                     self.pick_press(count, to_cell(pos), &keymap.word_chars);
                 }
             }
-            if self.picking_by_unit() {
-                if (response.drag_started() || response.dragged())
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    self.pick_drag(to_cell(pos), &keymap.word_chars);
-                }
-                if response.drag_stopped() || response.clicked() {
-                    self.selection_finished(&keymap).apply(ui.ctx());
-                }
-            } else {
-                if response.drag_started()
-                    && let Some(pos) = response.interact_pointer_pos()
-                {
-                    // Desde donde se pulsó, no desde donde egui se dio cuenta
-                    // de que era un arrastre (unos píxeles después).
-                    let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                    self.selection = Some((to_cell(start), to_cell(pos)));
-                } else if response.dragged()
-                    && let Some(pos) = response.interact_pointer_pos()
-                    && let Some(sel) = &mut self.selection
-                {
-                    sel.1 = to_cell(pos);
-                } else if response.clicked() {
-                    self.selection = None;
-                }
-                if response.drag_stopped() {
-                    self.selection_finished(&keymap).apply(ui.ctx());
-                }
+            if response.drag_started()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                // Desde donde se pulsó, no desde donde egui se dio cuenta de
+                // que era un arrastre (unos píxeles después).
+                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                self.drag_begin(to_cell(start), pos);
             }
         }
 
@@ -2130,12 +2109,39 @@ impl TerminalView {
                             self.send_raw(bytes.repeat(count));
                         }
                     } else {
-                        let current = self.parser.screen().scrollback() as i64;
-                        let next = (current + lines as i64).max(0) as usize;
-                        self.parser.screen_mut().set_scrollback(next);
-                        self.selection = None;
+                        // La selección se queda con su texto (y, si se está
+                        // arrastrando, sigue al ratón: véase abajo).
+                        self.scroll_view(lines as i64);
                     }
                 }
+            }
+        }
+
+        // --- Selección -----------------------------------------------------
+        // Mientras se arrastra, el extremo sigue al ratón y, por encima o
+        // por debajo de las filas, el historial se desplaza solo (también
+        // con el ratón quieto o fuera de la ventana).
+        if app_mouse {
+            self.drag_end();
+        } else {
+            let pointer = response.interact_pointer_pos();
+            let dt = ui.input(|i| i.stable_dt);
+            if self.drag_update(&cells, pointer, dt, &keymap.word_chars) {
+                ui.ctx().request_repaint();
+            }
+            if response.drag_stopped() {
+                self.drag_end();
+                self.selection_finished(&keymap).apply(ui.ctx());
+            } else if response.clicked() {
+                if self.drag.extending || self.picking_by_unit() {
+                    self.selection_finished(&keymap).apply(ui.ctx());
+                } else {
+                    self.selection = None;
+                }
+                self.drag_end();
+            } else if self.drag.active && !response.dragged() {
+                // (La pestaña dejó de pintarse a medio arrastre, p. ej.)
+                self.drag_end();
             }
         }
 
@@ -2144,47 +2150,18 @@ impl TerminalView {
         // teclas son para ellos.)
         if has_focus && self.pending_paste.is_none() && self.tmux.picker.is_none() {
             let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
-            // Con qué Ctrl se pulsa cada combinación, siguiendo los eventos.
-            let mut right_ctrl = crate::keymap::right_ctrl_at_frame_start();
+            // Alt (Opción en macOS): Meta o caracteres, según el sistema y
+            // el ajuste.
+            let alt = crate::keymap::AltKeys::current();
+            let mut typing = keys::Typing::new(mods, crate::keymap::right_ctrl_at_frame_start());
             for event in events {
-                right_ctrl = crate::keymap::right_ctrl_after(&event, right_ctrl);
-                let clip = match event {
-                    Event::Text(text) => {
-                        // Alt+letra ya se envía como ESC+letra desde Event::Key.
-                        if mods.alt && !mods.ctrl && text.is_ascii() {
-                            continue;
-                        }
-                        self.input(TermInput::Bytes(text.into_bytes()));
-                        keys::Clip::Nothing
-                    }
-                    // Copiar, cortar y pegar con la tecla del sistema
-                    // (Ctrl+C…), y el portapapeles pedido para pegar.
-                    Event::Copy | Event::Cut | Event::Paste(_) => {
-                        self.clipboard_event(&keymap, event, mods, right_ctrl, now)
-                    }
-                    Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        repeat,
-                        ..
-                    } => {
-                        let press = keys::KeyPress {
-                            key,
-                            modifiers,
-                            repeat,
-                            right_ctrl,
-                        };
-                        self.key_pressed(&keymap, press, rows, now)
-                    }
-                    _ => keys::Clip::Nothing,
-                };
-                clip.apply(ui.ctx());
+                self.keyboard_event(&keymap, alt, &mut typing, event, rows, now)
+                    .apply(ui.ctx());
             }
         }
 
         // --- Menú contextual ----------------------------------------------
-        let selected = self.selected_text();
+        let selected = self.has_selection();
         let mut paste_request = false;
         let menu_link = self.menu_link.clone();
         let mut open_link = None;
@@ -2220,13 +2197,15 @@ impl TerminalView {
                 }
                 if ui
                     .add_enabled(
-                        selected.is_some(),
+                        selected,
                         egui::Button::new(tr("Copiar")).shortcut_text(first(Action::Copy)),
                     )
                     .clicked()
                 {
-                    if let Some(text) = &selected {
-                        ui.ctx().copy_text(text.clone());
+                    // (El texto se lee ahora y no en cada fotograma: puede
+                    // ser mucho historial.)
+                    if let Some(text) = self.selected_text() {
+                        ui.ctx().copy_text(text);
                     }
                     ui.close();
                 }
@@ -2244,6 +2223,18 @@ impl TerminalView {
                 if ui.button(tr("Limpiar historial")).clicked() {
                     self.clear_history();
                     ui.close();
+                }
+                // Sobre la conexión SSH de este terminal, mientras siga viva.
+                if self.ssh.is_some() {
+                    ui.separator();
+                    if ui
+                        .button(tr("📂 Abrir SFTP"))
+                        .on_hover_text(tr("Explorar ficheros sobre esta misma conexión"))
+                        .clicked()
+                    {
+                        self.sftp_requested = true;
+                        ui.close();
+                    }
                 }
                 self.integration_menu(ui);
             })
@@ -2290,8 +2281,10 @@ impl TerminalView {
         );
 
         let selection = self.selection_ordered();
+        let view_top = self.cell_view().view_top();
         let in_selection = |row: u16, col: u16| -> bool {
-            selection.is_some_and(|(s, e)| (row, col) >= s && (row, col) <= e)
+            let point = (view_top + row as u64, col);
+            selection.is_some_and(|(s, e)| point >= s && point <= e)
         };
 
         // Coincidencias de la búsqueda, por debajo del texto.
