@@ -2004,7 +2004,8 @@ impl App {
             let ssh = tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh());
             match &tab.kind {
                 TabKind::Terminal(_) => ssh,
-                TabKind::Sftp(_) => tab.session.is_some(),
+                // (Una pestaña FTP no tiene SSH debajo.)
+                TabKind::Sftp(view) => tab.session.is_some() && view.features().ssh,
                 _ => false,
             }
         })

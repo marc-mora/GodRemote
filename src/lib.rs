@@ -14,6 +14,8 @@ pub mod diagnostics;
 pub mod fleet;
 pub mod fleet_groups;
 pub mod fonts;
+#[cfg(feature = "ftp")]
+pub mod ftp;
 pub mod highlight;
 pub mod i18n;
 pub mod import;
@@ -65,6 +67,10 @@ pub mod xserver;
 
 /// `true` si esta compilación incluye el cliente RDP integrado.
 pub const HAS_EMBEDDED_RDP: bool = cfg!(feature = "rdp-integrado");
+
+/// `true` si esta compilación sabe conectarse por FTP y FTPS (la edición
+/// «SSH reforzada» no lleva TLS ni FTP).
+pub const HAS_FTP: bool = cfg!(feature = "ftp");
 
 /// Versión de la librería SSH (russh) con la que se ha compilado.
 pub const RUSSH_VERSION: &str = env!("GODREMOTE_RUSSH_VERSION");

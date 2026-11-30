@@ -16,9 +16,25 @@ pub enum Protocol {
     Vnc,
     Telnet,
     Serial,
+    /// FTP y FTPS (véase [`FtpOptions`]). Existe en las dos ediciones para
+    /// que sus equipos se lean, pero solo la completa sabe conectarse.
+    Ftp,
 }
 
 impl Protocol {
+    /// Los que se pueden elegir en esta edición.
+    #[cfg(feature = "ftp")]
+    pub const ALL: [Protocol; 7] = [
+        Protocol::Ssh,
+        Protocol::Sftp,
+        Protocol::Ftp,
+        Protocol::Rdp,
+        Protocol::Vnc,
+        Protocol::Telnet,
+        Protocol::Serial,
+    ];
+    /// Los que se pueden elegir en esta edición (la reforzada no tiene FTP).
+    #[cfg(not(feature = "ftp"))]
     pub const ALL: [Protocol; 6] = [
         Protocol::Ssh,
         Protocol::Sftp,
@@ -36,6 +52,7 @@ impl Protocol {
             Protocol::Vnc => "VNC",
             Protocol::Telnet => "Telnet",
             Protocol::Serial => tr("Serie"),
+            Protocol::Ftp => "FTP",
         }
     }
 
@@ -47,6 +64,8 @@ impl Protocol {
             Protocol::Telnet => 23,
             // El puerto serie no usa puerto TCP.
             Protocol::Serial => 0,
+            // (El de FTPS implícito es otro: véase `FtpSecurity`.)
+            Protocol::Ftp => 21,
         }
     }
 
@@ -58,6 +77,7 @@ impl Protocol {
             Protocol::Vnc => "📺",
             Protocol::Telnet => "📞",
             Protocol::Serial => "🔌",
+            Protocol::Ftp => "🗄",
         }
     }
 
@@ -75,6 +95,69 @@ impl Protocol {
     /// Protocolos que se conectan a un host y puerto TCP.
     pub fn uses_network(self) -> bool {
         self != Protocol::Serial
+    }
+}
+
+/// Cifrado de una sesión FTP.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FtpSecurity {
+    /// FTPS explícito: se conecta en claro y se pide TLS (`AUTH TLS`)
+    /// antes de enviar nada más.
+    #[default]
+    #[serde(rename = "explicito")]
+    Explicit,
+    /// FTPS implícito: TLS desde el primer byte (puerto 990).
+    #[serde(rename = "implicito")]
+    Implicit,
+    /// Sin cifrar: la contraseña y los ficheros viajan en claro.
+    #[serde(rename = "sin_cifrar")]
+    Plain,
+}
+
+impl FtpSecurity {
+    pub const ALL: [FtpSecurity; 3] = [
+        FtpSecurity::Explicit,
+        FtpSecurity::Implicit,
+        FtpSecurity::Plain,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FtpSecurity::Explicit => tr("FTPS explícito (AUTH TLS) — recomendado"),
+            FtpSecurity::Implicit => tr("FTPS implícito (puerto 990)"),
+            FtpSecurity::Plain => tr("Sin cifrar (la contraseña viaja en claro)"),
+        }
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            FtpSecurity::Implicit => 990,
+            FtpSecurity::Explicit | FtpSecurity::Plain => 21,
+        }
+    }
+}
+
+/// Opciones de las sesiones FTP.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FtpOptions {
+    #[serde(rename = "cifrado")]
+    pub security: FtpSecurity,
+    /// Entrar como `anonymous`, sin contraseña.
+    #[serde(rename = "anonimo", skip_serializing_if = "std::ops::Not::not")]
+    pub anonymous: bool,
+    /// Sin cifrar: no avisar antes de enviar la contraseña. Lo decide cada
+    /// uno: no viaja en las carpetas compartidas.
+    #[serde(
+        rename = "sin_aviso_en_claro",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub plain_ok: bool,
+}
+
+impl FtpOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -319,6 +402,9 @@ pub struct Session {
     pub x11_forwarding: bool,
     pub rdp: RdpOptions,
     pub serial: SerialOptions,
+    /// Opciones de FTP (solo si `protocol` es [`Protocol::Ftp`]).
+    #[serde(rename = "ftp", skip_serializing_if = "FtpOptions::is_default")]
+    pub ftp: FtpOptions,
     /// Mostrar bajo el terminal la barra con el estado del servidor (abre
     /// un canal SSH aparte para consultarlo).
     pub server_info: bool,
@@ -396,6 +482,7 @@ impl Default for Session {
             x11_forwarding: false,
             rdp: RdpOptions::default(),
             serial: SerialOptions::default(),
+            ftp: FtpOptions::default(),
             server_info: true,
             backdrop: None,
             color: None,
@@ -454,7 +541,10 @@ impl Session {
                 device = self.serial.device,
                 baud = self.serial.baud
             ),
-            p if p.is_ssh() || (p == Protocol::Rdp && !self.username.is_empty()) => {
+            p if p.is_ssh()
+                || (p == Protocol::Rdp && !self.username.is_empty())
+                || (p == Protocol::Ftp && !self.ftp.anonymous && !self.username.is_empty()) =>
+            {
                 format!("{}@{}:{}", self.username, self.host, self.port)
             }
             _ => format!("{}:{}", self.host, self.port),
@@ -495,6 +585,13 @@ impl Session {
             for t in &self.tunnels {
                 t.validate()?;
             }
+        }
+        if self.protocol == Protocol::Ftp
+            && !self.ftp.anonymous
+            && self.username.trim().is_empty()
+            && self.keepass.is_none()
+        {
+            return Err(tr("Indica el usuario o marca «Anónimo»").into());
         }
         if self.jumps.contains(&self.id) {
             return Err(tr("Un equipo no puede saltar a través de sí mismo").into());
@@ -1478,6 +1575,47 @@ mod tests {
         };
         assert!(vnc.validate().is_ok());
         assert_eq!(vnc.target(), "pc:5900");
+    }
+
+    #[test]
+    fn ftp_sessions_load_save_and_validate() {
+        // Lo que escribe la edición completa lo lee cualquiera (también la
+        // reforzada, que no sabe conectarse pero conserva el equipo).
+        let json = r#"{"name":"descargas","protocol":"Ftp","host":"ftp.ejemplo.org",
+            "port":990,"username":"ana",
+            "ftp":{"cifrado":"implicito","sin_aviso_en_claro":true}}"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(s.protocol, Protocol::Ftp);
+        assert_eq!(s.ftp.security, FtpSecurity::Implicit);
+        assert!(s.ftp.plain_ok && !s.ftp.anonymous);
+        assert_eq!(s.target(), "ana@ftp.ejemplo.org:990");
+        assert!(s.validate().is_ok());
+        let again: Session = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(again, s);
+        assert_eq!(Protocol::ALL.contains(&Protocol::Ftp), crate::HAS_FTP);
+
+        // Sin usuario hace falta «Anónimo».
+        let mut anon = Session {
+            protocol: Protocol::Ftp,
+            host: "ftp.ejemplo.org".into(),
+            port: 21,
+            ..Default::default()
+        };
+        assert!(anon.validate().is_err());
+        anon.ftp.anonymous = true;
+        assert!(anon.validate().is_ok());
+        assert_eq!(anon.target(), "ftp.ejemplo.org:21");
+        let value = serde_json::to_value(&anon).unwrap();
+        assert_eq!(
+            value["ftp"],
+            serde_json::json!({"cifrado": "explicito", "anonimo": true})
+        );
+
+        // Los demás equipos no llevan nada de FTP en el fichero.
+        let ssh = session("web");
+        assert!(serde_json::to_value(&ssh).unwrap().get("ftp").is_none());
+        assert_eq!(FtpSecurity::default(), FtpSecurity::Explicit);
+        assert_eq!(FtpSecurity::Implicit.default_port(), 990);
     }
 
     #[test]

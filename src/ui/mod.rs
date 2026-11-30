@@ -11,6 +11,7 @@ mod diagnostics_view;
 pub mod editor;
 pub mod fleet_view;
 pub mod folder_editor;
+mod ftp_ui;
 pub mod history_view;
 mod inventory_view;
 pub mod keepass_view;
@@ -1304,6 +1305,10 @@ impl App {
     }
 
     fn open_sftp(&mut self, session: Session, shared: Option<SshHandle>) {
+        // (Un equipo FTP se abre en el mismo explorador, sin SSH.)
+        if shared.is_none() && session.protocol == Protocol::Ftp {
+            return self.open_ftp(session);
+        }
         let source = match shared {
             Some(handle) => SftpSource::Existing(handle),
             None => match self.endpoint_for(&session) {
@@ -1511,6 +1516,7 @@ impl App {
             }
             Protocol::Rdp => self.open_rdp(session),
             Protocol::Vnc => self.open_desktop(session),
+            Protocol::Ftp => self.open_ftp(session),
         }
     }
 
@@ -4240,8 +4246,12 @@ impl App {
                         port
                     ));
                     ui.add_space(4.0);
-                    // (La marca «certificado TLS» llega siempre sin traducir.)
+                    // (La marca «certificado TLS» llega siempre sin traducir;
+                    // tras un salto de línea puede venir por qué no se confía.)
                     let is_certificate = algorithm.starts_with("certificado");
+                    if let Some((_, reason)) = algorithm.split_once('\n') {
+                        ui.colored_label(crate::theme::warn_color(), reason);
+                    }
                     if is_certificate {
                         ui.label(tr("Huella del certificado TLS:"));
                     } else {
@@ -4600,7 +4610,7 @@ fn session_row(
                     ui.close();
                 }
             }
-            Protocol::Vnc | Protocol::Telnet | Protocol::Serial => {}
+            Protocol::Vnc | Protocol::Telnet | Protocol::Serial | Protocol::Ftp => {}
         }
         diagnostics_view::menu_entry(ui, s, actions);
         ui.separator();

@@ -1,0 +1,74 @@
+//! Lo propio de las pestañas FTP en el explorador: el aviso antes de
+//! enviar la contraseña sin cifrar.
+
+use egui::RichText;
+use tokio::sync::oneshot;
+
+use super::SftpView;
+use crate::i18n::tr;
+use crate::trf;
+
+/// Pregunta en curso: el servidor no cifra y está a punto de recibir la
+/// contraseña.
+pub(super) struct PlainPrompt {
+    pub host: String,
+    pub reply: oneshot::Sender<bool>,
+    /// «No volver a avisar para este equipo».
+    pub dont_warn: bool,
+}
+
+impl SftpView {
+    pub(super) fn plain_warning_ui(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.plain_warning else {
+            return;
+        };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("ftp_plain_warning")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(tr("FTP sin cifrar"));
+            ui.label(trf!(
+                "La conexión con {host} no está cifrada: la contraseña y los ficheros \
+                 viajarán en claro y cualquiera en la red puede leerlos o cambiarlos.",
+                host = prompt.host
+            ));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(tr(
+                    "Si el servidor admite FTPS, cambia «Cifrado» en la ficha del equipo a \
+                     «FTPS explícito (AUTH TLS)».",
+                ))
+                .weak(),
+            );
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut prompt.dont_warn,
+                tr("No volver a avisar para este equipo"),
+            );
+            ui.add_space(6.0);
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            ui.horizontal(|ui| {
+                if ui
+                    .button(
+                        RichText::new(tr("Conectar sin cifrar")).color(crate::theme::warn_color()),
+                    )
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui.button(tr("Cancelar")).clicked() || escape {
+                    answer = Some(false);
+                }
+            });
+        });
+        let Some(go) = answer else {
+            return;
+        };
+        let Some(prompt) = self.plain_warning.take() else {
+            return;
+        };
+        if go && prompt.dont_warn {
+            self.requests.plain_ok = true;
+        }
+        let _ = prompt.reply.send(go);
+    }
+}

@@ -28,6 +28,7 @@ pub(super) fn can_use(session: &Session) -> bool {
     match session.protocol {
         Protocol::Rdp | Protocol::Vnc => true,
         Protocol::Ssh | Protocol::Sftp => session.auth != AuthMethod::Agent,
+        Protocol::Ftp => !session.ftp.anonymous,
         Protocol::Telnet | Protocol::Serial => false,
     }
 }

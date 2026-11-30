@@ -159,6 +159,7 @@ fn uses_password(s: &Session) -> bool {
     match s.protocol {
         Protocol::Rdp | Protocol::Vnc => true,
         Protocol::Ssh | Protocol::Sftp => s.auth == AuthMethod::Password,
+        Protocol::Ftp => !s.ftp.anonymous,
         Protocol::Telnet | Protocol::Serial => false,
     }
 }
@@ -383,6 +384,9 @@ impl SessionEditor {
                             tr("Telnet no cifra nada: úsalo solo en redes de confianza."),
                         );
                         ui.end_row();
+                    }
+                    Protocol::Ftp => {
+                        super::ftp_ui::session_rows(ui, s, &user_hint, FIELD_WIDTH);
                     }
                     Protocol::Vnc | Protocol::Serial => {}
                 }
@@ -990,6 +994,9 @@ impl SessionEditor {
             s.tmux = None;
         }
         crate::tmux::clean(&mut s.tmux)?;
+        if s.protocol != Protocol::Ftp {
+            s.ftp = Default::default();
+        }
         if !s.protocol.uses_network() {
             s.jumps.clear();
         }

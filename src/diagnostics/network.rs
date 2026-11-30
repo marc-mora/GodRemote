@@ -326,6 +326,8 @@ pub(super) async fn run(plan: &Plan, prompter: &Prompter, rec: &Recorder) {
                 Protocol::Vnc => probes::vnc(reached.stream, rec).await,
                 Protocol::Rdp => probes::rdp(reached, session, chain.last(), plan, rec).await,
                 Protocol::Serial => {}
+                // (Provisional: el paso propio de FTP llega en otro commit.)
+                Protocol::Ftp => {}
             }
         }
     }

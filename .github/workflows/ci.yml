@@ -86,6 +86,10 @@ jobs:
           # La demo de GTK 4 lleva un reproductor de vídeo: sin los
           # componentes básicos de GStreamer, las versiones nuevas abortan.
           sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base || true
+          # El servidor de las pruebas de FTP y FTPS (cada prueba arranca el
+          # suyo, con su configuración; el del sistema no se usa). Sin él, se
+          # omiten solas.
+          sudo apt-get install -y --no-install-recommends vsftpd openssl || true
       # Un Vaultwarden de verdad (por HTTPS, lo único que admite bw, con un
       # certificado propio) y la herramienta bw de Bitwarden, para la parte
       # real de tests/bitwarden.rs. Si algo no se puede preparar, esa parte

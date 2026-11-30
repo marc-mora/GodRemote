@@ -274,6 +274,8 @@ fn clean_session(session: &mut Session) -> bool {
     crate::sftp::bookmarks::sanitize(&mut session.bookmarks);
     // Usar sudo en un equipo lo decide cada uno: ni se publica ni se acepta.
     session.containers_sudo = false;
+    // Y no avisar antes de enviar una contraseña de FTP sin cifrar, también.
+    session.ftp.plain_ok = false;
     // Un puerto serie es de cada equipo; y sin dirección no hay a dónde ir.
     session.protocol != Protocol::Serial
         && !session.host.is_empty()
@@ -1153,6 +1155,21 @@ mod tests {
             username: "deploy".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ftp_hosts_travel_but_not_the_choice_to_skip_the_plain_text_warning() {
+        let mut ftp = Session {
+            protocol: crate::model::Protocol::Ftp,
+            port: 21,
+            ..host("descargas")
+        };
+        ftp.ftp.security = crate::model::FtpSecurity::Plain;
+        ftp.ftp.plain_ok = true;
+        assert!(clean_session(&mut ftp));
+        // El equipo y su cifrado se publican; no avisar es cosa de cada uno.
+        assert_eq!(ftp.ftp.security, crate::model::FtpSecurity::Plain);
+        assert!(!ftp.ftp.plain_ok);
     }
 
     /// Un árbol con una carpeta «Equipo» (web, db, un puerto serie y una

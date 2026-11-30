@@ -84,6 +84,8 @@ pub(super) struct CompareView {
     hash_note: Option<(String, bool)>,
     /// Casilla «comparar también el contenido».
     content: bool,
+    /// El servidor deja calcular sumas (hace falta SSH: en FTP, no).
+    pub(super) can_hash: bool,
     /// Hay que pedir las sumas en cuanto se pueda.
     pending_hash: bool,
     show: Show,
@@ -114,6 +116,7 @@ impl CompareView {
             hash_current: String::new(),
             hash_note: None,
             content: false,
+            can_hash: true,
             pending_hash: false,
             show: Show {
                 only_local: true,
@@ -551,7 +554,7 @@ impl CompareView {
         ui.horizontal(|ui| {
             let resp = ui
                 .add_enabled(
-                    self.hashing.is_none(),
+                    self.hashing.is_none() && self.can_hash,
                     egui::Checkbox::new(
                         &mut self.content,
                         tr("Comparar también el contenido (SHA-256)"),
@@ -562,6 +565,14 @@ impl CompareView {
                      tamaño: aquí leyéndolos y en el servidor con sha256sum. Con ficheros grandes \
                      puede tardar; se puede cancelar.",
                 ));
+            let resp = if self.can_hash {
+                resp
+            } else {
+                resp.on_disabled_hover_text(tr(
+                    "No disponible en FTP: hace falta ejecutar sha256sum en el servidor, y eso \
+                     solo se puede por SSH",
+                ))
+            };
             if resp.changed() && self.content {
                 self.pending_hash = true;
             }
@@ -859,11 +870,9 @@ impl SftpView {
             local: self.local_path.clone(),
             remote: self.remote_path.clone(),
         });
-        self.compare = Some(Box::new(CompareView::new(
-            id,
-            self.local_path.clone(),
-            self.remote_path.clone(),
-        )));
+        let mut compare = CompareView::new(id, self.local_path.clone(), self.remote_path.clone());
+        compare.can_hash = self.features.ssh;
+        self.compare = Some(Box::new(compare));
     }
 
     pub(super) fn compare_ui(&mut self, ui: &mut egui::Ui) {

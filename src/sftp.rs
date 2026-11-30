@@ -1,13 +1,18 @@
 //! Cliente SFTP en segundo plano: listado, operaciones y transferencias.
+//!
+//! Las operaciones del explorador están escritas sobre [`fs::RemoteFs`] y
+//! valen también para FTP (`crate::ftp`, solo en la edición completa), que
+//! usa las mismas órdenes y avisos ([`SftpCmd`], [`SftpEvent`]).
 
 pub mod bookmarks;
 pub mod compare;
 mod copy;
+pub mod fs;
 
 pub use copy::RemoteTarget;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::SeekFrom;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,9 +21,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use russh::Disconnect;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
+
+use self::fs::RemoteFs;
 
 use crate::i18n::tr;
 use crate::ssh::{Endpoint, Prompter, SshHandle};
@@ -260,6 +266,41 @@ pub enum SftpEvent {
     Error(String),
     SaveSecrets(Vec<(String, String)>),
     Closed(Option<String>),
+    /// Lo que admite esta conexión (si no llega, todo: es SFTP).
+    Features(Features),
+    /// FTP sin cifrar: antes de enviar la contraseña se pregunta si seguir.
+    /// Soltar `reply` sin contestar es no seguir.
+    PlainWarning {
+        host: String,
+        reply: oneshot::Sender<bool>,
+    },
+}
+
+/// Lo que admite la conexión de una pestaña del explorador. SFTP lo admite
+/// todo; FTP no tiene SSH debajo y quizá no deje cambiar permisos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Features {
+    /// Nombre del protocolo para los textos («SFTP», «FTP», «FTPS»).
+    pub protocol: &'static str,
+    /// Hay una conexión SSH debajo: copiar a otro servidor, comparar el
+    /// contenido (`sha256sum`), el editor integrado, seguir al terminal.
+    pub ssh: bool,
+    /// Se pueden cambiar los permisos.
+    pub chmod: bool,
+}
+
+impl Features {
+    pub const SFTP: Self = Self {
+        protocol: "SFTP",
+        ssh: true,
+        chmod: true,
+    };
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self::SFTP
+    }
 }
 
 pub struct SftpClient {
@@ -678,20 +719,36 @@ pub fn plan_sync(scan: &SyncScan, mode: SyncMode, delete: bool) -> Vec<SyncItem>
     items
 }
 
-type Emit = Arc<dyn Fn(SftpEvent) + Send + Sync>;
+pub(crate) type Emit = Arc<dyn Fn(SftpEvent) + Send + Sync>;
 
 pub fn spawn(rt: &tokio::runtime::Handle, source: SftpSource, prompter: Prompter) -> SftpClient {
+    let task_prompter = prompter.clone();
+    spawn_with(rt, prompter, move |cmd_rx, emit| async move {
+        run(source, &task_prompter, cmd_rx, emit).await
+    })
+}
+
+/// Arranca en segundo plano la tarea de una pestaña del explorador (de
+/// SFTP o de FTP). `task` recibe las órdenes de la vista y le manda los
+/// avisos; cuando termina, la vista recibe [`SftpEvent::Closed`].
+pub(crate) fn spawn_with<T, F>(
+    rt: &tokio::runtime::Handle,
+    prompter: Prompter,
+    task: T,
+) -> SftpClient
+where
+    T: FnOnce(mpsc::UnboundedReceiver<SftpCmd>, Emit) -> F,
+    F: Future<Output = Result<()>> + Send + 'static,
+{
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
-    let emit: Emit = {
-        let prompter = prompter.clone();
-        Arc::new(move |ev| {
-            let _ = ev_tx.send(ev);
-            prompter.wake();
-        })
-    };
+    let emit: Emit = Arc::new(move |ev| {
+        let _ = ev_tx.send(ev);
+        prompter.wake();
+    });
+    let work = task(cmd_rx, emit.clone());
     rt.spawn(async move {
-        let result = run(source, &prompter, cmd_rx, emit.clone()).await;
+        let result = work.await;
         emit(SftpEvent::Closed(result.err().map(|e| format!("{e:#}"))));
     });
     SftpClient {
@@ -703,7 +760,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, source: SftpSource, prompter: Prompter
 async fn run(
     source: SftpSource,
     prompter: &Prompter,
-    mut cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
+    cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
     emit: Emit,
 ) -> Result<()> {
     let (handle, owned) = match source {
@@ -723,23 +780,51 @@ async fn run(
 
     emit(SftpEvent::Status(tr("Iniciando SFTP…").into()));
     let sftp = Arc::new(open_session(&handle).await?);
-    let home = sftp
-        .canonicalize(".")
-        .await
-        .map(|p| p.to_string())
-        .unwrap_or_else(|_| "/".into());
+    let fs = Arc::new(fs::SftpFs { sftp: sftp.clone() });
+    let ssh = SshParts {
+        handle: handle.clone(),
+        sftp: sftp.clone(),
+        prompter: prompter.clone(),
+    };
+    serve(fs, Some(ssh), cmd_rx, emit).await;
+
+    let _ = sftp.close().await;
+    if owned {
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+    }
+    Ok(())
+}
+
+/// Lo que solo tiene una pestaña SFTP: la conexión SSH de debajo.
+pub(crate) struct SshParts {
+    handle: SshHandle,
+    sftp: Arc<SftpSession>,
+    prompter: Prompter,
+}
+
+/// Atiende las órdenes de la vista sobre un sistema de ficheros remoto ya
+/// conectado, hasta que la vista se cierra. Lo de SSH (`ssh`) solo lo hay
+/// en SFTP: sin él, esas órdenes contestan que no se admiten.
+pub(crate) async fn serve<F: RemoteFs>(
+    fs: Arc<F>,
+    ssh: Option<SshParts>,
+    mut cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
+    emit: Emit,
+) {
+    let home = fs.canonicalize(".").await.unwrap_or_else(|_| "/".into());
     emit(SftpEvent::Ready { home });
 
     let cancels: Cancels = Arc::default();
     // Lo que se lleva la tarea de cada transferencia.
     let start = |id: u64, on_conflict: OnConflict| {
         let transfer = Arc::new(Transfer::new(id, on_conflict, &cancels, &emit));
-        (transfer, sftp.clone(), cancels.clone(), emit.clone())
+        (transfer, fs.clone(), cancels.clone(), emit.clone())
     };
+    let unsupported = || tr("Esta conexión no lo admite (no es SFTP)").to_string();
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
-            SftpCmd::List(path) => match list(&sftp, &path).await {
+            SftpCmd::List(path) => match list(&*fs, &path).await {
                 Ok((path, entries)) => emit(SftpEvent::Listing { path, entries }),
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo listar {path}: {error}",
@@ -747,7 +832,7 @@ async fn run(
                     error = format!("{e:#}")
                 ))),
             },
-            SftpCmd::Mkdir(path) => match sftp.create_dir(path.as_str()).await {
+            SftpCmd::Mkdir(path) => match fs.create_dir(path.as_str()).await {
                 Ok(()) => emit(SftpEvent::Done(trf!("Carpeta creada: {path}", path))),
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo crear {path}: {e}",
@@ -757,9 +842,9 @@ async fn run(
             },
             SftpCmd::Remove { path, is_dir } => {
                 let res = if is_dir {
-                    remove_dir_all(&sftp, &path).await
+                    remove_dir_all(&*fs, &path).await
                 } else {
-                    sftp.remove_file(path.as_str()).await.map_err(Into::into)
+                    fs.remove_file(path.as_str()).await
                 };
                 match res {
                     Ok(()) => emit(SftpEvent::Done(trf!("Eliminado: {path}", path))),
@@ -770,7 +855,7 @@ async fn run(
                     ))),
                 }
             }
-            SftpCmd::Rename { from, to } => match sftp.rename(from.as_str(), to.as_str()).await {
+            SftpCmd::Rename { from, to } => match fs.rename(from.as_str(), to.as_str()).await {
                 Ok(()) => emit(SftpEvent::Done(trf!("Renombrado a {to}", to))),
                 Err(e) => emit(SftpEvent::Error(trf!("No se pudo renombrar: {e}", e))),
             },
@@ -778,7 +863,7 @@ async fn run(
                 path,
                 mode,
                 recursive,
-            } => match chmod(&sftp, &path, mode, recursive).await {
+            } => match chmod(&*fs, &path, mode, recursive).await {
                 Ok(1) => emit(SftpEvent::Done(trf!(
                     "Permisos de {path}: {mode}",
                     path,
@@ -802,7 +887,11 @@ async fn run(
                 }
             }
             SftpCmd::Share(reply) => {
-                let _ = reply.send(handle.clone());
+                // Sin SSH debajo no hay nada que compartir: quien espera
+                // la conexión ve que el canal se cierra.
+                if let Some(ssh) = &ssh {
+                    let _ = reply.send(ssh.handle.clone());
+                }
             }
             SftpCmd::Download {
                 id,
@@ -810,9 +899,9 @@ async fn run(
                 local,
                 on_conflict,
             } => {
-                let (transfer, sftp, cancels, emit) = start(id, on_conflict);
+                let (transfer, fs, cancels, emit) = start(id, on_conflict);
                 tokio::spawn(async move {
-                    let res = download(&sftp, &remote, &local, &transfer).await;
+                    let res = download(&*fs, &remote, &local, &transfer).await;
                     transfer.finish(res, &cancels, &emit);
                 });
             }
@@ -822,16 +911,16 @@ async fn run(
                 remote,
                 on_conflict,
             } => {
-                let (transfer, sftp, cancels, emit) = start(id, on_conflict);
+                let (transfer, fs, cancels, emit) = start(id, on_conflict);
                 tokio::spawn(async move {
-                    let res = upload(&sftp, &local, &remote, &transfer).await;
+                    let res = upload(&*fs, &local, &remote, &transfer).await;
                     transfer.finish(res, &cancels, &emit);
                 });
             }
             SftpCmd::SyncScan { id, local, remote } => {
-                let (transfer, sftp, cancels, emit) = start(id, OnConflict::Replace);
+                let (transfer, fs, cancels, emit) = start(id, OnConflict::Replace);
                 tokio::spawn(async move {
-                    let result = sync_scan(&sftp, &local, &remote, &transfer).await;
+                    let result = sync_scan(&*fs, &local, &remote, &transfer).await;
                     cancels.lock().unwrap().remove(&id);
                     emit(SftpEvent::SyncScanned {
                         id,
@@ -845,9 +934,9 @@ async fn run(
                 remote,
                 items,
             } => {
-                let (transfer, sftp, cancels, emit) = start(id, OnConflict::Replace);
+                let (transfer, fs, cancels, emit) = start(id, OnConflict::Replace);
                 tokio::spawn(async move {
-                    let res = sync_run(&sftp, &local, &remote, &items, &transfer).await;
+                    let res = sync_run(&*fs, &local, &remote, &items, &transfer).await;
                     transfer.finish(res, &cancels, &emit);
                 });
             }
@@ -859,8 +948,13 @@ async fn run(
                 host,
                 on_conflict,
             } => {
-                let (transfer, sftp, cancels, emit) = start(id, on_conflict);
-                let (source, prompter) = (handle.clone(), prompter.clone());
+                let (transfer, _, cancels, emit) = start(id, on_conflict);
+                let Some(ssh) = &ssh else {
+                    transfer.finish(Err(anyhow!("{}", unsupported())), &cancels, &emit);
+                    continue;
+                };
+                let (sftp, source, prompter) =
+                    (ssh.sftp.clone(), ssh.handle.clone(), ssh.prompter.clone());
                 tokio::spawn(async move {
                     let copy = copy::Copier {
                         source: &sftp,
@@ -879,7 +973,15 @@ async fn run(
                 files,
             } => {
                 let (transfer, _, cancels, emit) = start(id, OnConflict::Replace);
-                let handle = handle.clone();
+                let Some(ssh) = &ssh else {
+                    cancels.lock().unwrap().remove(&id);
+                    emit(SftpEvent::Checksummed {
+                        id,
+                        result: Err(unsupported()),
+                    });
+                    continue;
+                };
+                let handle = ssh.handle.clone();
                 tokio::spawn(async move {
                     let result =
                         compare::checksums(&handle, &local, &remote, &files, &transfer).await;
@@ -897,11 +999,6 @@ async fn run(
     for flag in cancels.lock().unwrap().values() {
         flag.store(true, Ordering::Relaxed);
     }
-    let _ = sftp.close().await;
-    if owned {
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
-    }
-    Ok(())
 }
 
 /// Abre una sesión SFTP sobre una conexión SSH ya autenticada.
@@ -916,23 +1013,22 @@ async fn open_session(handle: &SshHandle) -> Result<SftpSession> {
         .map_err(|e| anyhow!("{}", trf!("No se pudo iniciar SFTP: {e}", e)))
 }
 
-async fn list(sftp: &SftpSession, path: &str) -> Result<(String, Vec<RemoteEntry>)> {
-    let canonical = sftp.canonicalize(path).await?.to_string();
+async fn list<F: RemoteFs>(fs: &F, path: &str) -> Result<(String, Vec<RemoteEntry>)> {
+    let canonical = fs.canonicalize(path).await?;
     let mut entries = vec![];
-    for entry in sftp.read_dir(canonical.as_str()).await? {
-        let name = entry.file_name().to_string();
+    for entry in fs.read_dir(canonical.as_str()).await? {
+        let name = entry.name;
         // Se descartan nombres imposibles o peligrosos ("..", con "/"…).
         if !safe_component(&name) {
             continue;
         }
-        let meta = entry.metadata();
-        let file_type = meta.file_type();
-        let mut is_dir = file_type.is_dir();
-        let is_symlink = file_type.is_symlink();
+        let meta = entry.meta;
+        let mut is_dir = meta.is_dir();
+        let is_symlink = meta.is_symlink();
         if is_symlink {
             // Se sigue el enlace para saber si apunta a un directorio.
-            if let Ok(target) = sftp.metadata(join_remote(&canonical, &name)).await {
-                is_dir = target.file_type().is_dir();
+            if let Ok(target) = fs.metadata(&join_remote(&canonical, &name)).await {
+                is_dir = target.is_dir();
             }
         }
         entries.push(RemoteEntry {
@@ -952,25 +1048,25 @@ async fn list(sftp: &SftpSession, path: &str) -> Result<(String, Vec<RemoteEntry
     Ok((canonical, entries))
 }
 
-async fn remove_dir_all(sftp: &SftpSession, path: &str) -> Result<()> {
+async fn remove_dir_all<F: RemoteFs>(fs: &F, path: &str) -> Result<()> {
     // Recorrido iterativo; los enlaces simbólicos se borran sin seguirlos.
     let mut stack = vec![(path.to_string(), false)];
     while let Some((dir, visited)) = stack.pop() {
         if visited {
-            sftp.remove_dir(dir.as_str()).await?;
+            fs.remove_dir(dir.as_str()).await?;
             continue;
         }
         stack.push((dir.clone(), true));
-        for entry in sftp.read_dir(dir.as_str()).await? {
-            let name = entry.file_name().to_string();
+        for entry in fs.read_dir(dir.as_str()).await? {
+            let name = entry.name;
             if name == "." || name == ".." {
                 continue;
             }
             let child = join_remote(&dir, &name);
-            if entry.file_type().is_dir() {
+            if entry.meta.is_dir() {
                 stack.push((child, false));
             } else {
-                sftp.remove_file(child.as_str()).await?;
+                fs.remove_file(child.as_str()).await?;
             }
         }
     }
@@ -979,17 +1075,11 @@ async fn remove_dir_all(sftp: &SftpSession, path: &str) -> Result<()> {
 
 /// Cambia los permisos de `path` y, si `recursive`, de todo lo que cuelga
 /// de él. Devuelve cuántos elementos ha cambiado.
-async fn chmod(sftp: &SftpSession, path: &str, mode: u32, recursive: bool) -> Result<u32> {
+async fn chmod<F: RemoteFs>(fs: &F, path: &str, mode: u32, recursive: bool) -> Result<u32> {
     let mode = mode & 0o7777;
-    let set = async |path: &str| {
-        let attrs = FileAttributes {
-            permissions: Some(mode),
-            ..FileAttributes::empty()
-        };
-        sftp.set_metadata(path, attrs).await
-    };
+    let set = async |path: &str| fs.set_permissions(path, mode).await;
     // Un enlace a una carpeta no se recorre: llevaría fuera del árbol.
-    if !recursive || !sftp.symlink_metadata(path).await?.file_type().is_dir() {
+    if !recursive || !fs.symlink_metadata(path).await?.is_dir() {
         set(path).await?;
         return Ok(1);
     }
@@ -1005,29 +1095,28 @@ async fn chmod(sftp: &SftpSession, path: &str, mode: u32, recursive: bool) -> Re
             changed += 1;
             continue;
         }
-        let entries = match sftp.read_dir(dir.as_str()).await {
+        let entries = match fs.read_dir(dir.as_str()).await {
             Ok(entries) => entries,
             Err(_) => {
                 // Y al revés: si no se puede leer, quizá sí con los nuevos.
                 set(&dir)
                     .await
                     .with_context(|| trf!("en {path}", path = dir))?;
-                sftp.read_dir(dir.as_str())
+                fs.read_dir(dir.as_str())
                     .await
                     .with_context(|| trf!("listando {path}", path = dir))?
             }
         };
         stack.push((dir.clone(), true));
         for entry in entries {
-            let name = entry.file_name().to_string();
+            let name = entry.name;
             if !safe_component(&name) {
                 continue;
             }
             let child = join_remote(&dir, &name);
-            let file_type = entry.file_type();
-            if file_type.is_dir() {
+            if entry.meta.is_dir() {
                 stack.push((child, false));
-            } else if !file_type.is_symlink() {
+            } else if !entry.meta.is_symlink() {
                 // `setstat` sigue los enlaces: se dejan como están.
                 set(&child)
                     .await
@@ -1196,9 +1285,9 @@ impl Transfer {
 
 const CHUNK: usize = 256 * 1024;
 
-async fn download(sftp: &SftpSession, remote: &str, local: &Path, t: &Transfer) -> Result<()> {
-    let meta = sftp.metadata(remote).await?;
-    if meta.file_type().is_dir() {
+async fn download<F: RemoteFs>(fs: &F, remote: &str, local: &Path, t: &Transfer) -> Result<()> {
+    let meta = fs.metadata(remote).await?;
+    if meta.is_dir() {
         t.multiple.store(true, Ordering::Relaxed);
         // Recorrido iterativo del árbol remoto.
         let mut stack = vec![(remote.to_string(), local.to_path_buf())];
@@ -1207,8 +1296,8 @@ async fn download(sftp: &SftpSession, remote: &str, local: &Path, t: &Transfer) 
             tokio::fs::create_dir_all(&ldir)
                 .await
                 .with_context(|| trf!("creando {path}", path = ldir.display()))?;
-            for entry in sftp.read_dir(rdir.as_str()).await? {
-                let name = entry.file_name().to_string();
+            for entry in fs.read_dir(rdir.as_str()).await? {
+                let name = entry.name;
                 if name == "." || name == ".." {
                     continue;
                 }
@@ -1224,25 +1313,24 @@ async fn download(sftp: &SftpSession, remote: &str, local: &Path, t: &Transfer) 
                 }
                 let rchild = join_remote(&rdir, &name);
                 let lchild = ldir.join(&name);
-                let file_type = entry.file_type();
-                if file_type.is_dir() {
+                if entry.meta.is_dir() {
                     stack.push((rchild, lchild));
-                } else if file_type.is_file() {
-                    let size = entry.metadata().size.unwrap_or(0);
-                    download_one(sftp, &rchild, &lchild, size, t).await?;
+                } else if entry.meta.is_file() {
+                    let size = entry.meta.size.unwrap_or(0);
+                    download_one(fs, &rchild, &lchild, size, t).await?;
                 }
                 // Enlaces y ficheros especiales se omiten en descargas recursivas.
             }
         }
         Ok(())
     } else {
-        download_one(sftp, remote, local, meta.size.unwrap_or(0), t).await
+        download_one(fs, remote, local, meta.size.unwrap_or(0), t).await
     }
 }
 
 /// Descarga un fichero; si el destino ya existe, antes se decide qué hacer.
-async fn download_one(
-    sftp: &SftpSession,
+async fn download_one<F: RemoteFs>(
+    fs: &F,
     remote: &str,
     local: &Path,
     size: u64,
@@ -1263,27 +1351,31 @@ async fn download_one(
         }
     }
     t.add_total(size);
-    download_file(sftp, remote, local, resume, t).await
+    download_file(fs, remote, local, resume, t).await
 }
 
 /// Copia un fichero remoto a uno local. Con `resume` no se trunca el
 /// destino: se continúa desde el tamaño que ya tiene.
-async fn download_file(
-    sftp: &SftpSession,
+async fn download_file<F: RemoteFs>(
+    fs: &F,
     remote: &str,
     local: &Path,
     resume: bool,
     t: &Transfer,
 ) -> Result<()> {
-    let mut src = sftp.open(remote).await?;
-    let mut dst = if resume {
+    let (mut src, mut dst) = if resume {
         let mut dst = tokio::fs::OpenOptions::new()
             .write(true)
             .open(local)
             .await
             .with_context(|| trf!("abriendo {path}", path = local.display()))?;
         let offset = dst.metadata().await?.len();
-        if src.metadata().await?.size.is_some_and(|size| offset > size) {
+        if fs
+            .metadata(remote)
+            .await?
+            .size
+            .is_some_and(|size| offset > size)
+        {
             bail!(
                 "{}",
                 trf!(
@@ -1292,15 +1384,17 @@ async fn download_file(
                 )
             );
         }
-        src.seek(SeekFrom::Start(offset)).await?;
-        dst.seek(SeekFrom::Start(offset)).await?;
+        let src = fs.open_read(remote, offset).await?;
+        dst.seek(std::io::SeekFrom::Start(offset)).await?;
         t.count(|s| s.resumed += 1);
         t.progress(offset, remote, false);
-        dst
+        (src, dst)
     } else {
-        tokio::fs::File::create(local)
+        let src = fs.open_read(remote, 0).await?;
+        let dst = tokio::fs::File::create(local)
             .await
-            .with_context(|| trf!("creando {path}", path = local.display()))?
+            .with_context(|| trf!("creando {path}", path = local.display()))?;
+        (src, dst)
     };
     let mut buf = vec![0u8; CHUNK];
     loop {
@@ -1312,13 +1406,14 @@ async fn download_file(
         dst.write_all(&buf[..n]).await?;
         t.advance(n as u64, remote, false);
     }
+    fs.finish_read(src).await?;
     dst.flush().await?;
     t.advance(0, remote, true);
     t.count(|s| s.copied += 1);
     Ok(())
 }
 
-async fn upload(sftp: &SftpSession, local: &Path, remote: &str, t: &Transfer) -> Result<()> {
+async fn upload<F: RemoteFs>(fs: &F, local: &Path, remote: &str, t: &Transfer) -> Result<()> {
     let meta = tokio::fs::metadata(local)
         .await
         .with_context(|| trf!("leyendo {path}", path = local.display()))?;
@@ -1328,9 +1423,9 @@ async fn upload(sftp: &SftpSession, local: &Path, remote: &str, t: &Transfer) ->
         while let Some((ldir, rdir)) = stack.pop() {
             t.check()?;
             // En una carpeta recién creada no puede haber nada que choque.
-            let existed = sftp.metadata(rdir.as_str()).await.is_ok();
+            let existed = fs.metadata(rdir.as_str()).await.is_ok();
             if !existed {
-                sftp.create_dir(rdir.as_str()).await?;
+                fs.create_dir(rdir.as_str()).await?;
             }
             let mut entries = tokio::fs::read_dir(&ldir).await?;
             while let Some(entry) = entries.next_entry().await? {
@@ -1341,19 +1436,19 @@ async fn upload(sftp: &SftpSession, local: &Path, remote: &str, t: &Transfer) ->
                     stack.push((entry.path(), rchild));
                 } else if file_type.is_file() {
                     let size = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
-                    upload_one(sftp, &entry.path(), &rchild, size, existed, t).await?;
+                    upload_one(fs, &entry.path(), &rchild, size, existed, t).await?;
                 }
             }
         }
         Ok(())
     } else {
-        upload_one(sftp, local, remote, meta.len(), true, t).await
+        upload_one(fs, local, remote, meta.len(), true, t).await
     }
 }
 
 /// Sube un fichero; si el destino ya existe, antes se decide qué hacer.
-async fn upload_one(
-    sftp: &SftpSession,
+async fn upload_one<F: RemoteFs>(
+    fs: &F,
     local: &Path,
     remote: &str,
     size: u64,
@@ -1365,8 +1460,8 @@ async fn upload_one(
     // consultar antes al servidor.
     if may_exist
         && t.on_conflict == OnConflict::Ask
-        && let Ok(meta) = sftp.metadata(remote).await
-        && !meta.file_type().is_dir()
+        && let Ok(meta) = fs.metadata(remote).await
+        && !meta.is_dir()
     {
         let dest_size = meta.size.unwrap_or(0);
         match t.resolve(true, remote.to_string(), size, dest_size).await? {
@@ -1379,13 +1474,13 @@ async fn upload_one(
         }
     }
     t.add_total(size);
-    upload_file(sftp, local, remote, resume, t).await
+    upload_file(fs, local, remote, resume, t).await
 }
 
 /// Copia un fichero local a uno remoto. Con `resume` no se trunca el
 /// destino: se continúa desde el tamaño que ya tiene.
-async fn upload_file(
-    sftp: &SftpSession,
+async fn upload_file<F: RemoteFs>(
+    fs: &F,
     local: &Path,
     remote: &str,
     resume: bool,
@@ -1396,8 +1491,7 @@ async fn upload_file(
         .with_context(|| trf!("abriendo {path}", path = local.display()))?;
     let name = local.display().to_string();
     let mut dst = if resume {
-        let mut dst = sftp.open_with_flags(remote, OpenFlags::WRITE).await?;
-        let offset = dst.metadata().await?.size.unwrap_or(0);
+        let offset = fs.metadata(remote).await?.size.unwrap_or(0);
         if offset > src.metadata().await?.len() {
             bail!(
                 "{}",
@@ -1407,13 +1501,13 @@ async fn upload_file(
                 )
             );
         }
-        src.seek(SeekFrom::Start(offset)).await?;
-        dst.seek(SeekFrom::Start(offset)).await?;
+        src.seek(std::io::SeekFrom::Start(offset)).await?;
+        let dst = fs.append(remote, offset).await?;
         t.count(|s| s.resumed += 1);
         t.progress(offset, &name, false);
         dst
     } else {
-        sftp.create(remote).await?
+        fs.create(remote).await?
     };
     let mut buf = vec![0u8; CHUNK];
     loop {
@@ -1425,8 +1519,7 @@ async fn upload_file(
         dst.write_all(&buf[..n]).await?;
         t.advance(n as u64, &name, false);
     }
-    dst.flush().await?;
-    dst.shutdown().await?;
+    fs.finish_write(dst).await?;
     t.advance(0, &name, true);
     t.count(|s| s.copied += 1);
     Ok(())
@@ -1447,13 +1540,13 @@ fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
 
 /// Recorre las dos carpetas y anota lo que hay en cada una. No sigue
 /// enlaces simbólicos en ninguno de los dos lados.
-async fn sync_scan(
-    sftp: &SftpSession,
+async fn sync_scan<F: RemoteFs>(
+    fs: &F,
     local: &Path,
     remote: &str,
     t: &Transfer,
 ) -> Result<SyncScan> {
-    let (local, remote) = tokio::try_join!(scan_local(local, t), scan_remote(sftp, remote, t))?;
+    let (local, remote) = tokio::try_join!(scan_local(local, t), scan_remote(fs, remote, t))?;
     Ok(SyncScan { local, remote })
 }
 
@@ -1496,19 +1589,18 @@ async fn scan_local(root: &Path, t: &Transfer) -> Result<SyncTree> {
     Ok(tree)
 }
 
-async fn scan_remote(sftp: &SftpSession, root: &str, t: &Transfer) -> Result<SyncTree> {
+async fn scan_remote<F: RemoteFs>(fs: &F, root: &str, t: &Transfer) -> Result<SyncTree> {
     let mut tree = SyncTree::default();
     let mut stack = vec![(root.to_string(), String::new())];
     while let Some((dir, rel)) = stack.pop() {
         t.check()?;
         t.progress(0, &dir, false);
-        let entries = sftp
+        let entries = fs
             .read_dir(dir.as_str())
             .await
             .with_context(|| trf!("listando {path}", path = dir))?;
         for entry in entries {
-            let name = entry.file_name();
-            let name = name.as_str();
+            let name = entry.name.as_str();
             let child = rel_join(&rel, name);
             // Los nombres llegan del servidor: los que no son un componente
             // normal no se sincronizan. Tampoco los que no eran UTF-8, que
@@ -1517,18 +1609,27 @@ async fn scan_remote(sftp: &SftpSession, root: &str, t: &Transfer) -> Result<Syn
                 tree.ignored.insert(child);
                 continue;
             }
-            let meta = entry.metadata();
             // El tipo es el del propio enlace, no el de su destino.
-            let file_type = meta.file_type();
+            let meta = entry.meta;
             if name.ends_with(PART_SUFFIX) {
                 tree.ignored.insert(child);
-            } else if file_type.is_dir() {
+            } else if meta.is_dir() {
                 tree.dirs.insert(child.clone());
                 stack.push((join_remote(&dir, name), child));
-            } else if file_type.is_file() {
+            } else if meta.is_file() {
+                let mut mtime = meta.mtime;
+                // Un listado que no da la fecha al segundo (el `LIST` de
+                // FTP) haría ver distintos ficheros iguales.
+                if !meta.exact_mtime {
+                    t.check()?;
+                    let path = join_remote(&dir, name);
+                    if let Ok(Some(exact)) = fs.exact_mtime(&path).await {
+                        mtime = Some(exact);
+                    }
+                }
                 let file = SyncFile {
                     size: meta.size.unwrap_or(0),
-                    mtime: meta.mtime.map(i64::from),
+                    mtime: mtime.map(i64::from),
                 };
                 tree.files.insert(child, file);
             } else {
@@ -1542,8 +1643,8 @@ async fn scan_remote(sftp: &SftpSession, root: &str, t: &Transfer) -> Result<Syn
 /// Las dos carpetas de una sincronización. Todo lo que se escribe o se
 /// borra pasa por aquí, y nunca sale de ellas: las rutas relativas se
 /// validan componente a componente y no se atraviesan enlaces simbólicos.
-struct SyncRoots<'a> {
-    sftp: &'a SftpSession,
+struct SyncRoots<'a, F> {
+    fs: &'a F,
     local: &'a Path,
     remote: &'a str,
     /// Carpetas ya comprobadas (existen y no son enlaces).
@@ -1551,7 +1652,7 @@ struct SyncRoots<'a> {
     remote_dirs: HashSet<String>,
 }
 
-impl SyncRoots<'_> {
+impl<F: RemoteFs> SyncRoots<'_, F> {
     fn local_path(&self, rel: &str) -> PathBuf {
         rel.split('/')
             .fold(self.local.to_path_buf(), |p, c| p.join(c))
@@ -1596,14 +1697,14 @@ impl SyncRoots<'_> {
                 continue;
             }
             let path = self.remote_path(prefix);
-            match self.sftp.symlink_metadata(path.as_str()).await {
-                Ok(meta) if meta.file_type().is_dir() => {}
+            match self.fs.symlink_metadata(path.as_str()).await {
+                Ok(meta) if meta.is_dir() => {}
                 Ok(_) => bail!(
                     "{}",
                     trf!("{path} no es una carpeta (no se siguen enlaces)", path)
                 ),
                 Err(_) if create => self
-                    .sftp
+                    .fs
                     .create_dir(path.as_str())
                     .await
                     .with_context(|| trf!("creando {path}", path))?,
@@ -1621,40 +1722,30 @@ impl SyncRoots<'_> {
         let local = self.local_path(rel);
         let remote = self.remote_path(rel);
         let part = format!("{remote}{PART_SUFFIX}");
-        let sftp = self.sftp;
+        let fs = self.fs;
         let copy = async {
             let meta = tokio::fs::symlink_metadata(&local).await?;
             if !meta.is_file() {
                 bail!("{}", tr("ya no es un fichero normal"));
             }
-            upload_file(sftp, &local, &part, false, t).await?;
+            upload_file(fs, &local, &part, false, t).await?;
             // Sin la fecha del origen, la próxima comparación lo vería como
             // más reciente y lo copiaría otra vez. Los permisos, los que ya
             // tuviera el destino.
             let mtime = unix_secs(meta.modified()).map(|s| s.clamp(0, u32::MAX as i64) as u32);
-            let permissions = match sftp.symlink_metadata(remote.as_str()).await {
-                Ok(old) if old.file_type().is_file() => old.permissions.map(|p| p & 0o7777),
+            let permissions = match fs.symlink_metadata(remote.as_str()).await {
+                Ok(old) if old.is_file() => old.permissions.map(|p| p & 0o7777),
                 _ => None,
             };
-            let attrs = FileAttributes {
-                permissions,
-                atime: mtime,
-                mtime,
-                ..FileAttributes::empty()
-            };
-            sftp.set_metadata(part.as_str(), attrs).await?;
-            // Sin la extensión de OpenSSH, `rename` no pisa un destino.
-            if !sftp.posix_rename(part.as_str(), remote.as_str()).await? {
-                let _ = sftp.remove_file(remote.as_str()).await;
-                sftp.rename(part.as_str(), remote.as_str()).await?;
-            }
+            fs.set_attrs(part.as_str(), permissions, mtime).await?;
+            fs.rename_over(part.as_str(), remote.as_str()).await?;
             anyhow::Ok(())
         };
         let result = copy
             .await
             .with_context(|| trf!("subiendo {path}", path = rel));
         if result.is_err() {
-            let _ = sftp.remove_file(part.as_str()).await;
+            let _ = fs.remove_file(part.as_str()).await;
         }
         result
     }
@@ -1667,16 +1758,16 @@ impl SyncRoots<'_> {
         let mut part = local.clone().into_os_string();
         part.push(PART_SUFFIX);
         let part = PathBuf::from(part);
-        let sftp = self.sftp;
+        let fs = self.fs;
         let copy = async {
-            let meta = sftp.symlink_metadata(remote.as_str()).await?;
-            if !meta.file_type().is_file() {
+            let meta = fs.symlink_metadata(remote.as_str()).await?;
+            if !meta.is_file() {
                 bail!("{}", tr("ya no es un fichero normal"));
             }
             // Si quedara algo con el nombre provisional (aunque fuera un
             // enlace), se quita: se escribe en un fichero nuevo.
             let _ = tokio::fs::remove_file(&part).await;
-            download_file(sftp, &remote, &part, false, t).await?;
+            download_file(fs, &remote, &part, false, t).await?;
             if let Ok(old) = tokio::fs::symlink_metadata(&local).await
                 && old.is_file()
             {
@@ -1711,8 +1802,8 @@ fn parent_rel(rel: &str) -> &str {
 
 /// Ejecuta un plan de sincronización: primero copia y solo al final, si
 /// todo ha ido bien, borra lo que sobra.
-async fn sync_run(
-    sftp: &SftpSession,
+async fn sync_run<F: RemoteFs>(
+    fs: &F,
     local: &Path,
     remote: &str,
     items: &[SyncItem],
@@ -1732,7 +1823,7 @@ async fn sync_run(
         }
     }
     let mut roots = SyncRoots {
-        sftp,
+        fs,
         local,
         remote,
         local_dirs: HashSet::new(),
@@ -1775,9 +1866,9 @@ async fn sync_run(
             roots.remote_dir(parent, false).await?;
             let path = roots.remote_path(&item.path);
             let res = if item.is_dir {
-                sftp.remove_dir(path.as_str()).await
+                fs.remove_dir(path.as_str()).await
             } else {
-                sftp.remove_file(path.as_str()).await
+                fs.remove_file(path.as_str()).await
             };
             res.with_context(|| trf!("borrando {path}", path))?;
         }

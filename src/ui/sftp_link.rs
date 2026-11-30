@@ -26,6 +26,7 @@ impl App {
         self.start_requested_copies();
         self.refresh_copy_destinations();
         self.hand_out_sftp_bookmarks();
+        self.save_ftp_choices();
     }
 
     /// Guarda los marcadores que haya cambiado alguna pestaña.
@@ -87,7 +88,8 @@ impl App {
             let TabKind::Sftp(view) = &tab.kind else {
                 continue;
             };
-            if tab.id == own || view.state != SftpState::Ready {
+            // Solo las que tienen SSH debajo (no las de FTP).
+            if tab.id == own || view.state != SftpState::Ready || !view.features().ssh {
                 continue;
             }
             let session = tab.session.as_ref();

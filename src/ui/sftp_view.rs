@@ -3,6 +3,7 @@
 mod bookmarks;
 mod compare;
 mod copy;
+mod ftp;
 
 pub use copy::{CopyRequest, CopyTarget, TargetKind};
 
@@ -15,8 +16,8 @@ use super::util::{format_size, format_time};
 use crate::i18n::tr;
 use crate::sftp::bookmarks::Bookmark;
 use crate::sftp::{
-    Conflict, ConflictAnswer, ConflictChoice, ConflictMemory, OnConflict, RemoteEntry, SftpClient,
-    SftpCmd, SftpEvent, SyncItem, SyncMode, SyncOp, SyncScan, SyncState, SyncSummary,
+    Conflict, ConflictAnswer, ConflictChoice, ConflictMemory, Features, OnConflict, RemoteEntry,
+    SftpClient, SftpCmd, SftpEvent, SyncItem, SyncMode, SyncOp, SyncScan, SyncState, SyncSummary,
     TransferStats, join_remote, mode_octal, mode_text, parent_remote, parse_mode, plan_sync,
 };
 use crate::{mark, trf};
@@ -212,6 +213,8 @@ pub struct Requests {
     /// Pestañas (por su identificador) que han recibido una copia y
     /// conviene que vuelvan a leer su carpeta.
     pub refresh_tabs: Vec<u64>,
+    /// FTP sin cifrar: se ha pedido no volver a avisar para este equipo.
+    pub plain_ok: bool,
 }
 
 /// Acción diferida al cerrar un diálogo.
@@ -265,6 +268,10 @@ pub struct SftpView {
     pub requests: Requests,
     /// Comparación de carpetas a la vista, en lugar de los dos paneles.
     compare: Option<Box<compare::CompareView>>,
+    /// Lo que admite la conexión (SFTP: todo).
+    features: Features,
+    /// FTP sin cifrar: pregunta antes de enviar la contraseña.
+    plain_warning: Option<ftp::PlainPrompt>,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -353,12 +360,13 @@ struct Row<'a> {
     mode: Option<u32>,
 }
 
+/// `remote`: lo que admite la conexión, si es la lista del servidor.
 fn file_list(
     ui: &mut egui::Ui,
     id: &str,
     rows: &[Row<'_>],
     selection: &mut BTreeSet<String>,
-    remote: bool,
+    remote: Option<Features>,
 ) -> ListAction {
     let mut action = ListAction::default();
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -462,15 +470,22 @@ fn file_list(
                             ui.close();
                         }
                     };
-                    if remote {
+                    if let Some(features) = remote {
                         item(ui, tr("⬅ Descargar"), MenuCmd::Transfer);
-                        item(ui, tr("🔀 Copiar a otro servidor…"), MenuCmd::CopyToServer);
+                        // Lo que va por SSH no está en FTP.
+                        if features.ssh {
+                            item(ui, tr("🔀 Copiar a otro servidor…"), MenuCmd::CopyToServer);
+                        }
                         if !row.is_dir {
                             item(ui, tr("📝 Editar"), MenuCmd::Edit);
-                            item(ui, tr("📝 Editar aquí"), MenuCmd::EditHere);
+                            if features.ssh {
+                                item(ui, tr("📝 Editar aquí"), MenuCmd::EditHere);
+                            }
                         }
                         item(ui, tr("✏ Renombrar…"), MenuCmd::Rename);
-                        item(ui, tr("🔒 Permisos…"), MenuCmd::Permissions);
+                        if features.chmod {
+                            item(ui, tr("🔒 Permisos…"), MenuCmd::Permissions);
+                        }
                         ui.separator();
                         item(ui, tr("🗑 Eliminar…"), MenuCmd::Delete);
                     } else {
@@ -526,6 +541,8 @@ impl SftpView {
             bookmarks: Bookmarks::default(),
             requests: Requests::default(),
             compare: None,
+            features: Features::SFTP,
+            plain_warning: None,
         };
         view.refresh_local();
         view
@@ -534,6 +551,11 @@ impl SftpView {
     /// Carpeta remota que se está viendo (vacía mientras conecta).
     pub fn remote_folder(&self) -> &str {
         &self.remote_path
+    }
+
+    /// Lo que admite la conexión de la pestaña (en FTP, menos que en SFTP).
+    pub fn features(&self) -> Features {
+        self.features
     }
 
     /// Un aviso en la barra de mensajes de la vista.
@@ -906,7 +928,18 @@ impl SftpView {
                     self.message = Some((e, true));
                 }
                 SftpEvent::SaveSecrets(s) => self.secrets_to_save.extend(s),
-                SftpEvent::Closed(err) => self.state = SftpState::Closed(err),
+                SftpEvent::Closed(err) => {
+                    self.state = SftpState::Closed(err);
+                    self.plain_warning = None;
+                }
+                SftpEvent::Features(features) => self.features = features,
+                SftpEvent::PlainWarning { host, reply } => {
+                    self.plain_warning = Some(ftp::PlainPrompt {
+                        host,
+                        reply,
+                        dont_warn: false,
+                    });
+                }
             }
         }
         if refresh_remote {
@@ -1192,6 +1225,7 @@ impl SftpView {
                         ui.label(msg);
                     });
                 });
+                self.plain_warning_ui(ui.ctx());
                 return;
             }
             SftpState::Closed(err) => {
@@ -1203,8 +1237,11 @@ impl SftpView {
                             trf!("Conexión cerrada: {error}", error = e),
                         );
                     }
-                    None => {
+                    None if self.features.ssh => {
                         ui.label(tr("Conexión SFTP cerrada."));
+                    }
+                    None => {
+                        ui.label(tr("Conexión FTP cerrada."));
                     }
                 });
                 return;
@@ -1353,7 +1390,7 @@ impl SftpView {
                 mode: None,
             })
             .collect();
-        let action = file_list(ui, "local_list", &rows, &mut self.local_sel, false);
+        let action = file_list(ui, "local_list", &rows, &mut self.local_sel, None);
         if let Some((name, is_dir)) = action.activated {
             if is_dir {
                 self.go_local(self.local_path.join(name));
@@ -1382,13 +1419,15 @@ impl SftpView {
                 {
                     self.request_transfer(false, names.clone());
                 }
-                if ui
-                    .add_enabled(!names.is_empty(), egui::Button::new("🔀"))
-                    .on_hover_text(tr(
-                        "Copiar la selección a otro servidor: a otra pestaña SFTP abierta o a un \
-                         equipo guardado. Los datos pasan por este equipo sin guardarse en el disco",
-                    ))
-                    .clicked()
+                if self.features.ssh
+                    && ui
+                        .add_enabled(!names.is_empty(), egui::Button::new("🔀"))
+                        .on_hover_text(tr(
+                            "Copiar la selección a otro servidor: a otra pestaña SFTP abierta o a \
+                             un equipo guardado. Los datos pasan por este equipo sin guardarse en \
+                             el disco",
+                        ))
+                        .clicked()
                 {
                     self.ask_copy_targets();
                 }
@@ -1455,9 +1494,15 @@ impl SftpView {
             {
                 self.edit_remote(&name);
             }
+            let chmod = self.features.chmod;
             if ui
-                .add_enabled(one.is_some(), egui::Button::new("🔒"))
+                .add_enabled(one.is_some() && chmod, egui::Button::new("🔒"))
                 .on_hover_text(tr("Permisos"))
+                .on_disabled_hover_text(if chmod {
+                    tr("Permisos")
+                } else {
+                    tr("El servidor no deja cambiar permisos (SITE CHMOD)")
+                })
                 .clicked()
                 && let Some(name) = one.clone()
             {
@@ -1497,7 +1542,14 @@ impl SftpView {
                 mode: e.permissions,
             })
             .collect();
-        let action = file_list(ui, "remote_list", &rows, &mut self.remote_sel, true);
+        let features = self.features;
+        let action = file_list(
+            ui,
+            "remote_list",
+            &rows,
+            &mut self.remote_sel,
+            Some(features),
+        );
         if let Some((name, is_dir)) = action.activated {
             if is_dir {
                 self.list_remote(join_remote(&self.remote_path, &name));
@@ -3610,5 +3662,75 @@ mod tests {
         assert!(matches!(h.sent()[..], [SftpCmd::Cancel(_)]));
         assert!(h.view.compare.is_none());
         assert!(h.sees("Servidor remoto") && h.sees("Equipo local"));
+    }
+
+    #[test]
+    fn ftp_tabs_hide_what_needs_ssh() {
+        let mut h = Harness::new();
+        // En SFTP está todo.
+        assert!(h.sees("🔀"));
+        h.event(SftpEvent::Features(Features {
+            protocol: "FTPS",
+            ssh: false,
+            chmod: true,
+        }));
+        h.settle();
+        assert_eq!(h.view.features().protocol, "FTPS");
+        assert!(!h.sees("🔀"), "copiar a otro servidor va por SSH");
+        h.right_click("script-remoto.sh");
+        assert!(h.sees("📝 Editar") && h.sees("Permisos…") && h.sees("Renombrar…"));
+        assert!(!h.sees("Copiar a otro servidor") && !h.sees("Editar aquí"));
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+        // Un servidor sin SITE CHMOD: los permisos, fuera del menú.
+        h.event(SftpEvent::Features(Features {
+            protocol: "FTP",
+            ssh: false,
+            chmod: false,
+        }));
+        h.settle();
+        h.right_click("script-remoto.sh");
+        assert!(h.sees("Renombrar…") && !h.sees("Permisos…"));
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+        // La comparación no ofrece la suma del contenido (sha256sum).
+        h.open_compare();
+        assert!(!h.compare().can_hash);
+
+        // Al cerrarse, dice que era FTP.
+        h.event(SftpEvent::Closed(None));
+        h.settle();
+        assert!(h.sees("Conexión FTP cerrada."));
+    }
+
+    #[test]
+    fn plain_ftp_asks_before_sending_the_password() {
+        let mut h = Harness::connecting();
+        let (reply, mut answer) = oneshot::channel();
+        h.event(SftpEvent::PlainWarning {
+            host: "ftp.ejemplo.org".into(),
+            reply,
+        });
+        h.settle();
+        assert!(h.sees("FTP sin cifrar") && h.sees("ftp.ejemplo.org"));
+        // Cancelar es no seguir (y no recordar nada).
+        h.click("Cancelar");
+        assert_eq!(answer.try_recv(), Ok(false));
+        assert!(!h.view.requests.plain_ok && !h.sees("FTP sin cifrar"));
+
+        let (reply, mut answer) = oneshot::channel();
+        h.event(SftpEvent::PlainWarning {
+            host: "ftp.ejemplo.org".into(),
+            reply,
+        });
+        h.settle();
+        h.click("No volver a avisar para este equipo");
+        h.click("Conectar sin cifrar");
+        assert_eq!(answer.try_recv(), Ok(true));
+        assert!(
+            h.view.requests.plain_ok,
+            "la aplicación lo guarda en el equipo"
+        );
+        assert!(!h.sees("FTP sin cifrar"));
     }
 }
