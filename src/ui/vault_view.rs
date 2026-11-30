@@ -1,5 +1,6 @@
 //! Visor del baúl: qué contraseñas hay guardadas y de quién, con la opción
-//! de verlas (tras repetir la contraseña maestra) y de borrarlas.
+//! de verlas (tras repetir la contraseña maestra), de borrarlas y de
+//! convertir la de un equipo o carpeta en credencial con nombre.
 
 use std::collections::BTreeSet;
 
@@ -27,6 +28,8 @@ pub struct VaultWindow {
     message: Option<(String, bool)>,
     /// Apartado de las credenciales guardadas.
     pub(super) credentials: super::credentials_view::CredentialsPanel,
+    /// «Convertir en credencial…» la contraseña de un equipo o carpeta.
+    pub(super) convert: super::credentials_view::ConvertPanel,
 }
 
 /// A quién pertenece una entrada del baúl y qué guarda.
@@ -87,10 +90,12 @@ fn describe(key: &str, tree: &Tree, paths: &[(Uuid, String)]) -> Entry {
 }
 
 impl VaultWindow {
-    /// Devuelve si la ventana sigue abierta.
-    pub fn show(&mut self, ctx: &egui::Context, vault: &mut Vault, tree: &Tree) -> bool {
+    /// Devuelve si la ventana sigue abierta. (El árbol cambia si se
+    /// convierte una contraseña en credencial: el equipo pasa a usarla.)
+    pub fn show(&mut self, ctx: &egui::Context, vault: &mut Vault, tree: &mut Tree) -> bool {
         let mut open = true;
         let paths = tree.session_paths();
+        let convertible = super::credentials_view::ConvertPanel::convertible(tree, vault);
         // (Las credenciales guardadas van en su apartado.)
         let mut entries: Vec<Entry> = vault
             .keys()
@@ -108,7 +113,8 @@ impl VaultWindow {
             .resizable(false)
             .default_pos([280.0, 80.0])
             .show(ctx, |ui| {
-                ui.set_width(640.0);
+                // (Más ancha con «Convertir en credencial…» en las filas.)
+                ui.set_width(if convertible.is_empty() { 640.0 } else { 730.0 });
                 ui.horizontal(|ui| {
                     ui.strong(match entries.len() {
                         0 if anything => tr("Solo hay credenciales guardadas").to_string(),
@@ -210,6 +216,9 @@ impl VaultWindow {
                                                 self.message = Some((message.into(), false));
                                             }
                                         });
+                                        if let Some(candidate) = convertible.get(&entry.key) {
+                                            self.convert.button_ui(ui, candidate);
+                                        }
                                         if self.deleting.as_deref() == Some(&entry.key) {
                                             if ui.small_button(tr("Sí, borrar")).clicked() {
                                                 remove.push(entry.key.clone());
@@ -232,6 +241,7 @@ impl VaultWindow {
                                 }
                             });
                     });
+                self.convert.form_ui(ui, vault, tree);
                 if orphans > 0 {
                     ui.separator();
                     ui.horizontal(|ui| {

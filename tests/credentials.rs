@@ -4,21 +4,31 @@
 //! usuario puede venir de ella, y lo que se teclea al fallar no se ofrece
 //! guardar (una credencial se cambia en el baúl, no al conectar).
 //!
-//! Se omite si no hay `sshd` o no se ejecuta como root.
+//! Y la passphrase que ya estaba guardada para un equipo, reutilizada en
+//! otros: convertida en credencial compartida o copiada; y la conversión
+//! viaja con la sincronización a otro equipo del usuario.
+//!
+//! Lo que necesita `sshd` se omite si no lo hay o no se ejecuta como root.
 #![cfg(unix)]
 
 mod common;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{find_program, is_root, start_sshd};
-use godremote::credentials::{self, Change};
+use godremote::credentials::{self, Change, reuse};
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Folder, FolderDefaults, Node, Session, Tree};
 use godremote::ssh::{self, Credentials, PromptRequest, Prompter, SecretAnswer};
+use godremote::sync::{self, Keyring, SyncConfig, SyncState};
 use godremote::vault::Vault;
 
 const PASSPHRASE: &str = "frase de la credencial";
+
+/// Las pruebas con `sshd` fijan `GODREMOTE_KNOWN_HOSTS`: van de una en una
+/// (y la de la sincronización, que no toca el entorno, tampoco a la vez).
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Lo que se le ha preguntado al usuario: (mensaje, se ofrecía guardar).
 type Asked = Arc<Mutex<Vec<(String, bool)>>>;
@@ -76,12 +86,13 @@ fn whoami() -> String {
 
 #[test]
 fn hosts_and_folders_share_a_vault_credential() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     if find_program("sshd").is_none() || !is_root() {
         eprintln!("OMITIDA: hace falta sshd y ejecutar como root");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    // SAFETY: único test de este binario que toca el entorno, antes de crear hilos.
+    // SAFETY: las pruebas van de una en una y esta aún no ha creado hilos.
     unsafe { std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts")) };
     let key = keys::generate(
         dir.path(),
@@ -257,4 +268,241 @@ fn hosts_and_folders_share_a_vault_credential() {
         to_save,
         vec![(own.passphrase_key(), PASSPHRASE.to_string())]
     );
+}
+
+fn no_share(_: uuid::Uuid) -> bool {
+    false
+}
+
+#[test]
+fn a_passphrase_saved_for_one_host_is_reused_by_others() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    if find_program("sshd").is_none() || !is_root() {
+        eprintln!("OMITIDA: hace falta sshd y ejecutar como root");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // SAFETY: las pruebas van de una en una y esta aún no ha creado hilos.
+    unsafe { std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts")) };
+    let key = keys::generate(
+        dir.path(),
+        "id_cifrada",
+        KeyAlgorithm::Ed25519,
+        "",
+        Some(PASSPHRASE),
+    )
+    .unwrap();
+    let authorized = dir.path().join("authorized_keys");
+    std::fs::write(&authorized, format!("{}\n", key.public_openssh)).unwrap();
+    let (_sshd, port, _log) = start_sshd(dir.path(), &authorized, "");
+    let user = whoami();
+    let host = |name: &str| Session {
+        name: name.into(),
+        host: "127.0.0.1".into(),
+        port,
+        username: user.clone(),
+        auth: AuthMethod::Key,
+        key_path: key.path.display().to_string(),
+        ..Default::default()
+    };
+
+    // Dos equipos con la passphrase guardada como suya (lo que hace la
+    // ficha, o al conectar la primera vez).
+    let origin = host("origen");
+    let other = host("otro");
+    let mut tree = Tree::default();
+    let mut vault = Vault::create(&dir.path().join("vault.json"), "maestra").unwrap();
+    for s in [&origin, &other] {
+        tree.insert(None, Node::Session(s.clone()));
+        vault.set(&s.own_passphrase_key(), PASSPHRASE).unwrap();
+    }
+    let tree_file = dir.path().join("sessions.json");
+    tree.save(&tree_file).unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let quiet = |_: String| {};
+    let connect = |session: &Session, vault: &Vault, answer: Option<&'static str>| {
+        let mut session = session.clone();
+        credentials::fill_username(&mut session, Some(vault));
+        let (prompter, asked) = prompter(answer);
+        let result = rt.block_on(ssh::connect(
+            &session,
+            creds(vault, &session),
+            &prompter,
+            &quiet,
+        ));
+        let asked = asked.lock().unwrap().len();
+        (result.map(|c| c.to_save), asked)
+    };
+
+    // 1. Un equipo nuevo elige «la de origen» y la convierte: los dos usan
+    //    la credencial y entran sin preguntar.
+    let shared = host("compartido");
+    let found = reuse::candidates(&tree, &vault, Some(shared.id), no_share);
+    let pick = found.iter().find(|c| c.name == "origen").unwrap();
+    assert!(pick.passphrase && pick.username == user);
+    let done = reuse::convert(
+        &mut vault,
+        &mut tree,
+        &pick.key,
+        &pick.proposed,
+        &pick.username,
+        no_share,
+        |tree| tree.save(&tree_file),
+    )
+    .unwrap();
+    let shared = Session {
+        credential: Some(done.credential),
+        ..shared
+    };
+    tree.insert(None, Node::Session(shared.clone()));
+    assert!(!vault.contains(&origin.own_passphrase_key()));
+    assert_eq!(
+        Tree::load(&tree_file)
+            .unwrap()
+            .session(origin.id)
+            .unwrap()
+            .credential,
+        Some(done.credential)
+    );
+    for id in [origin.id, shared.id] {
+        let session = tree.resolved_session(id).unwrap();
+        let (result, asked) = connect(&session, &vault, None);
+        let to_save = result.unwrap_or_else(|e| panic!("{}: {e:#}", session.name));
+        assert!(to_save.is_empty() && asked == 0, "{}", session.name);
+    }
+    // Elegirla otra vez no crea otra credencial.
+    let again = reuse::convert(
+        &mut vault,
+        &mut tree,
+        &pick.key,
+        "otra",
+        "",
+        no_share,
+        |tree| tree.save(&tree_file),
+    )
+    .unwrap();
+    assert_eq!(again.credential, done.credential);
+    assert_eq!(credentials::list(&vault).len(), 1);
+
+    // 2. Otro equipo nuevo copia solo la de «otro»: entra con su copia.
+    let copy = host("copia");
+    let secret = reuse::copy(&vault, &other.own_passphrase_key()).unwrap();
+    vault.set(&copy.own_passphrase_key(), &secret).unwrap();
+    tree.insert(None, Node::Session(copy.clone()));
+    let (result, asked) = connect(&copy, &vault, None);
+    assert!(result.is_ok() && asked == 0);
+
+    // 3. Cambian las de los otros (mal): la copia sigue entrando sola; los
+    //    que usan la credencial, como «otro», preguntan.
+    vault
+        .set(&other.own_passphrase_key(), "otra frase")
+        .unwrap();
+    credentials::update(
+        &mut vault,
+        done.credential,
+        Change {
+            secret: Some("otra frase"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (result, asked) = connect(&copy, &vault, None);
+    assert!(result.is_ok() && asked == 0);
+    for id in [origin.id, shared.id, other.id] {
+        let session = tree.resolved_session(id).unwrap();
+        let (result, asked) = connect(&session, &vault, Some(PASSPHRASE));
+        assert!(result.is_ok(), "{}", session.name);
+        assert_eq!(asked, 1, "{}", session.name);
+    }
+}
+
+/// Un «equipo» del usuario para la sincronización: su carpeta de
+/// configuración.
+struct Device {
+    home: tempfile::TempDir,
+    config: SyncConfig,
+    keys: Keyring,
+}
+
+impl Device {
+    fn new(name: &str, folder: &Path) -> Self {
+        Self {
+            home: tempfile::tempdir().unwrap(),
+            config: SyncConfig {
+                enabled: true,
+                folder: folder.display().to_string(),
+                name: name.to_string(),
+                ..Default::default()
+            },
+            keys: Keyring::new("contraseña de sincronización"),
+        }
+    }
+
+    fn file(&self, name: &str) -> std::path::PathBuf {
+        self.home.path().join(name)
+    }
+
+    fn sync(&mut self) -> sync::Outcome {
+        let mut state = SyncState::load(self.home.path());
+        sync::sync_once(self.home.path(), &self.config, &mut state, &mut self.keys).unwrap()
+    }
+}
+
+#[test]
+fn a_converted_password_travels_to_the_other_computers() {
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = Device::new("a", folder.path());
+    let mut b = Device::new("b", folder.path());
+    let web = Session {
+        name: "web-01".into(),
+        host: "web.interno.example".into(),
+        username: "root".into(),
+        ..Default::default()
+    };
+    let mut tree = Tree::default();
+    tree.insert(None, Node::Session(web.clone()));
+    tree.save(&a.file("sessions.json")).unwrap();
+    let mut vault = Vault::create(&a.file("vault.json"), "maestra").unwrap();
+    vault.set(&web.own_password_key(), "s3cr3to").unwrap();
+    a.sync();
+    b.sync();
+
+    // En «a» se convierte y un equipo nuevo usa la credencial.
+    let sessions = a.file("sessions.json");
+    let done = reuse::convert(
+        &mut vault,
+        &mut tree,
+        &web.own_password_key(),
+        "web-01",
+        "root",
+        no_share,
+        |tree| tree.save(&sessions),
+    )
+    .unwrap();
+    let new = Session {
+        name: "web-02".into(),
+        host: "web2.interno.example".into(),
+        credential: Some(done.credential),
+        ..Default::default()
+    };
+    tree.insert(None, Node::Session(new.clone()));
+    tree.save(&sessions).unwrap();
+    a.sync();
+    let out = b.sync();
+    assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+    assert!(out.applied.vault);
+
+    // En «b», lo mismo: los dos usan la credencial, con el mismo secreto,
+    // y la copia propia del de origen ya no está.
+    let tree_b = Tree::load(&b.file("sessions.json")).unwrap();
+    let vault_b = Vault::unlock(&b.file("vault.json"), "maestra").unwrap();
+    assert!(!vault_b.contains(&web.own_password_key()));
+    assert_eq!(credentials::list(&vault_b).len(), 1);
+    for id in [web.id, new.id] {
+        let session = tree_b.resolved_session(id).unwrap();
+        assert_eq!(session.credential, Some(done.credential));
+        assert_eq!(vault_b.get(&session.password_key()), Some("s3cr3to"));
+    }
 }

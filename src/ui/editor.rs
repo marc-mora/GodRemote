@@ -43,6 +43,8 @@ pub struct SessionEditor {
     /// Nombre de la credencial que se ha pedido crear con la contraseña (o
     /// la passphrase) de este equipo.
     new_credential: Option<String>,
+    /// «Guardadas en otros equipos» del selector de la credencial.
+    pub(super) reuse: super::credentials_view::ReusePicker,
 }
 
 pub enum EditorResult {
@@ -201,6 +203,7 @@ impl SessionEditor {
             diagnose: false,
             save_as: Default::default(),
             new_credential: None,
+            reuse: Default::default(),
         }
     }
 
@@ -232,6 +235,9 @@ impl SessionEditor {
                         self.form(ui, tree, vault.as_ref());
                         if let Some(name) = self.new_credential.take() {
                             self.create_credential(&name, vault.as_mut());
+                        }
+                        if let Some((purpose, reused)) = self.reuse.apply(tree, vault.as_mut()) {
+                            self.use_reused(purpose, reused);
                         }
                         if self.session.protocol.uses_network() {
                             self.jumps_ui(ui, tree);
@@ -418,6 +424,11 @@ impl SessionEditor {
                     ui.vertical(|ui| {
                         // Del baúl (lo que sigue) o de una entrada de KeePass.
                         let ssh = s.protocol.is_ssh();
+                        let reuse = super::credentials_view::ReuseContext {
+                            tree,
+                            own: Some(s.id),
+                            picker: &mut self.reuse,
+                        };
                         if self.keepass.ui(
                             ui,
                             &mut s.keepass,
@@ -427,6 +438,7 @@ impl SessionEditor {
                             ssh,
                             vault,
                             FIELD_WIDTH,
+                            reuse,
                         ) {
                             return;
                         }
@@ -442,6 +454,7 @@ impl SessionEditor {
                                 .hint_text(hint)
                                 .desired_width(FIELD_WIDTH),
                         );
+                        self.reuse.copied_ui(ui, &self.password, FIELD_WIDTH);
                         if vault.is_some() {
                             ui.checkbox(&mut self.save_password, tr("Guardar en el baúl cifrado"));
                             if stored {
@@ -499,6 +512,11 @@ impl SessionEditor {
                         });
                         self.cert.ui(ui, &s.key_path, &mut s.cert_path, FIELD_WIDTH);
                         // La passphrase: del baúl o de una entrada de KeePass.
+                        let reuse = super::credentials_view::ReuseContext {
+                            tree,
+                            own: Some(s.id),
+                            picker: &mut self.reuse,
+                        };
                         if self.keepass.ui(
                             ui,
                             &mut s.keepass,
@@ -508,6 +526,7 @@ impl SessionEditor {
                             true,
                             vault,
                             FIELD_WIDTH,
+                            reuse,
                         ) {
                             return;
                         }
@@ -523,6 +542,7 @@ impl SessionEditor {
                                 .hint_text(hint)
                                 .desired_width(FIELD_WIDTH),
                         );
+                        self.reuse.copied_ui(ui, &self.passphrase, FIELD_WIDTH);
                         if vault.is_some() {
                             if stored {
                                 ui.checkbox(
@@ -1038,6 +1058,41 @@ impl SessionEditor {
                 self.save_as.done();
             }
             Err(e) => self.save_as.failed(e),
+        }
+    }
+
+    /// La contraseña propia de este equipo se ha convertido en credencial
+    /// desde otra ventana: la ficha abierta pasa a usarla (si no, al
+    /// guardarla se quedaría sin ninguna). Salvo que se haya escrito otra.
+    pub(super) fn adopt_credential(&mut self, done: &crate::credentials::reuse::Converted) {
+        if self.password.is_empty() && self.passphrase.is_empty() {
+            super::credentials_view::adopt(&mut self.session, done);
+        }
+    }
+
+    /// La contraseña elegida de otro equipo: su credencial (la convertida)
+    /// o una copia, que se guarda como propia al guardar la ficha.
+    fn use_reused(
+        &mut self,
+        purpose: super::keepass_view::Purpose,
+        reused: super::credentials_view::Reused,
+    ) {
+        let s = &mut self.session;
+        s.keepass = None;
+        s.bitwarden = None;
+        match reused {
+            super::credentials_view::Reused::Credential(id) => s.credential = Some(id),
+            super::credentials_view::Reused::Copy(secret) => {
+                s.credential = None;
+                if purpose == super::keepass_view::Purpose::Passphrase {
+                    self.passphrase = secret.to_string();
+                    self.forget_passphrase = false;
+                } else {
+                    self.password = secret.to_string();
+                    self.save_password = true;
+                    self.forget_password = false;
+                }
+            }
         }
     }
 

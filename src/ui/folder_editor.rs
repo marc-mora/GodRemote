@@ -43,6 +43,8 @@ pub struct FolderEditor {
     /// «Guardar como credencial del baúl…» y el nombre pedido.
     save_as: super::credentials_view::SaveAs,
     new_credential: Option<String>,
+    /// «Guardadas en otros equipos» del selector de la credencial.
+    pub(super) reuse: super::credentials_view::ReusePicker,
     define_backdrop: bool,
     backdrop: Backdrop,
     backdrop_ui: BackdropEditor,
@@ -97,6 +99,7 @@ impl FolderEditor {
             credential: d.credential,
             save_as: Default::default(),
             new_credential: None,
+            reuse: Default::default(),
             define_backdrop: d.backdrop.is_some(),
             backdrop: d.backdrop.clone().unwrap_or_default(),
             backdrop_ui: BackdropEditor::default(),
@@ -185,6 +188,9 @@ impl FolderEditor {
                         if let Some(name) = self.new_credential.take() {
                             self.create_credential(&name, vault.as_mut());
                         }
+                        if let Some((purpose, reused)) = self.reuse.apply(tree, vault.as_mut()) {
+                            self.use_reused(purpose, reused);
+                        }
                     });
                 ui.add_space(6.0);
                 if let Some(error) = &self.error {
@@ -256,7 +262,7 @@ impl FolderEditor {
                             .ui(ui, tags, tree, parent, "folder", FIELD_WIDTH);
                         ui.end_row();
                     });
-                self.auth_ui(ui, vault);
+                self.auth_ui(ui, tree, vault);
                 ui.checkbox(
                     &mut self.define_jumps,
                     tr("Definir los saltos (bastiones SSH)"),
@@ -294,7 +300,7 @@ impl FolderEditor {
             });
     }
 
-    fn auth_ui(&mut self, ui: &mut egui::Ui, vault: Option<&Vault>) {
+    fn auth_ui(&mut self, ui: &mut egui::Ui, tree: &Tree, vault: Option<&Vault>) {
         ui.checkbox(&mut self.define_auth, tr("Definir la autenticación SSH"));
         if !self.define_auth {
             return;
@@ -311,6 +317,11 @@ impl FolderEditor {
             };
             match self.auth {
                 AuthMethod::Password => {
+                    let reuse = super::credentials_view::ReuseContext {
+                        tree,
+                        own: self.id,
+                        picker: &mut self.reuse,
+                    };
                     if self.keepass_ui.ui(
                         ui,
                         &mut self.keepass,
@@ -320,6 +331,7 @@ impl FolderEditor {
                         true,
                         vault,
                         FIELD_WIDTH,
+                        reuse,
                     ) {
                         return;
                     }
@@ -334,6 +346,7 @@ impl FolderEditor {
                             .hint_text(hint)
                             .desired_width(FIELD_WIDTH),
                     );
+                    self.reuse.copied_ui(ui, &self.password, FIELD_WIDTH);
                     if vault.is_none() {
                         ui.weak(tr("Baúl bloqueado: la contraseña no se guardará."));
                     } else {
@@ -375,6 +388,11 @@ impl FolderEditor {
                             self.key_path = path.display().to_string();
                         }
                     });
+                    let reuse = super::credentials_view::ReuseContext {
+                        tree,
+                        own: self.id,
+                        picker: &mut self.reuse,
+                    };
                     if self.keepass_ui.ui(
                         ui,
                         &mut self.keepass,
@@ -384,6 +402,7 @@ impl FolderEditor {
                         true,
                         vault,
                         FIELD_WIDTH,
+                        reuse,
                     ) {
                         return;
                     }
@@ -398,6 +417,7 @@ impl FolderEditor {
                             .hint_text(hint)
                             .desired_width(FIELD_WIDTH),
                     );
+                    self.reuse.copied_ui(ui, &self.passphrase, FIELD_WIDTH);
                     if vault.is_none() {
                         ui.weak(tr("Baúl bloqueado: la passphrase no se guardará."));
                     } else {
@@ -446,6 +466,39 @@ impl FolderEditor {
                 self.save_as.done();
             }
             Err(e) => self.save_as.failed(e),
+        }
+    }
+
+    /// La contraseña propia de esta carpeta se ha convertido en credencial
+    /// desde otra ventana: la ficha abierta pasa a usarla (si no, al
+    /// guardarla se quedaría sin ninguna). Salvo que se haya escrito otra.
+    pub(super) fn adopt_credential(&mut self, done: &crate::credentials::reuse::Converted) {
+        let free = self.credential.is_none() && self.keepass.is_none() && self.bitwarden.is_none();
+        let typed = !self.password.is_empty() || !self.passphrase.is_empty();
+        if done.folder && self.id == Some(done.owner) && free && !typed {
+            self.credential = Some(done.credential);
+        }
+    }
+
+    /// La contraseña elegida de otro equipo: su credencial (la convertida)
+    /// o una copia, que se guarda como propia de la carpeta al guardarla.
+    fn use_reused(
+        &mut self,
+        purpose: super::keepass_view::Purpose,
+        reused: super::credentials_view::Reused,
+    ) {
+        self.keepass = None;
+        self.bitwarden = None;
+        match reused {
+            super::credentials_view::Reused::Credential(id) => self.credential = Some(id),
+            super::credentials_view::Reused::Copy(secret) => {
+                self.credential = None;
+                if purpose == super::keepass_view::Purpose::Passphrase {
+                    self.passphrase = secret.to_string();
+                } else {
+                    self.password = secret.to_string();
+                }
+            }
         }
     }
 

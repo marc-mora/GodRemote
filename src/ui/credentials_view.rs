@@ -2,8 +2,9 @@
 //! [`crate::credentials`]):
 //!
 //! - en la ficha del equipo o de la carpeta, elegir la credencial
-//!   («Contraseña ➡ Credencial del baúl») o guardar la contraseña del equipo
-//!   como credencial nueva;
+//!   («Contraseña ➡ Credencial del baúl»), o la contraseña ya guardada de
+//!   otro equipo (véase [`reuse`]), o guardar la contraseña del equipo como
+//!   credencial nueva;
 //! - en el visor del baúl, crearlas, renombrarlas, cambiarlas, ver qué
 //!   equipos las usan y borrarlas avisando de quién se queda sin ella;
 //! - al conectar (o reconectar) un equipo que usa una, con el baúl
@@ -23,6 +24,11 @@ use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::vault::Vault;
 
+mod reuse;
+
+pub(super) use reuse::adopt;
+pub use reuse::{ConvertPanel, ReuseContext, ReusePicker, Reused};
+
 /// Cómo se nombra una credencial en las listas.
 fn label(credential: &Credential) -> String {
     if credential.username.is_empty() {
@@ -40,14 +46,17 @@ fn label(credential: &Credential) -> String {
 // En la ficha: elegir la credencial
 // ----------------------------------------------------------------------
 
-/// El selector de la credencial, cuando la contraseña sale de una.
-/// `credential` es `Some(nil)` mientras no se ha elegido ninguna.
+/// El selector de la credencial, cuando la contraseña sale de una: las
+/// credenciales con nombre y, debajo, las contraseñas ya guardadas de otros
+/// equipos (véase [`reuse`]). `credential` es `Some(nil)` mientras no se ha
+/// elegido ninguna.
 pub fn picker_ui(
     ui: &mut egui::Ui,
     credential: &mut Option<Uuid>,
     purpose: Purpose,
     vault: Option<&Vault>,
     width: f32,
+    context: ReuseContext<'_>,
 ) {
     let chosen = credential.filter(|id| !id.is_nil());
     let Some(vault) = vault else {
@@ -74,25 +83,21 @@ pub fn picker_ui(
         Purpose::Password => "credential_picker_password",
         Purpose::Passphrase => "credential_picker_passphrase",
     };
+    let ReuseContext { tree, own, picker } = context;
     egui::ComboBox::from_id_salt(salt)
         .selected_text(selected)
         .width(width)
+        .height(380.0)
+        // (Con el buscador dentro: no se cierra al pulsar en él.)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            if list.is_empty() {
-                ui.weak(tr(
-                    "No hay credenciales: créalas en 🔐 Baúl ➡ Ver lo guardado…, o guarda \
-                     aquí la de un equipo",
-                ));
-            }
-            for c in &list {
-                if ui
-                    .selectable_label(chosen == Some(c.id), label(c))
-                    .clicked()
-                {
-                    *credential = Some(c.id);
-                }
+            ui.set_min_width(width.max(320.0));
+            let others = reuse::others(tree, vault, own);
+            if let Some(id) = picker.popup_ui(ui, &list, others, chosen, label) {
+                *credential = Some(id);
             }
         });
+    picker.below_ui(ui, purpose, width);
     ui.scope(|ui| {
         ui.set_max_width(width);
         ui.weak(match purpose {
@@ -626,6 +631,35 @@ impl App {
         }
         if changed > 0 {
             self.save_tree();
+        }
+    }
+
+    /// Contraseñas de equipos o carpetas convertidas en credencial desde una
+    /// ficha o desde el visor del baúl: las pestañas abiertas de esos
+    /// equipos pasan a usarla también (al reconectar, su copia propia ya no
+    /// está), y la ficha abierta del de origen, si la hay. El árbol ya lo ha
+    /// guardado la conversión.
+    pub(super) fn credentials_reuse_tick(&mut self) {
+        let mut converted = vec![];
+        if let Some(editor) = &mut self.editor {
+            converted.extend(editor.reuse.take_converted());
+        }
+        if let Some(editor) = &mut self.folder_editor {
+            converted.extend(editor.reuse.take_converted());
+        }
+        if let Some(window) = &mut self.vault_window {
+            converted.extend(window.convert.take_converted());
+        }
+        for done in converted {
+            for session in self.tabs.iter_mut().filter_map(|t| t.session.as_mut()) {
+                reuse::adopt(session, &done);
+            }
+            if let Some(editor) = &mut self.editor {
+                editor.adopt_credential(&done);
+            }
+            if let Some(editor) = &mut self.folder_editor {
+                editor.adopt_credential(&done);
+            }
         }
     }
 }

@@ -99,6 +99,8 @@ impl SourceField {
     /// entonces no hay que pintar el campo de la que se guarda en el baúl.
     ///
     /// `second_factor`: el equipo puede usar el TOTP de la entrada (SSH).
+    /// `reuse`: para ofrecer también las contraseñas guardadas de otros
+    /// equipos en el selector de la credencial del baúl.
     #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
@@ -110,6 +112,7 @@ impl SourceField {
         second_factor: bool,
         vault: Option<&crate::vault::Vault>,
         width: f32,
+        reuse: super::credentials_view::ReuseContext<'_>,
     ) -> bool {
         let vault_open = vault.is_some();
         let current = if bitwarden.is_some() {
@@ -169,7 +172,7 @@ impl SourceField {
             return true;
         }
         if credential.is_some() {
-            super::credentials_view::picker_ui(ui, credential, purpose, vault, width);
+            super::credentials_view::picker_ui(ui, credential, purpose, vault, width, reuse);
             return true;
         }
         false

@@ -2925,7 +2925,7 @@ impl App {
         }
         if let Some(window) = &mut self.vault_window {
             let open = match &mut self.vault {
-                Some(vault) => window.show(ctx, vault, &self.tree),
+                Some(vault) => window.show(ctx, vault, &mut self.tree),
                 None => false,
             };
             let deleted = window.credentials.take_deleted();
@@ -5283,6 +5283,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.credentials_reuse_tick();
         self.confirm_delete_ui(&ctx);
         self.rdp_prompt_ui(&ctx);
         self.vault_dialog_ui(&ctx);

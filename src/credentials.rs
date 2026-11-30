@@ -14,6 +14,9 @@
 //! de modo que cambiarla la cambia en todos los que la usan. La
 //! sincronización lleva el baúl entero, con las credenciales; las carpetas
 //! compartidas no llevan la referencia (véase [`crate::share`]).
+//!
+//! Las contraseñas propias que ya hay guardadas en otros equipos se pueden
+//! elegir también, y convertir en credencial con nombre (véase [`reuse`]).
 
 use std::collections::BTreeMap;
 
@@ -24,6 +27,8 @@ use zeroize::Zeroizing;
 use crate::i18n::tr;
 use crate::model::{Node, Tree};
 use crate::vault::Vault;
+
+pub mod reuse;
 
 /// Comienzo de los secretos de las credenciales en el baúl.
 pub const PREFIX: &str = "credencial/";
