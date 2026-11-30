@@ -430,7 +430,6 @@ pub(super) const T: super::Table = &[
         "No se ha probado: marca «Probar también la autenticación» para probarla",
         "Not tested: tick “Test authentication too” to test it",
     ),
-    ("KeePass: {problem}", "KeePass: {problem}"),
     (
         "Aceptada: {method}, como «{user}»",
         "Accepted: {method}, as “{user}”",
@@ -800,8 +799,8 @@ pub(super) const T: super::Table = &[
     ("La pestaña dice: {error}", "The tab says: {error}"),
     ("Probar también la autenticación", "Test authentication too"),
     (
-        "Puede pedir un segundo factor o contar como un intento fallido en el servidor. Usa las credenciales como una conexión normal (baúl, agente, KeePass…).",
-        "It may ask for a second factor or count as a failed attempt on the server. It uses the credentials like a normal connection (vault, agent, KeePass…).",
+        "Puede pedir un segundo factor o contar como un intento fallido en el servidor. Usa las credenciales como una conexión normal (baúl, agente, KeePass, Bitwarden…).",
+        "It may ask for a second factor or count as a failed attempt on the server. It uses the credentials like a normal connection (vault, agent, KeePass, Bitwarden…).",
     ),
     ("⟳ Repetir", "⟳ Run again"),
     ("▶ Empezar", "▶ Start"),
@@ -841,5 +840,374 @@ pub(super) const T: super::Table = &[
     (
         "Prueba la conexión con lo que hay en la ficha, sin guardarla",
         "Tests the connection with what is in these settings, without saving them",
+    ),
+    // --- Configuración: Bitwarden y FTP (diagnostics.rs) ----------------------
+    (
+        "Usuario: el de la entrada de Bitwarden",
+        "User: the one in the Bitwarden entry",
+    ),
+    ("Passphrase: de Bitwarden", "Passphrase: from Bitwarden"),
+    ("Contraseña: de Bitwarden", "Password: from Bitwarden"),
+    (
+        "Segundo factor: el TOTP de la entrada de KeePass, si lo trae",
+        "Second factor: the KeePass entry's TOTP, if it has one",
+    ),
+    (
+        "Segundo factor: el TOTP de la entrada de Bitwarden, si lo trae",
+        "Second factor: the Bitwarden entry's TOTP, if it has one",
+    ),
+    (
+        "Usuario: anonymous (entrada anónima)",
+        "User: anonymous (anonymous login)",
+    ),
+    ("Cifrado: {security}", "Encryption: {security}"),
+    (
+        "Contraseña: ninguna (entrada anónima)",
+        "Password: none (anonymous login)",
+    ),
+    (
+        "Aviso antes de enviar la contraseña sin cifrar: desactivado para este equipo",
+        "Warning before sending the password unencrypted: turned off for this host",
+    ),
+    ("entrada-{n}", "entry-{n}"),
+    // --- FTP en la edición reforzada (diagnostics/probes.rs) ------------------
+    (
+        "Esta edición («SSH reforzada») no tiene FTP: el puerto contesta, pero no se puede probar más ni conectar",
+        "This edition (hardened SSH) has no FTP: the port answers, but nothing more can be tested and it cannot connect",
+    ),
+    (
+        "La edición «SSH reforzada» no incluye FTP ni TLS.",
+        "The hardened SSH edition includes neither FTP nor TLS.",
+    ),
+    (
+        "Usa la edición completa de GodRemote para conectar con este equipo.",
+        "Use the full edition of GodRemote to connect to this host.",
+    ),
+    // --- FTP y FTPS (diagnostics/ftp.rs) -------------------------------------
+    ("TLS (FTPS implícito)", "TLS (implicit FTPS)"),
+    (
+        "El servidor no negocia TLS nada más conectar.",
+        "The server does not negotiate TLS as soon as it connects.",
+    ),
+    (
+        "Comprueba el puerto (el de FTPS implícito suele ser el 990). Si el servidor escucha en el 21, prueba «FTPS explícito (AUTH TLS)».",
+        "Check the port (implicit FTPS usually uses 990). If the server listens on 21, try “Explicit FTPS (AUTH TLS)”.",
+    ),
+    (
+        "Sin cifrar (entrada anónima: no se envía ninguna contraseña)",
+        "Unencrypted (anonymous login: no password is sent)",
+    ),
+    (
+        "Sin cifrar: la contraseña y los ficheros viajan en claro",
+        "Unencrypted: the password and the files travel in clear text",
+    ),
+    (
+        "Cualquiera que vea el tráfico (la wifi, la red de la oficina, un proveedor…) puede leer la contraseña y los ficheros.",
+        "Anyone who can see the traffic (the Wi-Fi, the office network, a provider…) can read the password and the files.",
+    ),
+    (
+        "Si el servidor admite TLS, elige «FTPS explícito (AUTH TLS)» en la ficha del equipo; si no, úsalo solo en redes de confianza.",
+        "If the server supports TLS, choose “Explicit FTPS (AUTH TLS)” in the host's settings; if not, use it only on trusted networks.",
+    ),
+    (
+        "Canal de datos (modo pasivo)",
+        "Data channel (passive mode)",
+    ),
+    (
+        "No se ha enviado la contraseña: viajaría en claro. Al conectar se avisa antes de enviarla; si allí eliges «No volver a avisar para este equipo», el diagnóstico también la probará.",
+        "The password was not sent: it would travel in clear text. When connecting you are warned before it is sent; if you choose “Don't warn again for this host” there, the diagnostics will test it too.",
+    ),
+    (
+        "Sin entrar no se puede abrir un canal de datos",
+        "A data channel cannot be opened without logging in",
+    ),
+    ("Saludo FTP", "FTP greeting"),
+    (
+        "La conexión se abre, pero el servidor no saluda: quizá en ese puerto no hay un servidor FTP, o espera TLS desde el primer momento (FTPS implícito).",
+        "The connection opens, but the server does not greet: maybe there is no FTP server on that port, or it expects TLS from the start (implicit FTPS).",
+    ),
+    (
+        "Comprueba el puerto (el de FTP suele ser el 21). Si es el 990, elige «FTPS implícito (puerto 990)».",
+        "Check the port (FTP usually uses 21). If it is 990, choose “Implicit FTPS (port 990)”.",
+    ),
+    (
+        "Comprueba el puerto (el de FTP suele ser el 21).",
+        "Check the port (FTP usually uses 21).",
+    ),
+    (
+        "Lo que contesta no es un servidor FTP",
+        "What answers is not an FTP server",
+    ),
+    (
+        "En ese puerto hay otro servicio, no un servidor FTP.",
+        "Another service is on that port, not an FTP server.",
+    ),
+    (
+        "Comprueba el puerto (el de FTP suele ser el 21, y el de FTPS implícito, el 990).",
+        "Check the port (FTP usually uses 21, and implicit FTPS 990).",
+    ),
+    (
+        "El servidor no acepta la conexión (código {code})",
+        "The server does not accept the connection (code {code})",
+    ),
+    (
+        "El servidor está lleno o no acepta conexiones de este equipo ahora (límite de conexiones, o de conexiones por dirección…).",
+        "The server is full or does not accept connections from this computer right now (a limit on connections, or on connections per address…).",
+    ),
+    (
+        "Espera un poco o revisa los límites del servidor.",
+        "Wait a little or check the server's limits.",
+    ),
+    ("El servidor saluda (220)", "The server greets (220)"),
+    ("Cifrado (AUTH TLS)", "Encryption (AUTH TLS)"),
+    (
+        "El servidor no acepta AUTH TLS: {reply}",
+        "The server does not accept AUTH TLS: {reply}",
+    ),
+    (
+        "El servidor no ofrece FTPS explícito: con él, la contraseña y los ficheros viajarían en claro.",
+        "The server does not offer explicit FTPS: with it, the password and the files would travel in clear text.",
+    ),
+    (
+        "No cambies el equipo a «Sin cifrar» si la red no es de confianza: pide al administrador que active TLS en el servidor, o prueba «FTPS implícito (puerto 990)» si lo tiene.",
+        "Don't switch the host to “Unencrypted” if the network is not trusted: ask the administrator to enable TLS on the server, or try “Implicit FTPS (port 990)” if it has it.",
+    ),
+    (
+        "El servidor ha aceptado AUTH TLS, pero la negociación TLS no ha terminado.",
+        "The server accepted AUTH TLS, but the TLS negotiation did not finish.",
+    ),
+    (
+        "Comprueba la configuración TLS del servidor (su certificado y que admita TLS 1.2 o posterior).",
+        "Check the server's TLS configuration (its certificate, and that it supports TLS 1.2 or later).",
+    ),
+    (
+        "El servidor acepta AUTH TLS (234)",
+        "The server accepts AUTH TLS (234)",
+    ),
+    (
+        "Lo firma una autoridad conocida para este nombre",
+        "It is signed by a known authority for this name",
+    ),
+    (
+        "Es la primera vez que este equipo se conecta a ese servidor FTP.",
+        "This is the first time this computer connects to that FTP server.",
+    ),
+    (
+        "Has rechazado el certificado nuevo",
+        "You rejected the new certificate",
+    ),
+    (
+        "Has rechazado el certificado nuevo del servidor.",
+        "You rejected the server's new certificate.",
+    ),
+    (
+        "Si no lo esperabas, pregunta al administrador del servidor por su huella antes de aceptarlo.",
+        "If you did not expect it, ask the server's administrator for its fingerprint before accepting it.",
+    ),
+    (
+        "Nuevo: lo has aceptado y se ha guardado",
+        "New: you accepted it and it has been saved",
+    ),
+    (
+        "Cifrado de los canales de datos",
+        "Encryption of the data channels",
+    ),
+    (
+        "El servidor no deja cifrar los canales de datos ({command}): {reply}",
+        "The server does not allow encrypting the data channels ({command}): {reply}",
+    ),
+    (
+        "Sin cifrar los canales de datos, los ficheros y los listados viajarían en claro: GodRemote no conecta así.",
+        "Without encrypted data channels, files and listings would travel in clear text: GodRemote does not connect like that.",
+    ),
+    (
+        "Revisa la configuración TLS del servidor.",
+        "Check the server's TLS configuration.",
+    ),
+    (
+        "El servidor acepta cifrar también los canales de datos (PROT P)",
+        "The server accepts encrypting the data channels too (PROT P)",
+    ),
+    ("Funciones del servidor (FEAT)", "Server features (FEAT)"),
+    (
+        "El servidor solo contesta a FEAT tras entrar: se pregunta después, si se prueba la autenticación",
+        "The server only answers FEAT after logging in: it is asked later, if authentication is tested",
+    ),
+    (
+        "El servidor no contesta a FEAT ({reply}): se usarán las órdenes básicas",
+        "The server does not answer FEAT ({reply}): the basic commands will be used",
+    ),
+    (
+        "No anuncia ninguna de las que usa GodRemote",
+        "It announces none of those GodRemote uses",
+    ),
+    ("Anuncia: {list}", "Announces: {list}"),
+    (
+        "Sin EPSV: los canales de datos se piden con PASV",
+        "No EPSV: data channels are requested with PASV",
+    ),
+    (
+        "Sin MLSD: el listado es el de LIST, con fechas aproximadas",
+        "No MLSD: the listing is the one from LIST, with approximate dates",
+    ),
+    (
+        "Sin MFMT ni MDTM: al sincronizar no se pueden comparar ni fijar las fechas",
+        "Neither MFMT nor MDTM: when synchronizing, dates cannot be compared or set",
+    ),
+    (
+        "Sin MFMT: al sincronizar, la fecha se fija con MDTM si el servidor lo permite",
+        "No MFMT: when synchronizing, the date is set with MDTM if the server allows it",
+    ),
+    (
+        "Sin REST STREAM: una transferencia cortada no se puede reanudar",
+        "No REST STREAM: an interrupted transfer cannot be resumed",
+    ),
+    (
+        "Sin UTF8: los nombres con acentos pueden verse mal",
+        "No UTF8: names with accents may look wrong",
+    ),
+    (
+        "El servidor no ha aceptado el usuario o la contraseña.",
+        "The server did not accept the user or the password.",
+    ),
+    (
+        "El servidor no admite la entrada anónima.",
+        "The server does not allow anonymous login.",
+    ),
+    (
+        "Quita «Anónimo» e indica un usuario, o pide al administrador que la active en el servidor.",
+        "Untick “Anonymous” and enter a user, or ask the administrator to enable it on the server.",
+    ),
+    ("Aceptada la entrada anónima", "Anonymous login accepted"),
+    (
+        "Aceptada: contraseña, como «{user}»",
+        "Accepted: password, as “{user}”",
+    ),
+    (
+        "El servidor deja entrar como «{user}» sin contraseña",
+        "The server lets you in as “{user}” without a password",
+    ),
+    (
+        "El servidor no acepta ese usuario (o exige cifrar antes de entrar).",
+        "The server does not accept that user (or requires encryption before logging in).",
+    ),
+    (
+        "Comprueba el usuario. Si el equipo está «Sin cifrar», prueba «FTPS explícito (AUTH TLS)».",
+        "Check the user. If the host is “Unencrypted”, try “Explicit FTPS (AUTH TLS)”.",
+    ),
+    (
+        "El servidor no acepta el usuario: {reply}",
+        "The server does not accept the user: {reply}",
+    ),
+    (
+        "La contraseña ha viajado sin cifrar (lo aceptaste para este equipo)",
+        "The password travelled unencrypted (you accepted that for this host)",
+    ),
+    (
+        "El servidor no ha aceptado la contraseña: {reply}",
+        "The server did not accept the password: {reply}",
+    ),
+    ("Carpeta inicial", "Initial folder"),
+    (
+        "El servidor dice en qué carpeta se entra (PWD)",
+        "The server says which folder you land in (PWD)",
+    ),
+    (
+        "El servidor no dice en qué carpeta se entra: {reply}",
+        "The server does not say which folder you land in: {reply}",
+    ),
+    (
+        "No se ha podido abrir el canal de datos (puerto {port}): {error}",
+        "The data channel could not be opened (port {port}): {error}",
+    ),
+    (
+        "El servidor da un puerto para los datos, pero no se puede conectar con él: un cortafuegos no deja pasar los puertos pasivos, o el servidor está detrás de un NAT mal configurado.",
+        "The server gives a port for the data, but it cannot be reached: a firewall blocks the passive ports, or the server is behind a misconfigured NAT.",
+    ),
+    (
+        "En el servidor, abre en el cortafuegos el rango de puertos pasivos (en vsftpd, pasv_min_port y pasv_max_port).",
+        "On the server, open the range of passive ports in the firewall (in vsftpd, pasv_min_port and pasv_max_port).",
+    ),
+    (
+        "La carpeta inicial está vacía",
+        "The initial folder is empty",
+    ),
+    (
+        "Cifrado, reanudando la sesión TLS del canal de control",
+        "Encrypted, resuming the control channel's TLS session",
+    ),
+    (
+        "El listado no ha terminado en {secs} s",
+        "The listing did not finish within {secs} s",
+    ),
+    (
+        "El servidor no da el listado por terminado: {reply}",
+        "The server does not report the listing as finished: {reply}",
+    ),
+    (
+        "El listado no tiene un formato que GodRemote entienda: no se verá ningún fichero",
+        "The listing is not in a format GodRemote understands: no file will be shown",
+    ),
+    (
+        "El servidor escribe el listado de LIST de una forma que GodRemote no reconoce, y no ofrece MLSD.",
+        "The server writes the LIST listing in a way GodRemote does not recognize, and does not offer MLSD.",
+    ),
+    (
+        "Comprueba el listado con otro cliente FTP; si el servidor puede ofrecer MLSD, actívalo.",
+        "Check the listing with another FTP client; if the server can offer MLSD, enable it.",
+    ),
+    (
+        "Listado de la carpeta inicial: 1 entrada",
+        "Listing of the initial folder: 1 entry",
+    ),
+    (
+        "Listado de la carpeta inicial: {n} entradas",
+        "Listing of the initial folder: {n} entries",
+    ),
+    (
+        "Solo se han leído los primeros {mib} MiB del listado",
+        "Only the first {mib} MiB of the listing were read",
+    ),
+    (
+        "Al conectar se usa MLSD, que el servidor anuncia, en lugar de LIST",
+        "When connecting, MLSD (which the server announces) is used instead of LIST",
+    ),
+    ("EPSV: puerto {port}", "EPSV: port {port}"),
+    (
+        "El servidor no da un puerto de datos: {reply}",
+        "The server does not give a data port: {reply}",
+    ),
+    (
+        "El servidor no deja abrir canales de datos en modo pasivo.",
+        "The server does not allow opening data channels in passive mode.",
+    ),
+    (
+        "GodRemote solo usa el modo pasivo: actívalo en el servidor.",
+        "GodRemote only uses passive mode: enable it on the server.",
+    ),
+    (
+        "EPSV no vale ({reply}): se prueba PASV",
+        "EPSV does not work ({reply}): trying PASV",
+    ),
+    ("PASV: puerto {port}", "PASV: port {port}"),
+    (
+        "PASV anuncia otra dirección ({address}): no se usa; el canal se abre con el mismo servidor, como al conectar",
+        "PASV announces another address ({address}): it is not used; the channel is opened with the same server, as when connecting",
+    ),
+    (
+        "El servidor no envía el listado: {reply}",
+        "The server does not send the listing: {reply}",
+    ),
+    (
+        "El servidor exige que el canal de datos reanude la sesión TLS del de control y no lo ha aceptado.",
+        "The server requires the data channel to resume the control channel's TLS session and did not accept it.",
+    ),
+    (
+        "En vsftpd, prueba con «require_ssl_reuse=NO»; en otros servidores, con su opción equivalente.",
+        "In vsftpd, try “require_ssl_reuse=NO”; in other servers, their equivalent option.",
+    ),
+    (
+        "No se ha podido cifrar el canal de datos.",
+        "The data channel could not be encrypted.",
     ),
 ];

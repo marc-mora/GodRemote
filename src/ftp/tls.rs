@@ -80,7 +80,7 @@ impl ServerCertVerifier for Verifier {
 }
 
 /// TLS de una conexión de control y de sus canales de datos.
-pub(super) struct TlsSetup {
+pub(crate) struct TlsSetup {
     config: Arc<rustls::ClientConfig>,
     name: ServerName<'static>,
     verdict: Verdict,
@@ -153,7 +153,7 @@ impl TlsSetup {
 }
 
 /// Por qué no es de confianza un certificado, para la pregunta.
-pub(super) fn describe(error: &rustls::Error) -> String {
+pub(crate) fn describe(error: &rustls::Error) -> String {
     use rustls::CertificateError as E;
     let unknown = || {
         tr("No lo firma ninguna autoridad conocida (¿autofirmado o de una autoridad propia?).")

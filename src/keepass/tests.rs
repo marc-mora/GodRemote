@@ -914,6 +914,29 @@ async fn hosts_get_password_user_and_totp_from_their_entry() {
     assert_eq!(filled.session.username, "invitado");
     assert_eq!(creds.password.as_deref(), Some("pw-sin-usuario"));
     assert!(human.asked()[0].starts_with("Usuario para sin-usuario"));
+
+    // Lo mismo con un equipo FTP: sin usuario entraría como «anonymous» sin
+    // decirlo. Con «Anónimo» marcado no hace falta.
+    let ftp = Session {
+        protocol: Protocol::Ftp,
+        ..anonymous.clone()
+    };
+    let human = Human::new(&[Some(("ana", false))]);
+    let mut creds = Credentials::default();
+    let filled = store
+        .fill(&ftp, &mut creds, &human.prompter(), &quiet)
+        .await
+        .unwrap();
+    assert_eq!(filled.session.username, "ana");
+    assert!(human.asked()[0].starts_with("Usuario para sin-usuario"));
+    let mut public = ftp.clone();
+    public.ftp.anonymous = true;
+    assert!(!needs_user(&public));
+    assert!(needs_user(&ftp));
+    assert!(!needs_user(&Session {
+        protocol: Protocol::Rdp,
+        ..ftp.clone()
+    }));
 }
 
 #[test]

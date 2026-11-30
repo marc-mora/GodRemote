@@ -1,14 +1,14 @@
 //! Explorador FTP contra un vsftpd real, arrancado por cada prueba con su
-//! propia configuración en una carpeta temporal y un puerto libre: FTPS
-//! explícito y FTPS implícito (con un certificado autofirmado generado aquí
-//! y `require_ssl_reuse`, que obliga a reanudar la sesión TLS en los canales
-//! de datos) y FTP sin cifrar.
+//! propia configuración en una carpeta temporal y un puerto libre
+//! (`common::vsftpd`): FTPS explícito y FTPS implícito (con un certificado
+//! autofirmado y `require_ssl_reuse`, que obliga a reanudar la sesión TLS en
+//! los canales de datos) y FTP sin cifrar.
 //!
 //! Se omiten solas si falta vsftpd (u openssl, para FTPS) o si no se
 //! ejecutan como root: vsftpd necesita root, y las pruebas entran como root
-//! con un servicio PAM propio (`/etc/pam.d/godremote-ftp-test`, que se
-//! crea y se borra aquí) que comprueba la contraseña de prueba. El
-//! servidor es esta misma máquina: lo remoto se comprueba en el disco.
+//! con un servicio PAM propio (que se crea y se borra) que comprueba la
+//! contraseña de prueba. El servidor es esta misma máquina: lo remoto se
+//! comprueba en el disco.
 #![cfg(all(unix, feature = "ftp"))]
 
 mod common;
@@ -18,11 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use common::{
-    Answers, Killed, answers, find_program, free_port, is_root, prompter, start_sshd, wait_port,
-};
+use common::vsftpd::{Ftpd, Mode, PASSWORD, USER, generate_certificate};
+use common::{Answers, answers, find_program, prompter, start_sshd};
 use godremote::keys::{self, KeyAlgorithm};
-use godremote::model::{AuthMethod, FtpSecurity, Protocol, Session};
+use godremote::model::{AuthMethod, FtpSecurity, Session};
 use godremote::sftp::{
     ConflictAnswer, ConflictChoice, Features, OnConflict, RemoteEntry, SftpClient, SftpCmd,
     SftpEvent, SyncMode, SyncOp, SyncScan, SyncSummary, TransferStats, plan_sync,
@@ -35,202 +34,37 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// Carpeta de datos de GodRemote de estas pruebas (huellas TLS aceptadas).
 static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
 
-const PAM_SERVICE: &str = "godremote-ftp-test";
-const USER: &str = "root";
-const PASSWORD: &str = "contraseña de prueba";
-
-/// El servicio PAM de las pruebas: acepta a `root` con [`PASSWORD`].
-struct PamService(PathBuf);
-
-impl PamService {
-    fn install(dir: &Path) -> Self {
-        let check = dir.join("comprobar.sh");
-        std::fs::write(
-            &check,
-            format!(
-                "#!/bin/sh\npw=$(cat | tr -d '\\000')\n[ \"$PAM_USER\" = \"{USER}\" ] && [ \"$pw\" = \"{PASSWORD}\" ]\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = PathBuf::from("/etc/pam.d").join(PAM_SERVICE);
-        let module = Path::new("/lib/x86_64-linux-gnu/security/pam_exec.so").exists()
-            || Path::new("/usr/lib/x86_64-linux-gnu/security/pam_exec.so").exists()
-            || Path::new("/lib/security/pam_exec.so").exists();
-        let auth = if module {
-            format!(
-                "auth required pam_exec.so type=auth expose_authtok quiet {}\nauth optional pam_permit.so\n",
-                check.display()
-            )
-        } else {
-            eprintln!("(sin pam_exec: la contraseña no se comprueba)");
-            "auth required pam_permit.so\n".to_string()
-        };
-        std::fs::write(
-            &path,
-            format!("{auth}account required pam_permit.so\nsession required pam_permit.so\n"),
-        )
-        .unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for PamService {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Explicit,
-    Implicit,
-    Plain,
-}
-
-/// Un vsftpd de usar y tirar.
-struct Server {
-    _child: Killed,
-    port: u16,
-    log: PathBuf,
-}
-
-/// Lo de una prueba: su carpeta, el servidor y lo que se sirve.
+/// Lo de una prueba: su servidor (con su carpeta y lo que sirve) y el turno.
 struct Env {
-    dir: tempfile::TempDir,
-    /// Carpeta en la que entra el usuario.
-    root: PathBuf,
-    mode: Mode,
-    server: Option<Server>,
-    _pam: PamService,
+    ftpd: Ftpd,
     _serial: MutexGuard<'static, ()>,
 }
 
-fn generate_certificate(dir: &Path, name: &str) -> bool {
-    std::process::Command::new("openssl")
-        .args([
-            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-        ])
-        .args(["-subj", "/CN=servidor-de-pruebas"])
-        .arg("-keyout")
-        .arg(dir.join(format!("{name}.key")))
-        .arg("-out")
-        .arg(dir.join(format!("{name}.pem")))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+impl std::ops::Deref for Env {
+    type Target = Ftpd;
+    fn deref(&self) -> &Ftpd {
+        &self.ftpd
+    }
+}
+
+impl std::ops::DerefMut for Env {
+    fn deref_mut(&mut self) -> &mut Ftpd {
+        &mut self.ftpd
+    }
 }
 
 impl Env {
     /// `None` (y la prueba se omite) si no se puede arrancar un vsftpd.
     fn start(mode: Mode) -> Option<Self> {
         let serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        if find_program("vsftpd").is_none() || !is_root() {
-            eprintln!("OMITIDA: hace falta vsftpd y ejecutar como root");
-            return None;
-        }
         let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
         // SAFETY: las pruebas van de una en una y la variable no cambia.
         unsafe { std::env::set_var("GODREMOTE_HOME", home.path()) };
-        let dir = tempfile::tempdir().unwrap();
-        if mode != Mode::Plain && !generate_certificate(dir.path(), "cert") {
-            eprintln!("OMITIDA: hace falta openssl para el certificado de FTPS");
-            return None;
-        }
-        let root = dir.path().join("raiz");
-        std::fs::create_dir_all(&root).unwrap();
-        let pam = PamService::install(dir.path());
-        let mut env = Self {
-            dir,
-            root,
-            mode,
-            server: None,
-            _pam: pam,
+        let ftpd = Ftpd::start(mode)?;
+        Some(Self {
+            ftpd,
             _serial: serial,
-        };
-        env.launch(free_port(), "cert");
-        Some(env)
-    }
-
-    /// Arranca vsftpd en `port` con el certificado `cert`.
-    fn launch(&mut self, port: u16, cert: &str) {
-        self.server = None;
-        let dir = self.dir.path();
-        let empty = dir.join("vacia");
-        std::fs::create_dir_all(&empty).unwrap();
-        let anon = dir.join("anonimo");
-        std::fs::create_dir_all(&anon).unwrap();
-        std::fs::write(anon.join("LEEME.txt"), "público\n").unwrap();
-        std::fs::set_permissions(&anon, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let log = dir.join(format!("vsftpd-{port}-{cert}.log"));
-        let mut config = format!(
-            "listen=YES\nlisten_address=127.0.0.1\nlisten_port={port}\nbackground=NO\n\
-             local_enable=YES\nwrite_enable=YES\nlocal_umask=022\nchmod_enable=YES\n\
-             local_root={root}\npam_service_name={PAM_SERVICE}\nsecure_chroot_dir={empty}\n\
-             seccomp_sandbox=NO\nisolate=NO\nisolate_network=NO\nmdtm_write=YES\n\
-             vsftpd_log_file={log}\nlog_ftp_protocol=YES\nxferlog_enable=YES\n\
-             dual_log_enable=YES\nuserlist_enable=NO\ntcp_wrappers=NO\n",
-            root = self.root.display(),
-            empty = empty.display(),
-            log = log.display(),
-        );
-        match self.mode {
-            Mode::Plain => config.push_str(&format!(
-                "anonymous_enable=YES\nno_anon_password=YES\nanon_root={}\n",
-                anon.display()
-            )),
-            Mode::Explicit | Mode::Implicit => {
-                config.push_str(&format!(
-                    "anonymous_enable=NO\nssl_enable=YES\nrsa_cert_file={dir}/{cert}.pem\n\
-                     rsa_private_key_file={dir}/{cert}.key\nforce_local_logins_ssl=YES\n\
-                     force_local_data_ssl=YES\nrequire_ssl_reuse=YES\nssl_ciphers=HIGH\n",
-                    dir = dir.display()
-                ));
-                if self.mode == Mode::Implicit {
-                    config.push_str("implicit_ssl=YES\n");
-                }
-            }
-        }
-        let conf = dir.join(format!("vsftpd-{port}.conf"));
-        std::fs::write(&conf, config).unwrap();
-        let stderr = std::fs::File::create(dir.join(format!("vsftpd-{port}.err"))).unwrap();
-        let child = std::process::Command::new(find_program("vsftpd").unwrap())
-            .arg(&conf)
-            .stdout(std::process::Stdio::null())
-            .stderr(stderr)
-            .spawn()
-            .unwrap();
-        let child = Killed(child);
-        wait_port(port);
-        self.server = Some(Server {
-            _child: child,
-            port,
-            log,
-        });
-    }
-
-    fn port(&self) -> u16 {
-        self.server.as_ref().unwrap().port
-    }
-
-    fn session(&self) -> Session {
-        Session {
-            name: "ftp".into(),
-            protocol: Protocol::Ftp,
-            host: "127.0.0.1".into(),
-            port: self.port(),
-            username: USER.into(),
-            ftp: godremote::model::FtpOptions {
-                security: match self.mode {
-                    Mode::Explicit => FtpSecurity::Explicit,
-                    Mode::Implicit => FtpSecurity::Implicit,
-                    Mode::Plain => FtpSecurity::Plain,
-                },
-                ..Default::default()
-            },
-            ..Default::default()
-        }
+        })
     }
 
     /// Ruta remota (absoluta) de algo de la carpeta del usuario.
@@ -242,10 +76,6 @@ impl Env {
         let path = self.dir.path().join("local").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         path
-    }
-
-    fn server_log(&self) -> String {
-        std::fs::read_to_string(&self.server.as_ref().unwrap().log).unwrap_or_default()
     }
 }
 

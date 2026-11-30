@@ -29,6 +29,8 @@ pub enum Kind {
     User,
     Folder,
     Path,
+    /// El nombre de una entrada de KeePass o de Bitwarden.
+    Entry,
 }
 
 impl Kind {
@@ -39,6 +41,7 @@ impl Kind {
             Kind::User => trf!("usuario-{n}", n),
             Kind::Folder => trf!("carpeta-{n}", n),
             Kind::Path => trf!("ruta-{n}", n),
+            Kind::Entry => trf!("entrada-{n}", n),
         }
     }
 }

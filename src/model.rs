@@ -541,8 +541,9 @@ impl Session {
                 device = self.serial.device,
                 baud = self.serial.baud
             ),
-            p if p.is_ssh()
-                || (p == Protocol::Rdp && !self.username.is_empty())
+            // (Sin usuario, que lo pondrá la entrada de KeePass o de
+            // Bitwarden, sin la arroba.)
+            p if ((p.is_ssh() || p == Protocol::Rdp) && !self.username.is_empty())
                 || (p == Protocol::Ftp && !self.ftp.anonymous && !self.username.is_empty()) =>
             {
                 format!("{}@{}:{}", self.username, self.host, self.port)
@@ -590,6 +591,7 @@ impl Session {
             && !self.ftp.anonymous
             && self.username.trim().is_empty()
             && self.keepass.is_none()
+            && self.bitwarden.is_none()
         {
             return Err(tr("Indica el usuario o marca «Anónimo»").into());
         }
@@ -894,7 +896,10 @@ impl Tree {
     pub fn resolve(&self, session: &Session, parent: Option<Uuid>) -> Session {
         let mut out = session.clone();
         let mut username_done = !out.username.trim().is_empty();
-        let mut auth_done = !out.inherit_auth;
+        // La autenticación de las carpetas es la de SSH: un equipo FTP, RDP o
+        // VNC tiene la suya aunque arrastre la marca (nació en la carpeta
+        // como SSH y se cambió de protocolo).
+        let mut auth_done = !out.inherit_auth || !out.protocol.is_ssh();
         let mut jumps_done = !out.inherit_jumps;
         let mut backdrop_done = out.backdrop.is_some();
         for folder in self.ancestors(parent) {
@@ -1370,6 +1375,20 @@ mod tests {
         assert_eq!((r.auth, r.jumps.clone()), (loose.auth, vec![bastion.id]));
         assert_eq!(r.secret_owner, None);
 
+        // La autenticación de la carpeta es la de SSH: un equipo FTP (nació
+        // en la carpeta como SSH, heredándola, y se cambió de protocolo) usa
+        // su propia contraseña, y el usuario sí lo hereda.
+        let mut ftp = session("ficheros");
+        ftp.protocol = Protocol::Ftp;
+        ftp.username.clear();
+        ftp.inherit_auth = true;
+        tree.upsert_session(Some(web), ftp.clone());
+        let r = tree.resolved_session(ftp.id).unwrap();
+        assert_eq!(r.secret_owner, None);
+        assert_eq!(r.password_key(), format!("{}/password", ftp.id));
+        assert_eq!(r.username, "www");
+        tree.remove(ftp.id);
+
         // Lo que explica el editor: qué carpeta da cada cosa.
         let i = tree.inherited(Some(web));
         assert_eq!(i.username, Some(("Web".into(), "www".into())));
@@ -1575,6 +1594,16 @@ mod tests {
         };
         assert!(vnc.validate().is_ok());
         assert_eq!(vnc.target(), "pc:5900");
+
+        // Un equipo SSH cuyo usuario pone la entrada de Bitwarden (o de
+        // KeePass): sin la arroba suelta.
+        let from_entry = Session {
+            host: "web".into(),
+            port: 22,
+            bitwarden: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(from_entry.target(), "web:22");
     }
 
     #[test]
@@ -1602,6 +1631,13 @@ mod tests {
             ..Default::default()
         };
         assert!(anon.validate().is_err());
+        // …salvo que lo ponga la entrada de KeePass o de Bitwarden.
+        let mut from_entry = anon.clone();
+        from_entry.bitwarden = Some(crate::bitwarden::BitwardenRef {
+            item: Uuid::new_v4(),
+            ..Default::default()
+        });
+        assert!(from_entry.validate().is_ok());
         anon.ftp.anonymous = true;
         assert!(anon.validate().is_ok());
         assert_eq!(anon.target(), "ftp.ejemplo.org:21");

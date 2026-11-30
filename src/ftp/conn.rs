@@ -63,24 +63,23 @@ pub(super) struct Params {
 
 /// Lo que el servidor dice que sabe hacer (`FEAT`, RFC 2389).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Feats {
+pub(crate) struct Feats {
     pub mlsd: bool,
     pub size: bool,
     pub mdtm: bool,
     pub mfmt: bool,
     pub utf8: bool,
     pub epsv: bool,
+    /// `REST STREAM`: se puede reanudar una transferencia (RFC 3659).
+    pub rest_stream: bool,
 }
 
 impl Feats {
-    fn parse(reply: &Reply) -> Self {
+    pub(crate) fn parse(reply: &Reply) -> Self {
         let mut feats = Self::default();
         for line in &reply.lines {
-            let word = line
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase();
+            let mut words = line.split_whitespace();
+            let word = words.next().unwrap_or("").to_ascii_uppercase();
             match word.as_str() {
                 "MLST" | "MLSD" => feats.mlsd = true,
                 "SIZE" => feats.size = true,
@@ -88,6 +87,11 @@ impl Feats {
                 "MFMT" => feats.mfmt = true,
                 "UTF8" => feats.utf8 = true,
                 "EPSV" => feats.epsv = true,
+                "REST" => {
+                    feats.rest_stream |= words
+                        .next()
+                        .is_some_and(|mode| mode.eq_ignore_ascii_case("STREAM"));
+                }
                 _ => {}
             }
         }
@@ -96,7 +100,7 @@ impl Feats {
 }
 
 /// Un flujo en claro o cifrado.
-pub(super) enum Stream {
+pub(crate) enum Stream {
     Plain(Box<NetStream>),
     Tls(Box<TlsStream<NetStream>>),
     /// Mientras se cambia el flujo en claro por el cifrado.
@@ -269,7 +273,7 @@ pub(super) struct Control {
 
 /// Una orden con un argumento que viene de fuera (una ruta): sin saltos de
 /// línea, que permitirían colar otra orden.
-pub(super) fn with_arg(command: &str, arg: &str) -> Result<String> {
+pub(crate) fn with_arg(command: &str, arg: &str) -> Result<String> {
     if arg.contains(['\r', '\n', '\0']) {
         bail!(
             "{}",
@@ -701,7 +705,7 @@ fn take_plain(stream: Stream) -> Result<NetStream> {
 
 /// La carpeta de una respuesta `257 "/ruta" …` (las comillas de dentro van
 /// dobladas).
-pub(super) fn parse_pwd(text: &str) -> Option<String> {
+pub(crate) fn parse_pwd(text: &str) -> Option<String> {
     let start = text.find('"')? + 1;
     let mut path = String::new();
     let mut chars = text[start..].chars().peekable();
@@ -831,6 +835,13 @@ mod tests {
         };
         let feats = Feats::parse(&reply);
         assert!(feats.mlsd && feats.mdtm && feats.size && feats.utf8 && feats.epsv);
+        assert!(feats.rest_stream);
         assert!(!feats.mfmt);
+        // `REST` a secas no dice en qué modo.
+        let bare = Reply {
+            code: 211,
+            lines: vec!["Features:".into(), " REST".into(), "End".into()],
+        };
+        assert!(!Feats::parse(&bare).rest_stream);
     }
 }

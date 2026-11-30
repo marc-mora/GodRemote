@@ -1072,8 +1072,9 @@ impl Store {
                 filled.problem = Some(notice);
             }
         }
-        // Un equipo SSH sin usuario (lo ponía KeePass) no puede ni empezar.
-        if filled.session.protocol.is_ssh() && filled.session.username.trim().is_empty() {
+        // Un equipo SSH (o FTP no anónimo) sin usuario (lo ponía KeePass) no
+        // puede ni empezar.
+        if needs_user(&filled.session) {
             let message = trf!(
                 "Usuario para {host} (no lo indican ni el equipo ni KeePass)",
                 host = session.host.trim()
@@ -1099,6 +1100,15 @@ pub struct Filled {
     pub prompter: Prompter,
     /// Por qué no ha servido KeePass, si no ha servido.
     pub problem: Option<String>,
+}
+
+/// `true` si al equipo le falta el usuario y no puede entrar sin él: SSH, o
+/// FTP sin «Anónimo» (sin usuario, FTP entraría como `anonymous` sin
+/// decirlo). Lo pregunta [`fill`] cuando debía ponerlo la entrada.
+pub(crate) fn needs_user(session: &Session) -> bool {
+    let named = session.protocol.is_ssh()
+        || (session.protocol == crate::model::Protocol::Ftp && !session.ftp.anonymous);
+    named && session.username.trim().is_empty()
 }
 
 /// [`Store::fill`] con las bases de la aplicación. Si la entrada del equipo

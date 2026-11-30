@@ -1308,8 +1308,9 @@ impl Store {
                 filled.problem = Some(notice);
             }
         }
-        // Un equipo SSH sin usuario (lo ponía Bitwarden) no puede ni empezar.
-        if filled.session.protocol.is_ssh() && filled.session.username.trim().is_empty() {
+        // Un equipo SSH (o FTP no anónimo) sin usuario (lo ponía Bitwarden)
+        // no puede ni empezar.
+        if crate::keepass::needs_user(&filled.session) {
             let message = trf!(
                 "Usuario para {host} (no lo indican ni el equipo ni Bitwarden)",
                 host = session.host.trim()

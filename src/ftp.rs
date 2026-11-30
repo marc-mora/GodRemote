@@ -47,12 +47,16 @@ use crate::ssh::{Credentials, Endpoint, Prompter, Route};
 use crate::trf;
 
 pub use self::fs::MAX_CONNECTIONS;
+// Las piezas que usa también el diagnóstico de conexión
+// (`crate::diagnostics`), que da los mismos pasos uno a uno.
+pub(crate) use self::conn::{Feats, Stream, parse_pwd, with_arg};
+pub(crate) use self::tls::{TlsSetup, describe as certificate_problem};
 
 /// Intentos con una contraseña equivocada antes de rendirse.
 const MAX_PASSWORD_ATTEMPTS: u32 = 3;
 /// Contraseña de las entradas anónimas (por costumbre, algo que parezca un
 /// correo).
-const ANONYMOUS_PASSWORD: &str = "anonymous@";
+pub(crate) const ANONYMOUS_PASSWORD: &str = "anonymous@";
 
 fn tracing() -> bool {
     static TRACE: OnceLock<bool> = OnceLock::new();
@@ -98,6 +102,14 @@ async fn run(
     };
     let keepass = crate::keepass::fill(&session, &mut creds, &prompter, &status).await;
     let (session, prompter) = match keepass {
+        // El usuario lo ponía la entrada (o se ha preguntado): sin él no se
+        // entra como `anonymous` a escondidas.
+        Some(filled) if crate::keepass::needs_user(&filled.session) => {
+            bail!(
+                "{}",
+                tr("Falta el usuario: no lo indican ni el equipo ni la entrada")
+            )
+        }
         Some(filled) => (filled.session, filled.prompter),
         None => (session, prompter),
     };

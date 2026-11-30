@@ -340,12 +340,21 @@ fn proxy_section(
             );
         }
     }
-    ui.weak(tr(
-        "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, Telnet, VNC y RDP \
-         integrado; también el primer salto y los túneles del gestor). Las direcciones de \
-         este mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión \
-         directa en su ficha.",
-    ));
+    ui.weak(if crate::HAS_FTP {
+        tr(
+            "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, FTP, Telnet, VNC y \
+             RDP integrado; también el primer salto y los túneles del gestor). Las direcciones \
+             de este mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión \
+             directa en su ficha.",
+        )
+    } else {
+        tr(
+            "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, Telnet, VNC y RDP \
+             integrado; también el primer salto y los túneles del gestor). Las direcciones de \
+             este mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión \
+             directa en su ficha.",
+        )
+    });
 }
 
 /// Shell que abren los terminales locales.

@@ -101,6 +101,19 @@ fn shown_name(workspace: &Workspace) -> String {
     }
 }
 
+/// Una pestaña de un espacio en la ventana de gestión: su nombre y qué es
+/// (`kind` es el tipo guardado: `terminal`, `sftp`, `ftp`, `escritorio`…).
+fn tab_line(kind: &str, name: String, gone: bool) -> String {
+    match kind {
+        _ if gone => trf!("{nombre} (ya no existe)", nombre = name),
+        "terminal" => name,
+        "sftp" => format!("{name} (SFTP)"),
+        "ftp" => format!("{name} (FTP)"),
+        "escritorio" => trf!("{nombre} (escritorio remoto)", nombre = name),
+        other => format!("{name} ({other})"),
+    }
+}
+
 /// Nota de los ajustes, junto a «reabrir las pestañas»: mientras haya un
 /// espacio que se abre al arrancar, manda él.
 pub(super) fn startup_note(ui: &mut egui::Ui, settings: &Settings) {
@@ -714,7 +727,10 @@ impl App {
             if missing {
                 skipped.push(trf!("«{nombre}»: el equipo ya no existe", nombre = name));
                 opened.push(None);
-            } else if !matches!(tab.tab.kind.as_str(), "terminal" | "sftp" | "escritorio") {
+            } else if !matches!(
+                tab.tab.kind.as_str(),
+                "terminal" | "sftp" | "ftp" | "escritorio"
+            ) {
                 skipped.push(trf!(
                     "«{nombre}»: esta versión no sabe abrir pestañas de tipo «{tipo}»",
                     nombre = name,
@@ -890,13 +906,7 @@ impl App {
                         if gone {
                             missing += 1;
                         }
-                        match tab.tab.kind.as_str() {
-                            _ if gone => trf!("{nombre} (ya no existe)", nombre = name),
-                            "terminal" => name,
-                            "sftp" => format!("{name} (SFTP)"),
-                            "escritorio" => trf!("{nombre} (escritorio remoto)", nombre = name),
-                            other => format!("{name} ({other})"),
-                        }
+                        tab_line(&tab.tab.kind, name, gone)
                     })
                     .collect();
                 Row {

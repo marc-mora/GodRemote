@@ -292,6 +292,29 @@ mod window {
                 .unwrap_or_default()
         }
 
+        /// Las pestañas abiertas con su tipo (`terminal`, `sftp`, `ftp`…),
+        /// según `state.json`.
+        #[cfg(feature = "ftp")]
+        fn open_kinds(&self) -> Vec<(Option<Uuid>, String)> {
+            let text =
+                std::fs::read_to_string(self.home.path().join("state.json")).unwrap_or_default();
+            let value: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            value["pestanas"]
+                .as_array()
+                .map(|tabs| {
+                    tabs.iter()
+                        .map(|tab| {
+                            (
+                                tab["sesion"].as_str().and_then(|s| s.parse().ok()),
+                                tab["tipo"].as_str().unwrap_or_default().to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+
         fn workspaces(&self) -> WorkspaceStore {
             WorkspaceStore::load(&WorkspaceStore::file(self.home.path())).unwrap_or_default()
         }
@@ -510,5 +533,128 @@ mod window {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains("No existe"));
+    }
+
+    /// Una pestaña FTP, al arrancar («reabrir las pestañas») y en un
+    /// espacio: se guarda como FTP y vuelve como FTP (lo dice el propio
+    /// vsftpd, que ve entrar otra vez a GodRemote), no como SFTP.
+    #[cfg(feature = "ftp")]
+    #[test]
+    fn an_ftp_tab_is_saved_and_reopened_as_ftp() {
+        use common::vsftpd::{Ftpd, Mode};
+        if let Some(missing) = ["Xvfb", "xdotool"]
+            .into_iter()
+            .find(|p| find_program(p).is_none())
+        {
+            eprintln!("OMITIDA: falta {missing}");
+            return;
+        }
+        // Un vsftpd sin cifrar con la entrada anónima: sin contraseñas ni
+        // certificados que contestar.
+        let Some(ftpd) = Ftpd::start(Mode::Plain) else {
+            return;
+        };
+        let logins = || ftpd.server_log().matches("OK LOGIN").count();
+        let copy = tempfile::tempdir().unwrap();
+        let program = copy.path().join("godremote");
+        std::fs::copy(self::program(), &program).unwrap();
+        let help = Command::new(&program).arg("--help").output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&help.stdout).contains("--espacio"),
+            "{} no es de esta compilación: vuelve a compilar y a lanzar la prueba",
+            self::program().display()
+        );
+        let fixture = Fixture {
+            display: common::start_xvfb(common::free_display(), "1280x800x24", &[]),
+            program,
+            home: tempfile::tempdir().unwrap(),
+            known_hosts: copy.path().join("known_hosts"),
+            marks: copy.path().join("marcas"),
+        };
+        let home = fixture.home.path();
+        // Se reabren las pestañas de la última vez: una FTP.
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"idioma": "es", "avisar_versiones": false, "restaurar_pestanas": true,
+                "confirmar_cierre": false}"#,
+        )
+        .unwrap();
+        // (Las pestañas se reabren con el baúl ya abierto.)
+        godremote::vault::Vault::create(&home.join("vault.json"), PASSWORD).unwrap();
+        let id = Uuid::new_v4();
+        std::fs::write(
+            home.join("sessions.json"),
+            serde_json::json!({ "nodes": [{
+                "type": "session", "id": id, "name": "descargas", "protocol": "Ftp",
+                "host": "127.0.0.1", "port": ftpd.port(),
+                "ftp": {"cifrado": "sin_cifrar", "anonimo": true},
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("state.json"),
+            serde_json::json!({"pestanas": [{"sesion": id, "tipo": "ftp"}], "activa": 0})
+                .to_string(),
+        )
+        .unwrap();
+
+        let _window = Killed(
+            fixture
+                .command(&[])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        wait_for("la ventana", Duration::from_secs(60), || {
+            fixture.window().is_some() && home.join("instancia.sock").exists()
+        });
+        let mut unlocked = false;
+        for _ in 0..4 {
+            fixture.type_text(PASSWORD);
+            fixture.keys(&["Return"]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while logins() < 1 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if logins() >= 1 {
+                unlocked = true;
+                break;
+            }
+        }
+        assert!(
+            unlocked,
+            "la pestaña FTP de la última vez no ha entrado en vsftpd: {:?}\n{}",
+            fixture.open_kinds(),
+            ftpd.server_log()
+        );
+        assert_eq!(fixture.open_kinds(), [(Some(id), "ftp".to_string())]);
+
+        // Guardada en un espacio, es FTP.
+        fixture.save_as("Ficheros");
+        let saved = fixture.workspaces().workspaces[0].clone();
+        let tabs: Vec<(Option<Uuid>, &str)> = saved
+            .tabs
+            .iter()
+            .map(|t| (t.tab.session, t.tab.kind.as_str()))
+            .collect();
+        assert_eq!(tabs, [(Some(id), "ftp")]);
+
+        // Se cierra y se abre el espacio: vuelve a entrar por FTP.
+        fixture.keys(&["ctrl+shift+w"]);
+        wait_for("que se cierre", Duration::from_secs(10), || {
+            fixture.open_kinds().is_empty()
+        });
+        let before = logins();
+        fixture.hand_over(&["--espacio", "Ficheros"]);
+        wait_for(
+            "que el espacio vuelva a entrar en vsftpd",
+            Duration::from_secs(30),
+            || logins() > before,
+        );
+        wait_for("la pestaña FTP otra vez", Duration::from_secs(10), || {
+            fixture.open_kinds() == [(Some(id), "ftp".to_string())]
+        });
     }
 }

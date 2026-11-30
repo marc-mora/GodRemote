@@ -14,10 +14,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::i18n::{decimal, tr};
-use crate::model::{AuthMethod, Protocol, Session};
+use crate::model::{AuthMethod, FtpSecurity, Protocol, Session};
 use crate::ssh::{Credentials, Prompter, Waker};
 use crate::trf;
 
+#[cfg(feature = "ftp")]
+mod ftp;
 mod network;
 mod probes;
 mod redact;
@@ -346,6 +348,16 @@ impl Report {
             add(Kind::Host, &hop.name);
             add(Kind::User, &hop.username);
             add(Kind::Host, &hop.rdp.domain);
+            // Las entradas de los gestores de contraseñas (su identificador
+            // no sale nunca: véase `Recorder::new`).
+            if let Some(entry) = &hop.bitwarden {
+                add(Kind::Entry, &entry.name);
+            }
+            if let Some(entry) = &hop.keepass {
+                add(Kind::Entry, &entry.path);
+                add(Kind::Path, &entry.file);
+                add(Kind::Path, &entry.key_file);
+            }
             for path in [&hop.key_path, &hop.cert_path] {
                 add(Kind::Path, path);
                 if !path.trim().is_empty() {
@@ -389,7 +401,7 @@ impl Report {
                 v(session.display_name()),
                 session.protocol.label()
             ),
-            auth_tested: plan.test_auth && session.protocol.is_ssh(),
+            auth_tested: plan.test_auth && tests_auth(session.protocol),
             date: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             sections: vec![],
             finished: false,
@@ -397,6 +409,12 @@ impl Report {
             private,
         }
     }
+}
+
+/// `true` si el diagnóstico de ese protocolo sabe probar también la
+/// autenticación (SSH y SFTP; FTP en la edición completa).
+pub fn tests_auth(protocol: Protocol) -> bool {
+    protocol.is_ssh() || (protocol == Protocol::Ftp && crate::HAS_FTP)
 }
 
 /// Lo que ha tardado algo, para leerlo: «35 ms», «2,4 s».
@@ -498,6 +516,20 @@ impl Recorder {
         for creds in plan.hops.iter().map(|(_, c)| c).chain([&plan.creds]) {
             secrets.extend(creds.password.clone());
             secrets.extend(creds.passphrase.clone());
+        }
+        // El identificador de la entrada de KeePass o de Bitwarden no dice
+        // nada a quien lee el informe: no sale nunca.
+        for session in plan.hops.iter().map(|(s, _)| s).chain([&plan.session]) {
+            for entry in [
+                session.bitwarden.as_ref().map(|r| r.item),
+                session.keepass.as_ref().map(|r| r.entry),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_nil())
+            {
+                secrets.push(entry.to_string());
+            }
         }
         if let Some(proxy) = crate::proxy::current() {
             secrets.extend(proxy.password.clone());
@@ -715,14 +747,23 @@ fn configuration(plan: &Plan, rec: &Recorder) {
     done = done
         .line(trf!("Dirección: {host}", host = v(session.host.trim())))
         .line(trf!("Puerto: {port}", port = session.port));
-    let uses_user = session.protocol.is_ssh() || session.protocol == Protocol::Rdp;
-    if uses_user {
+    let manager = Manager::of(session);
+    let anonymous_ftp = session.protocol == Protocol::Ftp && is_anonymous_ftp(session);
+    let uses_user = session.protocol.is_ssh()
+        || session.protocol == Protocol::Rdp
+        || session.protocol == Protocol::Ftp;
+    if anonymous_ftp {
+        done = done.line(tr("Usuario: anonymous (entrada anónima)"));
+    } else if uses_user {
         let user = session.username.trim();
         let empty = user.is_empty();
         let user = v(user);
         done = done.line(match (&plan.origins.username, empty) {
-            (_, true) if session.keepass.is_some() => {
+            (_, true) if manager == Some(Manager::KeePass) => {
                 tr("Usuario: el de la entrada de KeePass").into()
+            }
+            (_, true) if manager == Some(Manager::Bitwarden) => {
+                tr("Usuario: el de la entrada de Bitwarden").into()
             }
             (_, true) => tr("Usuario: ninguno").into(),
             (Some(folder), false) => {
@@ -734,7 +775,7 @@ fn configuration(plan: &Plan, rec: &Recorder) {
             }
             (None, false) => trf!("Usuario: {user}", user),
         });
-        if empty && session.keepass.is_none() && session.protocol.is_ssh() {
+        if empty && manager.is_none() && session.protocol.is_ssh() {
             done.status = Status::Warn;
             done = done.hint(
                 tr("El equipo no tiene usuario: el servidor no sabrá con quién entras."),
@@ -764,36 +805,55 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                         path = v(session.cert_path.trim())
                     ));
                 }
-                done = done.line(if session.keepass.is_some() {
-                    tr("Passphrase: de KeePass")
-                } else if plan.creds.passphrase.is_some() {
-                    tr("Passphrase: guardada en el baúl")
-                } else {
-                    tr("Passphrase: no guardada (se preguntará si la clave la tiene)")
+                done = done.line(match manager {
+                    Some(Manager::KeePass) => tr("Passphrase: de KeePass"),
+                    Some(Manager::Bitwarden) => tr("Passphrase: de Bitwarden"),
+                    None if plan.creds.passphrase.is_some() => {
+                        tr("Passphrase: guardada en el baúl")
+                    }
+                    None => tr("Passphrase: no guardada (se preguntará si la clave la tiene)"),
                 });
             }
-            AuthMethod::Password => {
-                done = done.line(if session.keepass.is_some() {
-                    tr("Contraseña: de KeePass")
-                } else if plan.creds.password.is_some() {
-                    tr("Contraseña: guardada en el baúl")
-                } else {
-                    tr("Contraseña: no guardada (se preguntará)")
-                });
-            }
+            AuthMethod::Password => done = done.line(password_line(manager, plan)),
             AuthMethod::Agent => {}
         }
         if session.totp_autofill && plan.creds.totp.is_some() {
             done = done.line(tr("Segundo factor: el código TOTP se rellena solo"));
+        } else if session.auth != AuthMethod::Agent {
+            // El TOTP de la entrada, si la trae (y el equipo no tiene el suyo).
+            match manager {
+                Some(Manager::KeePass) if session.keepass.as_ref().is_some_and(|r| !r.no_totp) => {
+                    done = done.line(tr(
+                        "Segundo factor: el TOTP de la entrada de KeePass, si lo trae",
+                    ));
+                }
+                Some(Manager::Bitwarden)
+                    if session.bitwarden.as_ref().is_some_and(|r| !r.no_totp) =>
+                {
+                    done = done.line(tr(
+                        "Segundo factor: el TOTP de la entrada de Bitwarden, si lo trae",
+                    ));
+                }
+                _ => {}
+            }
         }
     } else if matches!(session.protocol, Protocol::Vnc | Protocol::Rdp) {
-        done = done.line(if session.keepass.is_some() {
-            tr("Contraseña: de KeePass")
-        } else if plan.creds.password.is_some() {
-            tr("Contraseña: guardada en el baúl")
+        done = done.line(password_line(manager, plan));
+    } else if session.protocol == Protocol::Ftp {
+        done = done.line(trf!(
+            "Cifrado: {security}",
+            security = tr(session.ftp.security.label())
+        ));
+        if anonymous_ftp {
+            done = done.line(tr("Contraseña: ninguna (entrada anónima)"));
         } else {
-            tr("Contraseña: no guardada (se preguntará)")
-        });
+            done = done.line(password_line(manager, plan));
+            if session.ftp.security == FtpSecurity::Plain && session.ftp.plain_ok {
+                done = done.line(tr(
+                    "Aviso antes de enviar la contraseña sin cifrar: desactivado para este equipo",
+                ));
+            }
+        }
     }
     if session.protocol == Protocol::Rdp {
         done = done.line(if plan.embedded_rdp {
@@ -822,6 +882,45 @@ fn configuration(plan: &Plan, rec: &Recorder) {
         done = done.line(v(error));
     }
     rec.note(tr("Configuración resuelta"), done);
+}
+
+/// El gestor de contraseñas del que salen las credenciales del equipo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Manager {
+    KeePass,
+    Bitwarden,
+}
+
+impl Manager {
+    fn of(session: &Session) -> Option<Self> {
+        if session.bitwarden.is_some() {
+            Some(Manager::Bitwarden)
+        } else if session.keepass.is_some() {
+            Some(Manager::KeePass)
+        } else {
+            None
+        }
+    }
+}
+
+/// De dónde sale la contraseña.
+fn password_line(manager: Option<Manager>, plan: &Plan) -> &'static str {
+    match manager {
+        Some(Manager::KeePass) => tr("Contraseña: de KeePass"),
+        Some(Manager::Bitwarden) => tr("Contraseña: de Bitwarden"),
+        None if plan.creds.password.is_some() => tr("Contraseña: guardada en el baúl"),
+        None => tr("Contraseña: no guardada (se preguntará)"),
+    }
+}
+
+/// Un equipo FTP que entra como `anonymous`: lo pide, o no tiene usuario
+/// (ni una entrada que lo ponga). Como [`crate::ftp::is_anonymous`] tras
+/// leer la entrada (que existe solo en la edición completa).
+fn is_anonymous_ftp(session: &Session) -> bool {
+    session.ftp.anonymous
+        || (session.username.trim().is_empty()
+            && session.keepass.is_none()
+            && session.bitwarden.is_none())
 }
 
 /// Si la primera conexión pasa por el proxy de salida, y por qué.

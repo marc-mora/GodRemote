@@ -177,7 +177,7 @@ pub struct SavedTab {
     /// Sesión del árbol; `None` es un terminal local.
     #[serde(rename = "sesion")]
     pub session: Option<Uuid>,
-    /// `terminal`, `sftp` o `escritorio`.
+    /// `terminal`, `sftp`, `ftp` o `escritorio`.
     #[serde(rename = "tipo")]
     pub kind: String,
     /// Nombre que le puso el usuario, si la renombró.
@@ -1139,8 +1139,10 @@ impl App {
                 Some(_) => continue,
                 None => None,
             };
+            let ftp = tab.session.as_ref().map(|s| s.protocol) == Some(Protocol::Ftp);
             let kind = match &tab.kind {
                 TabKind::Terminal(_) => "terminal",
+                TabKind::Sftp(_) if session.is_some() && ftp => "ftp",
                 TabKind::Sftp(_) if session.is_some() => "sftp",
                 TabKind::Desktop(_) if session.is_some() => "escritorio",
                 _ => continue,
@@ -1206,6 +1208,7 @@ impl App {
                 self.open_terminal(crate::tmux::restored(session, tab.tmux.as_ref()))
             }
             (Some(session), "sftp") => self.open_sftp(session, None),
+            (Some(session), "ftp") => self.open_ftp(session),
             (Some(session), "escritorio") => self.connect(session, None),
             _ => {}
         }
@@ -2154,7 +2157,12 @@ impl App {
                                 },
                             ),
                             TabKind::Sftp(s) => (
-                                "📂",
+                                // (El explorador de un equipo FTP lleva el
+                                // icono de FTP.)
+                                tab.session
+                                    .as_ref()
+                                    .filter(|s| s.protocol == Protocol::Ftp)
+                                    .map_or("📂", |s| s.protocol.icon()),
                                 match s.state {
                                     SftpState::Connecting(_) => warn_color(),
                                     SftpState::Ready => ok_color(),
@@ -3555,9 +3563,11 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.18);
             ui.label(RichText::new("GodRemote").size(34.0).strong());
-            ui.weak(tr(
-                "Gestor de conexiones remotas · SSH · SFTP · RDP · VNC · Telnet · Serie",
-            ));
+            ui.weak(if crate::HAS_FTP {
+                tr("Gestor de conexiones remotas · SSH · SFTP · FTP · RDP · VNC · Telnet · Serie")
+            } else {
+                tr("Gestor de conexiones remotas · SSH · SFTP · RDP · VNC · Telnet · Serie")
+            });
             ui.add_space(24.0);
             ui.label(tr("Conexión rápida"));
             let mut go = None;
@@ -4555,7 +4565,7 @@ fn session_row(
             },
             s.host,
             s.port,
-            if s.protocol != Protocol::Rdp && s.auth != AuthMethod::Password {
+            if s.protocol.is_ssh() && s.auth != AuthMethod::Password {
                 format!(" · {}", s.auth.label())
             } else {
                 String::new()

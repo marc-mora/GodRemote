@@ -66,7 +66,7 @@ impl DiagnosticsWindow {
                 );
             }
             ui.weak(&self.target);
-            let can_test_auth = self.raw.protocol.is_ssh() || self.has_jumps;
+            let can_test_auth = diagnostics::tests_auth(self.raw.protocol) || self.has_jumps;
             ui.horizontal_wrapped(|ui| {
                 if can_test_auth {
                     ui.add_enabled_ui(!running, |ui| {
@@ -74,7 +74,7 @@ impl DiagnosticsWindow {
                             .on_hover_text(tr(
                                 "Puede pedir un segundo factor o contar como un intento fallido \
                                  en el servidor. Usa las credenciales como una conexión normal \
-                                 (baúl, agente, KeePass…).",
+                                 (baúl, agente, KeePass, Bitwarden…).",
                             ));
                     });
                 }
@@ -248,6 +248,18 @@ fn export(report: &Report, hide: bool) -> Option<(String, bool)> {
     })
 }
 
+/// El protocolo de lo que muestra una pestaña, que es lo que se diagnostica:
+/// el explorador de un equipo SSH es SFTP (y el de uno FTP, FTP); el
+/// terminal de uno SFTP, SSH.
+fn shown_protocol(kind: &TabKind, protocol: Protocol) -> Protocol {
+    match kind {
+        TabKind::Sftp(_) if protocol == Protocol::Ftp => Protocol::Ftp,
+        TabKind::Sftp(_) => Protocol::Sftp,
+        TabKind::Terminal(_) if protocol == Protocol::Sftp => Protocol::Ssh,
+        _ => protocol,
+    }
+}
+
 /// Entrada «🩺 Probar conexión…» del menú de un equipo del árbol.
 pub(super) fn menu_entry(ui: &mut egui::Ui, session: &Session, actions: &mut Vec<TreeAction>) {
     if icon_button(ui, tr("🩺 Probar conexión…"))
@@ -372,12 +384,7 @@ impl App {
         let Some(mut session) = tab.session.clone() else {
             return;
         };
-        // Lo que muestra la pestaña: SFTP de un equipo SSH, o al revés.
-        session.protocol = match &tab.kind {
-            TabKind::Sftp(_) => Protocol::Sftp,
-            TabKind::Terminal(_) if session.protocol == Protocol::Sftp => Protocol::Ssh,
-            _ => session.protocol,
-        };
+        session.protocol = shown_protocol(&tab.kind, session.protocol);
         match self.tree.session(session.id).cloned() {
             Some(mut raw) => {
                 // Como se abrió la pestaña (con el cliente RDP externo o el
@@ -464,5 +471,31 @@ impl App {
                 .is_some_and(|id| self.tree.find(id).is_some())
         });
         self.store_secrets(secrets);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sftp::SftpClient;
+
+    /// Una pestaña del explorador de ficheros (sin conexión detrás).
+    fn explorer() -> TabKind {
+        let (cmd, _) = tokio::sync::mpsc::unbounded_channel();
+        let (_, events) = std::sync::mpsc::channel();
+        TabKind::Sftp(Box::new(super::super::SftpView::new(SftpClient {
+            cmd,
+            events,
+        })))
+    }
+
+    #[test]
+    fn a_tab_is_diagnosed_with_the_protocol_it_shows() {
+        // El explorador de un equipo FTP que no conectó se diagnostica por
+        // FTP, no por SSH ni por SFTP.
+        assert_eq!(shown_protocol(&explorer(), Protocol::Ftp), Protocol::Ftp);
+        // El de un equipo SSH (o SFTP) es SFTP.
+        assert_eq!(shown_protocol(&explorer(), Protocol::Ssh), Protocol::Sftp);
+        assert_eq!(shown_protocol(&explorer(), Protocol::Sftp), Protocol::Sftp);
     }
 }

@@ -469,7 +469,10 @@ pub(super) async fn rdp(
             )),
             Err(_) => done.line(tr("No se ha podido preguntar si exige NLA: no contesta")),
         };
-        if session.username.trim().is_empty() && session.keepass.is_none() {
+        if session.username.trim().is_empty()
+            && session.keepass.is_none()
+            && session.bitwarden.is_none()
+        {
             done = done
                 .line(tr(
                     "El servidor exige autenticación de red (NLA): indica el usuario en la sesión",
@@ -646,6 +649,37 @@ async fn tls_certificate(
         "Esta edición no incluye el cliente RDP integrado: el certificado lo comprueba el \
          cliente externo",
     ))
+}
+
+/// FTP y FTPS: el saludo, el cifrado, el certificado, `FEAT` y, si se pide,
+/// la autenticación y un canal de datos (véase [`super::ftp`]).
+#[cfg(feature = "ftp")]
+pub(super) use super::ftp::ftp;
+
+/// FTP en la edición «SSH reforzada», que no lo tiene: se dice, tras ver
+/// que el puerto contesta.
+#[cfg(not(feature = "ftp"))]
+pub(super) async fn ftp(
+    reached: Reached,
+    _session: &Session,
+    _hop: Option<&Handle>,
+    _plan: &Plan,
+    _prompter: &crate::ssh::Prompter,
+    rec: &Recorder,
+) {
+    drop(reached);
+    rec.note(
+        "FTP",
+        Done::new(Status::Warn)
+            .line(tr(
+                "Esta edición («SSH reforzada») no tiene FTP: el puerto contesta, pero no se \
+                 puede probar más ni conectar",
+            ))
+            .hint(
+                tr("La edición «SSH reforzada» no incluye FTP ni TLS."),
+                tr("Usa la edición completa de GodRemote para conectar con este equipo."),
+            ),
+    );
 }
 
 /// Puerto serie: que exista y que se pueda abrir con sus parámetros.

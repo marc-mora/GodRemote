@@ -228,4 +228,24 @@ pub(super) const T: super::Table = &[
     ("Está revocado.", "It has been revoked."),
     ("No es válido: {error}", "It is not valid: {error}"),
     ("No se ha podido comprobar.", "It could not be checked."),
+    // --- Con KeePass o Bitwarden (ftp.rs) -------------------------------------
+    (
+        "Falta el usuario: no lo indican ni el equipo ni la entrada",
+        "The user is missing: neither the host nor the entry gives one",
+    ),
+    // --- Textos generales que enumeran los protocolos (ui/mod.rs, ui/settings_view.rs)
+    (
+        "Gestor de conexiones remotas · SSH · SFTP · FTP · RDP · VNC · Telnet · Serie",
+        "Remote connection manager · SSH · SFTP · FTP · RDP · VNC · Telnet · Serial",
+    ),
+    (
+        "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, FTP, Telnet, VNC y RDP \
+         integrado; también el primer salto y los túneles del gestor). Las direcciones de este \
+         mismo equipo nunca pasan por el proxy, y cada equipo puede pedir conexión directa en su \
+         ficha.",
+        "The first connection to each host goes through it (SSH, SFTP, FTP, Telnet, VNC and \
+         built-in RDP; also the first jump host and the tunnels of the tunnel manager). \
+         Addresses of this very computer never go through the proxy, and each host can ask for \
+         a direct connection in its own settings.",
+    ),
 ];

@@ -217,13 +217,28 @@ impl Way {
         session: &Session,
         hop: Option<&Handle>,
     ) -> anyhow::Result<NetStream> {
-        let (host, port) = (session.host.trim(), session.port);
+        self.open_port(session, session.port, hop).await
+    }
+
+    /// Otra conexión con el mismo equipo y por el mismo camino, a otro de
+    /// sus puertos (el canal de datos de FTP): directa, a la misma dirección
+    /// que la primera; por el proxy o un salto, a su nombre.
+    pub(super) async fn open_port(
+        &self,
+        session: &Session,
+        port: u16,
+        hop: Option<&Handle>,
+    ) -> anyhow::Result<NetStream> {
+        let host = session.host.trim();
         let timed_out = || anyhow!("{}", tr("Tiempo de espera agotado"));
         match self {
             Way::Direct(address) => Ok(NetStream::Tcp(
-                tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect(address))
-                    .await
-                    .map_err(|_| timed_out())??,
+                tokio::time::timeout(
+                    TCP_TIMEOUT,
+                    TcpStream::connect(SocketAddr::new(address.ip(), port)),
+                )
+                .await
+                .map_err(|_| timed_out())??,
             )),
             Way::Proxy(config) => Ok(NetStream::Tcp(
                 tokio::time::timeout(PROXY_TIMEOUT, crate::proxy::through(config, host, port))
@@ -326,8 +341,9 @@ pub(super) async fn run(plan: &Plan, prompter: &Prompter, rec: &Recorder) {
                 Protocol::Vnc => probes::vnc(reached.stream, rec).await,
                 Protocol::Rdp => probes::rdp(reached, session, chain.last(), plan, rec).await,
                 Protocol::Serial => {}
-                // (Provisional: el paso propio de FTP llega en otro commit.)
-                Protocol::Ftp => {}
+                Protocol::Ftp => {
+                    probes::ftp(reached, session, chain.last(), plan, prompter, rec).await
+                }
             }
         }
     }
@@ -1172,8 +1188,9 @@ async fn ssh_link(
         });
     }
     let open = rec.begin(tr("Autenticación"));
+    // (El aviso ya dice si es de KeePass o de Bitwarden.)
     if let Some(problem) = keepass.as_ref().and_then(|f| f.problem.clone()) {
-        rec.progress(open, trf!("KeePass: {problem}", problem = v(problem)));
+        rec.progress(open, v(problem));
     }
     let status = |text: String| rec.progress(open, v(text));
     // Un solo intento: cada rechazo cuenta como un fallo en el servidor.

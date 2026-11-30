@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use godremote::ssh::{PromptRequest, Prompter, SecretAnswer};
 
+#[cfg(unix)]
+pub mod vsftpd;
+
 /// Respuestas automáticas a las preguntas que hace una conexión.
 pub struct Answers {
     pub accept_host: bool,

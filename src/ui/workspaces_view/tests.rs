@@ -253,6 +253,19 @@ fn the_manager_lists_opens_reorders_and_picks_the_startup_one() {
 }
 
 #[test]
+fn the_manager_names_each_kind_of_tab() {
+    let line = |kind: &str, gone: bool| tab_line(kind, "web-01".into(), gone);
+    assert_eq!(line("terminal", false), "web-01");
+    assert_eq!(line("sftp", false), "web-01 (SFTP)");
+    // Una pestaña FTP es FTP, no SFTP.
+    assert_eq!(line("ftp", false), "web-01 (FTP)");
+    assert_eq!(line("escritorio", false), "web-01 (escritorio remoto)");
+    assert_eq!(line("ftp", true), "web-01 (ya no existe)");
+    // Lo que guarde una versión futura se enseña tal cual.
+    assert_eq!(line("pizarra", false), "web-01 (pizarra)");
+}
+
+#[test]
 fn renaming_and_deleting_ask_before_doing_anything() {
     let (mut h, guardia, desarrollo) = manager();
 

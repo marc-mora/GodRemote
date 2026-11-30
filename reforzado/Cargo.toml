@@ -257,6 +257,10 @@ path = "../tests/ftp_servers.rs"
 name = "terminal_images"
 path = "../tests/terminal_images.rs"
 
+[[test]]
+name = "diagnostics_ftp"
+path = "../tests/diagnostics_ftp.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
