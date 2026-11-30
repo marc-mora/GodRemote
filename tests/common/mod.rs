@@ -204,18 +204,39 @@ impl Drop for XDisplay {
         let _ = self._process.0.wait();
         let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.number));
         let _ = std::fs::remove_file(format!("/tmp/.X{}-lock", self.number));
+        claimed_displays().retain(|n| *n != self.number);
     }
 }
 
+/// Números de pantalla dados por [`free_display`] en este proceso y aún no
+/// soltados.
+#[cfg(unix)]
+fn claimed_displays() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    static CLAIMED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    CLAIMED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Número de pantalla X libre (ni socket ni fichero de bloqueo).
+///
+/// Las pruebas de un mismo binario corren a la vez en varios hilos. Si dos
+/// buscaban pantalla antes de que el Xvfb de la primera hubiera creado su
+/// socket, las dos veían libre el mismo número: el segundo Xvfb no
+/// arrancaba, las dos ventanas acababan en el mismo servidor X y lo que
+/// tecleaba una prueba le llegaba a la otra (así fallaban a la vez las dos
+/// pruebas de ventana de `tests/workspaces.rs`). Cada número dado queda
+/// apartado hasta que se suelta su [`XDisplay`].
 #[cfg(unix)]
 pub fn free_display() -> u32 {
-    (60..100)
+    let mut claimed = claimed_displays();
+    let number = (60..100)
         .find(|n| {
-            !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+            !claimed.contains(n)
+                && !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
                 && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists()
         })
-        .expect("no queda ningún número de pantalla libre")
+        .expect("no queda ningún número de pantalla libre");
+    claimed.push(number);
+    number
 }
 
 /// Arranca un `Xvfb` en la pantalla indicada y espera a que acepte
@@ -232,17 +253,36 @@ pub fn start_xvfb(number: u32, size: &str, extra: &[&str]) -> XDisplay {
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("Xvfb");
-    let display = XDisplay {
-        number,
-        _process: Killed(child),
-    };
+    let mut process = Killed(child);
+    // Listo cuando acepta conexiones y el fichero de bloqueo es SUYO (lleva
+    // su PID): si otro servidor ya tenía ese número, el socket existe pero
+    // es del otro, y este Xvfb termina enseguida.
+    let pid = process.0.id();
     let socket = format!("/tmp/.X11-unix/X{number}");
+    let lock = format!("/tmp/.X{number}-lock");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-        assert!(std::time::Instant::now() < deadline, "Xvfb no arrancó");
+    loop {
+        if let Ok(Some(status)) = process.0.try_wait() {
+            // (Sin construir el XDisplay: su Drop borraría el socket y el
+            // bloqueo del servidor que sí tiene ese número.)
+            panic!("Xvfb :{number} no arrancó ({status}): ¿pantalla ocupada?");
+        }
+        let owner = std::fs::read_to_string(&lock)
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok());
+        if owner == Some(pid) && std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Xvfb :{number} no arrancó"
+        );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    display
+    XDisplay {
+        number,
+        _process: process,
+    }
 }
 
 /// Lanza un `xterm` en la pantalla indicada y espera a que tenga ventana.
