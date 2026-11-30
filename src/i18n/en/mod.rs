@@ -9,22 +9,27 @@ mod base;
 mod bitwarden;
 mod checks;
 mod containers;
+mod credentials;
 mod diagnostics;
 mod ftp;
 mod images;
 mod inventory;
 mod launch;
 mod rdp;
+mod rdp_extra;
 mod remote_editor;
 mod sftp_extra;
+mod shortcuts;
 mod sync;
 mod tags;
 mod terminal_extra;
 mod tmux;
+mod tree_look;
 mod ui_main;
 mod ui_tools;
 mod ui_views;
 mod unlock;
+mod window_look;
 mod workspaces;
 
 /// Una tabla de traducciones.
@@ -37,22 +42,27 @@ pub(super) fn tables() -> &'static [Table] {
         bitwarden::T,
         checks::T,
         containers::T,
+        credentials::T,
         diagnostics::T,
         ftp::T,
         images::T,
         inventory::T,
         launch::T,
         rdp::T,
+        rdp_extra::T,
         remote_editor::T,
         sftp_extra::T,
+        shortcuts::T,
         sync::T,
         tags::T,
         terminal_extra::T,
         tmux::T,
+        tree_look::T,
         ui_main::T,
         ui_tools::T,
         ui_views::T,
         unlock::T,
+        window_look::T,
         workspaces::T,
     ]
 }
