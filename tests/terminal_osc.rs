@@ -170,6 +170,22 @@ fn bash_with_the_help_snippet_marks_its_commands() {
         eprintln!("OMITIDA: hace falta bash");
         return;
     }
+    // El fragmento necesita PS0 (bash 4.4); macOS trae bash 3.2.
+    let version = Command::new("bash")
+        .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
+        .unwrap_or(0);
+    if version < 404 {
+        eprintln!("OMITIDA: hace falta bash 4.4 o posterior (hay {version})");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let rc = dir.path().join("bashrc");
     // Como un ~/.bashrc que se lee dos veces (`. ~/.bashrc`), y que pone

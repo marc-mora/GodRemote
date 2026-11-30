@@ -69,11 +69,12 @@ jobs:
           # ALSA, para compilar el sonido del RDP integrado (cpal).
           sudo apt-get install -y --no-install-recommends libasound2-dev
           # Para las pruebas de tmux, del llavero del escritorio (desbloquear el
-          # baúl), de los inventarios de Ansible y del registro de enlaces. La
-          # que no encuentre su herramienta se omite sola.
+          # baúl), de los inventarios de Ansible, del registro de enlaces y de
+          # las marcas de órdenes de zsh. La que no encuentre su herramienta
+          # se omite sola.
           sudo apt-get install -y --no-install-recommends \
             tmux libsecret-tools gnome-keyring dbus ansible-core xdg-utils \
-            desktop-file-utils || true
+            desktop-file-utils zsh || true
           # El servidor RDP de pruebas no está en todas las versiones de Ubuntu:
           # sin él, su prueba se omite sola.
           sudo apt-get install -y --no-install-recommends freerdp3-shadow-x11 || true
