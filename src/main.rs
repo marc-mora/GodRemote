@@ -26,7 +26,8 @@ fn main() -> ExitCode {
     let backend = plan[0];
     // (Si la ventana no se abre, el canal entre ventanas ya se ha soltado
     // al volver: el proceso relanzado lo vuelve a abrir.)
-    let error = match run(backend, startup) {
+    let decorations = !godremote::ui::titlebar::wanted(&settings);
+    let error = match run(backend, startup, decorations) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(error) => format!("{}: {error}", backend.label()),
     };
@@ -67,7 +68,9 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run(backend: Backend, startup: godremote::launch::Startup) -> eframe::Result {
+/// `decorations`: con la barra de título del sistema (sin ella, la hace la
+/// propia aplicación: véase `ui::titlebar`).
+fn run(backend: Backend, startup: godremote::launch::Startup, decorations: bool) -> eframe::Result {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
@@ -79,7 +82,8 @@ fn run(backend: Backend, startup: godremote::launch::Startup) -> eframe::Result 
         .with_title("GodRemote")
         .with_app_id("godremote")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([760.0, 480.0]);
+        .with_min_inner_size([760.0, 480.0])
+        .with_decorations(decorations);
     // Icono de la ventana (en macOS manda el del paquete de la aplicación).
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono-256.png")) {
         viewport = viewport.with_icon(icon);

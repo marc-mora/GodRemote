@@ -492,53 +492,68 @@ impl Theme {
         }
     }
 
+    /// Tema claro de la casa. Sin blanco puro en las superficies grandes
+    /// (deslumbra): paneles en gris azulado muy claro, ventanas, menús y
+    /// barras un punto más claros, y blanco solo en los campos. El texto
+    /// tiene al menos 4,5:1 de contraste sobre todas ellas (también el
+    /// tenue, los enlaces y los colores de estado), los bordes de los
+    /// controles 3:1 (véase `apply`) y la selección es azul claro con el
+    /// texto en azul oscuro, que también hace de anillo de foco de los
+    /// campos. La paleta ANSI está oscurecida para leerse sobre fondo
+    /// claro: cada color tiene al menos 4,5:1 sobre el del terminal, y el
+    /// negro se lee sobre los normales.
     fn light() -> Self {
         let h = Rgb::hex;
         Theme {
             name: LIGHT_NAME.into(),
             dark: false,
             ui: UiColors {
-                background: h(0xf3f3f3),
-                window: h(0xffffff),
+                background: h(0xeceef2),
+                window: h(0xf7f8fa),
                 field: h(0xffffff),
-                alternate: h(0xe9e9e9),
-                text: h(0x333333),
-                text_weak: h(0x777777),
-                text_strong: h(0x000000),
-                accent: h(0x1976d2),
-                on_accent: h(0xffffff),
-                button: h(0xdedede),
-                button_hover: h(0xcfcfcf),
-                button_active: h(0xbdbdbd),
-                border: h(0xc4c4c4),
-                link: h(0x0b62c4),
-                ok: h(0x2e7d32),
-                warn: h(0xa86400),
-                error: h(0xc62828),
+                alternate: h(0xe3e6eb),
+                text: h(0x1f2328),
+                text_weak: h(0x59616b),
+                text_strong: h(0x0b0d10),
+                accent: h(0xc7dcf6),
+                on_accent: h(0x0b3b78),
+                button: h(0xe2e6eb),
+                button_hover: h(0xd3d9e0),
+                button_active: h(0xc2cad3),
+                border: h(0xbdc4cd),
+                link: h(0x0757b0),
+                ok: h(0x1a6e30),
+                warn: h(0x8a5300),
+                error: h(0xb42318),
             },
             terminal: TerminalColors {
-                foreground: h(0x2e3436),
-                background: h(0xffffff),
-                cursor: h(0x2e3436),
-                selection_bg: h(0xb5d5ff),
-                selection_fg: h(0x000000),
+                foreground: h(0x1f2328),
+                background: h(0xf9f9f7),
+                cursor: h(0x1f2328),
+                selection_bg: h(0xb9d5f7),
+                selection_fg: h(0x0b0d10),
                 ansi: AnsiColors {
-                    black: h(0x2e3436),
-                    red: h(0xcc0000),
-                    green: h(0x3d8b00),
-                    yellow: h(0xa67c00),
-                    blue: h(0x3465a4),
-                    magenta: h(0x75507b),
-                    cyan: h(0x06989a),
-                    white: h(0xbabdb6),
-                    bright_black: h(0x555753),
-                    bright_red: h(0xef2929),
-                    bright_green: h(0x4e9a06),
-                    bright_yellow: h(0xc4a000),
-                    bright_blue: h(0x204a87),
-                    bright_magenta: h(0xad7fa8),
-                    bright_cyan: h(0x0a7f80),
-                    bright_white: h(0x6e706b),
+                    // Los normales, con la luminosidad justa para que se lean
+                    // como texto (4,6:1 sobre el fondo) y el negro se lea
+                    // encima de ellos (3,4:1: la barra de htop, por ejemplo).
+                    black: h(0x1b1f24),
+                    red: h(0xd52f3a),
+                    green: h(0x27813a),
+                    yellow: h(0x976800),
+                    blue: h(0x1a6ed9),
+                    magenta: h(0x9d4acd),
+                    cyan: h(0x0f7d86),
+                    white: h(0x656d78),
+                    // Los brillantes, más oscuros: en claro destacan así
+                    // (los usan la negrita y las palabras resaltadas).
+                    bright_black: h(0x4d5661),
+                    bright_red: h(0xa1121e),
+                    bright_green: h(0x125c25),
+                    bright_yellow: h(0x6b4700),
+                    bright_blue: h(0x0849a3),
+                    bright_magenta: h(0x6a2a9c),
+                    bright_cyan: h(0x095760),
+                    bright_white: h(0x6c737e),
                 },
             },
             fonts: FontSizes::default(),
@@ -843,6 +858,18 @@ impl Theme {
             w.inactive.bg_fill = c.button.color32();
             w.inactive.weak_bg_fill = c.button.color32();
             w.inactive.bg_stroke = Stroke::NONE;
+            if !theme.dark {
+                // En claro, los controles (botones, campos, casillas) llevan
+                // un borde: sin él, un campo blanco no se distingue de una
+                // ventana clara. Entre el de los separadores y el texto
+                // tenue: con los temas claros de la casa, 3:1 sobre el
+                // fondo.
+                let outline = c
+                    .border
+                    .color32()
+                    .lerp_to_gamma(c.text_weak.color32(), 0.65);
+                w.inactive.bg_stroke = Stroke::new(border, outline);
+            }
             w.inactive.fg_stroke = Stroke::new(1.0, c.text.color32());
             w.hovered.bg_fill = c.button_hover.color32();
             w.hovered.weak_bg_fill = c.button_hover.color32();
@@ -1327,6 +1354,12 @@ pub struct Settings {
     /// conectan a través de saltos.
     #[serde(rename = "marcas_arbol")]
     pub tree_marks: bool,
+    /// Ventana sin la barra de título del sistema: la barra de arriba de
+    /// GodRemote lleva minimizar, maximizar y cerrar (véase
+    /// `ui::titlebar`). De fábrica, solo en Windows; en macOS no se usa. Es
+    /// de cada máquina: no se sincroniza.
+    #[serde(rename = "barra_titulo_integrada")]
+    pub integrated_titlebar: bool,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1397,6 +1430,7 @@ impl Default for Settings {
             term_integration: Default::default(),
             term_images: true,
             tree_marks: true,
+            integrated_titlebar: cfg!(windows),
         }
     }
 }
@@ -1774,6 +1808,8 @@ mod tests {
             },
             term_images: false,
             tree_marks: false,
+            // Lo contrario de lo de fábrica en cada sistema.
+            integrated_titlebar: !cfg!(windows),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

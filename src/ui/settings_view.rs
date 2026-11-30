@@ -60,6 +60,7 @@ impl SettingsWindow {
         let mut request = SettingsRequest::default();
         egui::Window::new(tr("Ajustes"))
             .id(egui::Id::unique("settings_window"))
+            .frame(super::chrome::window_frame(ctx))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -71,10 +72,13 @@ impl SettingsWindow {
                     .max_height(max_height)
                     .min_scrolled_height(max_height)
                     .show(ui, |ui| {
-                        ui.set_width(520.0);
+                        // (Lo que queda hasta 540, para la barra de
+                        // desplazamiento: que no tape el texto.)
+                        ui.set_width(510.0);
                         rdp_section(ui, settings);
                         ui.separator();
                         language_ui(ui, &mut settings.language);
+                        super::titlebar::settings_ui(ui, settings);
                         ui.add_space(8.0);
                         super::tree_look_view::settings_section(ui, &mut settings.tree_marks);
                         ui.add_space(8.0);

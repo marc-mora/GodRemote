@@ -1,0 +1,277 @@
+//! Botones con icono dibujado de la «carcasa» de la ventana: las flechas y
+//! la lista de la barra de pestañas, y minimizar, maximizar, restaurar y
+//! cerrar de la barra de título integrada. Los iconos se dibujan con
+//! trazos: esos signos no están en todas las fuentes (en las de egui faltan
+//! ▾ ▼ ↑ ↓ →, por ejemplo).
+
+use egui::{Color32, CornerRadius, Painter, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+
+/// Los iconos que se saben dibujar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Icon {
+    /// ‹ (desplazar a la izquierda).
+    ChevronLeft,
+    /// › (desplazar a la derecha).
+    ChevronRight,
+    /// Una lista: tres renglones con su punto.
+    List,
+    /// Una «v»: el botón abre un menú.
+    ChevronDown,
+    Minimize,
+    Maximize,
+    /// Dos ventanas superpuestas: volver al tamaño anterior.
+    Restore,
+    Close,
+}
+
+/// Dibuja `icon` centrado en `rect` con trazos de `color`. Las líneas
+/// horizontales y verticales caen en el centro de los píxeles, para que
+/// salgan nítidas con cualquier escala.
+pub(super) fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let px = |v: f32| painter.round_to_pixel_center(v);
+    let c = pos2(px(rect.center().x), px(rect.center().y));
+    let thin = Stroke::new(1.0, color);
+    match icon {
+        Icon::ChevronLeft | Icon::ChevronRight | Icon::ChevronDown => {
+            let (a, tip, b) = match icon {
+                Icon::ChevronLeft => (vec2(2.0, -4.0), vec2(-2.0, 0.0), vec2(2.0, 4.0)),
+                Icon::ChevronRight => (vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)),
+                _ => (vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)),
+            };
+            painter.add(Shape::line(
+                vec![c + a, c + tip, c + b],
+                Stroke::new(1.5, color),
+            ));
+        }
+        Icon::List => {
+            for dy in [-4.0, 0.0, 4.0] {
+                let y = c.y + dy;
+                painter.circle_filled(pos2(c.x - 5.0, y), 1.2, color);
+                painter.hline((c.x - 2.0)..=(c.x + 6.0), y, thin);
+            }
+        }
+        Icon::Minimize => {
+            painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, thin);
+        }
+        Icon::Maximize => {
+            painter.rect_stroke(
+                Rect::from_min_max(c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)),
+                CornerRadius::ZERO,
+                thin,
+                egui::StrokeKind::Middle,
+            );
+        }
+        Icon::Restore => {
+            // La de delante, abajo a la izquierda; de la de detrás solo
+            // asoman los bordes de arriba y de la derecha.
+            let front = Rect::from_min_max(c + vec2(-5.0, -3.0), c + vec2(3.0, 5.0));
+            painter.rect_stroke(front, CornerRadius::ZERO, thin, egui::StrokeKind::Middle);
+            painter.add(Shape::line(
+                vec![
+                    c + vec2(-3.0, -3.0),
+                    c + vec2(-3.0, -5.0),
+                    c + vec2(5.0, -5.0),
+                    c + vec2(5.0, 3.0),
+                    c + vec2(3.0, 3.0),
+                ],
+                thin,
+            ));
+        }
+        Icon::Close => {
+            // Más pequeña en los botones pequeños (el de cerrar pestaña).
+            let d = (rect.height() * 0.2).clamp(3.0, 5.0);
+            painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], thin);
+            painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], thin);
+        }
+    }
+}
+
+/// Botón plano con un icono: sin fondo hasta que se pasa el ratón por
+/// encima. Desactivado, el icono sale apagado y no responde.
+pub(super) fn icon_button(ui: &mut Ui, icon: Icon, size: egui::Vec2, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if ui.is_rect_visible(rect) {
+        let color = if enabled {
+            let visuals = ui.style().interact(&response);
+            if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+                ui.painter()
+                    .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+            }
+            visuals.fg_stroke.color
+        } else {
+            ui.visuals().weak_text_color().gamma_multiply(0.6)
+        };
+        paint_icon(ui.painter(), rect, icon, color);
+    }
+    response
+}
+
+/// Alto de un botón con texto del tema activo (para que los botones con
+/// icono vayan a juego con los demás).
+pub(super) fn button_height(ui: &Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+/// Botón pequeño y plano para cerrar (una pestaña, por ejemplo): solo la
+/// cruz, apagada hasta que se pasa el ratón por encima.
+pub(super) fn close_button(ui: &mut Ui) -> Response {
+    let side = (ui.text_style_height(&egui::TextStyle::Body) + 2.0).max(14.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        let lit =
+            response.hovered() || response.has_focus() || response.is_pointer_button_down_on();
+        let color = if lit {
+            ui.painter()
+                .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+            visuals.fg_stroke.color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        paint_icon(ui.painter(), rect, Icon::Close, color);
+    }
+    response
+}
+
+/// Radio de las esquinas de los botones del tema activo.
+fn button_radius(ui: &Ui) -> u8 {
+    ui.visuals().widgets.inactive.corner_radius.nw
+}
+
+/// La parte principal de un botón dividido (texto + flecha con menú): sin
+/// redondear por la derecha, donde se le pega la flecha ([`split_arrow`]).
+pub(super) fn split_main<'a>(ui: &Ui, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let r = button_radius(ui);
+    egui::Button::new(text).corner_radius(CornerRadius {
+        nw: r,
+        sw: r,
+        ne: 0,
+        se: 0,
+    })
+}
+
+/// La flecha de un botón dividido, pegada al botón anterior (hecho con
+/// [`split_main`]): abre el menú que dibuja `add_contents`.
+pub(super) fn split_arrow<R>(
+    ui: &mut Ui,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<egui::InnerResponse<R>>) {
+    ui.scope(|ui| {
+        // Pegada al anterior, con una raya de separación entre los dos.
+        let gap = ui.spacing().item_spacing.x;
+        ui.add_space(1.0 - gap);
+        let r = button_radius(ui);
+        let button = egui::Button::new("")
+            .min_size(vec2(18.0, button_height(ui)))
+            .corner_radius(CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: r,
+                se: r,
+            });
+        let (response, inner) =
+            egui::containers::menu::MenuButton::from_button(button).ui(ui, add_contents);
+        let color = ui.style().interact(&response).fg_stroke.color;
+        paint_icon(ui.painter(), response.rect, Icon::ChevronDown, color);
+        (response, inner)
+    })
+    .inner
+}
+
+/// Marco de las ventanas más usadas (ajustes, ficha de un equipo…): el del
+/// tema, con un margen interior de al menos 10 puntos para que el contenido
+/// no vaya pegado al borde.
+pub(super) fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    let style = ctx.global_style();
+    let margin = style.spacing.window_margin;
+    let at_least = |m: i8| m.max(10);
+    egui::Frame::window(&style).inner_margin(egui::Margin {
+        left: at_least(margin.left),
+        right: at_least(margin.right),
+        top: at_least(margin.top),
+        bottom: at_least(margin.bottom),
+    })
+}
+
+/// Marco de las barras de arriba y de abajo: un punto más claras (en los
+/// temas oscuros, también) que el fondo de los paneles, con el color de las
+/// ventanas.
+pub(super) fn bar_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::side_top_panel(style).fill(style.visuals.window_fill)
+}
+
+/// Luminancia relativa de un color (WCAG 2).
+fn luminance(color: Color32) -> f32 {
+    let channel = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+/// Contraste entre dos colores (WCAG 2): de 1 a 21.
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `color` (el de una carpeta o un equipo, que elige el usuario) tal como
+/// se pinta en una marca sobre `background`: si no llega a 3:1 (el
+/// amarillo sobre un tema claro, por ejemplo) se oscurece, o se aclara
+/// sobre un fondo oscuro, lo justo para que se vea.
+pub(super) fn visible_on(color: Color32, background: Color32) -> Color32 {
+    let target = if luminance(background) > 0.18 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let mut adjusted = color;
+    for step in 1..=10 {
+        if contrast(adjusted, background) >= 3.0 {
+            break;
+        }
+        adjusted = color.lerp_to_gamma(target, step as f32 * 0.08);
+    }
+    adjusted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_follows_wcag() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.001);
+        // #767676 sobre blanco: el gris más claro que llega a 4,5:1.
+        let gray = Color32::from_gray(0x76);
+        assert!((contrast(gray, Color32::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    #[test]
+    fn marks_stay_visible_on_any_background() {
+        let light = Color32::from_rgb(0xec, 0xee, 0xf2);
+        let dark = Color32::from_rgb(0x1b, 0x1b, 0x1b);
+        let yellow = Color32::from_rgb(0xd9, 0xb9, 0x3c);
+        let blue = Color32::from_rgb(0x1f, 0x4f, 0x9f);
+        // El amarillo sobre claro se oscurece hasta verse…
+        let on_light = visible_on(yellow, light);
+        assert!(contrast(on_light, light) >= 3.0);
+        assert!(on_light.r() < yellow.r());
+        // …y sobre oscuro ya se ve: se queda como está.
+        assert_eq!(visible_on(yellow, dark), yellow);
+        // Un azul oscuro sobre oscuro se aclara.
+        assert!(contrast(visible_on(blue, dark), dark) >= 3.0);
+        assert_eq!(visible_on(blue, light), blue);
+    }
+}

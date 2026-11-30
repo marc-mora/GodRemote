@@ -467,8 +467,9 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// red), el agente SSH de Windows, el desbloqueo del baúl con el sistema
 /// (lo guardado está en el almacén de cada máquina), los marcadores del
 /// panel local del explorador SFTP (son rutas de esta máquina), el programa
-/// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina).
-pub const LOCAL_SETTINGS: [&str; 10] = [
+/// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina), y la
+/// barra de título integrada (lo de fábrica depende del sistema).
+pub const LOCAL_SETTINGS: [&str; 11] = [
     "registro",
     "editor",
     "shell_local",
@@ -479,6 +480,7 @@ pub const LOCAL_SETTINGS: [&str; 10] = [
     "marcadores_locales",
     "programa_bitwarden",
     "ruta_agente_ssh",
+    "barra_titulo_integrada",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden

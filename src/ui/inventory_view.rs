@@ -692,9 +692,8 @@ impl App {
     /// inventario.
     pub(super) fn inventory_toolbar(&mut self, ui: &mut egui::Ui) {
         let mut create = false;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let menu = ui.menu_button("   ", |ui| {
+        {
+            let (menu, _) = super::chrome::split_arrow(ui, |ui| {
                 if ui
                     .button(tr("🗄 De inventario…"))
                     .on_hover_text(tr(
@@ -707,19 +706,8 @@ impl App {
                     ui.close();
                 }
             });
-            // La flecha se dibuja: no todas las fuentes traen el signo.
-            let center = menu.response.rect.center();
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![
-                    center + egui::vec2(-4.0, -2.0),
-                    center + egui::vec2(4.0, -2.0),
-                    center + egui::vec2(0.0, 3.0),
-                ],
-                ui.visuals().text_color(),
-                egui::Stroke::NONE,
-            ));
-            menu.response.on_hover_text(tr("Más tipos de carpeta"));
-        });
+            menu.on_hover_text(tr("Más tipos de carpeta"));
+        }
         if create {
             self.inventory_action(Action::New(self.target_folder()));
         }

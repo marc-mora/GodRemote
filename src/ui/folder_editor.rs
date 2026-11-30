@@ -151,6 +151,7 @@ impl FolderEditor {
         let max_height = (ctx.content_rect().height() - 150.0).max(240.0);
         egui::Window::new(title)
             .id(egui::Id::unique("folder_editor"))
+            .frame(super::chrome::window_frame(ctx))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

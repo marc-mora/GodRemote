@@ -4,6 +4,7 @@ pub mod auth_extras;
 pub mod backdrop_view;
 pub mod bitwarden_view;
 pub mod cast_view;
+mod chrome;
 mod containers_view;
 pub mod dashboard_view;
 pub mod desktop_view;
@@ -27,12 +28,14 @@ mod sftp_link;
 pub mod sftp_view;
 mod share_view;
 mod sync_view;
+mod tab_strip;
 pub mod tags_view;
 pub mod term_integration_view;
 mod term_tools;
 pub mod text_editor;
 mod text_highlight;
 pub mod themes_view;
+pub mod titlebar;
 pub mod tmux_view;
 pub mod transfer_view;
 mod tree_look_view;
@@ -1647,10 +1650,15 @@ impl App {
     // Paneles
     // ------------------------------------------------------------------
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("GodRemote").strong().size(16.0));
-            ui.separator();
+    /// La barra de herramientas. `fit`: cómo cabe en el ancho que hay (con o
+    /// sin el nombre de la aplicación, en una fila o en varias; véase
+    /// `titlebar`).
+    fn toolbar(&mut self, ui: &mut egui::Ui, fit: titlebar::Fit) {
+        titlebar::row(ui, fit, |ui| {
+            if fit.title {
+                ui.label(RichText::new("GodRemote").strong().size(16.0));
+                ui.separator();
+            }
             if ui
                 .button(tr("➕ Sesión"))
                 .on_hover_text(tr("Nueva sesión SSH / SFTP / RDP"))
@@ -1659,22 +1667,24 @@ impl App {
                 self.editor = Some(self.new_session(self.target_folder()));
             }
             if ui
-                .button(tr("📁 Carpeta"))
+                .add(chrome::split_main(ui, tr("📁 Carpeta")))
                 .on_hover_text(tr("Nueva carpeta de equipos"))
                 .clicked()
             {
                 self.folder_editor = Some(FolderEditor::new(self.target_folder()));
             }
             self.inventory_toolbar(ui);
-            if ui.button(tr("💻 Terminal local")).clicked() {
+            if ui
+                .add(chrome::split_main(ui, tr("💻 Terminal local")))
+                .clicked()
+            {
                 self.open_local_terminal();
             }
             // Las demás shells del equipo, para una sola pestaña.
             let mut chosen = None;
             let mut local_containers = false;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let menu = ui.menu_button("   ", |ui| {
+            {
+                let (menu, _) = chrome::split_arrow(ui, |ui| {
                     for shell in crate::shells::detect() {
                         if ui
                             .button(&shell.name)
@@ -1691,20 +1701,8 @@ impl App {
                         ui.close();
                     }
                 });
-                // La flecha se dibuja: no todas las fuentes traen el signo.
-                let center = menu.response.rect.center();
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![
-                        center + egui::vec2(-4.0, -2.0),
-                        center + egui::vec2(4.0, -2.0),
-                        center + egui::vec2(0.0, 3.0),
-                    ],
-                    ui.visuals().text_color(),
-                    egui::Stroke::NONE,
-                ));
-                menu.response
-                    .on_hover_text(tr("Abrir un terminal local con otra shell"));
-            });
+                menu.on_hover_text(tr("Abrir un terminal local con otra shell"));
+            }
             if let Some(shell) = chosen {
                 self.open_local_shell(&shell.name, &shell.command);
             }
@@ -1969,13 +1967,17 @@ impl App {
             };
             if self.settings.check_updates
                 && let Some(version) = self.updates.newer()
-                && ui
+            {
+                ui.separator();
+                if ui
                     .link(trf!("⬆ Versión {version} disponible", version))
                     .on_hover_text(tr("Abre la página de descargas en el navegador"))
                     .clicked()
-            {
-                // (Si el navegador no se abre, la dirección sigue a la vista.)
-                let _ = crate::paths::open_url(crate::update_check::RELEASES_URL);
+                {
+                    // (Si el navegador no se abre, la dirección sigue a la
+                    // vista.)
+                    let _ = crate::paths::open_url(crate::update_check::RELEASES_URL);
+                }
             }
             self.sync_status(ui);
             self.dashboard_status(ui);
@@ -2169,44 +2171,33 @@ impl App {
         let mut rename_end = None;
         // Posición de cada pestaña en pantalla, para reordenar arrastrando.
         let mut rects: Vec<egui::Rect> = Vec::with_capacity(self.tabs.len());
-        egui::ScrollArea::horizontal()
-            .id_salt("tab_bar")
-            .auto_shrink([false, true])
+        // Todas, para el botón que las enseña en una lista.
+        let entries: Vec<tab_strip::Entry> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let (icon, status) = tab_badge(tab, ui.visuals());
+                let mark = tab.mark();
+                let title = tab.title.clone();
+                tab_strip::Entry {
+                    title,
+                    icon,
+                    status,
+                    mark,
+                }
+            })
+            .collect();
+        let active = self.tabs.get(self.active).map(|tab| tab_strip::Active {
+            index: self.active,
+            id: tab.id,
+        });
+        // Con muchas pestañas, la fila se desplaza (véase `tab_strip`).
+        let strip = tab_strip::Strip::new(&entries, active)
+            .dragging(self.tab_drag.is_some())
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, tab) in self.tabs.iter().enumerate() {
-                        let (icon, color) = match &tab.kind {
-                            TabKind::Terminal(t) => (
-                                tab.session.as_ref().map_or("💻", |s| s.protocol.icon()),
-                                match t.state {
-                                    ConnState::Connecting => warn_color(),
-                                    ConnState::Connected => ok_color(),
-                                    ConnState::Closed(_) => ui.visuals().error_fg_color,
-                                },
-                            ),
-                            TabKind::Sftp(s) => (
-                                // (El explorador de un equipo FTP lleva el
-                                // icono de FTP.)
-                                tab.session
-                                    .as_ref()
-                                    .filter(|s| s.protocol == Protocol::Ftp)
-                                    .map_or("📂", |s| s.protocol.icon()),
-                                match s.state {
-                                    SftpState::Connecting(_) => warn_color(),
-                                    SftpState::Ready => ok_color(),
-                                    SftpState::Closed(_) => ui.visuals().error_fg_color,
-                                },
-                            ),
-                            TabKind::Desktop(d) => (
-                                tab.session.as_ref().map_or("🖥", |s| s.protocol.icon()),
-                                match d.state {
-                                    DesktopState::Connecting(_) => warn_color(),
-                                    DesktopState::Connected => ok_color(),
-                                    DesktopState::Closed(_) => ui.visuals().error_fg_color,
-                                },
-                            ),
-                            TabKind::Editor(e) => (e.tab_icon(), e.tab_color(ui.visuals())),
-                        };
+                        let (icon, color) = tab_badge(tab, ui.visuals());
                         let scope = ui.scope(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             status_dot(ui, color);
@@ -2334,8 +2325,7 @@ impl App {
                                 });
                             });
                             if resp.middle_clicked()
-                                || ui
-                                    .small_button("×")
+                                || chrome::close_button(ui)
                                     .on_hover_text(tr("Cerrar pestaña"))
                                     .clicked()
                             {
@@ -2352,13 +2342,17 @@ impl App {
                                     egui::pos2(r.right(), r.bottom() + 2.0),
                                 ),
                                 1.0,
-                                color.color32(),
+                                chrome::visible_on(color.color32(), ui.visuals().panel_fill),
                             );
                         }
                         ui.separator();
                     }
                 });
+                rects.clone()
             });
+        if let Some(i) = strip.pick {
+            activate = Some(i);
+        }
         if let Some(i) = activate {
             self.active = i;
             self.focus_active_terminal();
@@ -4547,6 +4541,42 @@ fn rdp_error_summary(log: &str) -> String {
     out.join(" · ")
 }
 
+/// Icono de una pestaña y color de su punto de estado (conectando,
+/// conectada, cerrada…).
+fn tab_badge(tab: &Tab, visuals: &egui::Visuals) -> (&'static str, Color32) {
+    match &tab.kind {
+        TabKind::Terminal(t) => (
+            tab.session.as_ref().map_or("💻", |s| s.protocol.icon()),
+            match t.state {
+                ConnState::Connecting => warn_color(),
+                ConnState::Connected => ok_color(),
+                ConnState::Closed(_) => visuals.error_fg_color,
+            },
+        ),
+        TabKind::Sftp(s) => (
+            // (El explorador de un equipo FTP lleva el icono de FTP.)
+            tab.session
+                .as_ref()
+                .filter(|s| s.protocol == Protocol::Ftp)
+                .map_or("📂", |s| s.protocol.icon()),
+            match s.state {
+                SftpState::Connecting(_) => warn_color(),
+                SftpState::Ready => ok_color(),
+                SftpState::Closed(_) => visuals.error_fg_color,
+            },
+        ),
+        TabKind::Desktop(d) => (
+            tab.session.as_ref().map_or("🖥", |s| s.protocol.icon()),
+            match d.state {
+                DesktopState::Connecting(_) => warn_color(),
+                DesktopState::Connected => ok_color(),
+                DesktopState::Closed(_) => visuals.error_fg_color,
+            },
+        ),
+        TabKind::Editor(e) => (e.tab_icon(), e.tab_color(visuals)),
+    }
+}
+
 /// Punto de estado (verde / ámbar / rojo).
 fn status_dot(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -4928,12 +4958,17 @@ impl eframe::App for App {
         self.sync_saved_tabs();
 
         // --- Disposición --------------------------------------------------
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(3.0);
-            self.toolbar(ui);
-            ui.add_space(3.0);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        // La barra de arriba hace de barra de título si no está la del
+        // sistema (véase `titlebar`).
+        let title_bar = titlebar::TitleBar::begin(ui.ctx(), &self.settings);
+        egui::Panel::top("toolbar")
+            .frame(title_bar.frame(ui.style()))
+            .show(ui, |ui| {
+                title_bar.toolbar(ui, |ui, fit| self.toolbar(ui, fit))
+            });
+        egui::Panel::bottom("status")
+            .frame(chrome::bar_frame(ui.style()))
+            .show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(250.0)
@@ -4964,12 +4999,14 @@ impl eframe::App for App {
                             egui::vec2(ui.available_width(), 3.0),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(band, 1.0, color.color32());
+                        let color = chrome::visible_on(color.color32(), ui.visuals().panel_fill);
+                        ui.painter().rect_filled(band, 1.0, color);
                     }
                     self.active_tab_ui(ui);
                 }
             }
         });
+        title_bar.finish(ui.ctx());
 
         // --- Ventanas y diálogos ------------------------------------------
         let ctx = ui.ctx().clone();
