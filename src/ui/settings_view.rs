@@ -250,6 +250,8 @@ impl SettingsWindow {
                             ui,
                             &mut settings.term_integration,
                         );
+                        ui.separator();
+                        super::term_integration_view::images_section(ui, &mut settings.term_images);
                     });
             });
         (open, *settings != before, request)

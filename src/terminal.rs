@@ -25,7 +25,14 @@ mod integration;
 pub mod intercept;
 pub mod osc;
 mod prompts;
+// Imágenes: sixel, el protocolo gráfico de kitty e iTerm2 (también por el
+// paso de tmux), atadas a sus celdas como los enlaces.
+mod images;
+mod iterm;
+mod kitty;
+mod sixel;
 
+pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
 
 pub enum TermCmd {
@@ -88,11 +95,18 @@ pub fn spawn_local_command(
 ) -> Result<TermBackend> {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
+    // El tamaño en píxeles también, para los programas que muestran
+    // imágenes (chafa, tmux…).
+    let pixels = |cols: u16, rows: u16| {
+        let (w, h) = pixel_size(cols, rows);
+        (w.min(u16::MAX as u32) as u16, h.min(u16::MAX as u32) as u16)
+    };
+    let (pixel_width, pixel_height) = pixels(cols, rows);
     let size = PtySize {
         rows,
         cols,
-        pixel_width: 0,
-        pixel_height: 0,
+        pixel_width,
+        pixel_height,
     };
     let pair = native_pty_system().openpty(size)?;
     let parts = crate::shells::split_command(command);
@@ -150,11 +164,12 @@ pub fn spawn_local_command(
                     }
                 }
                 TermCmd::Resize { cols, rows } => {
+                    let (pixel_width, pixel_height) = pixels(cols, rows);
                     let _ = master.resize(PtySize {
                         rows,
                         cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
+                        pixel_width,
+                        pixel_height,
                     });
                 }
                 TermCmd::Close => break,
@@ -371,6 +386,9 @@ struct TermCallbacks {
     scrolled: cells::Scrolled,
     /// Las órdenes que marca la shell, con su sitio en el terminal.
     prompts: prompts::Prompts,
+    /// Si se muestran imágenes y el tamaño de la celda (para contestar a
+    /// DA1, `CSI 14/16/18 t` y XTSMGRAPHICS).
+    graphics: images::Graphics,
 }
 
 impl vt100::Callbacks for TermCallbacks {
@@ -398,7 +416,15 @@ impl vt100::Callbacks for TermCallbacks {
         params: &[&[u16]],
         c: char,
     ) {
-        if intermediate.is_some() || self.replies.len() >= MAX_PENDING_REPLIES {
+        if self.replies.len() >= MAX_PENDING_REPLIES {
+            return;
+        }
+        // Tamaños en píxeles y lo que admiten los sixel (véase `images`).
+        if let Some(reply) = images::report(&self.graphics, screen, intermediate, params, c) {
+            self.replies.push(reply);
+            return;
+        }
+        if intermediate.is_some() {
             return;
         }
         let param = params.first().and_then(|p| p.first()).copied();
@@ -411,7 +437,11 @@ impl vt100::Callbacks for TermCallbacks {
                 self.replies
                     .push(format!("\x1b[{};{}R", row + 1, col + 1).into_bytes());
             }
-            // ¿Qué terminal eres? Un VT220 con colores.
+            // ¿Qué terminal eres? Un VT220 con colores y, si se muestran
+            // imágenes, con sixel (el atributo 4).
+            ('c', None | Some(0)) if self.graphics.enabled => {
+                self.replies.push(b"\x1b[?62;4;22c".to_vec())
+            }
             ('c', None | Some(0)) => self.replies.push(b"\x1b[?62;22c".to_vec()),
             _ => {}
         }
@@ -1027,6 +1057,7 @@ impl TerminalView {
         // Lo que la conexión anterior dejara a medias no sigue en la nueva.
         self.extras.splitter.reset();
         self.extras.links.close();
+        self.extras.images.kitty.abort();
         if let Some(tracker) = &mut self.tracker {
             tracker.reset();
         }
@@ -1216,6 +1247,7 @@ impl TerminalView {
                     self.shell.reset();
                     self.extras.splitter.reset();
                     self.extras.links.close();
+                    self.extras.images.kitty.abort();
                     if let Some(tracker) = &mut self.tracker {
                         tracker.reset();
                     }
@@ -1259,6 +1291,8 @@ impl TerminalView {
                 self.send_raw(self.on_connect.clone());
             }
         }
+        // Imágenes que ya se han decodificado (o no se ha podido).
+        self.tick_images();
     }
 
     /// Órdenes que se envían solas cada vez que la sesión conecta.
@@ -1799,6 +1833,9 @@ impl TerminalView {
         let cell_w = (glyph_w + letter_spacing).max(1.0);
         let cell_h = (row_h * palette.line_height).round().max(1.0);
         let text_dy = ((cell_h - row_h) / 2.0).round();
+        // Las imágenes se miden en píxeles de la pantalla.
+        let ppp = ui.ctx().pixels_per_point();
+        self.images_frame(ui.ctx(), cell_w * ppp, cell_h * ppp);
 
         let avail = ui.available_size();
         let pad = palette.padding;
@@ -1945,6 +1982,9 @@ impl TerminalView {
             self.menu_link = hovered_url.clone();
             self.extras.menu_row =
                 hovered_cell.map(|(row, _)| self.cell_view().view_top() + row as u64);
+            self.extras.menu_image = response
+                .interact_pointer_pos()
+                .and_then(|pos| self.image_at(pos, origin, Vec2::new(cell_w, cell_h), grid));
         }
         if let Some((_, url, explicit)) = &hovered_link {
             if ui.input(|i| i.modifiers.command) {
@@ -2097,6 +2137,8 @@ impl TerminalView {
         let menu_response = if app_mouse { None } else { Some(&response) };
         menu_response.map(|r| {
             r.context_menu(|ui| {
+                // Sobre una imagen: copiarla o guardarla.
+                self.images_menu(ui);
                 if let Some(url) = &menu_link {
                     if ui
                         .button(tr("🔗 Abrir enlace"))
@@ -2139,6 +2181,7 @@ impl TerminalView {
         if let Some(url) = open_link {
             self.open_link(&url);
         }
+        self.save_image_dialog();
         if paste_request {
             // El portapapeles se pide al sistema; llega como Event::Paste.
             ui.ctx()
@@ -2160,6 +2203,14 @@ impl TerminalView {
                     .paint(&painter, rect, palette.backdrop_key, palette.foreground)
             }
         }
+        // Las imágenes (sixel, kitty, iTerm2), por debajo del texto.
+        self.paint_images(
+            &painter,
+            origin,
+            Vec2::new(cell_w, cell_h),
+            grid,
+            palette.background,
+        );
 
         let selection = self.selection_ordered();
         let in_selection = |row: u16, col: u16| -> bool {
@@ -2727,9 +2778,14 @@ mod tests {
         // Estado del terminal.
         feed(&mut view, b"\x1b[5n");
         assert_eq!(sent_bytes(&mut sent), [b"\x1b[0n".to_vec()]);
-        // Qué terminal es (lo pregunta, por ejemplo, fish al arrancar).
+        // Qué terminal es (lo pregunta, por ejemplo, fish al arrancar): con
+        // sixel, si se muestran imágenes.
         feed(&mut view, b"\x1b[c\x1b[0c");
-        assert_eq!(sent_bytes(&mut sent), vec![b"\x1b[?62;22c".to_vec(); 2]);
+        assert_eq!(sent_bytes(&mut sent), vec![b"\x1b[?62;4;22c".to_vec(); 2]);
+        view.extras.images_on = Some(false);
+        feed(&mut view, b"\x1b[c");
+        assert_eq!(sent_bytes(&mut sent), [b"\x1b[?62;22c".to_vec()]);
+        view.extras.images_on = None;
         // Otras consultas no se contestan, y una avalancha no se acumula.
         feed(&mut view, b"\x1b[?6n\x1b[7n\x1b[n\x1b[>c\x1b[1c");
         assert!(sent_bytes(&mut sent).is_empty());

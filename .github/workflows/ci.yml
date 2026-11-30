@@ -91,6 +91,9 @@ jobs:
           # suyo, con su configuración; el del sistema no se usa). Sin él, se
           # omiten solas.
           sudo apt-get install -y --no-install-recommends vsftpd openssl || true
+          # Programas que muestran imágenes en el terminal (sixel, kitty,
+          # iTerm2), para tests/terminal_images.rs. El que falte se omite.
+          sudo apt-get install -y --no-install-recommends chafa libsixel-bin timg || true
       # Un Vaultwarden de verdad (por HTTPS, lo único que admite bw, con un
       # certificado propio) y la herramienta bw de Bitwarden, para la parte
       # real de tests/bitwarden.rs. Si algo no se puede preparar, esa parte

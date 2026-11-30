@@ -1860,8 +1860,19 @@ async fn run_shell(
             TermCmd::Input(_) => {}
         }
     }
+    // Con el tamaño en píxeles, para los programas que muestran imágenes
+    // (chafa, tmux…).
+    let (width, height) = crate::terminal::pixel_size(cols, rows);
     channel
-        .request_pty(true, "xterm-256color", cols as u32, rows as u32, 0, 0, &[])
+        .request_pty(
+            true,
+            "xterm-256color",
+            cols as u32,
+            rows as u32,
+            width,
+            height,
+            &[],
+        )
         .await?;
     match plan.command(cols, rows) {
         Some(command) => channel.exec(true, command).await?,
@@ -1877,7 +1888,8 @@ async fn run_shell(
             cmd = cmd_rx.recv() => match cmd {
                 Some(TermCmd::Input(data)) => channel.data(&data[..]).await?,
                 Some(TermCmd::Resize { cols, rows }) => {
-                    channel.window_change(cols as u32, rows as u32, 0, 0).await?
+                    let (width, height) = crate::terminal::pixel_size(cols, rows);
+                    channel.window_change(cols as u32, rows as u32, width, height).await?
                 }
                 Some(TermCmd::Close) | None => {
                     closed_by_user = true;

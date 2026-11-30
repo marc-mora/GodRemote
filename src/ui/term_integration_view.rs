@@ -91,6 +91,26 @@ pub fn settings_section(ui: &mut egui::Ui, settings: &mut Integration) {
     ));
 }
 
+/// Sección de los ajustes para las imágenes en el terminal (sixel, kitty e
+/// iTerm2), junto a la de arriba.
+pub fn images_section(ui: &mut egui::Ui, enabled: &mut bool) {
+    ui.strong(tr("Terminal: imágenes"));
+    ui.checkbox(
+        enabled,
+        tr("Mostrar imágenes en el terminal (sixel, kitty, iTerm2)"),
+    )
+    .on_hover_text(tr(
+        "Los programas del servidor o de la shell local (chafa, img2sixel, timg, kitten \
+         icat, imgcat…) pueden mostrar imágenes dentro del terminal. Desactivado, se \
+         descartan y el terminal no anuncia que entiende sixel",
+    ));
+    ui.weak(tr(
+        "Con el botón derecho sobre una imagen se puede copiar o guardar. Dentro de tmux, \
+         sixel funciona solo (tmux 3.4 o posterior); kitty e iTerm2 necesitan \
+         «set -g allow-passthrough on» en ~/.tmux.conf.",
+    ));
+}
+
 /// Entradas de la paleta para el terminal activo: (texto, detalle, acción).
 pub(super) fn palette_entries(term: &TerminalView) -> Vec<(&'static str, String, Command)> {
     let needs = (!term.shell_marks_known())

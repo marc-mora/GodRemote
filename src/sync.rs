@@ -1521,7 +1521,7 @@ fn field_label(field: &str) -> &str {
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 23] = [
+const SETTING_LABELS: [&str; 24] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1545,6 +1545,7 @@ const SETTING_LABELS: [&str; 23] = [
     mark!("una sola ventana"),
     mark!("integracion terminal"),
     mark!("espacio al arrancar"),
+    mark!("imagenes terminal"),
 ];
 
 /// Nombre de un ajuste para el usuario. Uno que esta versión no conozca se

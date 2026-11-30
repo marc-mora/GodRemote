@@ -498,6 +498,7 @@ impl App {
         crate::highlight::set(&settings.highlight);
         crate::terminal::set_paste_guard(settings.confirm_paste);
         crate::terminal::set_integration(&settings.term_integration);
+        crate::terminal::set_images(settings.term_images);
         // El doble clic se mide entre fotogramas: con el margen habitual de
         // los sistemas (medio segundo) no se pierde si uno tarda en pintarse.
         cc.egui_ctx
@@ -1472,6 +1473,7 @@ impl App {
         crate::highlight::set(&self.settings.highlight);
         crate::terminal::set_paste_guard(self.settings.confirm_paste);
         crate::terminal::set_integration(&self.settings.term_integration);
+        crate::terminal::set_images(self.settings.term_images);
         self.xhost.configure(
             self.settings.x_server.embedded,
             self.settings.x_server.listen_local,
@@ -5007,6 +5009,7 @@ impl eframe::App for App {
                 crate::highlight::set(&self.settings.highlight);
                 crate::terminal::set_paste_guard(self.settings.confirm_paste);
                 crate::terminal::set_integration(&self.settings.term_integration);
+                crate::terminal::set_images(self.settings.term_images);
                 self.xhost.configure(
                     self.settings.x_server.embedded,
                     self.settings.x_server.listen_local,

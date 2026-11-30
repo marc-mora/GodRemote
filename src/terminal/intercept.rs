@@ -23,6 +23,11 @@
 //!
 //! vt100 no hace nada con las DCS, APC, PM ni SOS, así que no se le pasan
 //! nunca: las que no se interceptan, simplemente, se descartan.
+//!
+//! El paso de tmux (`ESC P tmux; … ESC \`, una DCS con byte final `t`)
+//! lleva dentro otras secuencias con cada ESC duplicado: dentro de ella,
+//! `ESC ESC` es un ESC de su contenido y no la termina (como en kitty o
+//! iTerm2). Lo de dentro se vuelve a trocear con [`PASSTHROUGH`].
 
 use std::borrow::Cow;
 
@@ -39,14 +44,29 @@ pub struct Claims {
     pub apc: &'static [(u8, usize)],
 }
 
-/// Lo que intercepta el terminal.
+/// Lo que intercepta el terminal: el portapapeles y los enlaces, y las
+/// imágenes (sixel, kitty, iTerm2 y el paso de tmux).
 pub const CLAIMS: Claims = Claims {
     osc: &[
         (b"52", super::osc::CLIPBOARD_LIMIT),
         (b"8", super::osc::LINK_LIMIT),
+        (b"1337", super::images::ITERM_LIMIT),
     ],
-    dcs: &[],
-    apc: &[],
+    dcs: &[
+        (b"", b'q', super::images::SIXEL_LIMIT),
+        (b"", b't', super::images::PASSTHROUGH_LIMIT),
+    ],
+    apc: &[(b'G', super::images::KITTY_LIMIT)],
+};
+
+/// Lo que se atiende dentro del paso de tmux: solo imágenes.
+pub const PASSTHROUGH: Claims = Claims {
+    osc: &[(b"1337", super::images::ITERM_LIMIT)],
+    dcs: &[
+        (b"", b'q', super::images::SIXEL_LIMIT),
+        (b"", b't', super::images::PASSTHROUGH_LIMIT),
+    ],
+    apc: &[(b'G', super::images::KITTY_LIMIT)],
 };
 
 /// Lo más que ocupa una OSC que no se intercepta (un título, OSC 7, OSC
@@ -156,6 +176,8 @@ pub struct Splitter {
     dcs_inter: Vec<u8>,
     dcs_final: u8,
     apc_first: u8,
+    /// La DCS en curso es el paso de tmux: `ESC ESC` es un ESC de dentro.
+    passthrough: bool,
     /// Principio de un carácter UTF-8 partido al final de la última lectura.
     carry: Vec<u8>,
 }
@@ -212,6 +234,7 @@ impl Splitter {
             dcs_inter: vec![],
             dcs_final: 0,
             apc_first: 0,
+            passthrough: false,
             carry: vec![],
         }
     }
@@ -396,10 +419,27 @@ impl Splitter {
                                     .map(|(_, _, limit)| *limit)
                             };
                             let kind = if ignore { Data::Ignored } else { Data::Dcs };
+                            self.passthrough = kind == Data::Dcs
+                                && byte == b't'
+                                && self.dcs_params.is_empty()
+                                && self.dcs_inter.is_empty()
+                                && self.claim.is_some();
                             self.state = State::Data { kind, esc: false };
                         }
                         _ => {}
                     }
+                }
+                State::Data {
+                    kind: Data::Dcs,
+                    esc: true,
+                } if self.passthrough && byte == 0x1b => {
+                    // Un ESC duplicado del paso de tmux: es de su contenido.
+                    i += 1;
+                    self.push_data(0x1b);
+                    self.state = State::Data {
+                        kind: Data::Dcs,
+                        esc: false,
+                    };
                 }
                 State::Data { kind, esc: true } => {
                     self.finish_data(kind, &mut out);
@@ -578,7 +618,15 @@ impl Splitter {
             Data::Dcs => matches!(byte, 0x00..=0x17 | 0x19 | 0x1C..=0x7E),
             _ => matches!(byte, 0x20..=0x7E),
         };
-        if !kept || self.overflow {
+        if kept {
+            self.push_data(byte);
+        }
+    }
+
+    /// Guarda un byte del contenido de la DCS o APC en curso, si se
+    /// intercepta y aún cabe.
+    fn push_data(&mut self, byte: u8) {
+        if self.overflow {
             return;
         }
         let Some(limit) = self.claim else {
@@ -786,8 +834,13 @@ mod tests {
         for chunk in [usize::MAX, 1, 4] {
             assert_eq!(split(&IMAGES, data, chunk), expected, "trozos de {chunk}");
         }
-        // Sin nadie que las reclame (como ahora en el terminal), ni rastro.
-        assert_eq!(split(&CLAIMS, data, 3), vec![text("abcdef")]);
+        // Sin nadie que las reclame, ni rastro.
+        const NONE: Claims = Claims {
+            osc: &[],
+            dcs: &[],
+            apc: &[],
+        };
+        assert_eq!(split(&NONE, data, 3), vec![text("abcdef")]);
         // Una DCS mal formada se ignora entera; 0x9C también termina una DCS.
         assert_eq!(
             split(&IMAGES, b"\x1bP1$2qmal\x1b\\x\x1bPqbien\x9cy", 2),
@@ -807,6 +860,55 @@ mod tests {
         assert_eq!(
             split(&IMAGES, big.as_bytes(), 9),
             vec![Piece::TooLong(Kind::Dcs(b'q')), text("z")]
+        );
+    }
+
+    #[test]
+    fn tmux_passthrough_keeps_its_doubled_escapes() {
+        // Lo que manda `chafa --passthrough tmux`: un sixel dentro del paso
+        // de tmux, con sus ESC duplicados, y un ST de más al final.
+        let data = b"a\x1bPtmux;\x1b\x1bP0;0;0q#0~-\x1b\x1b\\\x1b\\\x1b\\b";
+        let expected = vec![
+            text("a"),
+            Piece::Dcs {
+                params: vec![],
+                intermediates: vec![],
+                final_byte: b't',
+                data: b"mux;\x1bP0;0;0q#0~-\x1b\\".to_vec(),
+            },
+            pass(b"\x1b\\"),
+            text("b"),
+        ];
+        for chunk in [usize::MAX, 1, 2, 3] {
+            assert_eq!(split(&CLAIMS, data, chunk), expected, "trozos de {chunk}");
+        }
+        // Lo de dentro se trocea otra vez, como si llegara solo.
+        let Piece::Dcs { data: inner, .. } = &expected[1] else {
+            unreachable!()
+        };
+        assert_eq!(
+            split(&PASSTHROUGH, &inner[4..], 1),
+            vec![Piece::Dcs {
+                params: b"0;0;0".to_vec(),
+                intermediates: vec![],
+                final_byte: b'q',
+                data: b"#0~-".to_vec(),
+            }]
+        );
+        // En una DCS que no es el paso de tmux, ESC ESC la termina.
+        assert_eq!(
+            split(&CLAIMS, b"\x1bPq#0~\x1b\x1b[1mz", 1),
+            vec![
+                Piece::Dcs {
+                    params: vec![],
+                    intermediates: vec![],
+                    final_byte: b'q',
+                    data: b"#0~".to_vec(),
+                },
+                pass(b"\x1b"),
+                pass(b"\x1b[1m"),
+                text("z"),
+            ]
         );
     }
 

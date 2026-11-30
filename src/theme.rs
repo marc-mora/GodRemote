@@ -1320,6 +1320,9 @@ pub struct Settings {
     /// cada orden en el terminal.
     #[serde(rename = "integracion_terminal")]
     pub term_integration: crate::terminal::Integration,
+    /// Mostrar imágenes en el terminal (sixel, kitty, iTerm2).
+    #[serde(rename = "imagenes_terminal")]
+    pub term_images: bool,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1388,6 +1391,7 @@ impl Default for Settings {
             bitwarden_cli: String::new(),
             ssh_agent_path: String::new(),
             term_integration: Default::default(),
+            term_images: true,
         }
     }
 }
@@ -1763,6 +1767,7 @@ mod tests {
                 clipboard: crate::terminal::osc::ClipboardPolicy::Ask,
                 result_marks: false,
             },
+            term_images: false,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

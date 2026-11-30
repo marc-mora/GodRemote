@@ -428,6 +428,7 @@ impl App {
             self.settings = Settings::load(&crate::paths::settings_file());
             crate::highlight::set(&self.settings.highlight);
             crate::terminal::set_paste_guard(self.settings.confirm_paste);
+            crate::terminal::set_images(self.settings.term_images);
         }
         if applied.themes || applied.settings {
             self.settings.fix_themes(|name| self.themes.exists(name));

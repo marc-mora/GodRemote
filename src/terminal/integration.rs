@@ -84,10 +84,19 @@ pub(super) struct Extras {
     forgotten: Scrolled,
     /// Fila absoluta sobre la que se abrió el menú contextual.
     pub(super) menu_row: Option<u64>,
+    /// Imágenes (sixel, kitty, iTerm2; véase `super::images`).
+    pub(super) images: super::images::Images,
+    /// Imagen sobre la que se abrió el menú contextual, y la que se ha
+    /// pedido guardar.
+    pub(super) menu_image: Option<u64>,
+    pub(super) save_image: Option<u64>,
     /// En las pruebas, el ajuste del portapapeles de este terminal (el de
     /// verdad es de toda la aplicación, y las pruebas corren a la vez).
     #[cfg(test)]
     pub(super) policy: Option<ClipboardPolicy>,
+    /// Lo mismo para el de las imágenes.
+    #[cfg(test)]
+    pub(super) images_on: Option<bool>,
 }
 
 impl Extras {
@@ -97,7 +106,7 @@ impl Extras {
         *self = Self::default();
     }
 
-    fn info(&mut self, text: String) {
+    pub(super) fn info(&mut self, text: String) {
         if self.infos.len() >= MAX_INFOS {
             self.infos.remove(0);
         }
@@ -124,6 +133,7 @@ impl TerminalView {
     /// intercepta. (También graba la sesión, si se está grabando: lo que el
     /// servidor copie al portapapeles no se graba.)
     pub(super) fn feed_screen(&mut self, data: &[u8]) {
+        self.sync_graphics();
         for piece in self.extras.splitter.feed(data) {
             match piece {
                 Piece::Text(text) => {
@@ -142,10 +152,17 @@ impl TerminalView {
                 Piece::TooLong(Kind::Osc(number)) => match number.as_slice() {
                     b"52" => self.server_clipboard(ClipboardRequest::TooBig),
                     b"8" => self.extras.links.close(),
-                    _ => {}
+                    _ => self.image_too_long(&Kind::Osc(number)),
                 },
-                // (Nadie las pide todavía.)
-                Piece::Dcs { .. } | Piece::Apc(_) | Piece::TooLong(_) => {}
+                // Imágenes: sixel y el paso de tmux (DCS) y kitty (APC).
+                Piece::Dcs {
+                    params,
+                    intermediates,
+                    final_byte,
+                    data,
+                } => self.image_dcs(&params, &intermediates, final_byte, &data, 0),
+                Piece::Apc(data) => self.kitty_apc(&data),
+                Piece::TooLong(kind) => self.image_too_long(&kind),
             }
         }
         // Lo que se ha caído del historial ya no está en ninguna parte.
@@ -153,6 +170,7 @@ impl TerminalView {
         if scrolled != self.extras.forgotten {
             self.extras.forgotten = scrolled;
             self.extras.links.forget(scrolled, false);
+            self.extras.images.forget(scrolled);
             self.parser
                 .callbacks_mut()
                 .prompts
@@ -160,7 +178,7 @@ impl TerminalView {
         }
     }
 
-    fn record_cast(&mut self, bytes: &[u8]) {
+    pub(super) fn record_cast(&mut self, bytes: &[u8]) {
         if let Some(cast) = &mut self.cast {
             cast.output(bytes);
         }
@@ -171,26 +189,31 @@ impl TerminalView {
     fn pass(&mut self, sequence: &[u8]) {
         let screen = self.parser.screen();
         let alternate = screen.alternate_screen();
+        let view = self.cell_view();
         let erased = matches!(
             sequence.last(),
             Some(b'J' | b'K' | b'@' | b'P' | b'X' | b'L' | b'M' | b'T')
         )
-        .then(|| cells::erased_by(sequence, &self.cell_view(), screen.cursor_position()))
+        .then(|| cells::erased_by(sequence, &view, screen.cursor_position()))
         .flatten();
         self.parser.process(sequence);
         if let Some(erased) = erased {
             self.extras.links.erase(&erased);
             self.parser.callbacks_mut().prompts.erase(&erased);
+            self.extras.images.erase(&erased, &view);
         }
         if sequence == b"\x1bc" {
             // Reinicio completo: no queda nada de lo de antes.
             self.extras.links.clear();
             self.parser.callbacks_mut().prompts.clear();
+            self.extras.images.clear();
         } else if self.parser.screen().alternate_screen() != alternate {
             // La pantalla alternativa empieza vacía cada vez.
             let scrolled = self.parser.callbacks().scrolled;
             self.extras.links.forget(scrolled, true);
+            self.extras.images.screen_switched();
         }
+        self.extras.images.track_modes(sequence);
     }
 
     /// Texto escrito con un enlace abierto: se anota dónde cae cada
@@ -236,6 +259,8 @@ impl TerminalView {
                     LinkCommand::Close | LinkCommand::Rejected => self.extras.links.close(),
                 }
             }
+            // Imágenes de iTerm2.
+            Some(b"1337") => self.iterm_osc(payload),
             _ => {}
         }
     }
@@ -320,6 +345,9 @@ impl TerminalView {
         }
         self.parser.screen_mut().clear_scrollback();
         self.generation += 1;
+        // Las imágenes que estaban en el historial, también.
+        let scrolled = self.parser.callbacks().scrolled;
+        self.extras.images.forget(scrolled);
     }
 
     /// La shell marca sus órdenes (OSC 133).

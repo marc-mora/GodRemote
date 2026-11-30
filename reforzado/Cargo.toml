@@ -42,7 +42,9 @@ egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 flate2 = "1.1.11"
 # HMAC y SHA-1 para los códigos TOTP (ya los traía russh).
 hmac = "0.13"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+# TIFF: es lo que manda `chafa -f iterm` (imágenes de iTerm2 en el terminal).
+# El crate `tiff` ya estaba en el árbol (arboard lo usa en macOS).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
 # Lectura de bases de KeePass (KDBX 3 y 4, Rust puro, licencia MIT), de solo
 # lectura: la escritura (`save_kdbx4`) solo se activa en las pruebas.
 keepass = "0.17"
@@ -250,6 +252,10 @@ path = "../tests/diagnostics.rs"
 [[test]]
 name = "ftp_servers"
 path = "../tests/ftp_servers.rs"
+
+[[test]]
+name = "terminal_images"
+path = "../tests/terminal_images.rs"
 
 [profile.release]
 opt-level = 3
