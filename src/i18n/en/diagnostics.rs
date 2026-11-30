@@ -117,23 +117,23 @@ pub(super) const T: super::Table = &[
         "Jump hosts: {path} (from the folder “{folder}”)",
     ),
     ("Saltos: {path}", "Jump hosts: {path}"),
-    ("Proxy de salida: ninguno", "Outgoing proxy: none"),
+    ("Proxy de salida: ninguno", "Outbound proxy: none"),
     (
         "Proxy de salida: no lo usa el cliente RDP externo",
-        "Outgoing proxy: not used by the external RDP client",
+        "Outbound proxy: not used by the external RDP client",
     ),
     (
         "Proxy de salida: no se usa (el equipo pide conexión directa)",
-        "Outgoing proxy: not used (the host asks for a direct connection)",
+        "Outbound proxy: not used (the host asks for a direct connection)",
     ),
     (
         "Proxy de salida: {kind} {proxy} (de ⚙ Ajustes)",
-        "Outgoing proxy: {kind} {proxy} (from ⚙ Settings)",
+        "Outbound proxy: {kind} {proxy} (from ⚙ Settings)",
     ),
     (", usuario {user}", ", user {user}"),
     (
         "Proxy de salida: no se usa para este destino (está entre las excepciones o es este mismo equipo)",
-        "Outgoing proxy: not used for this destination (it is one of the exceptions or this computer)",
+        "Outbound proxy: not used for this destination (it is one of the exceptions or this computer)",
     ),
     ("Tiempo de espera agotado", "Timed out"),
     ("Saltos", "Jump hosts"),
@@ -257,7 +257,7 @@ pub(super) const T: super::Table = &[
     ),
     (
         "Revisa ⚙ Ajustes ➡ Proxy de salida (servidor, puerto, usuario y contraseña), pregunta si el proxy deja conectar con ese puerto o añade el equipo a «Sin proxy para».",
-        "Check ⚙ Settings ➡ Outgoing proxy (server, port, user and password), ask whether the proxy allows connecting to that port, or add the host to “No proxy for”.",
+        "Check ⚙ Settings ➡ Outbound proxy (server, port, user and password), ask whether the proxy allows connecting to that port, or add the host to “No proxy for”.",
     ),
     (
         "El proxy ha abierto el camino hasta {host}:{port} (el nombre lo resuelve el proxy)",
