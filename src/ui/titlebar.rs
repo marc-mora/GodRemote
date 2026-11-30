@@ -248,9 +248,11 @@ impl TitleBar {
         if drag.double_clicked() {
             memory.armed = false;
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!self.maximized));
+            ask_refocus(ctx);
         } else if memory.armed && down && dragging {
             memory.armed = false;
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            ask_refocus(ctx);
         }
     }
 
@@ -301,6 +303,9 @@ impl TitleBar {
                     }
                     chrome::paint_icon(ui.painter(), rect, icon, color);
                     if response.clicked() {
+                        if icon != Icon::Close {
+                            ask_refocus(ui.ctx());
+                        }
                         ui.ctx().send_viewport_cmd(match icon {
                             Icon::Minimize => ViewportCommand::Minimized(true),
                             Icon::Close => ViewportCommand::Close,
@@ -309,6 +314,14 @@ impl TitleBar {
                     }
                 }
             });
+    }
+
+    /// Se ha minimizado, maximizado, restaurado o movido la ventana con la
+    /// barra integrada: la pulsación le ha quitado el teclado al terminal, y
+    /// tiene que volver (véase [`take_refocus`]).
+    pub(super) fn take_refocus(ctx: &Context) -> bool {
+        ctx.data_mut(|d| d.remove_temp::<bool>(refocus_id()))
+            .unwrap_or(false)
     }
 
     /// Al final del fotograma: los bordes que redimensionan la ventana y,
@@ -499,6 +512,15 @@ pub(super) fn settings_ui(ui: &mut Ui, settings: &mut Settings) {
          de arriba de GodRemote, que también sirve para mover la ventana (con doble clic, \
          la maximiza). Los bordes y las esquinas la redimensionan.",
     ));
+}
+
+/// Dónde se anota que el teclado tiene que volver al terminal.
+fn refocus_id() -> egui::Id {
+    egui::Id::NULL.with("barra_titulo_devolver_teclado")
+}
+
+fn ask_refocus(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(refocus_id(), true));
 }
 
 #[cfg(test)]

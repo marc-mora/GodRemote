@@ -5155,6 +5155,9 @@ impl eframe::App for App {
             }
         });
         title_bar.finish(ui.ctx());
+        if titlebar::TitleBar::take_refocus(ui.ctx()) {
+            self.focus_active_terminal();
+        }
 
         // --- Ventanas y diálogos ------------------------------------------
         let ctx = ui.ctx().clone();
