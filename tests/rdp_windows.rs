@@ -684,6 +684,22 @@ fn run_remote(watch: &mut Watch, label: &str, command: &str) {
     numbered_shot(watch, &format!("{label}-tras-intro"));
 }
 
+/// Cierra la sesión de Windows (`logoff`), no solo la conexión: la siguiente
+/// conexión crea una sesión nueva, que es cuando Windows adopta la
+/// distribución de teclado que anuncia el cliente (al volver a una sesión que
+/// ya existía, se queda con la suya).
+fn log_off(mut watch: Watch) {
+    run_remote(&mut watch, "cerrar-sesion", "logoff");
+    let ended = watch.wait(PATIENCE, |w| w.closed.is_some());
+    say(format!(
+        "[{}] tras «logoff»: sesión cerrada: {ended}; error: {:?}",
+        watch.name, watch.closed
+    ));
+    if !ended {
+        watch.close();
+    }
+}
+
 /// Espera hasta `time` a que llegue al portapapeles local, después del aviso
 /// número `already`, un texto que contenga `expected`.
 fn wait_clipboard(watch: &mut Watch, already: usize, expected: &str, time: Duration) -> bool {
@@ -1757,7 +1773,8 @@ fn rdp_embedded_client_against_windows() {
         detail,
     );
     if heard {
-        third.close();
+        // Para que la fase del teclado español empiece en una sesión nueva.
+        log_off(third);
     } else {
         // ¿Es por volver a una sesión que empezó sin sonido? Se cierra la
         // sesión de Windows y se prueba con una nueva, que nace con él.
@@ -1803,7 +1820,9 @@ fn rdp_embedded_client_against_windows() {
             detail,
         );
         if fourth.closed.is_none() {
-            fourth.close();
+            // Para que la fase del teclado español empiece en una sesión
+            // nueva.
+            log_off(fourth);
         }
     }
 
@@ -1813,9 +1832,11 @@ fn rdp_embedded_client_against_windows() {
         "extra: teclado español (lo que va con AltGr y la eñe) y Ctrl+Alt+Supr",
     );
     // Con la distribución española anunciada, el texto se teclea con sus
-    // teclas (AltGr incluido). Si Windows no la adopta al volver a una sesión
-    // que ya existía, lo copiado de vuelta sale cambiado: el detalle lo
-    // enseña. (En la traza: «teclado: se anuncia la distribución 0000040A».)
+    // teclas (AltGr incluido). La sesión anterior se cerró con «logoff», así
+    // que esta es nueva y Windows adopta la distribución anunciada (al volver
+    // a una sesión que ya existía se queda con la suya, y lo copiado de
+    // vuelta sale cambiado: el detalle lo enseña). En la traza: «teclado: se
+    // anuncia la distribución 0000040A».
     let mut spanish = rig.session.clone();
     spanish.rdp.keyboard = "es".into();
     let a = answers(false, &[]);
