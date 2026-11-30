@@ -43,6 +43,8 @@ pub struct SettingsWindow {
     os_unlock: super::os_unlock_view::SettingsPart,
     /// Registro de los enlaces ssh://… en el sistema.
     links: super::launch_view::LinksState,
+    /// Herramienta de Bitwarden: su comprobación.
+    bitwarden: super::bitwarden_view::SettingsPart,
 }
 
 impl SettingsWindow {
@@ -105,12 +107,15 @@ impl SettingsWindow {
                      otra, y lleva una campana si la ha hecho sonar",
                         ));
                         super::auth_extras::agent_choice_ui(ui, &mut settings.agent);
+                        super::auth_extras::agent_path_ui(ui, &mut settings.ssh_agent_path);
                         ui.separator();
                         super::launch_view::links_section(ui, settings, &mut self.links);
                         ui.separator();
                         proxy_section(ui, settings, vault, &mut self.proxy_password, &mut request);
                         ui.separator();
                         local_shell_section(ui, settings);
+                        ui.separator();
+                        self.bitwarden.ui(ui, settings);
                         ui.separator();
                         ui.strong(tr("Teclado"));
                         ui.checkbox(

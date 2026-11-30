@@ -1101,13 +1101,17 @@ pub struct Filled {
     pub problem: Option<String>,
 }
 
-/// [`Store::fill`] con las bases de la aplicación.
+/// [`Store::fill`] con las bases de la aplicación. Si la entrada del equipo
+/// es de Bitwarden y no de KeePass, la lee de allí ([`crate::bitwarden`]).
 pub async fn fill(
     session: &Session,
     creds: &mut Credentials,
     prompter: &Prompter,
     status: &(dyn Fn(String) + Send + Sync),
 ) -> Option<Filled> {
+    if session.bitwarden.is_some() {
+        return crate::bitwarden::fill(session, creds, prompter, status).await;
+    }
     store().fill(session, creds, prompter, status).await
 }
 

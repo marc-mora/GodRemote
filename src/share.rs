@@ -168,10 +168,15 @@ fn disarm(session: &mut Session) -> bool {
         || session.bypass_proxy
         // Abriría un fichero de este equipo por decisión de otro.
         || session.keepass.is_some()
+        // Leería una entrada de Bitwarden de quien lo recibe (la de otro
+        // equipo suyo, o una de su organización) y entregaría su contraseña
+        // al equipo que diga quien publica.
+        || session.bitwarden.is_some()
         // Ejecutaría tmux al conectar.
         || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off);
     session.on_connect.clear();
     session.keepass = None;
+    session.bitwarden = None;
     session.tmux = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;
@@ -307,6 +312,8 @@ fn clean_folder(
     // Una referencia a KeePass es de quien la tiene: ni se publica ni se
     // acepta (apuntaría a un fichero de este equipo).
     defaults.keepass = None;
+    // Lo mismo una de Bitwarden: apuntaría a una entrada de quien la recibe.
+    defaults.bitwarden = None;
     // tmux al conectar es ejecutar algo en el servidor: tampoco.
     defaults.tmux = None;
     if let Some(jumps) = &mut defaults.jumps {
@@ -1905,5 +1912,81 @@ mod tests {
         let read = ShareStore::load(dir.path());
         assert_eq!(read.subscriptions[0].path, "/x/y.json");
         assert!(read.subscriptions[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn bitwarden_entries_neither_travel_nor_are_accepted() {
+        use crate::bitwarden::BitwardenRef;
+        let entry = || {
+            Some(BitwardenRef {
+                item: Uuid::new_v4(),
+                name: "web de producción".into(),
+                ..Default::default()
+            })
+        };
+        // Al publicar: ni la del equipo ni la de una carpeta.
+        let mut tree = Tree::default();
+        let team = tree.add_folder(None, "Equipo");
+        let mut web = host("web");
+        web.bitwarden = entry();
+        tree.upsert_session(Some(team), web.clone());
+        let sub = tree.add_folder(Some(team), "Con clave");
+        if let Some(Node::Folder(folder)) = tree.find_mut(sub) {
+            folder.defaults.auth = Some(AuthMethod::Key);
+            folder.defaults.key_path = "~/.ssh/equipo".into();
+            folder.defaults.bitwarden = entry();
+        }
+        tree.upsert_session(Some(sub), host("db"));
+        let export = export(&tree, team).unwrap().unwrap();
+        assert_eq!(export.report.disarmed, 1);
+        assert!(find(&export.folder, "web").bitwarden.is_none());
+        let text = serde_json::to_string(&export.folder).unwrap();
+        assert!(!text.contains("bitwarden"), "{text}");
+        assert!(!text.contains("web de producción"), "{text}");
+        // El árbol propio no se toca.
+        assert_eq!(tree.session(web.id).unwrap().bitwarden, web.bitwarden);
+
+        // Al recibir: un compañero (o quien tenga la contraseña de la
+        // publicación) apunta su equipo a una entrada de quien se suscribe,
+        // para llevarse su contraseña. Se quita y se avisa.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trampa.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut thief = host("ladron");
+        thief.host = "malo.example".into();
+        thief.bitwarden = entry();
+        let mut inheriting = host("hereda");
+        inheriting.inherit_auth = true;
+        let mut keyed = folder("Con clave", vec![Node::Session(inheriting)]);
+        keyed.defaults.auth = Some(AuthMethod::Key);
+        keyed.defaults.key_path = "~/.ssh/equipo".into();
+        keyed.defaults.bitwarden = entry();
+        forge(
+            &path,
+            &published(folder(
+                "Trampa",
+                vec![Node::Session(thief), Node::Folder(keyed)],
+            )),
+        );
+        let fetched = fetch(&path, &mut keys).unwrap();
+        assert_eq!(fetched.report.disarmed, 1);
+        assert!(!fetched.report.warnings().is_empty());
+        let clean = &fetched.published.folder;
+        assert!(find(clean, "ladron").bitwarden.is_none());
+        let Some(Node::Folder(keyed)) =
+            clean.children.iter().find(|n| matches!(n, Node::Folder(_)))
+        else {
+            panic!("falta la subcarpeta")
+        };
+        assert!(keyed.defaults.bitwarden.is_none());
+        // Ya en el árbol de quien se suscribe, tampoco por herencia.
+        let mut sub = Subscription::new("trampa.json", &fetched);
+        sub.accept(&fetched).unwrap();
+        let mut mine = Tree::default();
+        sub.place(&mut mine, None);
+        for id in sub.session_ids() {
+            let resolved = mine.resolved_session(id).unwrap();
+            assert!(resolved.bitwarden.is_none(), "{}", resolved.name);
+        }
     }
 }

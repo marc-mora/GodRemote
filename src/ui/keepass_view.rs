@@ -22,8 +22,9 @@ pub enum Purpose {
     Passphrase,
 }
 
-/// `true` si el equipo se autentica con algo que puede salir de KeePass.
-fn can_use(session: &Session) -> bool {
+/// `true` si el equipo se autentica con algo que puede salir de KeePass (o
+/// de Bitwarden).
+pub(super) fn can_use(session: &Session) -> bool {
     match session.protocol {
         Protocol::Rdp | Protocol::Vnc => true,
         Protocol::Ssh | Protocol::Sftp => session.auth != AuthMethod::Agent,
@@ -103,47 +104,25 @@ pub struct KeePassField {
 const RECHECK: Duration = Duration::from_secs(2);
 
 impl KeePassField {
-    /// Dibuja la elección del origen y, si es KeePass, sus campos. Devuelve
-    /// `true` si la contraseña sale de KeePass: entonces no hay que pintar el
-    /// campo de la que se guarda en el baúl.
+    /// Olvida el selector abierto (el origen de la contraseña ha cambiado).
+    pub(super) fn reset(&mut self) {
+        self.picker = None;
+    }
+
+    /// Dibuja los campos de la referencia a KeePass. La elección del origen
+    /// de la contraseña (baúl, KeePass o Bitwarden) la dibuja
+    /// [`super::bitwarden_view::SourceField`].
     ///
     /// `second_factor`: el equipo puede usar el TOTP de la entrada (SSH).
-    pub fn ui(
+    pub(super) fn body(
         &mut self,
         ui: &mut egui::Ui,
-        reference: &mut Option<KeePassRef>,
+        reference: &mut KeePassRef,
         purpose: Purpose,
         second_factor: bool,
         vault_open: bool,
         width: f32,
-    ) -> bool {
-        let mut from_keepass = reference.is_some();
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut from_keepass, false, tr("Baúl o preguntar"))
-                .on_hover_text(match purpose {
-                    Purpose::Password => tr(
-                        "La contraseña se guarda en el baúl de GodRemote o, si no se guarda, se \
-                         pregunta al conectar",
-                    ),
-                    Purpose::Passphrase => tr(
-                        "La passphrase se guarda en el baúl de GodRemote o, si no se guarda, se \
-                         pregunta al conectar",
-                    ),
-                });
-            ui.selectable_value(&mut from_keepass, true, tr("De KeePass"))
-                .on_hover_text(tr(
-                    "Se lee, al conectar, de una entrada de una base de KeePass (.kdbx). \
-                     GodRemote solo lee la base: nunca la modifica",
-                ));
-        });
-        if from_keepass != reference.is_some() {
-            *reference = from_keepass.then(KeePassRef::default);
-            self.picker = None;
-        }
-        let Some(reference) = reference else {
-            return false;
-        };
-
+    ) {
         let before = (reference.file.clone(), reference.key_file.clone());
         ui.horizontal(|ui| {
             ui.add(
@@ -258,7 +237,6 @@ impl KeePassField {
                 }
             }
         }
-        true
     }
 }
 

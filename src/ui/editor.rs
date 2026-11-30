@@ -31,8 +31,8 @@ pub struct SessionEditor {
     totp: super::auth_extras::TotpField,
     /// Etiquetas, con las sugerencias de las que ya se usan.
     tags: super::tags_view::TagsField,
-    /// Contraseña sacada de KeePass en vez del baúl.
-    keepass: super::keepass_view::KeePassField,
+    /// Contraseña sacada de KeePass o de Bitwarden en vez del baúl.
+    keepass: super::bitwarden_view::SourceField,
     /// El cliente RDP integrado está disponible (lo incluye la edición y
     /// no está desactivado en los ajustes). Lo fija la aplicación.
     pub embedded_rdp: bool,
@@ -386,6 +386,7 @@ impl SessionEditor {
                         if self.keepass.ui(
                             ui,
                             &mut s.keepass,
+                            &mut s.bitwarden,
                             super::keepass_view::Purpose::Password,
                             ssh,
                             vault.is_some(),
@@ -461,6 +462,7 @@ impl SessionEditor {
                         if self.keepass.ui(
                             ui,
                             &mut s.keepass,
+                            &mut s.bitwarden,
                             super::keepass_view::Purpose::Passphrase,
                             true,
                             vault.is_some(),
@@ -993,8 +995,10 @@ impl SessionEditor {
         tree.jump_path(&resolved)?;
         let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
         super::keepass_view::commit(&mut s, own_auth)?;
-        // Lo que sale de KeePass no se guarda (ni se conserva) en el baúl.
-        let in_vault = s.keepass.is_none();
+        super::bitwarden_view::commit(&mut s, own_auth)?;
+        // Lo que sale de KeePass o de Bitwarden no se guarda (ni se
+        // conserva) en el baúl.
+        let in_vault = s.keepass.is_none() && s.bitwarden.is_none();
 
         if let Some(vault) = vault {
             let with_password = uses_password(&s) && own_auth && in_vault;

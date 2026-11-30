@@ -2,6 +2,7 @@
 //! Pageant), listado de sus claves y reenvío a un equipo remoto (`ssh -A`).
 
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -72,6 +73,30 @@ pub fn choice() -> AgentChoice {
         .unwrap_or_default()
 }
 
+/// Ruta del agente SSH indicada en los ajustes (un socket en Unix, una
+/// tubería con nombre en Windows), tal como se escribió. Vacía: la de
+/// siempre (`SSH_AUTH_SOCK`, o la tubería de OpenSSH en Windows). Sirve para
+/// usar el agente de un gestor de contraseñas (Bitwarden, 1Password…). Lo
+/// fija la interfaz; las conexiones lo leen.
+static PATH: LazyLock<RwLock<String>> = LazyLock::new(Default::default);
+
+/// Fija la ruta del agente (véase [`PATH`]). Se llama en cada fotograma:
+/// solo escribe si ha cambiado.
+pub fn set_path(path: &str) {
+    let path = path.trim();
+    let same = PATH.read().map(|known| *known == path).unwrap_or(false);
+    if !same && let Ok(mut known) = PATH.write() {
+        *known = path.to_string();
+    }
+}
+
+/// La ruta del agente de los ajustes, ya con `~` expandido; `None` si no
+/// hay ninguna.
+pub fn custom_path() -> Option<std::path::PathBuf> {
+    let path = PATH.read().ok()?.clone();
+    (!path.is_empty()).then(|| crate::paths::expand_tilde(&path))
+}
+
 /// Un agente SSH concreto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentKind {
@@ -112,8 +137,20 @@ async fn open(kind: AgentKind) -> Result<Client> {
 async fn open_now(kind: AgentKind) -> Result<Client> {
     match kind {
         AgentKind::OpenSsh => {
+            // La ruta de los ajustes, si la hay, manda sobre la de siempre.
+            let custom = custom_path();
             #[cfg(unix)]
             {
+                if let Some(socket) = custom {
+                    let client = AgentClient::connect_uds(&socket).await.with_context(|| {
+                        trf!(
+                            "no se pudo conectar con el agente SSH de {path} (la ruta de los \
+                             ajustes)",
+                            path = socket.display()
+                        )
+                    })?;
+                    return Ok(client.dynamic());
+                }
                 let socket = std::env::var_os("SSH_AUTH_SOCK")
                     .filter(|path| !path.is_empty())
                     .context(tr("no hay agente SSH (variable SSH_AUTH_SOCK sin definir)"))?;
@@ -124,6 +161,18 @@ async fn open_now(kind: AgentKind) -> Result<Client> {
             }
             #[cfg(windows)]
             {
+                if let Some(pipe) = custom {
+                    let client = AgentClient::connect_named_pipe(&pipe).await.with_context(
+                        || {
+                            trf!(
+                                "no se pudo conectar con el agente SSH de {path} (la ruta de los \
+                             ajustes)",
+                                path = pipe.display()
+                            )
+                        },
+                    )?;
+                    return Ok(client.dynamic());
+                }
                 let client = AgentClient::connect_named_pipe(OPENSSH_PIPE)
                     .await
                     .context(tr(
@@ -133,6 +182,7 @@ async fn open_now(kind: AgentKind) -> Result<Client> {
             }
             #[cfg(not(any(unix, windows)))]
             {
+                let _ = custom;
                 Err(anyhow!("{}", tr("no hay agente SSH en este sistema")))
             }
         }
@@ -315,5 +365,42 @@ mod tests {
         };
         assert_eq!(AgentChoice::Pageant.candidates(), expected);
         assert_eq!(AgentChoice::Auto.candidates()[0], AgentKind::OpenSsh);
+    }
+
+    #[test]
+    fn the_agent_path_of_the_settings_wins_and_expands_the_home() {
+        assert_eq!(custom_path(), None);
+        set_path("  ~/.bitwarden-ssh-agent.sock ");
+        assert_eq!(
+            custom_path(),
+            Some(crate::paths::home_dir().join(".bitwarden-ssh-agent.sock"))
+        );
+        set_path("/run/agente.sock");
+        assert_eq!(
+            custom_path(),
+            Some(std::path::PathBuf::from("/run/agente.sock"))
+        );
+        // Sin agente en esa ruta se dice cuál se ha probado.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("no-hay-agente.sock");
+            set_path(&socket.display().to_string());
+            let error = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    match open(AgentKind::OpenSsh).await {
+                        Err(e) => format!("{e:#}"),
+                        Ok(_) => panic!("había un agente en {}", socket.display()),
+                    }
+                });
+            assert!(error.contains(&socket.display().to_string()), "{error}");
+            assert!(error.contains("la ruta de los ajustes"), "{error}");
+        }
+        // Vacía: la de siempre.
+        set_path("   ");
+        assert_eq!(custom_path(), None);
     }
 }

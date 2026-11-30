@@ -2,6 +2,7 @@
 
 pub mod auth_extras;
 pub mod backdrop_view;
+pub mod bitwarden_view;
 pub mod cast_view;
 mod containers_view;
 pub mod dashboard_view;
@@ -365,6 +366,9 @@ pub struct App {
     editors: text_editor::EditorUi,
     /// Bases de KeePass de las que salen contraseñas.
     keepass: keepass_view::KeePassUi,
+    /// Sesión de Bitwarden de la que salen contraseñas (se bloquea con el
+    /// baúl y al cerrar).
+    bitwarden: bitwarden_view::BitwardenUi,
     /// Desbloquear el baúl con el sistema (llavero, Windows Hello…).
     os_unlock: os_unlock_view::OsUnlockUi,
     /// Lo que se pide desde fuera (línea de órdenes y enlaces).
@@ -597,6 +601,7 @@ impl App {
             org: tags_view::Organizer::load(),
             editors: Default::default(),
             keepass: Default::default(),
+            bitwarden: Default::default(),
             os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
             launch: Default::default(),
             inventory: inventory_view::InventoryUi::new(),
@@ -1354,7 +1359,7 @@ impl App {
             );
         }
         // (mstsc no admite que se le dé la contraseña: ahí no se consulta.)
-        if session.keepass.is_some() && !cfg!(windows) {
+        if (session.keepass.is_some() || session.bitwarden.is_some()) && !cfg!(windows) {
             return self.open_rdp_keepass(session);
         }
         let stored = self
@@ -4640,6 +4645,7 @@ impl eframe::App for App {
         // Antes de abrir ninguna conexión en este fotograma.
         self.sync_proxy();
         crate::agent::set_choice(self.settings.agent);
+        crate::agent::set_path(&self.settings.ssh_agent_path);
         self.sync_theme(ui.ctx());
         // El idioma de los ajustes (solo cuesta una comparación).
         crate::i18n::set(crate::i18n::resolve(self.settings.language));
@@ -4759,6 +4765,7 @@ impl eframe::App for App {
         });
         self.store_secrets(secrets);
         self.keepass_poll(ui.ctx());
+        self.bitwarden_poll(ui.ctx());
         self.os_unlock_poll();
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();

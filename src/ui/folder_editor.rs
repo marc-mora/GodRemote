@@ -26,7 +26,9 @@ pub struct FolderEditor {
     passphrase: String,
     /// Entrada de KeePass de la que sale la contraseña o la passphrase.
     keepass: Option<crate::keepass::KeePassRef>,
-    keepass_ui: super::keepass_view::KeePassField,
+    /// O la de Bitwarden.
+    bitwarden: Option<crate::bitwarden::BitwardenRef>,
+    keepass_ui: super::bitwarden_view::SourceField,
     define_jumps: bool,
     jumps: Vec<Uuid>,
     hide_bar: bool,
@@ -75,6 +77,7 @@ impl FolderEditor {
             password: String::new(),
             passphrase: String::new(),
             keepass: d.keepass.clone(),
+            bitwarden: d.bitwarden.clone(),
             keepass_ui: Default::default(),
             define_jumps: d.jumps.is_some(),
             jumps: d.jumps.clone().unwrap_or_default(),
@@ -104,8 +107,18 @@ impl FolderEditor {
         if let Some(reference) = &mut keepass {
             reference.clean();
         }
+        // (Es una u otra: si hay de Bitwarden, la de KeePass sobra.)
+        let mut bitwarden = self
+            .bitwarden
+            .clone()
+            .filter(|_| self.define_auth && self.auth != AuthMethod::Agent);
+        if let Some(reference) = &mut bitwarden {
+            reference.clean();
+            keepass = None;
+        }
         FolderDefaults {
             keepass,
+            bitwarden,
             username: self.username.trim().to_string(),
             auth: self.define_auth.then_some(self.auth),
             key_path: if self.define_auth && self.auth == AuthMethod::Key {
@@ -274,6 +287,7 @@ impl FolderEditor {
                     if self.keepass_ui.ui(
                         ui,
                         &mut self.keepass,
+                        &mut self.bitwarden,
                         super::keepass_view::Purpose::Password,
                         true,
                         vault.is_some(),
@@ -331,6 +345,7 @@ impl FolderEditor {
                     if self.keepass_ui.ui(
                         ui,
                         &mut self.keepass,
+                        &mut self.bitwarden,
                         super::keepass_view::Purpose::Passphrase,
                         true,
                         vault.is_some(),
@@ -374,6 +389,9 @@ impl FolderEditor {
         if let Some(reference) = &defaults.keepass {
             reference.validate()?;
         }
+        if let Some(reference) = &defaults.bitwarden {
+            reference.validate()?;
+        }
         if let Some(jumps) = &defaults.jumps {
             for id in jumps {
                 match tree.session(*id) {
@@ -403,8 +421,10 @@ impl FolderEditor {
             let password = format!("{id}/password");
             let passphrase = format!("{id}/passphrase");
             let result = (|| -> anyhow::Result<()> {
-                // (Lo que sale de KeePass no se guarda en el baúl.)
-                match defaults.auth.filter(|_| defaults.keepass.is_none()) {
+                // (Lo que sale de KeePass o de Bitwarden no se guarda en el
+                // baúl.)
+                let external = defaults.keepass.is_some() || defaults.bitwarden.is_some();
+                match defaults.auth.filter(|_| !external) {
                     Some(AuthMethod::Password) => {
                         if !self.password.is_empty() {
                             vault.set(&password, &self.password)?;

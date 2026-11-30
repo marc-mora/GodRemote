@@ -196,6 +196,14 @@ name = "keepass"
 path = "../tests/keepass.rs"
 
 [[test]]
+name = "bitwarden"
+path = "../tests/bitwarden.rs"
+
+[[test]]
+name = "agent_path"
+path = "../tests/agent_path.rs"
+
+[[test]]
 name = "os_unlock"
 path = "../tests/os_unlock.rs"
 

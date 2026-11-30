@@ -408,6 +408,102 @@ pub fn agent_choice_ui(ui: &mut egui::Ui, choice: &mut crate::agent::AgentChoice
     ));
 }
 
+/// Rutas conocidas de los agentes SSH de los gestores de contraseñas en
+/// este sistema: (nombre, ruta).
+fn agent_examples() -> &'static [(&'static str, &'static str)] {
+    if cfg!(windows) {
+        // Los dos ocupan la tubería de OpenSSH (hay que parar su servicio).
+        &[
+            ("Bitwarden / 1Password", r"\\.\pipe\openssh-ssh-agent"),
+            ("OpenSSH", r"\\.\pipe\openssh-ssh-agent"),
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            ("Bitwarden", "~/.bitwarden-ssh-agent.sock"),
+            (
+                "Bitwarden (App Store)",
+                "~/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock",
+            ),
+            (
+                "1Password",
+                "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock",
+            ),
+        ]
+    } else {
+        &[
+            ("Bitwarden", "~/.bitwarden-ssh-agent.sock"),
+            (
+                "Bitwarden (Flatpak)",
+                "~/.var/app/com.bitwarden.desktop/data/.bitwarden-ssh-agent.sock",
+            ),
+            (
+                "Bitwarden (Snap)",
+                "~/snap/bitwarden/current/.bitwarden-ssh-agent.sock",
+            ),
+            ("1Password", "~/.1password/agent.sock"),
+        ]
+    }
+}
+
+/// Ruta del agente SSH en los ajustes: para usar el de un gestor de
+/// contraseñas (Bitwarden, 1Password…) en lugar del habitual.
+pub fn agent_path_ui(ui: &mut egui::Ui, path: &mut String) {
+    ui.horizontal(|ui| {
+        ui.label(tr("Ruta del agente SSH"));
+        ui.add(
+            egui::TextEdit::singleline(path)
+                .desired_width(250.0)
+                .hint_text(if cfg!(windows) {
+                    tr("la tubería de OpenSSH")
+                } else {
+                    tr("la de SSH_AUTH_SOCK")
+                }),
+        )
+        .on_hover_text(tr(
+            "Para usar el agente SSH de un gestor de contraseñas en lugar del habitual: el \
+             socket (en Windows, la tubería) donde escucha. Vale para los equipos con «Agente \
+             SSH» y para «Reenviar el agente SSH». Por ejemplo, Bitwarden: \
+             ~/.bitwarden-ssh-agent.sock; 1Password: ~/.1password/agent.sock (en macOS, \
+             ~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock). KeePassXC carga \
+             sus claves en el agente del sistema: con él no hace falta cambiar nada. ~ es tu \
+             carpeta personal. Es de este equipo: no se sincroniza",
+        ));
+        ui.menu_button(tr("Elegir…"), |ui| {
+            if ui
+                .button(tr("El habitual (vacío)"))
+                .on_hover_text(if cfg!(windows) {
+                    tr("La tubería del servicio ssh-agent de OpenSSH")
+                } else {
+                    tr("El de la variable SSH_AUTH_SOCK (también el de KeePassXC)")
+                })
+                .clicked()
+            {
+                path.clear();
+                ui.close();
+            }
+            for (name, example) in agent_examples() {
+                if ui.button(*name).on_hover_text(*example).clicked() {
+                    *path = example.to_string();
+                    ui.close();
+                }
+            }
+        });
+    });
+    // Un socket que no está: el gestor no está abierto o la ruta no es esa.
+    if cfg!(unix) && !path.trim().is_empty() {
+        let socket = crate::paths::expand_tilde(path);
+        if !socket.exists() {
+            ui.colored_label(
+                crate::theme::warn_color(),
+                tr(
+                    "No hay nada en esa ruta: ¿está abierto el gestor de contraseñas y su agente \
+                     SSH activado?",
+                ),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

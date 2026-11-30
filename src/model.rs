@@ -356,6 +356,10 @@ pub struct Session {
     /// KeePass y no del baúl.
     #[serde(rename = "keepass", skip_serializing_if = "Option::is_none")]
     pub keepass: Option<crate::keepass::KeePassRef>,
+    /// La contraseña (o la passphrase) sale de esta entrada de Bitwarden.
+    /// Solo se guarda su identificador; no viaja en las carpetas compartidas.
+    #[serde(rename = "bitwarden", skip_serializing_if = "Option::is_none")]
+    pub bitwarden: Option<crate::bitwarden::BitwardenRef>,
     /// Carpetas marcadas en su explorador SFTP (véase [`crate::sftp::bookmarks`]).
     #[serde(rename = "marcadores", skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<crate::sftp::bookmarks::Bookmark>,
@@ -402,6 +406,7 @@ impl Default for Session {
             tags: vec![],
             favorite: false,
             keepass: None,
+            bitwarden: None,
             bookmarks: vec![],
             tmux: None,
             notes: String::new(),
@@ -479,8 +484,9 @@ impl Session {
             return Err(tr("El puerto no es válido").into());
         }
         if self.protocol.is_ssh() {
-            // (Con KeePass, el usuario puede ser el de la entrada.)
-            if self.username.trim().is_empty() && self.keepass.is_none() {
+            // (Con KeePass o Bitwarden, el usuario puede ser el de la entrada.)
+            if self.username.trim().is_empty() && self.keepass.is_none() && self.bitwarden.is_none()
+            {
                 return Err(tr("El usuario no puede estar vacío").into());
             }
             if self.auth == AuthMethod::Key && self.key_path.trim().is_empty() {
@@ -535,6 +541,9 @@ pub struct FolderDefaults {
     /// esa autenticación.
     #[serde(rename = "keepass", skip_serializing_if = "Option::is_none")]
     pub keepass: Option<crate::keepass::KeePassRef>,
+    /// O la entrada de Bitwarden de la que sale.
+    #[serde(rename = "bitwarden", skip_serializing_if = "Option::is_none")]
+    pub bitwarden: Option<crate::bitwarden::BitwardenRef>,
     /// Saltos de los equipos que los hereden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jumps: Option<Vec<Uuid>>,
@@ -802,6 +811,7 @@ impl Tree {
                 out.key_path = d.key_path.clone();
                 if out.protocol.is_ssh() {
                     out.keepass = d.keepass.clone();
+                    out.bitwarden = d.bitwarden.clone();
                 }
                 // El certificado propio era de la clave propia.
                 out.cert_path.clear();
@@ -1202,6 +1212,7 @@ mod tests {
                 color: Some(crate::theme::Rgb::hex(0xcc3333)),
                 tags: vec![],
                 keepass: None,
+                bitwarden: None,
                 tmux: None,
             };
         }

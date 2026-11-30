@@ -1303,6 +1303,15 @@ pub struct Settings {
     /// esta máquina: no se sincronizan.
     #[serde(rename = "marcadores_locales")]
     pub local_bookmarks: Vec<crate::sftp::bookmarks::Bookmark>,
+    /// Herramienta de Bitwarden (`bw`): una ruta o un nombre que se busca en
+    /// el PATH; vacía, `bw`. Es de cada máquina: no se sincroniza.
+    #[serde(rename = "programa_bitwarden")]
+    pub bitwarden_cli: String,
+    /// Agente SSH en otra ruta (el socket o la tubería del de un gestor de
+    /// contraseñas); vacía, `SSH_AUTH_SOCK` o la tubería de OpenSSH. Es de
+    /// cada máquina: no se sincroniza.
+    #[serde(rename = "ruta_agente_ssh")]
+    pub ssh_agent_path: String,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1367,6 +1376,8 @@ impl Default for Settings {
             history: Default::default(),
             single_window: true,
             local_bookmarks: vec![],
+            bitwarden_cli: String::new(),
+            ssh_agent_path: String::new(),
         }
     }
 }
@@ -1735,6 +1746,8 @@ mod tests {
                 path: "/home/ana/proyectos".into(),
                 name: "Proyectos".into(),
             }],
+            bitwarden_cli: "~/.npm-global/bin/bw".into(),
+            ssh_agent_path: "~/.bitwarden-ssh-agent.sock".into(),
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

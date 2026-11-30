@@ -463,9 +463,10 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// Ajustes que son de cada equipo y no se sincronizan: rutas y programas
 /// locales, el servidor X (depende del sistema), el proxy (depende de la
 /// red), el agente SSH de Windows, el desbloqueo del baúl con el sistema
-/// (lo guardado está en el almacén de cada máquina) y los marcadores del
-/// panel local del explorador SFTP (son rutas de esta máquina).
-pub const LOCAL_SETTINGS: [&str; 8] = [
+/// (lo guardado está en el almacén de cada máquina), los marcadores del
+/// panel local del explorador SFTP (son rutas de esta máquina), el programa
+/// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina).
+pub const LOCAL_SETTINGS: [&str; 10] = [
     "registro",
     "editor",
     "shell_local",
@@ -474,6 +475,8 @@ pub const LOCAL_SETTINGS: [&str; 8] = [
     "agente",
     "desbloqueo_con_sistema",
     "marcadores_locales",
+    "programa_bitwarden",
+    "ruta_agente_ssh",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden
@@ -1454,6 +1457,7 @@ fn field_label(field: &str) -> &str {
         "marcadores" => tr("marcadores"),
         "busqueda" => tr("búsqueda"),
         "keepass" => "KeePass",
+        "bitwarden" => "Bitwarden",
         "inventario" => tr("inventario"),
         "tmux" => "tmux",
         "sudo_contenedores" => tr("sudo para contenedores"),

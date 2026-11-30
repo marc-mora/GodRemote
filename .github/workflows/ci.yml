@@ -86,6 +86,34 @@ jobs:
           # La demo de GTK 4 lleva un reproductor de vídeo: sin los
           # componentes básicos de GStreamer, las versiones nuevas abortan.
           sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base || true
+      # Un Vaultwarden de verdad (por HTTPS, lo único que admite bw, con un
+      # certificado propio) y la herramienta bw de Bitwarden, para la parte
+      # real de tests/bitwarden.rs. Si algo no se puede preparar, esa parte
+      # se omite sola (sin GODREMOTE_VAULTWARDEN_URL).
+      - name: Vaultwarden y bw para la prueba de Bitwarden
+        continue-on-error: true
+        run: |
+          set -e
+          dir="$RUNNER_TEMP/vaultwarden"
+          mkdir -p "$dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=127.0.0.1" \
+            -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" \
+            -keyout "$dir/key.pem" -out "$dir/cert.pem"
+          chmod 644 "$dir/key.pem"
+          docker run -d --name vaultwarden -p 127.0.0.1:8321:8321 \
+            -e ROCKET_PORT=8321 -e 'ROCKET_TLS={certs="/tls/cert.pem",key="/tls/key.pem"}' \
+            -e SIGNUPS_ALLOWED=true -e I_REALLY_WANT_VOLATILE_STORAGE=true \
+            -e DOMAIN=https://127.0.0.1:8321 -v "$dir:/tls:ro" vaultwarden/server:1.37.5
+          npm install -g @bitwarden/cli@2026.11.1 \
+            || sudo env "PATH=$PATH" npm install -g @bitwarden/cli@2026.11.1
+          bw --version
+          for i in $(seq 60); do
+            curl -sf --cacert "$dir/cert.pem" https://127.0.0.1:8321/alive && break
+            sleep 1
+          done
+          curl -sf --cacert "$dir/cert.pem" https://127.0.0.1:8321/alive
+          echo "GODREMOTE_VAULTWARDEN_URL=https://127.0.0.1:8321" >> "$GITHUB_ENV"
+          echo "NODE_EXTRA_CA_CERTS=$dir/cert.pem" >> "$GITHUB_ENV"
       - name: Formato
         run: cargo fmt --check
       - name: Pruebas, edición completa
