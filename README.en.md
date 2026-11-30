@@ -95,7 +95,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Themes** | Light or dark according to the operating system, changing along with it. Five built-in themes and a live editor for colors, fonts and font sizes, line spacing, spacing and borders. Import and export as JSON. |
 | **Terminal background** | A text, an ASCII drawing or an image behind the text, with whatever opacity you want. Per theme or per host. |
 | **Keys** | Lists the keys in `~/.ssh` and its own, with their certificates, and what is loaded in the agent; generates Ed25519 / ECDSA pairs (with an optional passphrase), imports keys and copies the public key. |
-| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. It locks itself after a while without activity and has a viewer to review and delete what is stored. It can be unlocked with the system keyring (experimentally, with Windows Hello or Touch ID). |
+| **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. It locks itself after a while without activity and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. |
 | **KeePass** | A host's password, user and TOTP can come from an entry in a KeePass database (`.kdbx`). GodRemote only reads it. |
 | **Bitwarden** | The same from a Bitwarden entry (or from your own server, such as Vaultwarden), with its official `bw` tool. The master password is asked for when connecting and is not saved. |
 | **Language** | Spanish or English: the operating system's, or the one you choose in the settings. |
@@ -1379,17 +1379,30 @@ unlocking, locking and changing the password:
 
 ### Unlocking the vault with this computer
 
-**⚙ Settings → Safeguards → Unlock the vault with this computer**, off by
-default, stores the master password in the system's secure store so that
-you do not have to type it.
+It stores the master password in the system's secure store so that you do
+not have to type it. It is off by default and can be turned on in two ways:
 
-- When you check it (with the vault open), you type the **Master password**
-  and press **Turn on**: it is checked that it opens the vault, and it is
-  saved.
+- In the **🔐 Unlock vault** and **🔐 Create credential vault** dialogs, the
+  checkbox **Use Windows Hello (fingerprint, face or PIN) next time** (on
+  Linux, **Save it in the desktop keyring so you don't have to type it
+  again**; on macOS, **Use Touch ID next time**). It only appears if the
+  system allows it. When you open the vault with the password, it is turned
+  on (on Windows, Hello asks you to confirm it once).
+- In **⚙ Settings → Safeguards**, the option **Unlock the vault with
+  Windows Hello (fingerprint, face or PIN)** (on Linux, **… with the desktop
+  keyring**; on macOS, **… with Touch ID**): when you check it, with the
+  vault open, you type the **Master password** and press **Turn on**. If the
+  system does not allow it (Windows Hello not set up, no keyring…), it is
+  disabled and the reason is shown below.
+
+Once it is on:
+
 - Every time **🔐 Unlock vault** appears (on startup, or when unlocking after
-  the inactivity lock), the system is asked to open it. If that fails or is
-  cancelled, the dialog says why, offers **🔓 With this computer** to try
-  again and lets you type the password as usual.
+  the inactivity lock), the system is asked to open it (on Windows, as soon
+  as the GodRemote window has the focus). If that fails or is cancelled, the
+  dialog says why, offers **🔓 With Windows Hello** (**🔓 With the keyring**,
+  **🔓 With Touch ID**) to try again and lets you type the password as
+  usual.
 - **Forget on this computer** (or unchecking the box) deletes what is
   stored. Changing the master password updates what is stored, or deletes it
   if it cannot; if what is stored has gone stale because the password was
@@ -1401,9 +1414,9 @@ you do not have to type it.
 - **Linux**: the desktop keyring (Secret Service), with `secret-tool`. It is
   protected by the session; there is no fingerprint. Without a keyring, the
   option is disabled, with the reason.
-- **Windows** (experimental): Windows Hello as a gate for the application;
-  the secret is encrypted with DPAPI in `vault-unlock.dpapi`, next to the
-  vault, and protected by the Windows account.
+- **Windows**: Windows Hello as a gate for the application; the secret is
+  encrypted with DPAPI in `vault-unlock.dpapi`, next to the vault, and
+  protected by the Windows account.
 - **macOS** (experimental): Touch ID or the Mac password, and the secret in
   the user's keychain.
 
@@ -2510,11 +2523,12 @@ recovered; the rest of the configuration remains intact.
   - On Linux it needs `secret-tool` (`libsecret-tools` package). If the
     keyring is locked, it is the desktop that asks for its password. KWallet
     has not been tested.
-  - Windows and macOS are experimental and have not been seen working: they
-    have only been built. On Windows, Hello is only a gate: a program
-    running under your account could decrypt what is stored. On macOS, since
-    the application is not signed with a developer identity, the keychain
-    may ask for permission again after each update.
+  - Users have seen Windows Hello working; the CI has no Hello, so there is
+    no automated test. Hello is only a gate: a program running under your
+    account could decrypt what is stored.
+  - macOS is experimental and has not been seen working: it has only been
+    built. Since the application is not signed with a developer identity,
+    the keychain may ask for permission again after each update.
   - After the inactivity lock the dialog does not open by itself (as
     before): the system is asked when you open it.
 - **KeePass**:
@@ -2734,9 +2748,8 @@ recovered; the rest of the configuration remains intact.
   the help without a console) been seen working there. Their automated tests
   do pass on all three systems, except those that need Unix servers. The
   built-in RDP is tested against a real Windows, but only with the CI's
-  automated test (see "Built-in RDP"). Unlocking the vault with Windows Hello
-  and with Touch ID is still experimental and has only been built; on macOS,
-  in addition, `ssh://` links do not reach the application. The AWS, Azure,
+  automated test (see "Built-in RDP"). Unlocking the vault with Touch ID is
+  still experimental and has only been built; on macOS, in addition, `ssh://` links do not reach the application. The AWS, Azure,
   Google Cloud and Proxmox folders have only been tested with simulated
   answers from their tools.
 

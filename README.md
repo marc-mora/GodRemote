@@ -92,7 +92,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Temas** | Claro u oscuro según el sistema operativo, y cambia con él. Cinco temas integrados y editor en vivo de colores, tipos y tamaños de letra, interlineados, separaciones y bordes. Importar y exportar en JSON. |
 | **Fondo del terminal** | Un texto, un dibujo ASCII o una imagen detrás del texto, con la opacidad que se quiera. Por tema o por equipo. |
 | **Claves** | Lista las claves de `~/.ssh` y las propias, con sus certificados, y lo que hay cargado en el agente; genera pares Ed25519 / ECDSA (con passphrase opcional), importa claves y copia la pública. |
-| **Credenciales** | Baúl cifrado con contraseña maestra (Argon2id + XChaCha20-Poly1305). Las contraseñas solo se guardan tras una autenticación correcta. Se bloquea solo tras un rato sin actividad y tiene un visor para revisar y borrar lo guardado. Se puede desbloquear con el llavero del sistema (de forma experimental, con Windows Hello o Touch ID). |
+| **Credenciales** | Baúl cifrado con contraseña maestra (Argon2id + XChaCha20-Poly1305). Las contraseñas solo se guardan tras una autenticación correcta. Se bloquea solo tras un rato sin actividad y tiene un visor para revisar y borrar lo guardado. Se puede desbloquear con Windows Hello (huella, cara o PIN), con el llavero del escritorio en Linux o, de forma experimental, con Touch ID. |
 | **KeePass** | La contraseña, el usuario y el TOTP de un equipo pueden salir de una entrada de una base KeePass (`.kdbx`). GodRemote solo la lee. |
 | **Bitwarden** | Lo mismo desde una entrada de Bitwarden (o de un servidor propio, como Vaultwarden), con su herramienta oficial `bw`. La contraseña maestra se pide al conectar y no se guarda. |
 | **Idioma** | Español o inglés: el del sistema operativo, o el que elijas en los ajustes. |
@@ -1382,16 +1382,30 @@ bloquear y cambiar la contraseña:
 
 ### Desbloquear el baúl con este equipo
 
-**⚙ Ajustes → Protecciones → Desbloquear el baúl con este equipo**,
-desactivado de fábrica, guarda la contraseña maestra en el almacén seguro del
-sistema para no tener que escribirla.
+Guarda la contraseña maestra en el almacén seguro del sistema para no tener
+que escribirla. Está desactivado de fábrica y se activa de dos formas:
 
-- Al marcarlo (con el baúl abierto) se escribe la **Contraseña maestra** y se
-  pulsa **Activar**: se comprueba que abre el baúl y se guarda.
+- En los diálogos **🔐 Desbloquear baúl** y **🔐 Crear baúl de
+  credenciales**, la casilla **Usar Windows Hello (huella, cara o PIN) la
+  próxima vez** (en Linux, **Guardarla en el llavero del escritorio para no
+  escribirla más**; en macOS, **Usar Touch ID la próxima vez**). Solo sale
+  si el sistema lo permite. Al abrir el baúl con la contraseña, se activa
+  (en Windows, Hello te pide confirmarlo una vez).
+- En **⚙ Ajustes → Protecciones**, la opción **Desbloquear el baúl con
+  Windows Hello (huella, cara o PIN)** (en Linux, **… con el llavero del
+  escritorio**; en macOS, **… con Touch ID**): al marcarla, con el baúl
+  abierto, se escribe la **Contraseña maestra** y se pulsa **Activar**. Si el
+  sistema no lo permite (Windows Hello sin configurar, sin llavero…), sale
+  desactivada y debajo se dice por qué.
+
+Una vez activado:
+
 - Cada vez que aparece **🔐 Desbloquear baúl** (al arrancar, o al
   desbloquear tras el bloqueo por inactividad) se le pide al sistema que lo
-  abra. Si falla o se cancela, el diálogo dice por qué, ofrece **🔓 Con este
-  equipo** para reintentar y deja escribir la contraseña como siempre.
+  abra (en Windows, en cuanto la ventana de GodRemote tiene el foco). Si
+  falla o se cancela, el diálogo dice por qué, ofrece **🔓 Con Windows
+  Hello** (**🔓 Con el llavero**, **🔓 Con Touch ID**) para reintentar y deja
+  escribir la contraseña como siempre.
 - **Olvidar en este equipo** (o desmarcar la casilla) borra lo guardado.
   Cambiar la contraseña maestra actualiza lo guardado, o lo borra si no
   puede; si lo guardado se ha quedado viejo porque se cambió en otro equipo,
@@ -1402,9 +1416,9 @@ sistema para no tener que escribirla.
 - **Linux**: el llavero del escritorio (Secret Service), con `secret-tool`.
   Lo protege la sesión; no hay huella. Sin llavero, la opción sale
   desactivada con el motivo.
-- **Windows** (experimental): Windows Hello como puerta de la aplicación; el
-  secreto va cifrado con DPAPI en `vault-unlock.dpapi`, junto al baúl, y lo
-  protege la cuenta de Windows.
+- **Windows**: Windows Hello como puerta de la aplicación; el secreto va
+  cifrado con DPAPI en `vault-unlock.dpapi`, junto al baúl, y lo protege la
+  cuenta de Windows.
 - **macOS** (experimental): Touch ID o la contraseña del Mac, y el secreto
   en el llavero del usuario.
 
@@ -2508,11 +2522,12 @@ recuperar; el resto de la configuración sigue intacta.
   - En Linux necesita `secret-tool` (paquete `libsecret-tools`). Si el
     llavero está bloqueado, es el escritorio quien pregunta su contraseña.
     KWallet no se ha probado.
-  - Windows y macOS son experimentales y no se han visto funcionar: solo se
-    han compilado. En Windows, Hello es solo una puerta: un programa que se
-    ejecute con tu cuenta podría descifrar lo guardado. En macOS, como la
-    aplicación no está firmada con identidad de desarrollador, el llavero
-    puede volver a pedir permiso tras cada actualización.
+  - Windows Hello lo han visto funcionar usuarios; el CI no tiene Hello, así
+    que no hay prueba automática. Hello es solo una puerta: un programa que
+    se ejecute con tu cuenta podría descifrar lo guardado.
+  - macOS es experimental y no se ha visto funcionar: solo se ha compilado.
+    Como la aplicación no está firmada con identidad de desarrollador, el
+    llavero puede volver a pedir permiso tras cada actualización.
   - Tras el bloqueo por inactividad el diálogo no se abre solo (como antes):
     se pregunta al sistema cuando lo abres.
 - **KeePass**:
@@ -2741,8 +2756,8 @@ recuperar; el resto de la configuración sigue intacta.
   consola). Sus pruebas automáticas sí pasan en los tres sistemas, salvo las
   que necesitan servidores de Unix. El RDP integrado sí se prueba contra un
   Windows de verdad, pero solo con la prueba automática del CI (véase «RDP
-  integrado»). Siguen siendo experimentales el desbloqueo del baúl con
-  Windows Hello y con Touch ID, que solo se han compilado; en macOS, además,
+  integrado»). Sigue siendo experimental el desbloqueo del baúl con Touch
+  ID, que solo se ha compilado; en macOS, además,
   los enlaces `ssh://` no llegan a la aplicación. Las carpetas de AWS,
   Azure, Google Cloud y Proxmox solo se han probado con respuestas simuladas
   de sus herramientas.

@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "godremote"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1984,6 +1984,7 @@ dependencies = [
  "objc2-local-authentication",
  "portable-pty",
  "rand 0.10.4",
+ "raw-window-handle",
  "rfd",
  "russh",
  "russh-sftp",

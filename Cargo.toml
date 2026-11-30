@@ -1,6 +1,6 @@
 [package]
 name = "godremote"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 description = "Gestor de conexiones remotas (SSH, SFTP, RDP) con árbol de equipos y baúl de credenciales"
 license = "GPL-3.0-or-later"
@@ -94,6 +94,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 # traen wgpu y russh: solo se activan más partes.
 windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
 windows-future = "0.3"
+# La ventana de GodRemote, para atarle el diálogo de Windows Hello. Ya la
+# trae eframe.
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Touch ID (LocalAuthentication) y el llavero, para desbloquear el baúl con

@@ -2,6 +2,37 @@
 //! `mod.rs`.)
 
 pub(super) const T: super::Table = &[
+    // --- Desbloqueo: opción, botón y casilla de cada sistema ----------------
+    (
+        "Desbloquear el baúl con el llavero del escritorio",
+        "Unlock the vault with the desktop keyring",
+    ),
+    ("🔓 Con el llavero", "🔓 With the keyring"),
+    (
+        "Guardarla en el llavero del escritorio para no escribirla más",
+        "Save it in the desktop keyring so you don't have to type it again",
+    ),
+    (
+        "Desbloquear el baúl con Windows Hello (huella, cara o PIN)",
+        "Unlock the vault with Windows Hello (fingerprint, face or PIN)",
+    ),
+    ("🔓 Con Windows Hello", "🔓 With Windows Hello"),
+    (
+        "Usar Windows Hello (huella, cara o PIN) la próxima vez",
+        "Use Windows Hello (fingerprint, face or PIN) next time",
+    ),
+    (
+        "Desbloquear el baúl con Touch ID",
+        "Unlock the vault with Touch ID",
+    ),
+    ("🔓 Con Touch ID", "🔓 With Touch ID"),
+    ("Usar Touch ID la próxima vez", "Use Touch ID next time"),
+    ("Recordarla en este equipo", "Remember it on this computer"),
+    (
+        "la ventana de GodRemote no está lista para Windows Hello; pulsa el botón para \
+         reintentarlo",
+        "the GodRemote window is not ready for Windows Hello; press the button to try again",
+    ),
     // --- KeePass: la referencia y los errores (keepass.rs) ---
     (
         "Indica el fichero de la base de KeePass (.kdbx)",
@@ -293,13 +324,12 @@ pub(super) const T: super::Table = &[
          maestra. A cambio, queda guardada en este equipo cifrada con tu cuenta de Windows \
          (DPAPI): Hello es solo una puerta de GodRemote, y un programa que se ejecute con tu \
          cuenta podría leerla sin pasar por él. Quien pueda usar tu sesión de este equipo podrá \
-         abrir el baúl. Experimental: en Windows no se ha visto funcionar todavía.",
+         abrir el baúl.",
         "You can open the vault with Windows Hello (fingerprint, face or PIN) without typing \
          the master password. In exchange, it is stored on this computer encrypted with your \
          Windows account (DPAPI): Hello is only a gate in GodRemote, and a program running \
          under your account could read it without going through Hello. Anyone who can use your \
-         session on this computer will be able to open the vault. Experimental: it has not been \
-         seen working on Windows yet.",
+         session on this computer will be able to open the vault.",
     ),
     (
         "Confirma con Windows Hello que eres tú…",

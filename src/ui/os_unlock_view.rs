@@ -37,7 +37,8 @@ fn experimental_tag(ui: &mut egui::Ui) {
 // En la ventana de ajustes
 // ----------------------------------------------------------------------
 
-/// La opción «Desbloquear el baúl con este equipo» de los ajustes.
+/// La opción «Desbloquear el baúl con …» de los ajustes (Windows Hello,
+/// Touch ID o el llavero del escritorio, según el sistema).
 #[derive(Default)]
 pub struct SettingsPart {
     /// Si el almacén funciona aquí: se mira al abrir la ventana.
@@ -96,7 +97,7 @@ impl SettingsPart {
             let mut on = enabled || self.confirming;
             let response = ui.add_enabled(
                 offered && (vault_open || enabled),
-                egui::Checkbox::new(&mut on, tr("Desbloquear el baúl con este equipo")),
+                egui::Checkbox::new(&mut on, tr(PLATFORM.option)),
             );
             let response = match (&problem, vault_open) {
                 (Some(reason), _) => response
@@ -178,6 +179,15 @@ pub(super) struct OsUnlockUi {
     unlocker: Unlocker,
     /// El diálogo «Desbloquear baúl» estaba abierto en el fotograma anterior.
     unlock_shown: bool,
+    /// Hay que pedir al sistema que abra el baúl en cuanto se pueda (en
+    /// Windows, cuando la ventana tenga el foco: si no, Hello no sale).
+    auto_pending: bool,
+    /// Si el almacén funciona aquí (se mira la primera vez que hace falta),
+    /// para ofrecerlo en los diálogos del baúl.
+    probe: Option<Receiver<Result<(), String>>>,
+    available: Option<bool>,
+    /// La casilla «Usar … la próxima vez» de esos diálogos.
+    remember: bool,
 }
 
 impl OsUnlockUi {
@@ -188,6 +198,52 @@ impl OsUnlockUi {
         Self {
             unlocker: Unlocker::new(os_unlock::system_store(&vault), vault, waker),
             unlock_shown: false,
+            auto_pending: false,
+            probe: None,
+            available: None,
+            remember: false,
+        }
+    }
+
+    /// Mira (una vez, sin bloquear) si el almacén del sistema funciona aquí.
+    fn check(&mut self, ctx: &egui::Context) -> bool {
+        if self.available.is_none() && self.probe.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let store = os_unlock::system_store(&crate::paths::vault_file());
+                let _ = tx.send(store.probe());
+                ctx.request_repaint();
+            });
+            self.probe = Some(rx);
+        }
+        if let Some(rx) = &self.probe
+            && let Ok(result) = rx.try_recv()
+        {
+            self.available = Some(result.is_ok());
+            self.probe = None;
+        }
+        self.available == Some(true)
+    }
+
+    /// En los diálogos de desbloquear y crear el baúl, si aún no está
+    /// activado y el sistema lo permite: la casilla para activarlo con la
+    /// contraseña que se escriba.
+    pub(super) fn offer_ui(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        if enabled || !self.check(ui.ctx()) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.remember, tr(PLATFORM.next_time))
+                .on_hover_text(tr(PLATFORM.explanation));
+            experimental_tag(ui);
+        });
+    }
+
+    /// Se ha creado el baúl con `master`: si se marcó la casilla, se activa.
+    pub(super) fn created(&mut self, enabled: bool, master: &str) {
+        if !enabled && std::mem::take(&mut self.remember) {
+            self.unlocker.enable(Zeroizing::new(master.to_string()));
         }
     }
 
@@ -211,16 +267,20 @@ impl OsUnlockUi {
             Status::Idle => {}
         }
         ui.horizontal(|ui| {
-            if ui.button(tr("🔓 Con este equipo")).clicked() {
+            if ui.button(tr(PLATFORM.button)).clicked() {
                 self.unlocker.start_unlock();
             }
             experimental_tag(ui);
         });
     }
 
-    /// Se ha abierto el baúl escribiendo `master`.
+    /// Se ha abierto el baúl escribiendo `master` (si se marcó la casilla,
+    /// se activa el desbloqueo con el sistema).
     pub(super) fn typed(&mut self, enabled: bool, master: &str) {
         self.unlocker.typed(enabled, master);
+        if !enabled && std::mem::take(&mut self.remember) {
+            self.unlocker.enable(Zeroizing::new(master.to_string()));
+        }
     }
 
     /// La contraseña maestra ha cambiado a `master`.
@@ -233,13 +293,21 @@ impl App {
     /// Se llama en cada fotograma: al aparecer el diálogo «Desbloquear
     /// baúl» (al arrancar, tras el bloqueo por inactividad…) se pide al
     /// sistema que lo abra, y se recoge lo que termine.
-    pub(super) fn os_unlock_poll(&mut self) {
+    pub(super) fn os_unlock_poll(&mut self, ctx: &egui::Context) {
         let showing = matches!(self.vault_dialog, Some(VaultDialog::Unlock { .. }));
         if showing != self.os_unlock.unlock_shown {
             self.os_unlock.unlock_shown = showing;
+            self.os_unlock.auto_pending = showing;
             if !showing {
                 self.os_unlock.unlocker.reset();
-            } else if self.settings.vault_os_unlock && self.vault.is_none() {
+            }
+        }
+        // En Windows, Hello solo sale delante de una ventana con el foco: al
+        // arrancar, el diálogo aparece antes de que la ventana lo tenga.
+        let focused = !cfg!(windows) || ctx.input(|i| i.viewport().focused) != Some(false);
+        if self.os_unlock.auto_pending && focused {
+            self.os_unlock.auto_pending = false;
+            if showing && self.settings.vault_os_unlock && self.vault.is_none() {
                 self.os_unlock.unlocker.start_unlock();
             }
         }

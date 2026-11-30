@@ -478,6 +478,16 @@ struct RecordedMacro {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Runtime) -> Self {
+        // Windows Hello tiene que atarse a la ventana de GodRemote.
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = cc.window_handle()
+                && let RawWindowHandle::Win32(window) = handle.as_raw()
+            {
+                crate::os_unlock::set_window(window.hwnd.get());
+            }
+        }
         let themes = ThemeStore::load(&crate::paths::themes_dir());
         let mut settings = Settings::load(&crate::paths::settings_file());
         settings.fix_themes(|name| themes.exists(name));
@@ -4098,9 +4108,11 @@ impl App {
                     if let Some(e) = error {
                         ui.colored_label(ui.visuals().error_fg_color, e.as_str());
                     }
-                    // Con el sistema (si está activado): en qué está.
+                    // Con el sistema (si está activado): en qué está; y si
+                    // no, la casilla para activarlo.
                     self.os_unlock
                         .unlock_dialog_ui(ui, self.settings.vault_os_unlock);
+                    self.os_unlock.offer_ui(ui, self.settings.vault_os_unlock);
                     ui.horizontal(|ui| {
                         if ui.button(tr("Desbloquear")).clicked() || enter {
                             match Vault::unlock(&path, password) {
@@ -4150,6 +4162,7 @@ impl App {
                     if let Some(e) = error {
                         ui.colored_label(ui.visuals().error_fg_color, e.as_str());
                     }
+                    self.os_unlock.offer_ui(ui, self.settings.vault_os_unlock);
                     ui.horizontal(|ui| {
                         if ui.button(tr("Crear baúl")).clicked() || enter {
                             if password.is_empty() {
@@ -4158,7 +4171,11 @@ impl App {
                                 *error = Some(tr("Las contraseñas no coinciden").into());
                             } else {
                                 match Vault::create(&path, password) {
-                                    Ok(v) => opened = Some(v),
+                                    Ok(v) => {
+                                        self.os_unlock
+                                            .created(self.settings.vault_os_unlock, password);
+                                        opened = Some(v)
+                                    }
                                     Err(e) => *error = Some(format!("{e:#}")),
                                 }
                             }
@@ -4874,7 +4891,7 @@ impl eframe::App for App {
         self.store_secrets(secrets);
         self.keepass_poll(ui.ctx());
         self.bitwarden_poll(ui.ctx());
-        self.os_unlock_poll();
+        self.os_unlock_poll(ui.ctx());
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();
         self.sync_sftp_views();

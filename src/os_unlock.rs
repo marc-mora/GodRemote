@@ -11,7 +11,7 @@
 //! - **Linux** (y demás Unix): el llavero del escritorio (Secret Service:
 //!   GNOME Keyring, KWallet) a través de `secret-tool`. No hay huella: lo
 //!   protege la sesión del usuario.
-//! - **Windows** (experimental): Windows Hello (huella, cara o PIN) como
+//! - **Windows**: Windows Hello (huella, cara o PIN) como
 //!   puerta de la aplicación; el secreto, cifrado con DPAPI (lo protege la
 //!   cuenta de Windows), en un fichero junto al baúl.
 //! - **macOS** (experimental): Touch ID o la contraseña del Mac
@@ -38,6 +38,13 @@ pub mod macos;
 pub mod secret_service;
 #[cfg(windows)]
 pub mod windows_hello;
+
+/// Windows: la ventana de GodRemote, a la que se ata el diálogo de Windows
+/// Hello (la interfaz la da al arrancar).
+#[cfg(windows)]
+pub fn set_window(hwnd: isize) {
+    windows_hello::set_window(hwnd);
+}
 
 // ----------------------------------------------------------------------
 // El almacén de cada sistema
@@ -75,6 +82,13 @@ pub struct Platform {
     pub explanation: &'static str,
     /// Lo que se enseña mientras se espera al sistema (para traducir).
     pub waiting: &'static str,
+    /// La opción de los ajustes (para traducir).
+    pub option: &'static str,
+    /// El botón del diálogo «Desbloquear baúl» (para traducir).
+    pub button: &'static str,
+    /// La casilla de los diálogos de desbloquear y crear el baúl, para
+    /// activarlo sin ir a los ajustes (para traducir).
+    pub next_time: &'static str,
     /// No se ha visto funcionar: solo se ha compilado.
     pub experimental: bool,
 }
@@ -88,6 +102,9 @@ pub const PLATFORM: Platform = Platform {
          sesión de este equipo podrá abrir el baúl. Aquí no hay huella: lo protege la sesión."
     ),
     waiting: mark!("Leyendo la contraseña maestra del llavero del escritorio…"),
+    option: mark!("Desbloquear el baúl con el llavero del escritorio"),
+    button: mark!("🔓 Con el llavero"),
+    next_time: mark!("Guardarla en el llavero del escritorio para no escribirla más"),
     experimental: false,
 };
 
@@ -99,10 +116,13 @@ pub const PLATFORM: Platform = Platform {
          maestra. A cambio, queda guardada en este equipo cifrada con tu cuenta de Windows \
          (DPAPI): Hello es solo una puerta de GodRemote, y un programa que se ejecute con tu \
          cuenta podría leerla sin pasar por él. Quien pueda usar tu sesión de este equipo podrá \
-         abrir el baúl. Experimental: en Windows no se ha visto funcionar todavía."
+         abrir el baúl."
     ),
     waiting: mark!("Confirma con Windows Hello que eres tú…"),
-    experimental: true,
+    option: mark!("Desbloquear el baúl con Windows Hello (huella, cara o PIN)"),
+    button: mark!("🔓 Con Windows Hello"),
+    next_time: mark!("Usar Windows Hello (huella, cara o PIN) la próxima vez"),
+    experimental: false,
 };
 
 #[cfg(target_os = "macos")]
@@ -117,6 +137,9 @@ pub const PLATFORM: Platform = Platform {
          funcionar todavía."
     ),
     waiting: mark!("Confirma con Touch ID o con la contraseña del Mac que eres tú…"),
+    option: mark!("Desbloquear el baúl con Touch ID"),
+    button: mark!("🔓 Con Touch ID"),
+    next_time: mark!("Usar Touch ID la próxima vez"),
     experimental: true,
 };
 
@@ -125,6 +148,9 @@ pub const PLATFORM: Platform = Platform {
     store: mark!("el almacén del sistema"),
     explanation: mark!("Este sistema no tiene un almacén seguro que GodRemote sepa usar."),
     waiting: mark!("Esperando al sistema…"),
+    option: mark!("Desbloquear el baúl con este equipo"),
+    button: mark!("🔓 Con este equipo"),
+    next_time: mark!("Recordarla en este equipo"),
     experimental: true,
 };
 

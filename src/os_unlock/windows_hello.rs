@@ -1,10 +1,12 @@
-//! Windows (experimental: solo se ha compilado, no se ha visto funcionar).
+//! Windows (lo han visto funcionar usuarios con Windows Hello; el CI no
+//! tiene Hello: allí solo se compila).
 //!
 //! - **Verificación**: Windows Hello (huella, cara o PIN) con
-//!   `Windows.Security.Credentials.UI.UserConsentVerifier`. Para una
-//!   aplicación de escritorio se usa `IUserConsentVerifierInterop`, que ata
-//!   el diálogo a la ventana de GodRemote; si no se encuentra la ventana, la
-//!   llamada normal.
+//!   `Windows.Security.Credentials.UI.UserConsentVerifier`. Una aplicación
+//!   de escritorio tiene que usar `IUserConsentVerifierInterop`, que ata el
+//!   diálogo a la ventana de GodRemote (la da la interfaz al arrancar); la
+//!   llamada sin ventana es de las aplicaciones de la tienda y en escritorio
+//!   no enseña nada.
 //! - **El secreto**: cifrado con DPAPI (`CryptProtectData`, ligado a la
 //!   cuenta de Windows del usuario) en `vault-unlock.dpapi`, junto al baúl.
 //!
@@ -13,6 +15,7 @@
 //! ejecute con esa cuenta podría descifrarlo sin pasar por Hello.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use ::windows::Security::Credentials::UI::{
     UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
@@ -83,8 +86,21 @@ fn availability() -> Result<(), String> {
     }
 }
 
-/// La ventana de GodRemote, si es la que está delante.
+/// La ventana principal de GodRemote (0: aún no se sabe).
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// La interfaz da su ventana al arrancar.
+pub fn set_window(hwnd: isize) {
+    WINDOW.store(hwnd, Ordering::Relaxed);
+}
+
+/// La ventana de GodRemote: la que dio la interfaz o, si no la dio, la que
+/// está delante si es de este proceso.
 fn own_window() -> Option<HWND> {
+    let known = WINDOW.load(Ordering::Relaxed);
+    if known != 0 {
+        return Some(HWND(known as *mut std::ffi::c_void));
+    }
     // SAFETY: llamadas sin punteros salvo `pid`, que vive en esta pila.
     unsafe {
         let window = GetForegroundWindow();
@@ -101,18 +117,24 @@ fn own_window() -> Option<HWND> {
 fn verify(reason: &str) -> Result<(), LoadError> {
     let message = HSTRING::from(format!("GodRemote: {reason}"));
     let failed = |e| LoadError::Failed(windows_error(e));
-    let operation: IAsyncOperation<UserConsentVerificationResult> = match own_window() {
-        Some(window) => {
-            let interop =
-                ::windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
-                    .map_err(failed)?;
-            // SAFETY: `window` es una ventana de este proceso y el tipo
-            // pedido es el que devuelve esta llamada.
-            unsafe { interop.RequestVerificationForWindowAsync(window, &message) }
-                .map_err(failed)?
-        }
-        None => UserConsentVerifier::RequestVerificationAsync(&message).map_err(failed)?,
+    // Una aplicación de escritorio tiene que dar su ventana: la llamada sin
+    // ventana (`RequestVerificationAsync`) es de las aplicaciones de la
+    // tienda, y en escritorio no llega a enseñar el diálogo.
+    let Some(window) = own_window() else {
+        return Err(LoadError::Failed(
+            tr(
+                "la ventana de GodRemote no está lista para Windows Hello; pulsa el botón para \
+                reintentarlo",
+            )
+            .into(),
+        ));
     };
+    let interop = ::windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
+        .map_err(failed)?;
+    // SAFETY: `window` es una ventana de este proceso y el tipo pedido es el
+    // que devuelve esta llamada.
+    let operation: IAsyncOperation<UserConsentVerificationResult> =
+        unsafe { interop.RequestVerificationForWindowAsync(window, &message) }.map_err(failed)?;
     match operation.join().map_err(failed)? {
         UserConsentVerificationResult::Verified => Ok(()),
         UserConsentVerificationResult::Canceled => Err(LoadError::Cancelled),
