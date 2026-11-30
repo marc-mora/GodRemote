@@ -61,6 +61,9 @@ const SUSPEND_GAP: u64 = 5 * 60;
 /// Al volver de la suspensión la red tarda un poco: se espera esto antes de
 /// la consulta que tocara.
 const RESUME_GRACE: u64 = 60;
+/// Diferencia hacia atrás del reloj que no se tiene por un reloj atrasado
+/// (véase `Record::is_due`).
+const CLOCK_SLACK: u64 = 10 * 60;
 /// Tamaño máximo de la cabecera de respuesta que se lee.
 #[cfg(any(test, feature = "aviso-versiones"))]
 const MAX_HEAD: usize = 16 * 1024;
@@ -253,8 +256,12 @@ impl Record {
 
     /// ¿Toca volver a preguntar?
     fn is_due(&self, now: u64) -> bool {
-        // (Un reloj que ha ido hacia atrás no bloquea la consulta.)
-        now < self.checked || now < self.failed || now >= self.next_due()
+        // (Un reloj que ha ido hacia atrás no bloquea la consulta. Unos
+        // minutos de diferencia no cuentan: otra instancia puede haber
+        // escrito una consulta un instante posterior a la hora que se leyó,
+        // y no por eso hay que volver a preguntar.)
+        let back = |at: u64| at > now.saturating_add(CLOCK_SLACK);
+        back(self.checked) || back(self.failed) || now >= self.next_due()
     }
 
     /// Junta lo que sabe otra copia (la del disco, que puede haber escrito
@@ -671,9 +678,10 @@ struct Options {
 async fn run(shared: Arc<Shared>, options: Options, waker: Waker) {
     let mut scheduler = Scheduler::new(options.grace);
     loop {
-        let now = (options.clock)();
-        // Lo que hayan visto otras instancias mientras tanto.
+        // Lo que hayan visto otras instancias mientras tanto (y la hora,
+        // después: lo escrito antes de leerla nunca es «del futuro»).
         let disk = Record::load(&options.path);
+        let now = (options.clock)();
         let (ask, changed) = {
             let mut state = shared.lock();
             let changed = state.record.merge(&disk);

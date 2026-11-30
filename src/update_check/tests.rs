@@ -145,8 +145,10 @@ fn checks_are_spaced_a_day_apart() {
     assert_eq!(Record::load(&path), record);
     assert!(!record.is_due(1_000_000 + 3600));
     assert!(record.is_due(1_000_000 + 24 * 3600));
-    // Si el reloj va hacia atrás, también.
-    assert!(record.is_due(999_999));
+    // Si el reloj va hacia atrás, también (pero no por unos segundos: otra
+    // instancia puede haber escrito justo después de leer la hora).
+    assert!(!record.is_due(999_999));
+    assert!(record.is_due(1_000_000 - 3600));
 }
 
 #[test]
