@@ -20,13 +20,16 @@ mod menu_editor;
 mod rdp;
 mod rdp_extra;
 mod remote_editor;
+mod server_bar_hosts;
 mod server_details;
+mod settings_window;
 mod sftp_extra;
 mod sftp_panes;
 mod shortcuts;
 mod sync;
 mod tags;
 mod terminal_extra;
+mod terminal_select;
 mod tmux;
 mod tree_look;
 mod ui_main;
@@ -34,6 +37,7 @@ mod ui_tools;
 mod ui_views;
 mod unlock;
 mod update_notice;
+mod vault_reuse;
 mod window_look;
 mod workspaces;
 
@@ -58,13 +62,16 @@ pub(super) fn tables() -> &'static [Table] {
         rdp::T,
         rdp_extra::T,
         remote_editor::T,
+        server_bar_hosts::T,
         server_details::T,
+        settings_window::T,
         sftp_extra::T,
         sftp_panes::T,
         shortcuts::T,
         sync::T,
         tags::T,
         terminal_extra::T,
+        terminal_select::T,
         tmux::T,
         tree_look::T,
         ui_main::T,
@@ -72,6 +79,7 @@ pub(super) fn tables() -> &'static [Table] {
         ui_views::T,
         unlock::T,
         update_notice::T,
+        vault_reuse::T,
         window_look::T,
         workspaces::T,
     ]
