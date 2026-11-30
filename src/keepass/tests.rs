@@ -117,7 +117,20 @@ fn write_sample(file: &Path, master: &str, key_file: Option<&[u8]>, web_password
     }
     let mut out = Vec::new();
     db.save(&mut out, key).unwrap();
+    // La base se relee cuando cambian su tamaño o su fecha. En Windows el
+    // reloj de los ficheros avanza a saltos de unos 15 ms y la base cifrada
+    // puede quedar del mismo tamaño: al reescribirla en la misma prueba, la
+    // fecha nueva se adelanta a mano para que no coincida con la anterior.
+    let before = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     std::fs::write(file, out).unwrap();
+    if let Some(before) = before {
+        let written = std::fs::File::options().write(true).open(file).unwrap();
+        if written.metadata().unwrap().modified().unwrap() <= before {
+            written
+                .set_modified(before + std::time::Duration::from_secs(1))
+                .unwrap();
+        }
+    }
     Sample {
         file: file.to_path_buf(),
         web,
