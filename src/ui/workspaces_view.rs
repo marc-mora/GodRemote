@@ -538,7 +538,17 @@ impl App {
                 .map(|t| t.title.clone())
                 .unwrap_or_default()
         };
-        let tabs: Vec<String> = ids.iter().map(title).collect();
+        // (Las sueltas se reabren en su propia ventana: se dice.)
+        let tabs: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                if self.detach.has(*id) {
+                    trf!("{pestana} (en otra ventana)", pestana = title(id))
+                } else {
+                    title(id)
+                }
+            })
+            .collect();
         let active = ids
             .get(snapshot.active)
             .map(title)

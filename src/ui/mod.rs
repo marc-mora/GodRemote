@@ -10,6 +10,7 @@ mod containers_view;
 mod credentials_view;
 pub mod dashboard_view;
 pub mod desktop_view;
+mod detach;
 mod diagnostics_view;
 pub mod editor;
 pub mod fleet_view;
@@ -141,6 +142,8 @@ enum TabAction {
     Close(usize),
     CloseOthers(usize),
     CloseRight(usize),
+    /// Llevarla a su propia ventana (véase `detach`).
+    Detach(usize),
 }
 
 /// Reconexión automática de un terminal cuya conexión se cayó.
@@ -209,6 +212,9 @@ pub struct SavedTab {
         skip_serializing_if = "Option::is_none"
     )]
     pub left: Option<Uuid>,
+    /// Iba suelta, en su propia ventana (véase `detach`).
+    #[serde(default, rename = "suelta", skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
 }
 
 enum VaultDialog {
@@ -415,6 +421,8 @@ pub struct App {
     workspaces: workspaces_view::WorkspacesUi,
     /// Diagnósticos de conexión abiertos.
     diagnostics: diagnostics_view::DiagnosticsUi,
+    /// Pestañas sueltas, cada una en su propia ventana.
+    detach: detach::DetachUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -662,6 +670,7 @@ impl App {
             containers: Default::default(),
             workspaces: workspaces_view::WorkspacesUi::load(),
             diagnostics: Default::default(),
+            detach: Default::default(),
         }
     }
 
@@ -1079,7 +1088,9 @@ impl App {
                 continue;
             };
             let (output, bell) = term.take_activity();
-            let visible = index == self.active || (split_visible && tiles.contains(&index));
+            let visible = index == self.active
+                || (split_visible && tiles.contains(&index))
+                || self.detach.is_shown(tab.id);
             if visible || !notify {
                 tab.unseen = false;
                 tab.rang = false;
@@ -1239,6 +1250,7 @@ impl App {
                     TabKind::Sftp(view) => view.left_session(),
                     _ => None,
                 },
+                detached: self.detach.has(tab.id),
             });
             ids.push(tab.id);
         }
@@ -1306,6 +1318,10 @@ impl App {
         // Y un explorador, el servidor de su panel izquierdo.
         if let Some(left) = tab.left {
             self.open_left_pane(id, left);
+        }
+        // Y su ventana, si iba suelta.
+        if tab.detached {
+            self.detach_by_id(id);
         }
         Some(id)
     }
@@ -2144,7 +2160,9 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, tab)| {
-                matches!(tab.kind, TabKind::Terminal(_)) && self.split.includes(tab.id)
+                matches!(tab.kind, TabKind::Terminal(_))
+                    && self.split.includes(tab.id)
+                    && !self.detach.has(tab.id)
             })
             .map(|(index, _)| index)
             .take(MAX_TILES)
@@ -2159,7 +2177,7 @@ impl App {
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, tab)| matches!(tab.kind, TabKind::Terminal(_)))
+            .filter(|(_, tab)| matches!(tab.kind, TabKind::Terminal(_)) && !self.detach.has(tab.id))
             .map(|(i, tab)| (tab.id, format!("{}. {}", i + 1, tab.title)))
             .collect();
         let label = if self.split.enabled {
@@ -2264,6 +2282,7 @@ impl App {
                     icon,
                     status,
                     mark,
+                    elsewhere: self.detach.has(tab.id),
                 }
             })
             .collect();
@@ -2277,6 +2296,13 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, tab) in self.tabs.iter().enumerate() {
+                        // Las sueltas van en su ventana: aquí no ocupan sitio.
+                        if self.detach.has(tab.id) {
+                            rects
+                                .push(egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO));
+                            continue;
+                        }
+                        let why_not = detach::why_not(tab, self.detach.available());
                         let (icon, color) = tab_badge(tab, ui.visuals());
                         let scope = ui.scope(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
@@ -2381,8 +2407,13 @@ impl App {
                             if resp.drag_started() {
                                 self.tab_drag = Some(tab.id);
                             }
+                            let mut detach_chosen = false;
                             resp.context_menu(|ui| {
-                                let last = self.tabs.len() - 1;
+                                // (Sin contar las sueltas, que no están en la
+                                // barra.)
+                                let own = |j: &usize| !self.detach.has(self.tabs[*j].id);
+                                let before = (0..i).any(|j| own(&j));
+                                let after = (i + 1..self.tabs.len()).any(|j| own(&j));
                                 let mut item = |ui: &mut egui::Ui, text: &str, a: TabAction| {
                                     if ui.button(text).clicked() {
                                         action = Some(a);
@@ -2391,19 +2422,20 @@ impl App {
                                 };
                                 item(ui, tr("✏ Renombrar…"), TabAction::Rename(i));
                                 item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                detach_chosen = detach::menu_entry(ui, why_not);
                                 ui.separator();
-                                ui.add_enabled_ui(i > 0, |ui| {
+                                ui.add_enabled_ui(before, |ui| {
                                     item(ui, tr("Mover al principio"), TabAction::MoveFirst(i));
                                 });
-                                ui.add_enabled_ui(i < last, |ui| {
+                                ui.add_enabled_ui(after, |ui| {
                                     item(ui, tr("Mover al final"), TabAction::MoveLast(i));
                                 });
                                 ui.separator();
                                 item(ui, tr("Cerrar"), TabAction::Close(i));
-                                ui.add_enabled_ui(last > 0, |ui| {
+                                ui.add_enabled_ui(before || after, |ui| {
                                     item(ui, tr("Cerrar las demás"), TabAction::CloseOthers(i));
                                 });
-                                ui.add_enabled_ui(i < last, |ui| {
+                                ui.add_enabled_ui(after, |ui| {
                                     item(
                                         ui,
                                         tr("Cerrar las de la derecha"),
@@ -2411,6 +2443,9 @@ impl App {
                                     );
                                 });
                             });
+                            if detach_chosen {
+                                action = Some(TabAction::Detach(i));
+                            }
                             if resp.middle_clicked()
                                 || chrome::close_button(ui)
                                     .on_hover_text(tr("Cerrar pestaña"))
@@ -2438,7 +2473,8 @@ impl App {
                 rects.clone()
             });
         if let Some(i) = strip.pick {
-            activate = Some(i);
+            // (Si va suelta, se trae al frente su ventana.)
+            self.show_tab(i);
         }
         if let Some(i) = activate {
             self.active = i;
@@ -2477,9 +2513,15 @@ impl App {
         };
         if !ui.input(|i| i.pointer.primary_down()) {
             self.tab_drag = None;
+            // Soltada lejos de la barra: a su propia ventana.
+            self.drop_tab_out(id);
             return;
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        // Sacada de la barra no se reordena: se ofrece desacoplarla.
+        if self.drag_tab_out(ui, id, rects) {
+            return;
+        }
         let (Some(from), Some(pointer)) = (
             self.tabs.iter().position(|t| t.id == id),
             ui.input(|i| i.pointer.latest_pos()),
@@ -2544,14 +2586,20 @@ impl App {
             TabAction::MoveFirst(i) => self.move_tab(i, 0),
             TabAction::MoveLast(i) => self.move_tab(i, self.tabs.len().saturating_sub(1)),
             TabAction::Close(i) => self.request_close(&[i]),
+            // (Las sueltas no están en la barra: no se cuentan.)
             TabAction::CloseOthers(i) => {
-                let others: Vec<usize> = (0..self.tabs.len()).filter(|j| *j != i).collect();
+                let others: Vec<usize> = (0..self.tabs.len())
+                    .filter(|j| *j != i && !self.detach.has(self.tabs[*j].id))
+                    .collect();
                 self.request_close(&others);
             }
             TabAction::CloseRight(i) => {
-                let right: Vec<usize> = (i + 1..self.tabs.len()).collect();
+                let right: Vec<usize> = (i + 1..self.tabs.len())
+                    .filter(|j| !self.detach.has(self.tabs[*j].id))
+                    .collect();
                 self.request_close(&right);
             }
+            TabAction::Detach(i) => self.detach_tab(i, None),
         }
     }
 
@@ -2730,6 +2778,7 @@ impl App {
             );
         }
         self.workspace_palette_items(&mut items);
+        self.detach_palette_items(&mut items);
         // (Con sus etiquetas: la paleta también busca por ellas.)
         let tag_labels = crate::tags::labels(&self.tree);
         for (id, path) in self.tree.session_paths() {
@@ -2801,8 +2850,8 @@ impl App {
         match action {
             PaletteAction::SwitchTab(id) => {
                 if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
-                    self.active = index;
-                    self.focus_active_terminal();
+                    // (Si va suelta, se trae al frente su ventana.)
+                    self.show_tab(index);
                 }
             }
             PaletteAction::Connect(id) => {
@@ -2894,16 +2943,9 @@ impl App {
                     self.request_close(&[self.active]);
                 }
             }
+            // (Las sueltas no cuentan: van en su ventana.)
             Command::NextTab | Command::PreviousTab => {
-                let count = self.tabs.len();
-                if count > 1 {
-                    self.active = if command == Command::NextTab {
-                        (self.active + 1) % count
-                    } else {
-                        (self.active + count - 1) % count
-                    };
-                    self.focus_active_terminal();
-                }
+                self.cycle_tabs(command == Command::NextTab);
             }
             Command::XServer => {
                 self.xhost.server();
@@ -2911,6 +2953,7 @@ impl App {
                     self.active = index;
                 }
             }
+            Command::DetachTab | Command::AttachTab => self.detach_command(command),
         }
     }
 
@@ -4911,6 +4954,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.painted();
+        // Las pestañas sueltas (véase `detach`).
+        self.detach_begin(ui.ctx());
         // Los atajos de los snippets se miran antes de que el terminal vea
         // las teclas.
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
@@ -5078,6 +5123,7 @@ impl eframe::App for App {
             if self.tabs.is_empty() {
                 self.welcome(ui);
             } else {
+                self.fix_active();
                 self.tab_bar(ui);
                 ui.separator();
                 self.content_size = ui.available_size();
@@ -5086,6 +5132,8 @@ impl eframe::App for App {
                 let tiles = self.split_tiles();
                 if tiles.len() >= 2 && tiles.contains(&self.active) {
                     self.split_view_ui(ui, &tiles);
+                } else if self.detached_only_ui(ui) {
+                    // Todas van sueltas: lo dice la ventana principal.
                 } else {
                     // El color de la carpeta o del equipo, bien a la vista
                     // sobre lo que se está escribiendo.
@@ -5318,14 +5366,20 @@ impl eframe::App for App {
         self.sync_window_ui(&ctx);
         self.share_window_ui(&ctx);
         self.inventory_window_ui(&ctx);
-        self.palette_ui(&ctx);
+        if self.shows_dialog(detach::Dialog::Palette, None) {
+            self.palette_ui(&ctx);
+        }
         self.editor_dialogs_ui(&ctx);
-        self.close_confirm_ui(&ctx);
+        if self.shows_dialog(detach::Dialog::Close, None) {
+            self.close_confirm_ui(&ctx);
+        }
         self.workspaces_ui(&ctx);
         self.quit_guard(&ctx);
         self.launch_ui(&ctx);
         self.recorded_macro_ui(&ctx);
-        self.snippet_prompt_ui(&ctx);
+        if self.shows_dialog(detach::Dialog::Snippet, None) {
+            self.snippet_prompt_ui(&ctx);
+        }
         if let Some(editor) = &mut self.folder_editor {
             match editor.show(&ctx, &mut self.tree, &mut self.vault) {
                 FolderResult::Open => {}
@@ -5342,7 +5396,11 @@ impl eframe::App for App {
         self.confirm_delete_ui(&ctx);
         self.rdp_prompt_ui(&ctx);
         self.vault_dialog_ui(&ctx);
-        self.prompt_ui(&ctx);
+        if self.shows_dialog(detach::Dialog::Prompt, None) {
+            self.prompt_ui(&ctx);
+        }
+        // Las ventanas de las pestañas sueltas, dentro de este fotograma.
+        self.detached_windows_ui(&ctx);
     }
 }
 

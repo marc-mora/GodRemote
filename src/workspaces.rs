@@ -397,6 +397,7 @@ mod tests {
                 title: None,
                 tmux: None,
                 left: None,
+                detached: false,
             },
             label: label.into(),
         }

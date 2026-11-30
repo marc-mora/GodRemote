@@ -4,7 +4,9 @@
 //! tiene un botón con la lista de todas para saltar a una.
 //!
 //! Lo que hay dentro de cada pestaña (título, estado, menú, cerrar…) lo
-//! dibuja quien llama; aquí solo se maneja el desplazamiento.
+//! dibuja quien llama; aquí solo se maneja el desplazamiento. La lista
+//! incluye también las pestañas sueltas, que van en su propia ventana
+//! (`detach`): salen marcadas y al elegirlas se trae su ventana al frente.
 
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 
 use super::chrome::{self, Icon};
 use crate::i18n::tr;
+use crate::trf;
 
 /// Una pestaña tal como sale en la lista de todas.
 pub(super) struct Entry {
@@ -21,6 +24,8 @@ pub(super) struct Entry {
     pub status: Color32,
     /// Marca de la pestaña (campana, aviso…), delante del icono.
     pub mark: &'static str,
+    /// Va suelta, en otra ventana.
+    pub elsewhere: bool,
 }
 
 /// La pestaña activa: su posición en la fila y su identificador.
@@ -350,7 +355,14 @@ fn list_button(
             // Hueco a la izquierda para el punto de estado.
             let texts: Vec<String> = entries
                 .iter()
-                .map(|e| format!("     {}{} {}", e.mark, e.icon, e.title))
+                .map(|e| {
+                    let text = format!("     {}{} {}", e.mark, e.icon, e.title);
+                    if e.elsewhere {
+                        trf!("{pestana} (en otra ventana)", pestana = text)
+                    } else {
+                        text
+                    }
+                })
                 .collect();
             // Tan ancha como el título más largo, dentro de un límite (los
             // más largos se recortan).
@@ -374,7 +386,12 @@ fn list_button(
                 .show(ui, |ui| {
                     for (index, (entry, text)) in entries.iter().zip(texts).enumerate() {
                         let selected = active == Some(index);
-                        let row = ui.add(egui::Button::selectable(selected, text));
+                        let mut row = ui.add(egui::Button::selectable(selected, text));
+                        if entry.elsewhere {
+                            row = row.on_hover_text(tr(
+                                "Va en su propia ventana: al pulsarla, se trae al frente",
+                            ));
+                        }
                         let dot = egui::pos2(
                             row.rect.left() + ui.spacing().button_padding.x + 4.0,
                             row.rect.center().y,

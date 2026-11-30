@@ -10,6 +10,7 @@ mod bitwarden;
 mod checks;
 mod containers;
 mod credentials;
+mod detach;
 mod diagnostics;
 mod ftp;
 mod images;
@@ -46,6 +47,7 @@ pub(super) fn tables() -> &'static [Table] {
         checks::T,
         containers::T,
         credentials::T,
+        detach::T,
         diagnostics::T,
         ftp::T,
         images::T,

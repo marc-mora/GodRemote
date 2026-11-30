@@ -50,6 +50,10 @@ pub enum Command {
     Workspaces,
     /// La ventana «Acerca de».
     About,
+    /// Llevar la pestaña activa a su propia ventana, o devolverla a la
+    /// principal (véase `detach`).
+    DetachTab,
+    AttachTab,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

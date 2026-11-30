@@ -296,9 +296,11 @@ impl App {
         let mut attention = false;
         let mut wake: Option<Duration> = None;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            // Se está mirando: la pestaña se ve y la ventana está delante.
-            let watched =
-                focused && (index == self.active || (split_visible && tiles.contains(&index)));
+            // Se está mirando: la pestaña se ve y la ventana está delante
+            // (la suya, si va suelta).
+            let watched = (focused
+                && (index == self.active || (split_visible && tiles.contains(&index))))
+                || self.detach.is_focused(tab.id);
             if watched {
                 tab.alert = None;
             }

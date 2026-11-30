@@ -10,9 +10,10 @@
 //! (sesiones conectadas, ficheros sin guardar…).
 //!
 //! De fábrica, activada en Windows y desactivada en Linux; en macOS no se
-//! ofrece (se quedan los botones del sistema). Solo afecta a la ventana
-//! principal: las ventanas sueltas del servidor X llevan la barra del
-//! sistema.
+//! ofrece (se quedan los botones del sistema). La usan la ventana principal
+//! y las de las pestañas sueltas (`detach`), cada una con lo suyo (véase
+//! [`TitleBar::begin_with`]); las ventanas sueltas del servidor X llevan la
+//! barra del sistema.
 //!
 //! Con poco ancho, la barra de herramientas se compacta (menos separación y
 //! relleno, y sin el nombre de la aplicación) para dejar sitio a los
@@ -79,14 +80,22 @@ pub(super) struct TitleBar {
     pub active: bool,
     maximized: bool,
     fullscreen: bool,
+    /// Dónde guarda lo suyo entre fotogramas (uno por ventana).
+    id: Id,
 }
 
 impl TitleBar {
     /// Al principio de cada fotograma: pide al sistema quitar o poner su
     /// barra si el ajuste ha cambiado.
     pub(super) fn begin(ctx: &Context, settings: &Settings) -> Self {
-        let wanted = wanted(settings);
-        let mut memory: Memory = ctx.data(|d| d.get_temp(memory_id())).unwrap_or_default();
+        Self::begin_with(ctx, wanted(settings), memory_id())
+    }
+
+    /// Lo mismo para otra ventana (la de una pestaña suelta), dentro de su
+    /// fotograma: `wanted`, sin la barra del sistema; `id`, propio de esa
+    /// ventana (lo que se recuerda entre fotogramas es de cada una).
+    pub(super) fn begin_with(ctx: &Context, wanted: bool, id: Id) -> Self {
+        let mut memory: Memory = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
         match memory.applied {
             // La ventana ya se creó así (véase `main.rs`).
             None => memory.applied = Some(wanted),
@@ -96,7 +105,7 @@ impl TitleBar {
             }
             Some(_) => {}
         }
-        ctx.data_mut(|d| d.insert_temp(memory_id(), memory));
+        ctx.data_mut(|d| d.insert_temp(id, memory));
         let (maximized, fullscreen) = ctx.input(|i| {
             let v = i.viewport();
             (v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
@@ -105,6 +114,7 @@ impl TitleBar {
             active: wanted && !fullscreen,
             maximized,
             fullscreen,
+            id,
         }
     }
 
@@ -130,7 +140,7 @@ impl TitleBar {
     /// y, si hace de barra de título, los botones de la ventana y el
     /// arrastre.
     pub(super) fn toolbar(&self, ui: &mut Ui, add_toolbar: impl FnOnce(&mut Ui, Fit)) {
-        let id = memory_id();
+        let id = self.id;
         let mut memory: Memory = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
         // El panel entero, antes de que lo que no quepa lo ensanche.
         let panel = ui.max_rect().intersect(ui.clip_rect());
@@ -205,7 +215,7 @@ impl TitleBar {
             let blocked = !ui.ctx().memory(|m| m.allows_interaction(ui.layer_id()));
             let drag = if blocked {
                 let free = Rect::from_min_max(bar.min, pos2(buttons.left(), bar.bottom()));
-                on_top(ui.ctx(), "drag_on_top", free, Sense::click())
+                on_top(ui.ctx(), self.id, "drag_on_top", free, Sense::click())
             } else {
                 drag.expect("la barra de título está activa")
             };
@@ -257,7 +267,7 @@ impl TitleBar {
             },
             (Icon::Close, tr("Cerrar")),
         ];
-        egui::Area::new(memory_id().with("buttons"))
+        egui::Area::new(self.id.with("buttons"))
             .order(Order::Tooltip)
             .fixed_pos(rect.min)
             .constrain(false)
@@ -270,7 +280,7 @@ impl TitleBar {
                         vec2(BUTTON_WIDTH, rect.height()),
                     );
                     let response = ui
-                        .interact(rect, memory_id().with(("button", n)), Sense::click())
+                        .interact(rect, self.id.with(("button", n)), Sense::click())
                         .on_hover_text(hover);
                     let pressed = response.is_pointer_button_down_on();
                     let lit = response.hovered() || pressed;
@@ -317,7 +327,7 @@ impl TitleBar {
                 .noninteractive
                 .bg_stroke
                 .color;
-            ctx.layer_painter(LayerId::new(Order::Tooltip, memory_id().with("border")))
+            ctx.layer_painter(LayerId::new(Order::Tooltip, self.id.with("border")))
                 .rect_stroke(
                     window,
                     0.0,
@@ -332,7 +342,7 @@ impl TitleBar {
             Rect::from_min_max(pos2(window.max.x - BORDER, window.min.y), window.max),
         ];
         for (n, strip) in strips.into_iter().enumerate() {
-            let edge = on_top(ctx, ("edge", n), strip, Sense::click_and_drag());
+            let edge = on_top(ctx, self.id, ("edge", n), strip, Sense::click_and_drag());
             let Some(pos) = edge.hover_pos() else {
                 continue;
             };
@@ -351,11 +361,12 @@ impl TitleBar {
 /// los diálogos modales).
 fn on_top(
     ctx: &Context,
+    id: Id,
     salt: impl std::hash::Hash + std::fmt::Debug,
     rect: Rect,
     sense: Sense,
 ) -> egui::Response {
-    egui::Area::new(memory_id().with(salt))
+    egui::Area::new(id.with(salt))
         .order(Order::Tooltip)
         .fixed_pos(rect.min)
         .constrain(false)
