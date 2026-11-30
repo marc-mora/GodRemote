@@ -812,6 +812,12 @@ pub struct TerminalView {
     pub font_delta: f32,
     scroll_accum: f32,
     want_focus: bool,
+    /// El menú del botón derecho estaba abierto en el fotograma anterior: al
+    /// cerrarse, el teclado vuelve al terminal.
+    menu_was_open: bool,
+    /// El menú se acaba de cerrar: en el fotograma siguiente, si nadie más
+    /// tiene el teclado (no se ha pulsado en otro campo), vuelve aquí.
+    refocus_after_menu: bool,
     /// Botón pulsado mientras la aplicación remota controla el ratón.
     mouse_down: Option<u8>,
     mouse_cell: (u16, u16),
@@ -910,6 +916,8 @@ impl TerminalView {
             font_delta: 0.0,
             scroll_accum: 0.0,
             want_focus: true,
+            menu_was_open: false,
+            refocus_after_menu: false,
             mouse_down: None,
             mouse_cell: (0, 0),
             recording: None,
@@ -1889,6 +1897,9 @@ impl TerminalView {
             response.request_focus();
             self.want_focus = false;
         }
+        if std::mem::take(&mut self.refocus_after_menu) && ui.memory(|m| m.focused().is_none()) {
+            response.request_focus();
+        }
         // Si la aplicación remota pide el ratón (htop, mc, vim…) se le envían
         // los eventos; con Mayús pulsada se vuelve a la selección local.
         let mouse_mode = self.parser.screen().mouse_protocol_mode();
@@ -2188,7 +2199,7 @@ impl TerminalView {
         let first = |action| keymap.first(action);
         // (Si la aplicación remota usa el ratón, el clic derecho es suyo.)
         let menu_response = if app_mouse { None } else { Some(&response) };
-        menu_response.map(|r| {
+        let shown = menu_response.map(|r| {
             keys::context_popup(r, right_click && !right_paste).show(|ui| {
                 // Sobre una imagen: copiarla o guardarla.
                 self.images_menu(ui);
@@ -2237,6 +2248,14 @@ impl TerminalView {
                 self.integration_menu(ui);
             })
         });
+        // Al cerrarse el menú (por una entrada o pulsando fuera), el teclado
+        // vuelve al terminal sin tener que pulsar en él.
+        let menu_open = matches!(shown, Some(Some(_)));
+        if self.menu_was_open && !menu_open {
+            self.refocus_after_menu = true;
+            ui.ctx().request_repaint();
+        }
+        self.menu_was_open = menu_open;
         if let Some(url) = open_link {
             self.open_link(&url);
         }
