@@ -100,7 +100,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Bitwarden** | Lo mismo desde una entrada de Bitwarden (o de un servidor propio, como Vaultwarden), con su herramienta oficial `bw`. La contraseña maestra se pide al conectar y no se guarda. |
 | **Idioma** | Español o inglés: el del sistema operativo, o el que elijas en los ajustes. |
 | **Terminal local** | Con la shell que elijas: PowerShell, cmd, WSL o Git Bash en Windows; bash, zsh, fish… en Linux y macOS. |
-| **Versión nueva** | En la edición completa, avisa en la barra de estado cuando se publica una versión nueva (como mucho una consulta a GitHub al día; se puede desactivar). **ℹ Acerca de** enseña la versión, la edición y la licencia. |
+| **Versión nueva** | En la edición completa, avisa en la barra de estado cuando se publica una versión nueva (como mucho una consulta a GitHub al día; se puede desactivar). **⚙ Ajustes → Acerca de** enseña la versión, la edición y la licencia. |
 
 ## Compilar y ejecutar
 
@@ -209,8 +209,8 @@ de una a otra.
 A la 0.65.1 le faltan varios endurecimientos frente a servidores SSH
 maliciosos publicados entre la 0.65.2 y la 0.65.4. Si no usas el RDP
 integrado ni FTP, o te conectas a servidores en los que no confías del todo,
-usa la edición reforzada. **⚙ Ajustes** dice qué edición y qué versión de la
-librería estás usando; en la completa, además, permite desactivar el RDP
+usa la edición reforzada. **⚙ Ajustes → Acerca de** dice qué edición y qué versión de la
+librería estás usando, y **Escritorio remoto y X11**, también; en la completa, además, permite desactivar el RDP
 integrado para que RDP se abra siempre con el cliente externo (eso cambia el
 cliente, no la librería).
 
@@ -260,7 +260,7 @@ segunda edición.
     sigue seleccionado al soltar `Mayús`, hasta que se pulse en la
     aplicación.
   - Los atajos, el botón derecho y la selección se ajustan en **⚙ Ajustes →
-    Teclado** (véase «Paleta de órdenes y atajos»).
+    Teclado y ratón** (véase «Paleta de órdenes y atajos»).
 - En las pestañas: **arrastra** una para cambiarla de sitio, **doble clic**
   para renombrarla (Intro guarda, Escape cancela), clic central para
   cerrarla y **clic derecho** para duplicarla, llevarla al principio o al
@@ -282,6 +282,41 @@ segunda edición.
     teclas, que el sistema local no deja capturar. En RDP, **Ctrl+Alt+Fin**
     también envía Ctrl+Alt+Supr, como en el cliente de Windows.
 
+### Ajustes
+
+**⚙ Ajustes** abre una ventana con las categorías a la izquierda (con su
+icono; al pasar el ratón se ve qué contiene cada una) y el contenido de la
+elegida a la derecha, con su propio desplazamiento:
+
+| Categoría | Qué contiene |
+|-----------|--------------|
+| General | Idioma, reabrir las pestañas al arrancar, Protecciones (las preguntas antes de pegar y de cerrar), Actualizaciones (aviso de versión nueva y **Comprobar ahora**) y los enlaces `ssh://`, `sftp://`… |
+| Apariencia | Temas y letra (**🎨 Temas…**), barra de título integrada (no en macOS), pestañas con salida nueva y marcas del árbol |
+| Terminal | Terminal local, portapapeles del servidor (OSC 52), marcas de las órdenes e imágenes |
+| Resaltado y enlaces | Direcciones web y palabras resaltadas |
+| Teclado y ratón | Atajos, el botón derecho que pega, copiar al seleccionar, caracteres de palabra y, en macOS, la tecla Opción |
+| Conexiones | Reconexión, keepalive, agente SSH y proxy de salida |
+| Escritorio remoto y X11 | Cliente RDP, librería SSH, distribución de teclado del RDP y aplicaciones gráficas (X11) |
+| Ficheros y registros | Editor de los ficheros remotos y registro de sesiones |
+| Baúl y seguridad | Bloqueo del baúl, desbloqueo con el sistema y Bitwarden |
+| Barra del servidor | Mostrarla bajo los terminales SSH y **Elegir qué muestra…** (la configuración general) |
+| Menú | Organizar la barra de arriba |
+| Sincronización y copias | Importar y copias de seguridad, sincronización entre tus equipos y carpetas compartidas |
+| Acerca de | Versión, edición, autor, licencia, enlaces y **Buscar actualizaciones** |
+
+- **Buscador**: arriba del todo, o con `Ctrl+F` (`⌘F` en macOS) con el foco
+  en la ventana de ajustes. Al escribir se ven todos los apartados que
+  coinciden, agrupados por categoría; la columna de la izquierda cuenta
+  cuántos hay en cada una. Pulsar el título de una categoría lleva a ella.
+  Escape o la **✕** borran lo escrito y vuelven a la categoría de antes.
+- Busca por el principio de las palabras, sin distinguir mayúsculas ni
+  tildes, en el idioma en uso, en el original en español y por sinónimos
+  («contraseña» lleva al baúl, «fuente» a los temas). Si no hay nada, dice
+  «Nada coincide».
+- La ventana es redimensionable (880×620 la primera vez) y recuerda la
+  categoría elegida también entre arranques (ajuste `categoria_ajustes`, de
+  cada equipo, que no se sincroniza).
+
 ### Muchas pestañas y barra de título integrada
 
 **Cuando las pestañas no caben** en la fila, se desplazan sin que aparezca
@@ -300,7 +335,7 @@ estado y su icono; un clic salta a la elegida. La cruz de cerrar de cada
 pestaña sale apagada hasta pasar el ratón.
 
 **Barra de título integrada**: es el ajuste del mismo nombre de
-**⚙ Ajustes**, debajo de **Idioma**. Viene activado de fábrica en Windows;
+**⚙ Ajustes → Apariencia → Ventana**. Viene activado de fábrica en Windows;
 en Linux está disponible pero apagado, y en macOS no se ofrece. Se cambia en
 caliente, sin reiniciar. Con él activado:
 
@@ -317,7 +352,10 @@ caliente, sin reiniciar. Con él activado:
 
 **Con poco ancho** (con barra integrada o sin ella), la barra de arriba
 primero se compacta, luego deja de mostrar el nombre «GodRemote» y, si aun
-así no cabe, pasa a dos filas: no queda ningún botón oculto.
+así no cabe, pasa a dos filas: no queda ningún botón oculto. La barra deja
+el mismo espacio encima que debajo, así que el texto queda centrado y no
+pegado al borde de la pantalla o de la ventana (también en las ventanas
+desacopladas).
 
 ### Pestañas en ventanas propias
 
@@ -374,7 +412,7 @@ Los de fábrica llevan Mayús o una tecla que la shell no usa con Ctrl:
 `Ctrl+W`, `Ctrl+T` y las demás combinaciones de la shell siguen llegando al
 terminal.
 
-**⚙ Ajustes → Teclado → Atajos de teclado** enseña cada acción con sus
+**⚙ Ajustes → Teclado y ratón → Atajos de teclado** enseña cada acción con sus
 combinaciones:
 
 - **Cambiar…** espera la combinación siguiente y sustituye las que tenga la
@@ -411,7 +449,7 @@ derecho.
 La paleta, los menús y las ayudas enseñan los atajos asignados. Se guardan en
 `settings.json` (clave `teclado`) y viajan con la sincronización.
 
-En el mismo apartado de **⚙ Ajustes → Teclado** hay tres opciones más:
+En la misma categoría, **⚙ Ajustes → Teclado y ratón**, hay tres opciones más:
 
 - **El botón derecho pega en el terminal** (apagado de fábrica): pega como en
   PuTTY, con el aviso de varias líneas, y el menú del terminal pasa a
@@ -437,7 +475,7 @@ Opción+3 = #, Opción+1 = |, Opción+º = \, Opción+ç = }…
   remoto lo teclea con su distribución.
 - Mientras tanto, ningún atajo con Alt (de la aplicación, del terminal o de
   los snippets) actúa con Opción+letra, número, signo o espacio. Si se
-  asigna uno así en **⚙ Ajustes → Teclado**, sale un aviso ⚠.
+  asigna uno así en **⚙ Ajustes → Teclado y ratón**, sale un aviso ⚠.
 - El ajuste **Tecla Opción (macOS)**, que solo sale en macOS, ofrece
   **Escribe caracteres (@, #, €…)** (de fábrica) o **Funciona como Meta
   (Esc+tecla)**, para los atajos de Emacs y de bash: Opción+b envía `Esc b`
@@ -462,7 +500,9 @@ arriba como un árbol que se puede cambiar; la barra se actualiza al momento.
   grupo «Configuraciones» con Temas, Ajustes y Herramientas dentro.
 - **➕ Acción…** añade cualquier acción de la paleta (vista dividida,
   bloquear el baúl, **ℹ Acerca de**, nuevo snippet…), con buscador; **➕
-  Separador** pone una raya.
+  Separador** pone una raya. «ℹ Acerca de» ya no está de fábrica en
+  **🛠 Herramientas**: vive en **⚙ Ajustes → Acerca de**, y una barra
+  guardada que lo tenga sigue funcionando.
 - Con el botón derecho sobre una fila: mover arriba o abajo, sacar del
   grupo, meter en otro, ocultar, cambiar el nombre o el icono y borrar. Los
   botones de fábrica no se borran, solo se ocultan.
@@ -506,7 +546,7 @@ godremote --help                         # (o --ayuda) la ayuda; --version, la v
 - **Una sola ventana**: si GodRemote ya está abierto con la misma carpeta de
   datos, la nueva invocación le pasa los destinos y termina; la ventana
   abierta abre las pestañas y pide atención al sistema. Se desactiva en
-  **⚙ Ajustes → Enlaces ssh://, sftp://… y línea de órdenes → Abrir los
+  **⚙ Ajustes → General → Enlaces ssh://, sftp://… y línea de órdenes → Abrir los
   enlaces en la ventana que ya esté abierta** (activado de fábrica).
   `godremote` sin destinos abre otra ventana, como siempre.
 - **Registrar los enlaces en el sistema** (en esa misma sección): **Usar
@@ -538,7 +578,8 @@ godremote --help                         # (o --ayuda) la ayuda; --version, la v
   oscurece o se aclara lo justo para que se distinga del fondo (un
   contraste de 3:1).
 
-Las dos preguntas se pueden quitar en **⚙ Ajustes**.
+Las dos preguntas se pueden quitar en **⚙ Ajustes → General →
+Protecciones**.
 
 ### Diagnóstico de conexión
 
@@ -689,7 +730,7 @@ saltos: no recorre puertos ni redes.
   - Al pasar el ratón sale «Por salto: bastion ➡ interno», con el camino
     completo, incluidos los saltos que necesita cada salto. Si los saltos son
     de la carpeta, debajo dice de cuál: Saltos de la carpeta «Producción».
-  - Las marcas se quitan en **⚙ Ajustes → Árbol de equipos → Marcar en el
+  - Las marcas se quitan en **⚙ Ajustes → Apariencia → Árbol de equipos → Marcar en el
     árbol el protocolo y los equipos que conectan por salto**. Este ajuste se
     sincroniza.
 - Los nombres de equipos y carpetas que no caben se cortan con «…» y salen
@@ -875,13 +916,13 @@ Además de la contraseña y la clave privada:
   Nunca se envía dos veces el mismo código: si acabas de abrir otra conexión
   al mismo equipo, se espera al siguiente.
 - **Agente SSH y Pageant**: «Agente SSH» usa el agente de OpenSSH y, en
-  Windows, también Pageant (PuTTY). **⚙ Ajustes → Conexión → Agente SSH**
+  Windows, también Pageant (PuTTY). **⚙ Ajustes → Conexiones → Agente SSH**
   (solo aparece en Windows) elige entre automático (OpenSSH y, si no está o
   no tiene claves, Pageant), solo OpenSSH o solo Pageant. El reenvío del
   agente (`ssh -A`) usa el mismo. **🔑 Claves** lista lo que hay cargado en
   el agente. Lo de Pageant compila para Windows, pero no se ha ejecutado
   (véase «Limitaciones conocidas»).
-- **Agente SSH de un gestor de contraseñas**: **⚙ Ajustes → Conexión → Ruta
+- **Agente SSH de un gestor de contraseñas**: **⚙ Ajustes → Conexiones → Ruta
   del agente SSH** es el socket (en Windows, la tubería) que se usa en lugar
   de `SSH_AUTH_SOCK` o de la tubería de OpenSSH. Vale para «Agente SSH» y
   para «Reenviar el agente SSH».
@@ -905,7 +946,7 @@ Además de la contraseña y la clave privada:
 
 ### Proxy de salida
 
-Si la red no deja salir directamente, **⚙ Ajustes → Proxy de salida** hace
+Si la red no deja salir directamente, **⚙ Ajustes → Conexiones → Proxy de salida** hace
 que la primera conexión hacia cada equipo pase por un proxy **HTTP**
 (`CONNECT`) o **SOCKS5**, con usuario y contraseña si los pide (la
 contraseña se guarda en el baúl). Vale para SSH, SFTP, Telnet, VNC y RDP
@@ -921,7 +962,7 @@ integrado, para el primer salto de una cadena y para los túneles del gestor.
 ### Servidor X integrado
 
 GodRemote trae su propio servidor X, escrito en Rust: no hay que instalar
-ni arrancar nada aparte. En **⚙ Ajustes → Aplicaciones gráficas (X11)** se
+ni arrancar nada aparte. En **⚙ Ajustes → Escritorio remoto y X11 → Aplicaciones gráficas (X11)** se
 elige entre el **servidor X integrado** (por defecto en Windows) y el **del
 sistema** (por defecto en Linux y macOS: el escritorio, VcXsrv, Xming,
 XQuartz…).
@@ -958,7 +999,7 @@ Con el integrado:
   `127.0.0.1`; la pestaña muestra el `DISPLAY` que hay que usar (por ejemplo,
   desde WSL o desde un terminal local).
 - **Cada aplicación en su ventana** (experimental): en **⚙ Ajustes →
-  Aplicaciones gráficas (X11) → Aplicaciones** se elige «en una pestaña»
+  Escritorio remoto y X11 → Aplicaciones gráficas (X11) → Aplicaciones** se elige «en una pestaña»
   (por defecto) o «cada una en su ventana». Con lo segundo, cada ventana de
   las aplicaciones remotas sale como una ventana más del sistema, con su
   título y su marco: se mueve, se redimensiona y se cierra como cualquier
@@ -1022,7 +1063,7 @@ reservar está acotada.
     que no tiene tecla propia viajan como caracteres Unicode.
   - Los atajos (`Ctrl+C`, `Ctrl+V`, `Ctrl+Z`, `Alt+letra`) usan la tecla de
     esa letra en la distribución.
-  - En **⚙ Ajustes → Escritorio remoto (RDP) y librería SSH → Distribución
+  - En **⚙ Ajustes → Escritorio remoto y X11 → Escritorio remoto (RDP) y librería SSH → Distribución
     de teclado para RDP** se elige otra para todos los equipos; de fábrica es
     **La de este equipo**. Es de cada máquina: no se sincroniza.
   - En la ficha de cada equipo RDP, fila **Teclado**, se elige una para ese
@@ -1079,13 +1120,14 @@ pasa (con sus saltos y su autenticación, heredada o propia), el tipo (`-L`,
 - **Iniciarlo al abrir GodRemote** lo arranca solo (después de desbloquear el
   baúl, para no pedir contraseñas que ya están guardadas).
 - Si la conexión se cae, el túnel se vuelve a levantar solo con las mismas
-  esperas y el mismo límite de intentos que los terminales (**⚙ Ajustes**).
+  esperas y el mismo límite de intentos que los terminales (**⚙ Ajustes →
+  Conexiones**).
 - Los túneles se guardan en `tunnels.json` y entran en la copia de seguridad.
 
 ### Barra de información del servidor
 
 Bajo cada terminal SSH hay una barra con el estado del servidor. El engranaje
-de la propia barra (o **⚙ Ajustes → Barra de información del servidor**) abre
+de la propia barra (o **⚙ Ajustes → Barra del servidor → Elegir qué muestra…**) abre
 sus ajustes:
 
 - **Qué se muestra y en qué orden**: nombre de la sesión, nombre del servidor,
@@ -1433,7 +1475,8 @@ mosaico, el panel de estado de una carpeta y un túnel del gestor.
   el historial, resalta las coincidencias y salta entre ellas con Intro y
   Mayús+Intro.
 - **⏺ Registrar** guarda en un fichero de texto lo que vaya mostrando el
-  terminal, sin colores ni secuencias de escape. En **⚙ Ajustes** se puede
+  terminal, sin colores ni secuencias de escape. En **⚙ Ajustes → Ficheros y
+  registros** se puede
   pedir que se registre siempre, con la hora en cada línea, y elegir la
   carpeta. Para guardar la sesión con sus tiempos y volver a verla, véase
   «Grabar y reproducir sesiones».
@@ -1441,12 +1484,13 @@ mosaico, el panel de estado de una carpeta y un túnel del gestor.
   solo, con esperas crecientes, conservando lo que había en pantalla. No se
   reintenta si lo que falla es la contraseña o la clave, ni si cierras tú la
   sesión. Con GodRemote minimizado, las conexiones caídas se reintentan
-  igual. Se ajusta (o se desactiva) en **⚙ Ajustes**, donde también se
-  puede pedir que al arrancar se reabran las pestañas de la última vez.
+  igual. Se ajusta (o se desactiva) en **⚙ Ajustes → Conexiones**; en
+  **General** se puede pedir que al arrancar se reabran las pestañas de la
+  última vez.
 
 ### Mantener viva la conexión (keepalive)
 
-En **⚙ Ajustes → Conexión**, la fila **Mantener viva la conexión: cada [N]
+En **⚙ Ajustes → Conexiones → Conexión**, la fila **Mantener viva la conexión: cada [N]
 s; darla por perdida tras [M] sin respuesta**. De fábrica, cada 30 s y
 perdida tras 4: unos 150 s sin recibir nada.
 
@@ -1559,13 +1603,13 @@ grupo). `kubectl` va siempre sin sudo.
   propio (OSC 8)».
 - **Palabras resaltadas**: `error`, `failed`, `denied`… salen en rojo;
   `warning`, `timeout`… en amarillo; `ok`, `success`, `done`… en verde. En
-  **⚙ Ajustes** se cambian las listas, se añaden reglas con su color (uno
+  **⚙ Ajustes → Resaltado y enlaces** se cambian las listas, se añaden reglas con su color (uno
   de la paleta del tema o uno propio) o se apaga todo. Solo cuentan las
   palabras enteras, sin distinguir mayúsculas, y lo que el servidor ya haya
   coloreado se deja como está.
 - **Actividad**: una pestaña de terminal que recibe salida mientras miras
   otra se destaca; si además ha sonado la campana, lleva un 🔔. Se quita al
-  abrirla, y se puede desactivar en **⚙ Ajustes**.
+  abrirla, y se puede desactivar en **⚙ Ajustes → Apariencia → Pestañas**.
 
 ### Portapapeles desde el servidor (OSC 52)
 
@@ -1575,7 +1619,7 @@ copiado N caracteres al portapapeles». El servidor nunca puede leerlo: las
 peticiones de lectura no se contestan. Vale en los terminales SSH, Telnet,
 locales y de puerto serie.
 
-En **⚙ Ajustes → Terminal: portapapeles del servidor y órdenes →
+En **⚙ Ajustes → Terminal → Terminal: portapapeles del servidor y órdenes →
 Portapapeles desde el servidor (OSC 52)** se elige:
 
 - **Permitir** (de fábrica).
@@ -1600,7 +1644,7 @@ servidor: con lo de fábrica (`external`), tmux no lo reenvía.
   otro sitio».
 - Los enlaces siguen al texto al desplazarse, al redimensionar y en el
   historial.
-- Si se desmarca **⚙ Ajustes → Terminal: enlaces y palabras resaltadas →
+- Si se desmarca **⚙ Ajustes → Resaltado y enlaces →
   Reconocer las direcciones web**, tampoco hay enlaces OSC 8.
 - Dentro de tmux (3.4 o posterior) hace falta
   `set -as terminal-features ',xterm-256color:hyperlinks'` en el
@@ -1619,7 +1663,7 @@ Si la shell marca sus órdenes:
   una orden.
 - Una marca en el margen izquierdo de cada indicador dice cómo terminó su
   orden: verde con código 0, roja con otro. Al pasar el ratón: «La orden
-  terminó con error (código 2)». Se quita en **⚙ Ajustes → Terminal:
+  terminó con error (código 2)». Se quita en **⚙ Ajustes → Terminal → Terminal:
   portapapeles del servidor y órdenes → Marcar en el margen cómo terminó
   cada orden**.
 - Sin marcas, esas entradas del menú salen desactivadas con una ayuda, y el
@@ -1688,7 +1732,7 @@ muestra las suyas.
   como imagen) y **Guardar imagen…** (en PNG).
 - Las grabaciones (`.cast`) guardan las imágenes y el reproductor las
   muestra.
-- Se quitan en **⚙ Ajustes → Terminal: imágenes → Mostrar imágenes en el
+- Se quitan en **⚙ Ajustes → Terminal → Terminal: imágenes → Mostrar imágenes en el
   terminal (sixel, kitty, iTerm2)** (activado de fábrica). Desactivado, las
   imágenes se descartan y el terminal no anuncia que entiende sixel. Se
   sincroniza.
@@ -1761,7 +1805,7 @@ en algo que parece un indicador o una pregunta.
   **asciicast v2** (`.cast`, el formato de asciinema). Se graba lo que el
   terminal muestra y sus cambios de tamaño, no lo que se teclea. Empieza con
   lo que haya en pantalla, va a la carpeta de los registros y se detiene
-  sola al llegar a 1 GB. En **⚙ Ajustes → Registro de sesiones** se puede
+  sola al llegar a 1 GB. En **⚙ Ajustes → Ficheros y registros → Registro de sesiones** se puede
   pedir que se graben siempre todas.
 - **🛠 Herramientas → Reproducir una grabación…** abre un `.cast` propio o
   de asciinema (versiones 2 y 3) en una ventana; el menú lista las últimas
@@ -1806,7 +1850,8 @@ bloquear y cambiar la contraseña:
   contraseña maestra. Los secretos de equipos que ya no existen se marcan y
   se pueden borrar de una vez. Ahí están también las credenciales guardadas
   (véase «Credenciales guardadas del baúl»).
-- **Bloqueo**: en **⚙ Ajustes → Protecciones** hay dos opciones:
+- **Bloqueo**: en **⚙ Ajustes → Baúl y seguridad → Bloqueo del baúl** hay dos
+  opciones:
   - **Bloquear el baúl tras [N] min sin actividad** (de fábrica, 15 minutos
     sin teclado ni ratón en GodRemote);
   - **Bloquear el baúl solo al cerrar GodRemote**: entonces nada más lo
@@ -1830,7 +1875,7 @@ que escribirla. Está desactivado de fábrica y se activa de dos formas:
   escribirla más**; en macOS, **Usar Touch ID la próxima vez**). Solo sale
   si el sistema lo permite. Al abrir el baúl con la contraseña, se activa
   (en Windows, Hello te pide confirmarlo una vez).
-- En **⚙ Ajustes → Protecciones**, la opción **Desbloquear el baúl con
+- En **⚙ Ajustes → Baúl y seguridad**, la opción **Desbloquear el baúl con
   Windows Hello (huella, cara o PIN)** (en Linux, **… con el llavero del
   escritorio**; en macOS, **… con Touch ID**): al marcarla, con el baúl
   abierto, se escribe la **Contraseña maestra** y se pulsa **Activar**. Si el
@@ -1981,7 +2026,7 @@ cambia el baúl de Bitwarden. No habla con el servidor por su cuenta ni usa
   sesión, porque puede pedir la verificación en dos pasos: si no la hay, lo
   dice y ofrece **Abrir un terminal con «bw login»** (en una pestaña de
   terminal local; al terminar, **Reintentar**).
-- **⚙ Ajustes → Bitwarden → Herramienta bw**: la ruta de `bw` (o 📂 para
+- **⚙ Ajustes → Baúl y seguridad → Bitwarden → Herramienta bw**: la ruta de `bw` (o 📂 para
   elegirla); vacía, la del PATH. Es de cada máquina y no se sincroniza.
   **Comprobar** enseña la versión, el servidor, la cuenta y si está
   bloqueado; si lo desbloqueó GodRemote, aparece **Bloquear Bitwarden**.
@@ -2021,7 +2066,7 @@ sesión de `bw`, en «Seguridad».
 
 ### Terminal local
 
-**💻 Terminal local** abre la shell elegida en **⚙ Ajustes → Terminal
+**💻 Terminal local** abre la shell elegida en **⚙ Ajustes → Terminal → Terminal
 local** (por defecto, la del sistema). La flecha de al lado ofrece las demás
 shells encontradas en el equipo —PowerShell, cmd, WSL y Git Bash en Windows;
 bash, zsh, fish… en Linux y macOS— para abrir una en una sola pestaña. En
@@ -2127,7 +2172,8 @@ los ajustes también se puede escribir cualquier orden, por ejemplo
 ### SFTP: editar y seguir al terminal
 
 - **📝** abre el fichero remoto seleccionado con el editor de tu equipo (el
-  asociado en el sistema, o el que indiques en **⚙ Ajustes**, por ejemplo
+  asociado en el sistema, o el que indiques en **⚙ Ajustes → Ficheros y
+  registros**, por ejemplo
   `code -w` o `notepad`). Cada vez que lo guardes se sube solo; el panel
   muestra los ficheros en edición y cuándo se subieron. Para editarlo dentro
   de GodRemote, véase «Editor de ficheros remotos».
@@ -2241,7 +2287,7 @@ equipo, GodRemote lo abre en una pestaña propia:
 
 ### Importar equipos y copia de seguridad
 
-**⚙ Ajustes → Importar equipos o hacer una copia…**:
+**⚙ Ajustes → Sincronización y copias → Importar equipos o hacer una copia…**:
 
 - **OpenSSH**: un equipo por cada `Host` de `~/.ssh/config`, con su
   `HostName`, `User`, `Port`, `IdentityFile` y `ProxyJump` (como saltos).
@@ -2265,7 +2311,7 @@ configuración actual, por si hay que volver atrás.
 
 ![Sincronización de la configuración a través de una carpeta replicada](docs/sincronizacion.png)
 
-**⚙ Ajustes → Sincronización entre mis equipos…** (también en la paleta y,
+**⚙ Ajustes → Sincronización y copias → Sincronización entre mis equipos…** (también en la paleta y,
 una vez activa, pulsando el indicador 🔄 de la barra de estado). Elige una
 carpeta que ya repliques entre tus equipos (Dropbox, OneDrive, Syncthing, una
 unidad de red, un repositorio que gestiones tú) y una contraseña de
@@ -2320,7 +2366,7 @@ sincronización, la misma en todos.
 
 ### Compartir una carpeta de equipos con compañeros
 
-**⚙ Ajustes → Carpetas compartidas con compañeros…** (o la paleta).
+**⚙ Ajustes → Sincronización y copias → Carpetas compartidas con compañeros…** (o la paleta).
 
 - **Publicar**: elige una carpeta tuya, el fichero de destino (en un recurso
   al que lleguen tus compañeros) y una contraseña compartida. Se publican
@@ -2355,7 +2401,7 @@ sincronización, la misma en todos.
 La interfaz está en español y en inglés. De fábrica usa el idioma del sistema
 operativo (español si el sistema está en español, catalán, gallego, euskera o
 asturiano; inglés en cualquier otro caso) y se cambia en **⚙ Ajustes →
-Idioma**, al momento y sin reiniciar. Los nombres de los temas integrados,
+General → Idioma**, al momento y sin reiniciar. Los nombres de los temas integrados,
 los ficheros de configuración y lo que ya esté escrito en un terminal o en un
 registro no cambian con el idioma.
 
@@ -2378,7 +2424,7 @@ página de descargas.
   `/etc/ssl` en Linux): así funciona tras un proxy de empresa que inspecciona
   HTTPS.
 
-En **⚙ Ajustes → Protecciones**, junto a **Avisar cuando haya una versión
+En **⚙ Ajustes → General → Actualizaciones**, junto a **Avisar cuando haya una versión
 nueva**, están el botón **Comprobar ahora** (pregunta al momento, también
 con el aviso desactivado) y una línea de estado. Por ejemplo:
 
@@ -2391,11 +2437,11 @@ con el aviso desactivado) y una línea de estado. Por ejemplo:
 Debajo van el detalle técnico, la hora del último intento y la del
 siguiente.
 
-**🛠 Herramientas → ℹ Acerca de** (o «ℹ Acerca de» en la paleta) muestra el
-icono, la versión, la edición y la librería SSH, el autor, la licencia
+**⚙ Ajustes → Acerca de** (o «ℹ Acerca de» en la paleta, que abre los ajustes
+en esa categoría) muestra el icono, la versión, la edición y la librería SSH, el autor, la licencia
 (GPL-3.0-or-later) y los enlaces a la página del proyecto y a las descargas.
 Su botón **Buscar actualizaciones** pregunta en el acto; el resultado sale
-en la misma ventana y también actualiza `version.json` y la barra de estado.
+ahí mismo y también actualiza `version.json` y la barra de estado.
 
 La edición «SSH reforzada» no hace esta consulta. En los ajustes y en
 «Acerca de» lo explica con una frase y un enlace a las descargas; allí el
@@ -2417,7 +2463,7 @@ Para asignar un atajo, pulsa **Asignar…** y a continuación la combinación de
 teclas. Vale cualquiera con Ctrl o Alt y las teclas de función (F1–F12),
 solas o con Mayús, también con el Ctrl de la derecha (véase «Paleta de
 órdenes y atajos»); no valen una letra sola, Ctrl+C, Ctrl+V y Ctrl+X ni las
-combinaciones de una acción de **⚙ Ajustes → Teclado**, y dos snippets no
+combinaciones de una acción de **⚙ Ajustes → Teclado y ratón**, y dos snippets no
 pueden compartir atajo. Los atajos actúan cuando el teclado está
 en un terminal conectado, y tienen prioridad sobre lo que esa combinación
 signifique en la shell (por eso convienen Ctrl+Alt+letra, Ctrl+Mayús+letra o
@@ -2495,7 +2541,7 @@ recuperar; el resto de la configuración sigue intacta.
   nada. El certificado se comprueba con las autoridades de Mozilla que trae
   el programa y con las del sistema (para funcionar tras un proxy de empresa
   que inspecciona HTTPS); solo esta consulta usa las del sistema. Se
-  desactiva en **⚙ Ajustes → Protecciones → Avisar cuando haya una versión
+  desactiva en **⚙ Ajustes → General → Actualizaciones → Avisar cuando haya una versión
   nueva**. La edición «SSH reforzada» no lo lleva: no incluye TLS y no hace
   ninguna conexión por su cuenta.
 - **Telnet, VNC y FTP sin cifrar no cifran nada**: úsalos solo en redes de
@@ -2857,7 +2903,7 @@ recuperar; el resto de la configuración sigue intacta.
 - **Reconexión automática**: solo en terminales; en Telnet no se distingue
   un corte de un cierre normal y no se reintenta. De fábrica hace 6 intentos
   (unos 2 minutos): tras una suspensión con una VPN lenta puede rendirse; se
-  puede subir hasta 50 en **⚙ Ajustes**. Mientras una reconexión espera a
+  puede subir hasta 50 en **⚙ Ajustes → Conexiones**. Mientras una reconexión espera a
   que se desbloquee el baúl, la cabecera de la pestaña sigue diciendo
   «Reconectando en 1 s (intento N de M)». La reconexión con GodRemote minimizado no se ha
   probado con una minimización real (ni en Windows, macOS o Wayland).
@@ -3137,6 +3183,15 @@ recuperar; el resto de la configuración sigue intacta.
   - Sin probar: «Exportar informe…» a mano; el proxy de salida (también con
     FTP), Telnet y serie con un servidor o un dispositivo reales (solo con
     servidores falsos); KeePass y el segundo factor dentro del diagnóstico.
+- **Ventana de ajustes**:
+  - El buscador encuentra los apartados por sus títulos, casillas, botones
+    y unas palabras clave, no por los textos de ayuda que salen al pasar el
+    ratón. Enseña el apartado entero, y las secciones plegables (los atajos,
+    el editor del menú) no se despliegan solas.
+  - El tamaño de la ventana se recuerda mientras GodRemote está abierto, no
+    entre arranques (la categoría elegida, sí).
+  - `Ctrl+F` solo lleva al buscador con el foco en la ventana de ajustes; en
+    un terminal sigue siendo del terminal.
 - **Atajos de teclado**:
   - Los de la aplicación también los captura GodRemote en un escritorio
     remoto, que no los recibe.
@@ -3167,7 +3222,7 @@ recuperar; el resto de la configuración sigue intacta.
     flechas, Tab) lleva Alt, pero se suelta tras cada pulsación: un Alt+Tab
     repetido manteniendo Opción no queda pulsado entre teclas.
   - En el editor de snippets no se avisa de que un atajo Opción+tecla no
-    actuará en macOS; solo en **⚙ Ajustes → Teclado**.
+    actuará en macOS; solo en **⚙ Ajustes → Teclado y ratón**.
 - **AltGr en Windows**: si Windows presenta AltGr como Ctrl+Alt (Ctrl y Alt
   pulsados de verdad, o una distribución en la que no se detecta AltGr), el
   sistema de ventanas no entrega el carácter y no se escribe nada.
@@ -3653,7 +3708,9 @@ reforzada», es decir, contra russh 0.65.4.
   la orden que repasa los discos ejecutada en `sh`); y la reutilización de
   contraseñas de otros equipos (qué entra en la lista, convertir, copiar,
   carpetas que heredan, fallo al guardar el árbol, carpetas compartidas y
-  sincronización).
+  sincronización); y el buscador de los ajustes (tildes, mayúsculas,
+  principio de palabra, sinónimos, inglés y original, que cada apartado
+  tiene su categoría y que pintar una categoría no cambia ningún ajuste).
 - `tests/auth_methods.rs`: contraseña y keyboard-interactive contra un
   servidor SSH en el propio proceso.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
@@ -3998,9 +4055,15 @@ src/
                   sftp_view/panes.rs (otro servidor a la izquierda; ya no
                   hay sftp_view/copy.rs), text_editor/area.rs (área de texto
                   del editor), server_bar/panels.rs (paneles de detalle),
-                  update_view.rs y about_view.rs («Acerca de»), detach.rs
+                  update_view.rs y about_view.rs («Acerca de», que en la
+                  0.12 se pinta dentro de los ajustes), detach.rs
                   (pestañas en ventanas propias), menu_bar.rs y
-                  menu_editor.rs (barra de arriba y su editor)
+                  menu_editor.rs (barra de arriba y su editor); y de la
+                  0.12, settings_view/ (categorías, buscador y apartados de
+                  los ajustes), option_key_view.rs (tecla Opción),
+                  server_bar/hosts.rs y summary.rs (barra por equipo y
+                  resumen de avisos) y credentials_view/reuse.rs
+                  (reutilizar contraseñas de otros equipos)
 ```
 
 ## Privacidad
@@ -4016,7 +4079,7 @@ se reintenta a los 15 minutos, a la hora y luego cada 6 horas), pregunta a
 `github.com` cuál es la última versión publicada, sin enviar ningún dato
 tuyo; no descarga ni instala nada. El certificado se comprueba con las
 autoridades de Mozilla y con las del sistema. Se desactiva en **⚙ Ajustes →
-Protecciones → Avisar cuando haya una versión nueva**, el instalador de
+General → Actualizaciones → Avisar cuando haya una versión nueva**, el instalador de
 Windows lo explica antes de instalar y la edición «SSH reforzada» no hace
 esa consulta. Esa petición la recibe GitHub, que aplica su propia
 [declaración de privacidad](https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement).

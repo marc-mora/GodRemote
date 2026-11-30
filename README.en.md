@@ -102,7 +102,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Bitwarden** | The same from a Bitwarden entry (or from your own server, such as Vaultwarden), with its official `bw` tool. The master password is asked for when connecting and is not saved. |
 | **Language** | Spanish or English: the operating system's, or the one you choose in the settings. |
 | **Local terminal** | With the shell you choose: PowerShell, cmd, WSL or Git Bash on Windows; bash, zsh, fish… on Linux and macOS. |
-| **New version** | In the full edition, it says in the status bar when a new version is published (at most one query to GitHub a day; it can be turned off). **ℹ About** shows the version, the edition and the license. |
+| **New version** | In the full edition, it says in the status bar when a new version is published (at most one query to GitHub a day; it can be turned off). **⚙ Settings → About** shows the version, the edition and the license. |
 
 ## Building and running
 
@@ -210,8 +210,8 @@ to the other.
 Version 0.65.1 lacks several hardening measures against malicious SSH
 servers, released between 0.65.2 and 0.65.4. If you use neither the
 built-in RDP nor FTP, or you connect to servers you do not fully trust, use
-the hardened edition. **⚙ Settings** says which edition and which version of
-the library you are using; in the full edition it also lets you turn off the
+the hardened edition. **⚙ Settings → About** says which edition and which version of
+the library you are using, and so does **Remote desktop and X11**; in the full edition it also lets you turn off the
 built-in RDP so that RDP always opens with the external client (that changes
 the client, not the library).
 
@@ -261,7 +261,7 @@ no longer be needed.
     stays selected after releasing `Shift`, until you click in the
     application.
   - The shortcuts, the right button and the selection are adjusted in
-    **⚙ Settings → Keyboard** (see "Command palette and shortcuts").
+    **⚙ Settings → Keyboard and mouse** (see "Command palette and shortcuts").
 - On the tabs: **drag** one to move it, **double-click** to rename it (Enter
   saves, Escape cancels), middle-click to close it and **right-click** to
   duplicate it, move it to the beginning or the end, and close the others or
@@ -282,6 +282,41 @@ no longer be needed.
     keys, which the local system does not allow to be captured. In RDP,
     **Ctrl+Alt+End** also sends Ctrl+Alt+Del, as in the Windows client.
 
+### Settings
+
+**⚙ Settings** opens a window with the categories on the left (with their
+icon; hovering one shows what it contains) and the content of the chosen
+one on the right, with its own scrolling:
+
+| Category | What it contains |
+|----------|------------------|
+| General | Language, reopening the tabs on startup, Safeguards (the questions before pasting and closing), Updates (new version notice and **Check now**) and the `ssh://`, `sftp://`… links |
+| Appearance | Themes and font (**🎨 Themes…**), integrated title bar (not on macOS), tabs with new output and the tree marks |
+| Terminal | Local terminal, server clipboard (OSC 52), command marks and images |
+| Highlighting and links | Web addresses and highlighted words |
+| Keyboard and mouse | Shortcuts, the right button that pastes, copy on select, word characters and, on macOS, the Option key |
+| Connections | Reconnection, keepalive, SSH agent and outbound proxy |
+| Remote desktop and X11 | RDP client, SSH library, RDP keyboard layout and graphical applications (X11) |
+| Files and logs | Editor for remote files and session logging |
+| Vault and security | Vault locking, unlocking with the system and Bitwarden |
+| Server info bar | Showing it under SSH terminals and **Choose what it shows…** (the general settings) |
+| Menu | Arranging the top bar |
+| Sync and backups | Import and backups, sync between your computers and shared folders |
+| About | Version, edition, author, license, links and **Check for updates** |
+
+- **Search box**: at the very top, or with `Ctrl+F` (`⌘F` on macOS) with the
+  focus on the settings window. As you type, every section that matches is
+  shown, grouped by category; the left column counts how many there are in
+  each. Clicking a category title takes you there. Escape or the **✕**
+  clear the text and go back to the previous category.
+- It searches by the start of words, ignoring case and accents, in the
+  current language, in the Spanish original and by synonyms ("password"
+  leads to the vault, "font" to the themes). If nothing matches, it says
+  "Nothing matches".
+- The window can be resized (880×620 the first time) and remembers the
+  chosen category, also between launches (the `categoria_ajustes` setting,
+  per computer, not synced).
+
 ### Many tabs and integrated title bar
 
 **When the tabs do not fit** in the row, they scroll without any scroll bar
@@ -299,7 +334,7 @@ and icon; a click jumps to the chosen one. Each tab's close cross is dimmed
 until the mouse is over it.
 
 **Integrated title bar**: it is the setting of the same name in
-**⚙ Settings**, below **Language**. It is on by default on Windows; on
+**⚙ Settings → Appearance → Window**. It is on by default on Windows; on
 Linux it is available but off, and on macOS it is not offered. It can be
 changed on the fly, without restarting. With it on:
 
@@ -316,7 +351,9 @@ changed on the fly, without restarting. With it on:
 
 **When the window is narrow** (with or without the integrated bar), the top
 bar first gets more compact, then stops showing the name "GodRemote" and,
-if it still does not fit, wraps onto two rows: no button is ever hidden.
+if it still does not fit, wraps onto two rows: no button is ever hidden. The bar leaves the same
+space above as below, so the text is centered and not stuck to the edge
+of the screen or the window (also in detached windows).
 
 ### Tabs in their own windows
 
@@ -373,7 +410,7 @@ The default ones include Shift or a key the shell does not use with Ctrl:
 `Ctrl+W`, `Ctrl+T` and the shell's other combinations still reach the
 terminal.
 
-**⚙ Settings → Keyboard → Keyboard shortcuts** shows each action with its
+**⚙ Settings → Keyboard and mouse → Keyboard shortcuts** shows each action with its
 combinations:
 
 - **Change…** waits for the next combination and replaces the ones the
@@ -409,7 +446,7 @@ still reaches the terminal. Snippets also accept the right-hand Ctrl.
 The palette, the menus and the tooltips show the assigned shortcuts. They
 are saved in `settings.json` (key `teclado`) and travel with sync.
 
-The same **⚙ Settings → Keyboard** section has three more options:
+The same category, **⚙ Settings → Keyboard and mouse**, has three more options:
 
 - **Right-click pastes in the terminal** (off by default): it pastes as in
   PuTTY, with the multi-line warning, and the terminal's menu moves to
@@ -434,7 +471,7 @@ Option+1 = |, Option+º = \, Option+ç = }…
   types it with its own layout.
 - Meanwhile, no shortcut with Alt (the application's, the terminal's or the
   snippets') acts on Option+letter, digit, sign or space. If you assign one
-  like that in **⚙ Settings → Keyboard**, a ⚠ warning appears.
+  like that in **⚙ Settings → Keyboard and mouse**, a ⚠ warning appears.
 - The **Option key (macOS)** setting, shown only on macOS, offers **Types
   characters (@, #, €…)** (the default) or **Works as Meta (Esc+key)**, for
   Emacs and bash shortcuts: Option+b sends `Esc b` and Option+. sends
@@ -459,7 +496,8 @@ you can change; the bar updates at once.
   "Settings" group with Themes, Settings and Tools inside.
 - **➕ Action…** adds any palette action (split view, lock the vault,
   **ℹ About**, new snippet…), with a search box; **➕ Separator** adds a
-  line.
+  line. "ℹ About" is no longer in **🛠 Tools** by default: it lives in
+  **⚙ Settings → About**, and a saved bar that has it keeps working.
 - Right-click a row to move it up or down, take it out of its group, put it
   in another, hide it, change its name or icon and delete it. Built-in
   buttons cannot be deleted, only hidden.
@@ -504,7 +542,7 @@ godremote --help                         # (or --ayuda) the help; --version, the
 - **Single window**: if GodRemote is already open with the same data folder,
   the new invocation hands it the targets and exits; the open window opens
   the tabs and asks the system for attention. It is turned off in
-  **⚙ Settings → ssh://, sftp://… links and command line → Open links in the
+  **⚙ Settings → General → ssh://, sftp://… links and command line → Open links in the
   window that is already open** (on by default). `godremote` without targets
   opens another window, as always.
 - **Registering the links with the system** (in that same section): **Use
@@ -538,7 +576,7 @@ godremote --help                         # (or --ayuda) the help; --version, the
   darkened or lightened just enough to stand out from the background (a
   3:1 contrast).
 
-Both questions can be turned off in **⚙ Settings**.
+Both questions can be turned off in **⚙ Settings → General → Safeguards**.
 
 ### Connection diagnostics
 
@@ -690,7 +728,7 @@ hosts are tested: it does not scan ports or networks.
     including the jump hosts each jump host needs. If the jump hosts come
     from the folder, below it says which one: Jump hosts from folder
     “Production”.
-  - The marks are turned off in **⚙ Settings → Host tree → Mark the protocol
+  - The marks are turned off in **⚙ Settings → Appearance → Host tree → Mark the protocol
     and the hosts that connect via a jump host in the tree**. This setting
     is synced.
 - Host and folder names that do not fit are cut with "…" and shown whole
@@ -876,13 +914,13 @@ Besides the password and the private key:
   you have just opened another connection to the same host, it waits for the
   next one.
 - **SSH agent and Pageant**: "SSH agent" uses the OpenSSH agent and, on
-  Windows, also Pageant (PuTTY). **⚙ Settings → Connection → SSH agent**
+  Windows, also Pageant (PuTTY). **⚙ Settings → Connections → SSH agent**
   (only shown on Windows) chooses between automatic (OpenSSH and, if it is
   not there or has no keys, Pageant), OpenSSH only or Pageant only. Agent
   forwarding (`ssh -A`) uses the same one. **🔑 Keys** lists what is loaded
   in the agent. The Pageant part compiles for Windows, but has not been run
   (see "Known limitations").
-- **A password manager's SSH agent**: **⚙ Settings → Connection → SSH agent
+- **A password manager's SSH agent**: **⚙ Settings → Connections → SSH agent
   path** is the socket (on Windows, the pipe) used instead of
   `SSH_AUTH_SOCK` or the OpenSSH pipe. It applies to "SSH agent" and to
   "Forward the SSH agent".
@@ -906,7 +944,7 @@ Besides the password and the private key:
 
 ### Outbound proxy
 
-If the network does not allow going out directly, **⚙ Settings → Outbound
+If the network does not allow going out directly, **⚙ Settings → Connections → Outbound
 proxy** makes the first connection to each host go through an **HTTP**
 (`CONNECT`) or **SOCKS5** proxy, with a user and password if it asks for
 them (the password is stored in the vault). It works for SSH, SFTP, Telnet,
@@ -923,7 +961,7 @@ manager's tunnels.
 ### Built-in X server
 
 GodRemote comes with its own X server, written in Rust: there is nothing
-else to install or start. In **⚙ Settings → Graphical applications (X11)**
+else to install or start. In **⚙ Settings → Remote desktop and X11 → Graphical applications (X11)**
 you choose between the **built-in X server** (the default on Windows) and
 the **system's** (the default on Linux and macOS: the desktop, VcXsrv,
 Xming, XQuartz…).
@@ -959,7 +997,7 @@ With the built-in one:
   `127.0.0.1`; the tab shows the `DISPLAY` to use (for example, from WSL or
   from a local terminal).
 - **Each application in its own window** (experimental): in **⚙ Settings →
-  Graphical applications (X11) → Applications** you choose "in a tab" (the
+  Remote desktop and X11 → Graphical applications (X11) → Applications** you choose "in a tab" (the
   default) or "each in its own window". With the latter, each window of the
   remote applications appears as one more system window, with its title and
   its frame: it is moved, resized and closed like any other, and menus and
@@ -1021,7 +1059,7 @@ server allocate is bounded.
     anything without its own key travel as Unicode characters.
   - Shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+Z`, `Alt+letter`) use that letter's
     key in the layout.
-  - In **⚙ Settings → Remote desktop (RDP) and SSH library → Keyboard
+  - In **⚙ Settings → Remote desktop and X11 → Remote desktop (RDP) and SSH library → Keyboard
     layout for RDP** you choose another one for all hosts; by default it is
     **This computer's**. It is per machine: it is not synced.
   - In the settings of each RDP host, row **Keyboard**, you choose one for
@@ -1079,13 +1117,14 @@ terminal. Each one has a name, the SSH host in the tree it goes through
 - **Start it when GodRemote opens** starts it automatically (after the vault
   is unlocked, so as not to ask for passwords that are already saved).
 - If the connection drops, the tunnel comes back up by itself with the same
-  waits and the same limit of attempts as the terminals (**⚙ Settings**).
+  waits and the same limit of attempts as the terminals (**⚙ Settings →
+  Connections**).
 - The tunnels are stored in `tunnels.json` and are included in the backup.
 
 ### Server info bar
 
 Under each SSH terminal there is a bar with the server's status. The gear on
-the bar itself (or **⚙ Settings → Server info bar**) opens its settings:
+the bar itself (or **⚙ Settings → Server info bar → Choose what it shows…**) opens its settings:
 
 - **What is shown, and in what order**: session name, server name, user and
   address, IP addresses, operating system, kernel, uptime, load average, CPU
@@ -1427,7 +1466,7 @@ dashboard of a folder and a tunnel from the tunnel manager.
   whole scrollback, highlights the matches and jumps between them with Enter
   and Shift+Enter.
 - **⏺ Log** saves to a text file whatever the terminal shows, without colors
-  or escape sequences. In **⚙ Settings** you can ask for logging to be
+  or escape sequences. In **⚙ Settings → Files and logs** you can ask for logging to be
   always on, with the time on each line, and choose the folder. To save the
   session with its timing and watch it again, see "Recording and replaying
   sessions".
@@ -1435,13 +1474,13 @@ dashboard of a folder and a tunnel from the tunnel manager.
   itself, with increasingly long waits, keeping what was on screen. There is
   no retry when what fails is the password or the key, or when you close the
   session yourself. With GodRemote minimized, dropped connections are
-  retried all the same. It is adjusted (or turned off) in **⚙ Settings**,
-  where you can also ask for the tabs from last time to be reopened on
+  retried all the same. It is adjusted (or turned off) in **⚙ Settings →
+  Connections**; in **General** you can also ask for the tabs from last time to be reopened on
   startup.
 
 ### Keeping the connection alive (keepalive)
 
-In **⚙ Settings → Connection**, the row **Keep the connection alive: every
+In **⚙ Settings → Connections → Connection**, the row **Keep the connection alive: every
 [N] s; consider it lost after [M] unanswered**. By default, every 30 s and
 lost after 4: about 150 s without receiving anything.
 
@@ -1556,13 +1595,14 @@ not sit waiting (allow it without a password or add the user to the group).
   own text (OSC 8)".
 - **Highlighted words**: `error`, `failed`, `denied`… are shown in red;
   `warning`, `timeout`… in yellow; `ok`, `success`, `done`… in green. In
-  **⚙ Settings** you can change the lists, add rules with their own color
+  **⚙ Settings → Highlighting and links** you can change the lists, add rules with their own color
   (one from the theme's palette or a custom one) or switch it all off. Only
   whole words count, case-insensitively, and whatever the server has already
   colored is left as it is.
 - **Activity**: a terminal tab that receives output while you are looking at
   another one is highlighted; if the bell has also rung, it shows a 🔔. It
-  goes away when you open the tab, and can be turned off in **⚙ Settings**.
+  goes away when you open the tab, and can be turned off in **⚙ Settings → Appearance →
+  Tabs**.
 
 ### Clipboard from the server (OSC 52)
 
@@ -1571,7 +1611,7 @@ computer's clipboard, and the status bar tells you: "The server copied N
 characters to the clipboard". The server can never read it: read requests
 are not answered. It works in SSH, Telnet, local and serial-port terminals.
 
-In **⚙ Settings → Terminal: server clipboard and commands → Clipboard from
+In **⚙ Settings → Terminal → Terminal: server clipboard and commands → Clipboard from
 the server (OSC 52)** you choose:
 
 - **Allow** (the default).
@@ -1596,7 +1636,7 @@ Inside tmux, `set -g set-clipboard on` is needed in the server's
   somewhere else".
 - Links follow the text when scrolling, when resizing and in the
   scrollback.
-- If **⚙ Settings → Terminal: links and highlighted words → Recognize web
+- If **⚙ Settings → Highlighting and links → Recognize web
   addresses** is unchecked, there are no OSC 8 links either.
 - Inside tmux (3.4 or later),
   `set -as terminal-features ',xterm-256color:hyperlinks'` is needed in the
@@ -1614,7 +1654,7 @@ If the shell marks its commands:
   and **Copy the output of this command** when right-clicking on a command.
 - A mark in the left margin of each prompt says how its command finished:
   green with code 0, red with any other. On hover: "The command failed (code
-  2)". It is removed in **⚙ Settings → Terminal: server clipboard and
+  2)". It is removed in **⚙ Settings → Terminal → Terminal: server clipboard and
   commands → Mark in the margin how each command finished**.
 - Without marks, those menu entries are disabled with a tooltip, and the
   shortcut explains in the status bar how to turn them on.
@@ -1681,7 +1721,7 @@ terminal and serial ports; in the split view, each pane shows its own.
 - Right-click on an image: **Copy image** (to the clipboard, as an image)
   and **Save image…** (as PNG).
 - Recordings (`.cast`) keep the images and the player shows them.
-- Turn them off in **⚙ Settings → Terminal: images → Show images in the
+- Turn them off in **⚙ Settings → Terminal → Terminal: images → Show images in the
   terminal (sixel, kitty, iTerm2)** (on by default). When off, images are
   dropped and the terminal doesn't announce sixel support. It is synced.
 
@@ -1751,7 +1791,7 @@ question.
   the asciinema format). What is recorded is what the terminal shows and its
   size changes, not what is typed. It starts with whatever is on screen,
   goes to the log folder and stops by itself on reaching 1 GB. In
-  **⚙ Settings → Session logging** you can ask for all sessions to always be
+  **⚙ Settings → Files and logs → Session logging** you can ask for all sessions to always be
   recorded.
 - **🛠 Tools → Play a recording…** opens a `.cast` of its own or from
   asciinema (versions 2 and 3) in a window; the menu lists the latest
@@ -1796,7 +1836,8 @@ unlocking, locking and changing the password:
   the master password again. Secrets of hosts that no longer exist are
   marked and can be deleted in one go. The saved credentials are there too
   (see "Saved vault credentials").
-- **Locking**: **⚙ Settings → Safeguards** has two options:
+- **Locking**: **⚙ Settings → Vault and security → Vault locking** has two
+  options:
   - **Lock the vault after [N] min of inactivity** (by default, 15 minutes
     with no keyboard or mouse activity in GodRemote);
   - **Lock the vault only when GodRemote closes**: then nothing else locks
@@ -1819,7 +1860,7 @@ not have to type it. It is off by default and can be turned on in two ways:
   again**; on macOS, **Use Touch ID next time**). It only appears if the
   system allows it. When you open the vault with the password, it is turned
   on (on Windows, Hello asks you to confirm it once).
-- In **⚙ Settings → Safeguards**, the option **Unlock the vault with
+- In **⚙ Settings → Vault and security**, the option **Unlock the vault with
   Windows Hello (fingerprint, face or PIN)** (on Linux, **… with the desktop
   keyring**; on macOS, **… with Touch ID**): when you check it, with the
   vault open, you type the **Master password** and press **Turn on**. If the
@@ -1971,7 +2012,7 @@ vault. It does not talk to the server on its own, nor does it use
   because it may ask for two-step verification: if nobody is logged in, it
   says so and offers **Open a terminal with "bw login"** (in a local terminal
   tab; when you are done, **Retry**).
-- **⚙ Settings → Bitwarden → bw tool**: the path of `bw` (or 📂 to choose
+- **⚙ Settings → Vault and security → Bitwarden → bw tool**: the path of `bw` (or 📂 to choose
   it); empty, the one in the PATH. It belongs to each machine and is not
   synced. **Check** shows the version, the server, the account and whether
   it is locked; if GodRemote unlocked it, **Lock Bitwarden** appears.
@@ -2011,7 +2052,7 @@ described under "Security".
 
 ### Local terminal
 
-**💻 Local terminal** opens the shell chosen in **⚙ Settings → Local
+**💻 Local terminal** opens the shell chosen in **⚙ Settings → Terminal → Local
 terminal** (by default, the system's). The arrow next to it offers the other
 shells found on the computer (PowerShell, cmd, WSL and Git Bash on Windows;
 bash, zsh, fish… on Linux and macOS) to open one for a single tab. In the
@@ -2114,7 +2155,8 @@ settings you can also type any command, for example `wsl.exe -d Ubuntu`.
 ### SFTP: edit and follow the terminal
 
 - **📝** opens the selected remote file with your computer's editor (the one
-  associated in the system, or the one you specify in **⚙ Settings**, for
+  associated in the system, or the one you specify in **⚙ Settings → Files and
+  logs**, for
   example `code -w` or `notepad`). Every time you save it, it is uploaded
   automatically; the pane shows the files being edited and when they were
   uploaded. To edit it inside GodRemote, see "Remote file editor".
@@ -2231,7 +2273,7 @@ computer, GodRemote opens it in a tab of its own:
 
 ### Importing hosts and backup
 
-**⚙ Settings → Import hosts or make a backup…**:
+**⚙ Settings → Sync and backups → Import hosts or make a backup…**:
 
 - **OpenSSH**: one host for each `Host` in `~/.ssh/config`, with its
   `HostName`, `User`, `Port`, `IdentityFile` and `ProxyJump` (as jump
@@ -2257,7 +2299,7 @@ need to go back.
 
 ![Configuration sync through a replicated folder](docs/sincronizacion.png)
 
-**⚙ Settings → Sync between my computers…** (also in the palette and, once
+**⚙ Settings → Sync and backups → Sync between my computers…** (also in the palette and, once
 it is active, by clicking the 🔄 indicator in the status bar). Choose a
 folder you already replicate between your computers (Dropbox, OneDrive,
 Syncthing, a network drive, a repository you manage yourself) and a sync
@@ -2313,7 +2355,7 @@ password, the same on all of them.
 
 ### Sharing a folder of hosts with teammates
 
-**⚙ Settings → Folders shared with teammates…** (or the palette).
+**⚙ Settings → Sync and backups → Folders shared with teammates…** (or the palette).
 
 - **Publish**: choose one of your folders, the destination file (in a
   location your teammates can reach) and a shared password. Its hosts and
@@ -2349,7 +2391,7 @@ password, the same on all of them.
 The interface is in Spanish and in English. By default it uses the operating
 system's language (Spanish if the system is in Spanish, Catalan, Galician,
 Basque or Asturian; English in any other case) and it is changed in
-**⚙ Settings → Language**, instantly and without restarting. The names of
+**⚙ Settings → General → Language**, instantly and without restarting. The names of
 the built-in themes, the configuration files and whatever is already written
 in a terminal or in a log do not change with the language.
 
@@ -2372,7 +2414,7 @@ downloads page.
   `/etc/ssl` on Linux): that way it works behind a company proxy that
   inspects HTTPS.
 
-In **⚙ Settings → Safeguards**, next to **Notify when a new version is
+In **⚙ Settings → General → Updates**, next to **Notify when a new version is
 available**, there are the **Check now** button (it asks right away, also
 with the notice turned off) and a status line. For example:
 
@@ -2384,11 +2426,12 @@ with the notice turned off) and a status line. For example:
 Below come the technical detail, the time of the last attempt and that of
 the next one.
 
-**🛠 Tools → ℹ About** (or "ℹ About" in the palette) shows the icon, the
+**⚙ Settings → About** (or "ℹ About" in the palette, which opens the
+settings at that category) shows the icon, the
 version, the edition and the SSH library, the author, the license
 (GPL-3.0-or-later) and the links to the project page and to the downloads.
-Its **Check for updates** button asks on the spot; the result appears in
-the same window and also updates `version.json` and the status bar.
+Its **Check for updates** button asks on the spot; the result appears
+right there and also updates `version.json` and the status bar.
 
 The "hardened SSH" edition does not make this query. In the settings and in
 "About" it explains so in one sentence with a link to the downloads; there,
@@ -2412,7 +2455,7 @@ combination with Ctrl or Alt is valid, and so are the function keys
 (F1–F12), alone or with Shift, also with the right-hand Ctrl (see "Command
 palette and shortcuts"); a single letter is not valid, nor are Ctrl+C,
 Ctrl+V and Ctrl+X or the combinations of an action in **⚙ Settings →
-Keyboard**, and two snippets cannot share a shortcut. Shortcuts act
+Keyboard and mouse**, and two snippets cannot share a shortcut. Shortcuts act
 when the keyboard is in a connected terminal, and take priority over
 whatever that combination means in the shell (which is why Ctrl+Alt+letter,
 Ctrl+Shift+letter or the function keys are the best choice: they do not
@@ -2489,7 +2532,7 @@ recovered; the rest of the configuration remains intact.
   download or install anything. The certificate is checked against the
   Mozilla authorities the program ships with and against the system's (so
   that it works behind a company proxy that inspects HTTPS); only this query
-  uses the system's. It is turned off in **⚙ Settings → Safeguards → Notify
+  uses the system's. It is turned off in **⚙ Settings → General → Updates → Notify
   when a new version is available**. The "hardened SSH" edition does not
   have it: it does not include TLS and makes no connection on its own.
 - **Telnet, VNC and unencrypted FTP encrypt nothing**: use them only on
@@ -2848,7 +2891,7 @@ recovered; the rest of the configuration remains intact.
 - **Automatic reconnection**: terminals only; in Telnet a dropped connection
   cannot be told apart from a normal close, and there is no retry. By
   default it makes 6 attempts (about 2 minutes): after sleep with a slow VPN
-  it may give up; it can be raised to 50 in **⚙ Settings**. While a
+  it may give up; it can be raised to 50 in **⚙ Settings → Connections**. While a
   reconnection waits for the vault to be unlocked, the tab header keeps
   saying "Reconnecting in 1 s (attempt N of M)". Reconnection with GodRemote
   minimized has not been tried with a real minimize (nor on Windows, macOS
@@ -3125,6 +3168,15 @@ recovered; the rest of the configuration remains intact.
   - Untested: "Export report…" by hand; the outbound proxy (also with FTP),
     Telnet and serial with a real server or device (only with fake servers);
     KeePass and the second factor inside the diagnostics.
+- **Settings window**:
+  - The search box finds the sections by their titles, checkboxes, buttons
+    and a few keywords, not by the help texts shown on hover. It shows the
+    whole section, and collapsible sections (the shortcuts, the menu
+    editor) do not expand by themselves.
+  - The window size is remembered while GodRemote is open, not between
+    launches (the chosen category is).
+  - `Ctrl+F` only goes to the search box with the focus on the settings
+    window; in a terminal it still belongs to the terminal.
 - **Keyboard shortcuts**:
   - GodRemote also captures the application ones in a remote desktop,
     which does not receive them.
@@ -3154,7 +3206,7 @@ recovered; the rest of the configuration remains intact.
     Tab) carries Alt, but it is released after each press: a repeated
     Alt+Tab while holding Option is not kept pressed between keys.
   - The snippet editor does not warn that an Option+key shortcut will not
-    act on macOS; only **⚙ Settings → Keyboard** does.
+    act on macOS; only **⚙ Settings → Keyboard and mouse** does.
 - **AltGr on Windows**: if Windows presents AltGr as Ctrl+Alt (Ctrl and Alt
   really pressed, or a layout where AltGr is not detected), the windowing
   system does not deliver the character and nothing is typed.
@@ -3628,7 +3680,9 @@ SSH" edition, that is, against russh 0.65.4.
   warnings summary (order, "+N", trimming, the command that checks the
   disks run in `sh`); and reusing other hosts' passwords (what goes in the
   list, converting, copying, inheriting folders, failure when saving the
-  tree, shared folders and sync).
+  tree, shared folders and sync); and the settings search (accents, case,
+  start of word, synonyms, English and original, every section having its
+  category and drawing a category not changing any setting).
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
   in-process SSH server.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
@@ -3974,9 +4028,15 @@ src/
                   sftp_view/panes.rs (another server on the left;
                   sftp_view/copy.rs is gone), text_editor/area.rs (the
                   editor's text area), server_bar/panels.rs (detail
-                  panels), update_view.rs and about_view.rs ("About"),
+                  panels), update_view.rs and about_view.rs ("About",
+                  drawn inside the settings since 0.12),
                   detach.rs (tabs in their own windows), menu_bar.rs and
-                  menu_editor.rs (the top bar and its editor)
+                  menu_editor.rs (the top bar and its editor); and from
+                  0.12, settings_view/ (categories, search and sections of
+                  the settings), option_key_view.rs (Option key),
+                  server_bar/hosts.rs and summary.rs (bar per host and
+                  warnings summary) and credentials_view/reuse.rs (reusing
+                  other hosts' passwords)
 ```
 
 ## Privacy
@@ -3992,7 +4052,7 @@ retried after 15 minutes, after an hour and then every 6 hours), it asks
 `github.com` which is the latest published version, without sending any
 data of yours; it does not download or install anything. The certificate is
 checked against Mozilla's authorities and against the system's. It can be
-turned off in **⚙ Settings → Safeguards → Notify when a new version is
+turned off in **⚙ Settings → General → Updates → Notify when a new version is
 available**, the Windows installer explains it
 before installing, and the hardened SSH edition does not make that query.
 That request is received by GitHub, which applies its own
