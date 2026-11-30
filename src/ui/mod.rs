@@ -1,5 +1,6 @@
 //! Interfaz gráfica: árbol de equipos, pestañas y diálogos.
 
+mod about_view;
 pub mod auth_extras;
 pub mod backdrop_view;
 pub mod bitwarden_view;
@@ -44,6 +45,7 @@ pub mod transfer_view;
 mod tree_look_view;
 pub mod triggers_view;
 pub mod tunnels_view;
+mod update_view;
 pub mod util;
 mod vault_lock_view;
 pub mod vault_view;
@@ -327,6 +329,8 @@ pub struct App {
     themes_window: Option<ThemesWindow>,
     server_bar_window: Option<ServerBarWindow>,
     settings_window: Option<SettingsWindow>,
+    /// Ventana «Acerca de».
+    about_window: Option<about_view::AboutWindow>,
     transfer_window: Option<TransferWindow>,
     macros: MacroStore,
     macros_window: Option<MacrosWindow>,
@@ -538,7 +542,8 @@ impl App {
         // Con la prueba de arranque no se consulta nada fuera.
         let updates = crate::update_check::UpdateCheck::start(
             rt.handle(),
-            settings.check_updates && std::env::var_os(probe::ENV).is_none(),
+            settings.check_updates,
+            std::env::var_os(probe::ENV).is_none(),
             waker.clone(),
         );
         let xhost = crate::xhost::XHost::new(rt.handle().clone(), waker.clone());
@@ -612,6 +617,7 @@ impl App {
             themes_window: None,
             server_bar_window: None,
             settings_window: None,
+            about_window: None,
             transfer_window: None,
             macros: MacroStore::load(&crate::paths::macros_file()).unwrap_or_default(),
             macros_window: None,
@@ -2041,9 +2047,7 @@ impl App {
                 ),
                 None => ui.colored_label(warn_color(), tr("🔒 Baúl bloqueado")),
             };
-            if self.settings.check_updates
-                && let Some(version) = self.updates.newer()
-            {
+            if let Some(version) = self.updates.notice(self.settings.check_updates) {
                 ui.separator();
                 if ui
                     .link(trf!("⬆ Versión {version} disponible", version))
@@ -2675,6 +2679,11 @@ impl App {
         command(tr("Temas"), tr("aspecto, colores y letra"), Command::Themes);
         command(tr("Ajustes"), tr("preferencias"), Command::Settings);
         command(
+            tr("ℹ Acerca de"),
+            tr("versión, licencia y buscar actualizaciones"),
+            Command::About,
+        );
+        command(
             tr("Importar equipos o hacer una copia de seguridad"),
             "",
             Command::Transfer,
@@ -2839,6 +2848,7 @@ impl App {
                 self.open_themes_window();
             }
             Command::Settings => self.settings_window = Some(SettingsWindow::default()),
+            Command::About => self.about_window = Some(Default::default()),
             Command::Transfer => self.transfer_window = Some(TransferWindow::default()),
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
@@ -5242,6 +5252,11 @@ impl eframe::App for App {
                 self.settings_window = None;
                 self.focus_active_terminal();
             }
+        }
+        if let Some(win) = &mut self.about_window
+            && !win.show(&ctx, &self.updates)
+        {
+            self.about_window = None;
         }
         if let Some(win) = &mut self.transfer_window {
             let (open, request) = win.show(&ctx);

@@ -1,48 +1,216 @@
-//! Aviso de versión nueva. Al arrancar, y como mucho una vez al día, se
-//! pregunta a GitHub cuál es la última versión publicada: una sola petición
-//! HTTPS sin cuerpo ni datos del usuario (a través del proxy de salida, si
-//! lo hay), cuya respuesta es la redirección a la página de esa versión. Si
-//! es más nueva que la que se está usando, la barra de estado lo dice.
+//! Aviso de versión nueva. Se pregunta a GitHub cuál es la última versión
+//! publicada: una sola petición HTTPS sin cuerpo ni datos del usuario (a
+//! través del proxy de salida, si lo hay), cuya respuesta es la redirección
+//! a la página de esa versión. Si es más nueva que la que se está usando, la
+//! barra de estado lo dice.
+//!
+//! Cuándo se pregunta: como mucho una vez al día. Al arrancar, si han pasado
+//! 24 h desde la última consulta correcta, y también con la aplicación
+//! abierta (se mira el reloj cada minuto, así que una que lleva días abierta
+//! o vuelve de la suspensión pregunta cuando le toca). Si la consulta falla,
+//! se reintenta antes: a los 15 minutos, a la hora y luego cada 6 horas. Con
+//! la aplicación abierta se vuelve a leer `version.json` cada minuto: si otra
+//! instancia (la portátil y la instalada comparten la carpeta de datos) ya
+//! ha visto una versión nueva, esta también avisa. «Comprobar ahora» (en los
+//! ajustes) y «Buscar actualizaciones» (en «Acerca de») preguntan en el acto.
+//!
+//! El certificado de github.com se comprueba con las autoridades de Mozilla
+//! y con las del sistema: tras un proxy de empresa que inspecciona HTTPS
+//! (con su autoridad instalada en el sistema) solo así se llega.
 //!
 //! Se puede desactivar en los ajustes, y solo existe en las ediciones
 //! compiladas con `aviso-versiones` (la «SSH reforzada» no lo lleva: no hace
 //! ninguna conexión que no se le pida).
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::i18n::tr;
+
+#[cfg(feature = "aviso-versiones")]
+mod roots;
+#[cfg(test)]
+mod tests;
 
 /// ¿Lleva esta compilación el aviso de versiones?
 pub const AVAILABLE: bool = cfg!(feature = "aviso-versiones");
 
 /// Página que se abre desde el aviso.
 pub const RELEASES_URL: &str = "https://github.com/marc-mora/GodRemote/releases/latest";
+/// Página del proyecto.
+pub const PROJECT_URL: &str = "https://github.com/marc-mora/GodRemote";
 
 #[cfg(any(test, feature = "aviso-versiones"))]
 const HOST: &str = "github.com";
 #[cfg(any(test, feature = "aviso-versiones"))]
 const PATH: &str = "/marc-mora/GodRemote/releases/latest";
-/// Tiempo mínimo entre dos consultas.
-const INTERVAL: Duration = Duration::from_secs(24 * 3600);
+/// Tiempo entre dos consultas correctas (segundos).
+const INTERVAL: u64 = 24 * 3600;
+/// Esperas tras uno, dos y tres o más fallos seguidos (segundos).
+const RETRIES: [u64; 3] = [15 * 60, 3600, 6 * 3600];
+/// Cada cuánto se mira el reloj y se vuelve a leer `version.json`.
+const TICK: Duration = Duration::from_secs(60);
+/// Si entre dos vueltas pasa bastante más que [`TICK`], el equipo estaba
+/// suspendido (o el reloj ha saltado).
+const SUSPEND_GAP: u64 = 5 * 60;
+/// Al volver de la suspensión la red tarda un poco: se espera esto antes de
+/// la consulta que tocara.
+const RESUME_GRACE: u64 = 60;
 /// Tamaño máximo de la cabecera de respuesta que se lee.
 #[cfg(any(test, feature = "aviso-versiones"))]
 const MAX_HEAD: usize = 16 * 1024;
+/// Largo máximo del detalle de un fallo.
+const MAX_DETAIL: usize = 300;
 
 /// Función que despierta la interfaz (pide un repintado).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// Lo que se recuerda entre arranques.
+/// Por qué no se pudo comprobar. Se guarda en `version.json` con un código
+/// fijo (nunca el texto, que depende del idioma, ni datos del usuario).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// No se pudo abrir la conexión (sin red, nombre que no resuelve,
+    /// cortafuegos…).
+    Connect,
+    /// El proxy de salida de los ajustes no dejó pasar.
+    Proxy,
+    /// El certificado lo firma una autoridad que no se conoce: lo típico
+    /// tras un proxy de empresa que inspecciona HTTPS.
+    UnknownIssuer,
+    /// Otro problema con el certificado (caducado, de otro nombre…).
+    Certificate,
+    /// Fallo en la negociación TLS.
+    Tls,
+    /// No contestó a tiempo.
+    Timeout,
+    /// Contestó algo que no es la redirección esperada.
+    Answer,
+    /// Un código que esta versión no conoce (de otra más nueva).
+    Other,
+}
+
+impl Reason {
+    const ALL: [Reason; 8] = [
+        Reason::Connect,
+        Reason::Proxy,
+        Reason::UnknownIssuer,
+        Reason::Certificate,
+        Reason::Tls,
+        Reason::Timeout,
+        Reason::Answer,
+        Reason::Other,
+    ];
+
+    fn code(self) -> &'static str {
+        match self {
+            Reason::Connect => "conexion",
+            Reason::Proxy => "proxy",
+            Reason::UnknownIssuer => "autoridad",
+            Reason::Certificate => "certificado",
+            Reason::Tls => "tls",
+            Reason::Timeout => "tiempo",
+            Reason::Answer => "respuesta",
+            Reason::Other => "otro",
+        }
+    }
+
+    fn from_code(code: &str) -> Self {
+        Reason::ALL
+            .into_iter()
+            .find(|reason| reason.code() == code)
+            .unwrap_or(Reason::Other)
+    }
+
+    /// El motivo, para la línea de estado.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Reason::Connect => tr("no hay conexión con github.com"),
+            Reason::Proxy => tr("el proxy de salida no dejó pasar la consulta"),
+            Reason::UnknownIssuer => tr(
+                "certificado no válido: emitido por una autoridad desconocida (¿un proxy de \
+                 la empresa que inspecciona HTTPS?)",
+            ),
+            Reason::Certificate => tr("certificado no válido"),
+            Reason::Tls => tr("fallo en la negociación TLS"),
+            Reason::Timeout => tr("github.com no contestó a tiempo"),
+            Reason::Answer => tr("github.com contestó algo inesperado"),
+            Reason::Other => tr("error desconocido"),
+        }
+    }
+}
+
+/// Una consulta que no ha salido bien.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub reason: Reason,
+    /// Lo técnico (el error del sistema, de TLS o la primera línea de la
+    /// respuesta). Solo se guarda en memoria.
+    pub detail: String,
+}
+
+impl Failed {
+    fn new(reason: Reason, detail: impl AsRef<str>) -> Self {
+        Self {
+            reason,
+            detail: clean(detail.as_ref(), MAX_DETAIL),
+        }
+    }
+}
+
+/// Texto de fuera (un error, una línea de la respuesta) en una línea,
+/// sin caracteres de control y acotado.
+fn clean(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(word.chars().filter(|c| !c.is_control()));
+    }
+    if out.chars().count() > max {
+        out = out.chars().take(max).collect::<String>() + "…";
+    }
+    out
+}
+
+/// Lo que se recuerda entre arranques (y comparten todas las instancias que
+/// usan la misma carpeta de datos). Las versiones antiguas solo conocen los
+/// dos primeros campos y no se quejan de los demás.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Record {
-    /// Cuándo se consultó por última vez (segundos desde 1970).
+    /// Cuándo se consultó bien por última vez (segundos desde 1970).
     #[serde(rename = "consultado")]
     checked: u64,
-    /// Última versión publicada que se vio.
+    /// La versión publicada más alta que se ha visto. Nunca baja: una
+    /// instancia que preguntó antes de publicarse una versión no borra lo
+    /// que vio otra después.
     #[serde(rename = "ultima")]
     latest: String,
+    /// Cuándo falló la última consulta (si es posterior a `checked`).
+    #[serde(rename = "fallo")]
+    failed: u64,
+    /// Fallos seguidos desde la última consulta correcta.
+    #[serde(rename = "fallos")]
+    failures: u32,
+    /// Código del motivo del último fallo ([`Reason`]).
+    #[serde(rename = "motivo")]
+    reason: String,
+}
+
+/// La mayor de dos versiones; lo que no es una versión no cuenta.
+fn max_version(a: &str, b: &str) -> String {
+    match (parse_version(a), parse_version(b)) {
+        (Some(x), Some(y)) if y > x => b.trim().to_string(),
+        (Some(_), _) => a.trim().to_string(),
+        (None, Some(_)) => b.trim().to_string(),
+        (None, None) => String::new(),
+    }
 }
 
 impl Record {
@@ -59,10 +227,71 @@ impl Record {
         }
     }
 
+    /// El último fallo, si no ha habido una consulta correcta después:
+    /// (cuándo, cuántos seguidos, por qué).
+    fn failure(&self) -> Option<(u64, u32, Reason)> {
+        (self.failed > self.checked).then(|| {
+            (
+                self.failed,
+                self.failures.max(1),
+                Reason::from_code(&self.reason),
+            )
+        })
+    }
+
+    /// Cuándo toca la próxima consulta automática.
+    fn next_due(&self) -> u64 {
+        match self.failure() {
+            Some((at, failures, _)) => {
+                let wait = RETRIES[(failures as usize - 1).min(RETRIES.len() - 1)];
+                at.saturating_add(wait)
+            }
+            None if self.checked == 0 => 0,
+            None => self.checked.saturating_add(INTERVAL),
+        }
+    }
+
     /// ¿Toca volver a preguntar?
     fn is_due(&self, now: u64) -> bool {
         // (Un reloj que ha ido hacia atrás no bloquea la consulta.)
-        now < self.checked || now - self.checked >= INTERVAL.as_secs()
+        now < self.checked || now < self.failed || now >= self.next_due()
+    }
+
+    /// Junta lo que sabe otra copia (la del disco, que puede haber escrito
+    /// otra instancia). Devuelve si ha cambiado algo.
+    fn merge(&mut self, other: &Record) -> bool {
+        let before = self.clone();
+        self.latest = max_version(&self.latest, &other.latest);
+        self.checked = self.checked.max(other.checked);
+        if other.failed > self.failed {
+            self.failed = other.failed;
+            self.failures = other.failures;
+            self.reason = other.reason.clone();
+        }
+        *self != before
+    }
+
+    /// Anota una consulta correcta.
+    fn note_success(&mut self, now: u64, version: &str) {
+        self.checked = now;
+        self.latest = max_version(&self.latest, version);
+        self.failed = 0;
+        self.failures = 0;
+        self.reason.clear();
+    }
+
+    /// Anota un fallo.
+    fn note_failure(&mut self, now: u64, reason: Reason) {
+        let previous = self.failure().map_or(0, |(_, failures, _)| failures);
+        // Una consulta correcta «en el futuro» es de cuando el reloj iba
+        // adelantado: no cuenta (si no, con el reloj atrasado se volvería a
+        // preguntar en cada vuelta mientras falle).
+        if self.checked > now {
+            self.checked = 0;
+        }
+        self.failed = now;
+        self.failures = previous.saturating_add(1);
+        self.reason = reason.code().to_string();
     }
 }
 
@@ -118,241 +347,370 @@ fn version_from_response(head: &str) -> Option<String> {
 
 /// Hace la pregunta por una conexión ya abierta y devuelve la versión.
 #[cfg(any(test, feature = "aviso-versiones"))]
-async fn ask<S>(stream: &mut S) -> anyhow::Result<Option<String>>
+async fn ask<S>(stream: &mut S) -> Result<String, Failed>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let lost = |e: std::io::Error| Failed::new(Reason::Connect, e.to_string());
     let request = format!(
         "HEAD {PATH} HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: GodRemote/{}\r\n\
          Accept: */*\r\nConnection: close\r\n\r\n",
         env!("CARGO_PKG_VERSION")
     );
-    stream.write_all(request.as_bytes()).await?;
-    stream.flush().await?;
+    stream.write_all(request.as_bytes()).await.map_err(lost)?;
+    stream.flush().await.map_err(lost)?;
     let mut head = Vec::new();
     let mut chunk = [0u8; 2048];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < MAX_HEAD {
-        match stream.read(&mut chunk).await? {
+        match stream.read(&mut chunk).await.map_err(lost)? {
             0 => break,
             n => head.extend_from_slice(&chunk[..n]),
         }
     }
-    Ok(version_from_response(&String::from_utf8_lossy(&head)))
+    let head = String::from_utf8_lossy(&head);
+    version_from_response(&head).ok_or_else(|| {
+        // Para el detalle, solo la primera línea («HTTP/1.1 403 Forbidden»).
+        let status = head.lines().next().unwrap_or_default();
+        let status: String = status
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .collect();
+        Failed::new(
+            Reason::Answer,
+            if status.trim().is_empty() {
+                tr("respuesta vacía").to_string()
+            } else {
+                clean(&status, 80)
+            },
+        )
+    })
 }
 
+/// Pregunta a `host:port` (en la aplicación, siempre github.com:443) cuál
+/// es la última versión. Público solo para la prueba con un servidor TLS
+/// propio.
 #[cfg(feature = "aviso-versiones")]
-async fn fetch() -> anyhow::Result<Option<String>> {
+#[doc(hidden)]
+pub async fn query(host: &str, port: u16) -> Result<String, Failed> {
     use tokio_rustls::rustls;
-    const TIMEOUT: Duration = Duration::from_secs(15);
+    const DIAL: Duration = Duration::from_secs(10);
+    const TOTAL: Duration = Duration::from_secs(20);
     let work = async {
-        let tcp = crate::proxy::dial(HOST, 443, false, TIMEOUT).await?;
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
+        let tcp = crate::proxy::dial(host, port, false, DIAL)
+            .await
+            .map_err(|e| {
+                let reason = if crate::proxy::proxy_for(host, false).is_some() {
+                    Reason::Proxy
+                } else {
+                    Reason::Connect
+                };
+                Failed::new(reason, format!("{e:#}"))
+            })?;
+        // Leer el almacén del sistema puede tardar (un fichero grande, el
+        // llavero): fuera del hilo de tokio.
+        let (roots, system) = tokio::task::spawn_blocking(roots::load)
+            .await
+            .map_err(|e| Failed::new(Reason::Tls, e.to_string()))?;
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Failed::new(Reason::Tls, e.to_string()))?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let name = rustls::pki_types::ServerName::try_from(HOST)?;
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| Failed::new(Reason::Tls, e.to_string()))?;
         let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(name, tcp)
-            .await?;
+            .await
+            .map_err(|e| roots::failure(&e, system))?;
         ask(&mut tls).await
     };
-    tokio::time::timeout(TIMEOUT, work).await?
+    tokio::time::timeout(TOTAL, work)
+        .await
+        .map_err(|_| Failed::new(Reason::Timeout, ""))?
 }
 
-#[cfg(not(feature = "aviso-versiones"))]
-async fn fetch() -> anyhow::Result<Option<String>> {
-    Ok(None)
+/// Una consulta en marcha.
+type Query = Pin<Box<dyn Future<Output = Result<String, Failed>> + Send>>;
+/// Quien hace la consulta (en las pruebas, uno de mentira).
+type Fetch = Arc<dyn Fn() -> Query + Send + Sync>;
+/// El reloj de pared, en segundos desde 1970 (en las pruebas, uno simulado).
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+fn real_fetch() -> Fetch {
+    Arc::new(|| -> Query {
+        Box::pin(async {
+            #[cfg(feature = "aviso-versiones")]
+            {
+                query(HOST, 443).await
+            }
+            #[cfg(not(feature = "aviso-versiones"))]
+            {
+                Err(Failed::new(Reason::Other, ""))
+            }
+        })
+    })
 }
 
-/// El aviso: lo que se sabía de la última consulta y, si toca, una nueva.
+/// Lo que decide cada vuelta del bucle, sin reloj ni red (para probarlo).
+#[derive(Debug, Default)]
+struct Scheduler {
+    /// Hora de la vuelta anterior.
+    last_tick: Option<u64>,
+    /// No preguntar por su cuenta antes de esto (tras la suspensión).
+    hold_until: u64,
+    /// Espera tras volver de la suspensión.
+    grace: u64,
+}
+
+impl Scheduler {
+    fn new(grace: u64) -> Self {
+        Self {
+            grace,
+            ..Self::default()
+        }
+    }
+
+    /// ¿Hay que preguntar ya? `manual`: lo ha pedido el usuario.
+    fn should_ask(&mut self, now: u64, record: &Record, enabled: bool, manual: bool) -> bool {
+        if let Some(last) = self.last_tick
+            && now > last.saturating_add(TICK.as_secs() + SUSPEND_GAP)
+        {
+            // Vuelta de la suspensión (o de hibernar): la red puede no
+            // estar aún.
+            self.hold_until = now.saturating_add(self.grace);
+        }
+        self.last_tick = Some(now);
+        manual || (enabled && now >= self.hold_until && record.is_due(now))
+    }
+}
+
+/// Lo que comparten el bucle de fondo y la interfaz.
+struct State {
+    record: Record,
+    /// El aviso está activado en los ajustes.
+    enabled: bool,
+    /// «Comprobar ahora» pendiente.
+    manual: bool,
+    /// Hay una consulta en marcha.
+    checking: bool,
+    /// Detalle del último fallo de esta ejecución.
+    detail: Option<String>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: tokio::sync::Notify,
+    /// Hay un bucle que pregunta (edición completa, fuera de la prueba de
+    /// arranque).
+    running: bool,
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Cómo está el aviso, para enseñarlo.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Status {
+    /// Esta edición pregunta (si no, no hay nada más que contar).
+    pub available: bool,
+    /// Hay una consulta en marcha.
+    pub checking: bool,
+    /// Última consulta correcta.
+    pub checked: Option<u64>,
+    /// La versión publicada más alta que se ha visto.
+    pub latest: Option<String>,
+    /// Esa versión, si es más nueva que la que se usa.
+    pub newer: Option<String>,
+    /// El último fallo, si no ha habido una consulta correcta después.
+    pub failure: Option<FailureInfo>,
+    /// Próxima consulta automática (con el aviso activado).
+    pub next: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureInfo {
+    pub at: u64,
+    pub reason: Reason,
+    /// Solo si ha fallado en esta ejecución.
+    pub detail: Option<String>,
+    /// Fallos seguidos.
+    pub count: u32,
+}
+
+/// El aviso: lo que se sabe de las consultas y el bucle que, cuando toca,
+/// hace una nueva. Clonarlo da otro asa del mismo aviso.
+#[derive(Clone)]
 pub struct UpdateCheck {
-    newer: Arc<Mutex<Option<String>>>,
+    shared: Arc<Shared>,
+}
+
+static CURRENT: RwLock<Option<UpdateCheck>> = RwLock::new(None);
+
+/// El aviso de la aplicación (para los ajustes).
+pub fn current() -> Option<UpdateCheck> {
+    CURRENT
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 impl UpdateCheck {
-    /// Con `enabled` a falso no se consulta ni se avisa de nada.
-    pub fn start(rt: &tokio::runtime::Handle, enabled: bool, waker: Waker) -> Self {
-        let check = Self {
-            newer: Arc::default(),
-        };
-        if !enabled || !AVAILABLE {
-            return check;
-        }
-        let path = crate::paths::update_file();
-        let record = Record::load(&path);
-        check.note(&record.latest);
-        if record.is_due(now()) {
-            let newer = check.newer.clone();
-            rt.spawn(async move {
-                // Si no hay red (o no hay versiones) no pasa nada: se
-                // volverá a intentar en el próximo arranque.
-                let Ok(Some(latest)) = fetch().await else {
-                    return;
-                };
-                Record {
-                    checked: now(),
-                    latest: latest.clone(),
-                }
-                .save(&path);
-                if is_newer(&latest, env!("CARGO_PKG_VERSION")) {
-                    *newer.lock().unwrap_or_else(PoisonError::into_inner) = Some(latest);
-                    waker();
-                }
-            });
-        }
+    /// Arranca el aviso de la aplicación. `enabled`: lo dicen los ajustes
+    /// (se puede cambiar luego, véase [`Self::notice`]); con `allowed` a
+    /// falso (la prueba de arranque) no se pregunta nunca nada.
+    pub fn start(rt: &tokio::runtime::Handle, enabled: bool, allowed: bool, waker: Waker) -> Self {
+        let check = Self::spawn(
+            rt,
+            Options {
+                path: crate::paths::update_file(),
+                enabled,
+                run: AVAILABLE && allowed,
+                tick: TICK,
+                grace: RESUME_GRACE,
+                clock: Arc::new(now),
+                fetch: real_fetch(),
+            },
+            waker,
+        );
+        *CURRENT.write().unwrap_or_else(PoisonError::into_inner) = Some(check.clone());
         check
     }
 
-    fn note(&self, latest: &str) {
-        if is_newer(latest, env!("CARGO_PKG_VERSION")) {
-            *self.newer.lock().unwrap_or_else(PoisonError::into_inner) = Some(latest.to_string());
+    fn spawn(rt: &tokio::runtime::Handle, options: Options, waker: Waker) -> Self {
+        let record = if options.run {
+            Record::load(&options.path)
+        } else {
+            Record::default()
+        };
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                record,
+                enabled: options.enabled,
+                manual: false,
+                checking: false,
+                detail: None,
+            }),
+            wake: tokio::sync::Notify::new(),
+            running: options.run,
+        });
+        if options.run {
+            rt.spawn(run(shared.clone(), options, waker));
+        }
+        Self { shared }
+    }
+
+    /// La versión publicada más nueva que esta, si se sabe de alguna y el
+    /// aviso está activado. Se llama en cada fotograma con lo que digan los
+    /// ajustes: así el bucle se entera de si se activa o se desactiva.
+    pub fn notice(&self, enabled: bool) -> Option<String> {
+        let mut state = self.shared.lock();
+        if state.enabled != enabled {
+            state.enabled = enabled;
+            self.shared.wake.notify_one();
+        }
+        enabled
+            .then(|| newer_than_running(&state.record.latest))
+            .flatten()
+    }
+
+    /// Pregunta ya, sin esperar a que toque.
+    pub fn check_now(&self) {
+        let mut state = self.shared.lock();
+        if self.shared.running && !state.checking {
+            state.manual = true;
+            // Se enseña ya, sin esperar a la vuelta del bucle.
+            state.checking = true;
+            self.shared.wake.notify_one();
         }
     }
 
-    /// La versión publicada más nueva que esta, si se sabe de alguna.
-    pub fn newer(&self) -> Option<String> {
-        self.newer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    pub fn status(&self) -> Status {
+        let state = self.shared.lock();
+        let record = &state.record;
+        let latest = parse_version(&record.latest).map(|_| record.latest.clone());
+        Status {
+            available: self.shared.running,
+            checking: state.checking,
+            checked: (record.checked > 0).then_some(record.checked),
+            newer: newer_than_running(&record.latest),
+            latest,
+            failure: record.failure().map(|(at, count, reason)| FailureInfo {
+                at,
+                reason,
+                detail: state.detail.clone(),
+                count,
+            }),
+            next: (self.shared.running && state.enabled).then(|| record.next_due()),
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn newer_than_running(latest: &str) -> Option<String> {
+    is_newer(latest, env!("CARGO_PKG_VERSION")).then(|| latest.trim().to_string())
+}
 
-    #[test]
-    fn versions_are_parsed_strictly_and_compared() {
-        assert_eq!(parse_version("v0.8.0"), Some((0, 8, 0)));
-        assert_eq!(parse_version(" 1.20.3\n"), Some((1, 20, 3)));
-        for bad in [
-            "",
-            "v",
-            "1.2",
-            "1.2.3.4",
-            "1.2.x",
-            "v1.2.3-beta",
-            "1..3",
-            "-1.2.3",
-            "1.2.3 4",
-            "9999999.1.1",
-            "<b>1.2.3</b>",
-        ] {
-            assert_eq!(parse_version(bad), None, "{bad:?}");
-        }
-        assert!(is_newer("0.8.1", "0.8.0"));
-        assert!(is_newer("v0.10.0", "0.9.9"));
-        assert!(is_newer("1.0.0", "0.99.99"));
-        assert!(!is_newer("0.8.0", "0.8.0"));
-        assert!(!is_newer("0.7.9", "0.8.0"));
-        // Lo que no es una versión nunca es «más nuevo».
-        assert!(!is_newer("ultima", "0.8.0"));
-        assert!(!is_newer("9.9.9", "desconocida"));
-    }
+/// Cómo se arranca el bucle (en las pruebas, con reloj y consulta propios).
+struct Options {
+    path: PathBuf,
+    enabled: bool,
+    /// Si es falso no hay bucle: no se pregunta nada.
+    run: bool,
+    tick: Duration,
+    grace: u64,
+    clock: Clock,
+    fetch: Fetch,
+}
 
-    #[test]
-    fn the_redirect_gives_the_version() {
-        let ok = "HTTP/1.1 302 Found\r\nServer: github.com\r\n\
-                  Location: https://github.com/marc-mora/GodRemote/releases/tag/v1.4.2\r\n\r\n";
-        assert_eq!(version_from_response(ok).as_deref(), Some("1.4.2"));
-        // Cabeceras en minúsculas (HTTP/2 traducido) y otros códigos de redirección.
-        let lower =
-            "HTTP/1.1 301 Moved\r\nlocation: /marc-mora/GodRemote/releases/tag/0.9.0\r\n\r\n";
-        assert_eq!(version_from_response(lower).as_deref(), Some("0.9.0"));
-        // Sin versiones publicadas se redirige a la lista: no hay nada.
-        let none = "HTTP/1.1 302 Found\r\nLocation: https://github.com/marc-mora/GodRemote/releases\r\n\r\n";
-        assert_eq!(version_from_response(none), None);
-        // Ni un 200, ni una etiqueta rara, ni basura cuentan.
-        for bad in [
-            "HTTP/1.1 200 OK\r\nLocation: https://x/releases/tag/v1.2.3\r\n\r\n",
-            "HTTP/1.1 302 Found\r\nLocation: https://x/releases/tag/v1.2.3-rc1\r\n\r\n",
-            "HTTP/1.1 302 Found\r\nLocation: https://x/releases/tag/<script>\r\n\r\n",
-            "HTTP/1.1 302 Found\r\n\r\n",
-            "",
-            "\u{0}\u{1}\u{2}",
-        ] {
-            assert_eq!(version_from_response(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn the_question_is_one_small_request() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-            let (mut client, mut server) = tokio::io::duplex(64 * 1024);
-            let served = tokio::spawn(async move {
-                let mut request = Vec::new();
-                let mut byte = [0u8; 1];
-                while !request.ends_with(b"\r\n\r\n") {
-                    server.read_exact(&mut byte).await.unwrap();
-                    request.push(byte[0]);
-                }
-                server
-                    .write_all(
-                        b"HTTP/1.1 302 Found\r\nLocation: https://github.com/marc-mora/GodRemote/releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
-                    )
-                    .await
-                    .unwrap();
-                String::from_utf8(request).unwrap()
-            });
-            assert_eq!(ask(&mut client).await.unwrap().as_deref(), Some("9.9.9"));
-            let request = served.await.unwrap();
-            assert!(request.starts_with("HEAD /marc-mora/GodRemote/releases/latest HTTP/1.1\r\n"));
-            assert!(request.contains("\r\nHost: github.com\r\n"));
-            // Nada más que la versión del programa viaja en la petición.
-            let lines: Vec<&str> = request.trim_end().split("\r\n").collect();
-            assert_eq!(lines.len(), 5, "{request}");
-            assert!(lines.iter().all(|l| !l.to_lowercase().contains("cookie")));
-
-            // Una respuesta enorme o que no termina no se lee sin límite.
-            let (mut client, mut server) = tokio::io::duplex(64 * 1024);
-            tokio::spawn(async move {
-                let junk = vec![b'x'; 8 * 1024];
-                while server.write_all(&junk).await.is_ok() {}
-            });
-            assert_eq!(ask(&mut client).await.unwrap(), None);
-        });
-    }
-
-    /// La consulta de verdad, contra github.com. No corre con las demás
-    /// (depende de la red): `cargo test --lib live_query -- --ignored`.
-    #[cfg(feature = "aviso-versiones")]
-    #[test]
-    #[ignore = "necesita salir a Internet"]
-    fn live_query_reaches_github() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let latest = rt
-            .block_on(fetch())
-            .expect("la consulta falló")
-            .expect("no hay ninguna versión publicada");
-        assert!(parse_version(&latest).is_some(), "{latest}");
-        eprintln!("última versión publicada: {latest}");
-    }
-
-    #[test]
-    fn checks_are_spaced_a_day_apart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("version.json");
-        // Sin fichero (o con uno roto) toca preguntar.
-        assert!(Record::load(&path).is_due(1_000_000));
-        std::fs::write(&path, "{").unwrap();
-        assert_eq!(Record::load(&path), Record::default());
-        let record = Record {
-            checked: 1_000_000,
-            latest: "0.9.0".into(),
+/// El bucle de fondo: cada `tick` vuelve a leer `version.json` y, si toca
+/// (o se ha pedido), pregunta.
+async fn run(shared: Arc<Shared>, options: Options, waker: Waker) {
+    let mut scheduler = Scheduler::new(options.grace);
+    loop {
+        let now = (options.clock)();
+        // Lo que hayan visto otras instancias mientras tanto.
+        let disk = Record::load(&options.path);
+        let (ask, changed) = {
+            let mut state = shared.lock();
+            let changed = state.record.merge(&disk);
+            let manual = std::mem::take(&mut state.manual);
+            let ask = scheduler.should_ask(now, &state.record, state.enabled, manual);
+            if ask {
+                state.checking = true;
+            }
+            (ask, changed)
         };
-        record.save(&path);
-        assert_eq!(Record::load(&path), record);
-        assert!(!record.is_due(1_000_000 + 3600));
-        assert!(record.is_due(1_000_000 + 24 * 3600));
-        // Si el reloj va hacia atrás, también.
-        assert!(record.is_due(999_999));
+        if changed || ask {
+            waker();
+        }
+        if ask {
+            let result = (options.fetch)().await;
+            let now = (options.clock)();
+            // Se vuelve a leer justo antes de escribir: otra instancia
+            // puede haber escrito durante la consulta.
+            // (Solo este bucle cambia `state.record`.)
+            let mut record = Record::load(&options.path);
+            record.merge(&shared.lock().record);
+            match &result {
+                Ok(version) => record.note_success(now, version),
+                Err(failed) => record.note_failure(now, failed.reason),
+            }
+            record.save(&options.path);
+            {
+                let mut state = shared.lock();
+                state.record = record;
+                state.detail = result.err().map(|f| f.detail).filter(|d| !d.is_empty());
+                state.checking = false;
+            }
+            waker();
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(options.tick) => {}
+            _ = shared.wake.notified() => {}
+        }
     }
 }

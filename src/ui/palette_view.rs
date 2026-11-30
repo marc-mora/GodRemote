@@ -48,6 +48,8 @@ pub enum Command {
     SaveWorkspace,
     /// La ventana de los espacios de trabajo.
     Workspaces,
+    /// La ventana «Acerca de».
+    About,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

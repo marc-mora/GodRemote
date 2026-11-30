@@ -4,7 +4,7 @@ PRIVACY
 
 GodRemote does not collect or send usage data. It only connects to the hosts you tell it to.
 
-The only connection it makes on its own is the new-version notice: at startup, and at most once a day, it asks github.com which is the latest published version, without sending any data of yours. If there is a newer one it says so in the status bar; it does not download or install anything.
+The only connection it makes on its own is the new-version notice: at most once a day (at startup or while the program is open) it asks github.com which is the latest published version, without sending any data of yours; if that fails, it tries again after 15 minutes, after an hour and then every 6 hours. If there is a newer one it says so in the status bar; it does not download or install anything.
 
 It can be turned off in Settings > Safeguards > "Notify when a new version is available". The hardened SSH edition does not make that query.
 

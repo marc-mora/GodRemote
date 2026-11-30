@@ -53,10 +53,6 @@ pub(super) const T: super::Table = &[
         "Avisar cuando haya una versión nueva",
         "Notify when a new version is available",
     ),
-    (
-        "Al arrancar, y como mucho una vez al día, pregunta a github.com cuál es la última versión publicada. No envía ningún dato: solo la petición, por el proxy de salida si lo hay",
-        "On startup, and at most once a day, it asks github.com for the latest published version. No data is sent: only the request, through the outbound proxy if there is one",
-    ),
     ("Bloquear el baúl tras", "Lock the vault after"),
     (
         "Sin teclado ni ratón en GodRemote durante ese tiempo, el baúl se bloquea. Las sesiones abiertas siguen; para conectar o reconectar con una contraseña guardada habrá que desbloquearlo",

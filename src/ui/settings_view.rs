@@ -154,17 +154,7 @@ impl SettingsWindow {
                             "También al salir de GodRemote con sesiones conectadas o túneles \
                              en marcha",
                         ));
-                        if crate::update_check::AVAILABLE {
-                            ui.checkbox(
-                                &mut settings.check_updates,
-                                tr("Avisar cuando haya una versión nueva"),
-                            )
-                            .on_hover_text(tr(
-                                "Al arrancar, y como mucho una vez al día, pregunta a github.com \
-                                 cuál es la última versión publicada. No envía ningún dato: solo \
-                                 la petición, por el proxy de salida si lo hay",
-                            ));
-                        }
+                        super::update_view::settings_part(ui, settings);
                         super::vault_lock_view::settings_ui(
                             ui,
                             &mut settings.vault_autolock,

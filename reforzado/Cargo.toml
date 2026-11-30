@@ -278,6 +278,10 @@ path = "../tests/keepalive.rs"
 name = "credentials"
 path = "../tests/credentials.rs"
 
+[[test]]
+name = "update_check"
+path = "../tests/update_check.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

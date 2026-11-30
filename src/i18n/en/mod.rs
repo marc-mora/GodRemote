@@ -30,6 +30,7 @@ mod ui_main;
 mod ui_tools;
 mod ui_views;
 mod unlock;
+mod update_notice;
 mod window_look;
 mod workspaces;
 
@@ -64,6 +65,7 @@ pub(super) fn tables() -> &'static [Table] {
         ui_tools::T,
         ui_views::T,
         unlock::T,
+        update_notice::T,
         window_look::T,
         workspaces::T,
     ]
