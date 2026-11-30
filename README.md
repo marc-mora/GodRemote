@@ -63,7 +63,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Importar y copiar** | Importa equipos de `~/.ssh/config`, PuTTY y MobaXterm. Copia de seguridad de toda la configuración en un solo fichero. |
 | **Sincronización** | La configuración (equipos, vistas, snippets, túneles, espacios de trabajo, temas, ajustes y el baúl) se mantiene igual en todos tus equipos a través de una carpeta que ya repliques (Dropbox, Syncthing, una unidad de red…), en un único fichero cifrado. Fusión elemento a elemento; los cambios que chocan se preguntan. |
 | **Carpetas compartidas** | Publica una carpeta de equipos en un fichero cifrado para tus compañeros (sin contraseñas ni órdenes) o suscríbete a la de otro: aparece en el árbol, de solo lectura, y se actualiza sola. |
-| **SSH** | Terminal integrado (xterm-256color, historial de 10 000 líneas, selección de palabras y líneas con doble y triple clic, copiar/pegar también con `Ctrl+Mayús+C/V` o el botón derecho, ratón para `htop`, `mc`, `vim`…). Keepalive configurable, por equipo o por carpeta. |
+| **SSH** | Terminal integrado (xterm-256color, historial de 10 000 líneas, selección de palabras y líneas con doble y triple clic que desplaza el historial al arrastrar fuera, copiar/pegar también con `Ctrl+Mayús+C/V` o el botón derecho, ratón para `htop`, `mc`, `vim`…). Keepalive configurable, por equipo o por carpeta. |
 | **Autenticación SSH** | Contraseña, keyboard-interactive (PAM, códigos OTP), clave privada (OpenSSH, PEM, PuTTY `.ppk`), certificados OpenSSH, agente SSH (el de OpenSSH, en Windows Pageant, o el de un gestor de contraseñas como Bitwarden o 1Password) y llaves de seguridad FIDO2 a través del agente. El código del segundo factor (TOTP) puede rellenarse solo al conectar. |
 | **Saltos (bastiones)** | Cada equipo tiene su lista ordenada de saltos SSH, como `ProxyJump a,b,c`. Vale para SSH, SFTP, Telnet, VNC y RDP integrado. |
 | **Túneles** | Reenvío local (`-L`), remoto (`-R`) y dinámico SOCKS5 (`-D`). Ligados a una sesión (se abren y se cierran con su terminal) o guardados en el **gestor de túneles**, que los inicia y los detiene sin abrir un terminal. |
@@ -90,12 +90,12 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Telnet y serie** | Terminales para Telnet y para puertos serie (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Textos y órdenes con nombre que se envían al terminal desde el menú o con un atajo de teclado propio (`Ctrl+Alt+D`, `F6`…). Se escriben a mano o se graban tecleando, y admiten variables (`{{host}}`, `{{?Pregunta}}`). |
 | **Difusión** | Lo que escribes en un terminal se envía a la vez a todos los terminales abiertos o solo a los que elijas. |
-| **Barra de información** | Bajo cada terminal SSH: nombre del servidor, sistema, tiempo encendido, CPU, memoria, disco, red… Se elige qué se muestra, en qué orden y cada cuánto se actualiza. Al pulsar un dato se abre su detalle: todos los discos, los procesos que más gastan, gráficas de CPU, memoria y red, usuarios conectados y la ficha del sistema. |
+| **Barra de información** | Bajo cada terminal SSH: nombre del servidor, sistema, tiempo encendido, CPU, memoria, disco, red… Se elige qué se muestra, en qué orden y cada cuánto se actualiza, para todos o para cada equipo o carpeta, y lo que pasa del umbral sale resumido al principio («⚠ /home:95% /:80% +2»). Al pulsar un dato se abre su detalle: todos los discos, los procesos que más gastan, gráficas de CPU, memoria y red, usuarios conectados y la ficha del sistema. |
 | **Panel de estado** | Todos los equipos SSH de una carpeta a la vez: conexión, latencia, CPU, carga, memoria, disco más lleno, tiempo encendido y minigráfica de tendencia; alertas por umbrales con historial. Comprobaciones programadas propias (una orden y cuándo se da por buena), también con la ventana cerrada. |
 | **Temas** | Claro u oscuro según el sistema operativo, y cambia con él. Cinco temas integrados (el claro, con el contraste medido) y editor en vivo de colores, tipos y tamaños de letra, interlineados, separaciones y bordes. Importar y exportar en JSON. |
 | **Fondo del terminal** | Un texto, un dibujo ASCII o una imagen detrás del texto, con la opacidad que se quiera. Por tema o por equipo. |
 | **Claves** | Lista las claves de `~/.ssh` y las propias, con sus certificados, y lo que hay cargado en el agente; genera pares Ed25519 / ECDSA (con passphrase opcional), importa claves y copia la pública. |
-| **Credenciales** | Baúl cifrado con contraseña maestra (Argon2id + XChaCha20-Poly1305). Las contraseñas solo se guardan tras una autenticación correcta. Credenciales con nombre que usan a la vez varios equipos y carpetas. Se bloquea solo tras un rato sin actividad (o solo al cerrar GodRemote) y tiene un visor para revisar y borrar lo guardado. Se puede desbloquear con Windows Hello (huella, cara o PIN), con el llavero del escritorio en Linux o, de forma experimental, con Touch ID. |
+| **Credenciales** | Baúl cifrado con contraseña maestra (Argon2id + XChaCha20-Poly1305). Las contraseñas solo se guardan tras una autenticación correcta. Credenciales con nombre que usan a la vez varios equipos y carpetas, y que se pueden crear a partir de la contraseña ya guardada de otro equipo. Se bloquea solo tras un rato sin actividad (o solo al cerrar GodRemote) y tiene un visor para revisar y borrar lo guardado. Se puede desbloquear con Windows Hello (huella, cara o PIN), con el llavero del escritorio en Linux o, de forma experimental, con Touch ID. |
 | **KeePass** | La contraseña, el usuario y el TOTP de un equipo pueden salir de una entrada de una base KeePass (`.kdbx`). GodRemote solo la lee. |
 | **Bitwarden** | Lo mismo desde una entrada de Bitwarden (o de un servidor propio, como Vaultwarden), con su herramienta oficial `bw`. La contraseña maestra se pide al conectar y no se guarda. |
 | **Idioma** | Español o inglés: el del sistema operativo, o el que elijas en los ajustes. |
@@ -240,6 +240,21 @@ segunda edición.
     línea entera, aunque esté partida en varias filas. Si se arrastra
     después, la selección crece de palabra en palabra o de línea en línea.
   - `Mayús+RePág/AvPág` o la rueda recorren el historial.
+  - **Seleccionar desplazando el historial**: al arrastrar por encima de la
+    primera fila o por debajo de la última, el historial se desplaza solo y
+    la selección se amplía. Va más deprisa cuanto más lejos esté el ratón, y
+    sigue aunque el ratón se quede quieto fuera de la ventana. Hacia abajo
+    llega hasta el final.
+  - La selección va unida a su texto: la rueda, `Mayús+RePág/AvPág`, buscar
+    o la salida nueva ya no la borran. Con la rueda a media selección se
+    puede seguir arrastrando para ampliarla.
+  - `Mayús+clic` amplía la selección hasta el punto pulsado (de palabra en
+    palabra o de línea en línea si empezó con doble o triple clic).
+  - Copiar da todo lo seleccionado, aunque parte no se vea.
+  - En un programa a pantalla completa (less, vim…) no hay historial, así
+    que la pantalla no se desplaza sola.
+  - En un terminal SSH conectado, el menú del botón derecho ofrece
+    **📂 Abrir SFTP** (también en las ventanas desacopladas).
   - Cuando una aplicación remota usa el ratón, `Mayús` devuelve el ratón a
     la selección local, también para el doble clic. Lo seleccionado así
     sigue seleccionado al soltar `Mayús`, hasta que se pulse en la
@@ -250,7 +265,10 @@ segunda edición.
   para renombrarla (Intro guarda, Escape cancela), clic central para
   cerrarla y **clic derecho** para duplicarla, llevarla al principio o al
   final y cerrar las demás o las de su derecha. El nombre que le pongas se
-  conserva al reabrir las pestañas.
+  conserva al reabrir las pestañas. En una pestaña de terminal SSH, el clic
+  derecho ofrece también **📂 Abrir SFTP**, como el botón **📂 SFTP**: si la
+  conexión sigue viva la reutiliza y sigue la carpeta del terminal; si no,
+  abre una nueva.
 - En SFTP: doble clic entra en una carpeta o transfiere un fichero;
   `Ctrl+clic` selecciona varios; arrastrar lo seleccionado al otro panel lo
   lleva allí.
@@ -409,6 +427,26 @@ En el mismo apartado de **⚙ Ajustes → Teclado** hay tres opciones más:
   contrario y corta en `/ . :`). El `.`, `,`, `:` y `?` del final de una
   palabra no entran salvo que se pulse sobre ellos: `fichero.rs:42:` da
   `fichero.rs:42`.
+
+**La tecla Opción en macOS.** De fábrica escribe los caracteres de la
+distribución, como Terminal.app e iTerm2. En un Mac español: Opción+2 = @,
+Opción+3 = #, Opción+1 = |, Opción+º = \, Opción+ç = }…
+
+- Funciona en el terminal, en los campos de texto y en los escritorios
+  remotos RDP y VNC. En estos, el carácter llega como texto y el equipo
+  remoto lo teclea con su distribución.
+- Mientras tanto, ningún atajo con Alt (de la aplicación, del terminal o de
+  los snippets) actúa con Opción+letra, número, signo o espacio. Si se
+  asigna uno así en **⚙ Ajustes → Teclado**, sale un aviso ⚠.
+- El ajuste **Tecla Opción (macOS)**, que solo sale en macOS, ofrece
+  **Escribe caracteres (@, #, €…)** (de fábrica) o **Funciona como Meta
+  (Esc+tecla)**, para los atajos de Emacs y de bash: Opción+b envía `Esc b`
+  y Opción+. envía `Esc .`. Es de cada equipo y no se sincroniza (clave
+  `tecla_opcion`).
+
+En Windows y Linux, **AltGr** escribe sus caracteres (`@ # € [ ] { } \ |`)
+en el terminal sin que lo intercepte ningún atajo de fábrica, y **Alt** es
+Meta: Alt+letra, Alt+. y Alt+número envían Esc y la tecla.
 
 ### Menú de la barra superior
 
@@ -1057,6 +1095,51 @@ sus ajustes:
 - **Discos**: las rutas cuyo espacio libre interesa (`/, /home, /var`).
 - **Actualizar cada** tantos segundos, barritas de uso, y a partir de qué
   porcentaje un valor se pinta en color de aviso o de error.
+
+**Una configuración por equipo.** Lo que se cambia desde el **⚙** de la
+barra de un equipo vale solo para ese equipo. Los equipos sin la suya usan
+la de su carpeta, y si tampoco la hay, la general de **⚙ Ajustes**. Esa
+ventana avisa de que es la general y cuenta cuántos equipos y carpetas
+tienen la suya.
+
+- Abajo, en la ventana del **⚙** de la barra:
+  - **Guardar solo para este equipo** (lo normal).
+  - **Guardar para la carpeta «X»**: para los equipos de la carpeta y de
+    sus subcarpetas que no tengan la suya.
+  - **Aplicar a todos los equipos**: la escribe en la general, y este
+    equipo deja la suya.
+  - **Volver a la general** (o **Volver a la de la carpeta «X»**) y
+    **Cancelar**.
+- Clic derecho sobre el **⚙**: **Configurar la barra de este equipo…**,
+  **Volver a la general** y **Configuración general…**.
+- Cuando una barra no usa la general, su **⚙** sale del color de los
+  enlaces y con un punto. Su ayuda dice si es propia o de qué carpeta
+  viene.
+- En la ficha del equipo, la sección **Barra del servidor** elige entre
+  **Usar la general** (o **Usar la de la carpeta «X»**) y **Propia de este
+  equipo**. En la ficha de la carpeta, la casilla **Configuración de la
+  barra del servidor para estos equipos**.
+- Los cambios llegan enseguida a las barras abiertas: la consulta se
+  relanza sin reconectar el terminal.
+
+**Avisos a la vista.** Lo que pasa del color de aviso (naranja) o del de
+error (rojo) sale al principio de la barra, por ejemplo
+«⚠ /home:95% /:80% Mem:85% +2».
+
+- Va primero lo rojo y luego de mayor a menor. Lo que no cabe se cuenta en
+  «+N». El triángulo y el «+N» tienen una ayuda que lo lista todo.
+- Pulsar un aviso abre su panel de detalle (discos, CPU, memoria…).
+- Entran la CPU (si lleva unos 15 segundos por encima), la memoria, el
+  intercambio, la carga y los discos de la lista, siempre que la barra los
+  muestre.
+- Con **También de los demás discos montados**, avisa además de discos que
+  no están en la lista. Se repasan todos más o menos una vez por minuto, sin
+  contar lo que no son discos (tmpfs, overlay, squashfs, solo lectura…).
+- Las dos opciones están en la fila **Avisos a la vista** de la ventana de la
+  barra.
+- El resumen no encoge mientras avise de lo mismo, para que la barra no
+  salte de ancho en cada muestra. Los montajes largos se recortan por
+  delante («…/lib/mysql:95%»).
 
 Los datos se piden por un canal aparte de la misma conexión SSH: no se
 escribe nada en tu terminal ni se abre otra conexión. Hace falta que el
@@ -1797,6 +1880,37 @@ ejemplo, «Administrador del dominio» o «root producción».
 - **Desde una ficha**: **Guardar como credencial del baúl…** crea una
   credencial con la contraseña del equipo (escrita o ya guardada), y el
   equipo pasa a usarla.
+- **Reutilizar la contraseña ya guardada de otro equipo**: el desplegable de
+  **Credencial del baúl** enseña arriba las **Credenciales con nombre** y
+  debajo **Guardadas en otros equipos**, con la contraseña o passphrase que
+  cada equipo o carpeta tiene guardada en el baúl.
+  - Cada una sale con su nombre y `usuario@host`; si es de una carpeta, con
+    cuántos equipos la heredan. Con nombres repetidos, con su ruta en el
+    árbol («Cliente A / web»). El secreto nunca se enseña.
+  - Con 8 o más, el desplegable lleva un buscador (por nombre,
+    `usuario@host`, ruta o los equipos que heredan de una carpeta).
+  - No salen las maestras de KeePass, los secretos TOTP ni las contraseñas
+    del proxy, la sincronización o las carpetas compartidas. Los equipos que
+    ya usan una credencial salen como esa credencial.
+  - Al elegir una se proponen el **Nombre de la credencial** (el del equipo o
+    la carpeta) y el **Usuario** (el del equipo de origen), y hay dos
+    botones:
+    - **Convertir en credencial compartida** (lo normal): crea la credencial
+      en ese momento, el equipo de origen pasa a usarla y su copia propia se
+      borra, para que no haya dos que se desincronicen. Cambiarla después la
+      cambia en los dos. Elegir dos veces la misma no crea otra.
+    - **Copiar solo la contraseña**: este equipo guarda su propia copia,
+      independiente.
+  - De los equipos de una carpeta compartida contigo o de una carpeta de
+    inventario solo se puede copiar.
+- **En el visor del baúl** (**🔐 Baúl → Ver lo guardado…**), la contraseña de
+  cada equipo o carpeta lleva **Convertir en credencial…**: se piden nombre
+  y usuario y el equipo pasa a usar la credencial, que ya se puede elegir en
+  otros equipos.
+- Convertir sigue un orden seguro: primero se crea la credencial, luego se
+  guarda el árbol con el equipo de origen apuntando a ella y solo entonces se
+  borra su copia propia. Si algo falla a mitad, el equipo nunca se queda sin
+  contraseña (como mucho quedan dos copias iguales, y se avisa).
 - La ficha guarda solo el identificador, así que cambiar la credencial la
   cambia en todos los que la usan. Si el equipo no tiene usuario, se usa el
   de la credencial.
@@ -2531,7 +2645,13 @@ recuperar; el resto de la configuración sigue intacta.
   van cifrados en el baúl; la ficha del equipo solo guarda el identificador.
   Las carpetas compartidas nunca llevan esa referencia, ni al publicar ni al
   recibir: quien publica no puede hacer que tus equipos usen una credencial
-  tuya con otro servidor.
+  tuya con otro servidor. Reutilizar la contraseña de otro equipo nunca la
+  enseña, y convertirla en credencial borra la copia propia solo después de
+  guardar el árbol que apunta a la credencial.
+- **Barra del servidor por equipo**: las rutas de disco van dentro de una
+  orden que se ejecuta en el servidor, así que las de cada equipo o carpeta
+  se validan (solo rutas absolutas con caracteres inofensivos) al escribirlas,
+  al cargar, al sincronizar y al publicar o recibir una carpeta compartida.
 - **Paneles de detalle de la barra de información**: las órdenes que se
   lanzan en el servidor son siempre las mismas, sin `sudo` y con la salida
   acotada, y solo mientras el panel está abierto. Lo que devuelven se trata
@@ -3034,8 +3154,23 @@ recuperar; el resto de la configuración sigue intacta.
   - No hay atajo para ir a una pestaña por su número.
   - Sin probar en Windows ni en macOS (solo el razonamiento sobre cómo los
     entrega egui y la compilación para Windows), ni en Wayland.
-- **Selección en el terminal**: va por posiciones de la pantalla que se ve.
-  Si llega salida y la pantalla se desplaza, la selección no la sigue.
+- **Selección en el terminal**:
+  - Se suelta al redimensionar el terminal.
+  - Lo que se reescribe dentro de una línea (una barra de progreso, el
+    indicador) no suelta la selección: queda seleccionado lo que haya ahora
+    en esas posiciones.
+- **Tecla Opción (macOS)**: probada solo con pruebas automáticas (no hay un
+  Mac en las pruebas a mano ni en el CI para esto).
+  - Como Meta, las teclas muertas de Opción las sigue tratando el sistema, y
+    Opción+Mayús+número envía Esc y el número, sin Mayús.
+  - En un escritorio remoto, Opción con una tecla que no escribe (F4,
+    flechas, Tab) lleva Alt, pero se suelta tras cada pulsación: un Alt+Tab
+    repetido manteniendo Opción no queda pulsado entre teclas.
+  - En el editor de snippets no se avisa de que un atajo Opción+tecla no
+    actuará en macOS; solo en **⚙ Ajustes → Teclado**.
+- **AltGr en Windows**: si Windows presenta AltGr como Ctrl+Alt (Ctrl y Alt
+  pulsados de verdad, o una distribución en la que no se detecta AltGr), el
+  sistema de ventanas no entrega el carácter y no se escribe nada.
 - **Abrir desde fuera**:
   - En macOS los enlaces no llegan a GodRemote: el sistema los entrega con un
     evento (`application:openURLs:`) que winit 0.30 no pasa a la aplicación.
@@ -3130,6 +3265,18 @@ recuperar; el resto de la configuración sigue intacta.
     3.
   - Si una credencial se borra en otro equipo sincronizado, la ficha muestra
     «(credencial borrada: elige otra)» y al conectar se pregunta.
+  - Convertir la contraseña de otro equipo se hace al pulsar el botón, no al
+    guardar la ficha: cancelar la ficha después no lo deshace (el equipo de
+    origen sigue con la misma contraseña, ahora como credencial).
+  - No se juntan solas las contraseñas iguales de equipos distintos, ni una
+    igual a una credencial que ya existe.
+  - Si en otro equipo tuyo se cambió a la vez la contraseña del equipo de
+    origen, la sincronización pregunta por el baúl; si gana ese lado, la
+    contraseña nueva queda como copia propia sin usar y hay que cambiarla en
+    la credencial.
+  - Si la ficha del equipo de origen estaba abierta con otra contraseña
+    escrita, al guardarla se queda con esa y sin la credencial.
+  - **Copiar solo la contraseña** no copia el usuario.
 - **Desbloquear el baúl con el sistema**:
   - En Linux necesita `secret-tool` (paquete `libsecret-tools`). Si el
     llavero está bloqueado, es el escritorio quien pregunta su contraseña.
@@ -3305,6 +3452,18 @@ recuperar; el resto de la configuración sigue intacta.
   terminal local) y pensada para servidores Linux; en Windows no da datos.
   Un servidor que limite a una las sesiones por conexión (`MaxSessions 1`)
   no deja abrir el canal que necesita.
+- **Barra del servidor por equipo y avisos**:
+  - La configuración propia viaja con el equipo (sincronización y carpetas
+    compartidas), con las rutas validadas igual que al escribirlas. La de
+    los equipos de carpetas compartidas o de inventario no se puede
+    cambiar, pero sí la general.
+  - **Aplicar a todos los equipos** no toca a los que ya tienen la suya.
+  - Un disco no pedido que se llena puede tardar hasta un minuto en avisar;
+    la CPU avisa tras unos 15 segundos por encima del umbral.
+  - En servidores macOS o BSD el repaso de los demás discos usa `mount` en
+    lugar de `/proc/mounts`, y no se ha probado contra uno real.
+  - Si la ficha del equipo y la ventana de la barra están abiertas a la vez,
+    gana lo último que se guarda.
 - **Paneles de detalle de la barra**:
   - El % de CPU de cada proceso es el que da `ps`. En Linux es la media
     desde que arrancó el proceso, no el uso de este momento como en `top`.
@@ -3482,7 +3641,19 @@ reforzada», es decir, contra russh 0.65.4.
   vuelta de la suspensión, reloj que va hacia atrás, `version.json` viejos y
   futuros); y el análisis de los paneles de detalle con salidas reales y
   hostiles de `ps`, `who`, `ip`, `ifconfig` y `mount` (números imposibles,
-  caracteres de control, 5000 líneas de 2000 caracteres).
+  caracteres de control, 5000 líneas de 2000 caracteres). Y de la 0.12: la
+  selección atada al texto (desplazamiento solo hacia arriba y hacia abajo
+  con su velocidad, texto copiado a través del historial, salida nueva y
+  rueda durante el arrastre, recorte del historial, limpiar la pantalla,
+  pantalla alternativa, `Mayús+clic`); la tecla Opción, AltGr y Alt con el
+  sistema como parámetro (macOS de fábrica y como Meta, Windows y Linux),
+  también en el escritorio remoto; la barra del servidor por equipo
+  (propia, de la carpeta o general, JSON viejo y nuevo, rutas que llegan
+  sincronizadas o compartidas) y el resumen de avisos (orden, «+N», recorte,
+  la orden que repasa los discos ejecutada en `sh`); y la reutilización de
+  contraseñas de otros equipos (qué entra en la lista, convertir, copiar,
+  carpetas que heredan, fallo al guardar el árbol, carpetas compartidas y
+  sincronización).
 - `tests/auth_methods.rs`: contraseña y keyboard-interactive contra un
   servidor SSH en el propio proceso.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
@@ -3615,7 +3786,10 @@ reforzada», es decir, contra russh 0.65.4.
 - `tests/credentials.rs`: credenciales guardadas del baúl contra un `sshd`
   real: la passphrase de una clave sale de una credencial que usan varios
   equipos y una carpeta, cambiarla la cambia para todos, el usuario puede
-  venir de ella y lo que se teclea al fallar no se ofrece guardar.
+  venir de ella y lo que se teclea al fallar no se ofrece guardar. Y la
+  contraseña de otro equipo reutilizada: convertida en credencial, los dos
+  equipos entran sin preguntar; copiada, sigue valiendo aunque cambie la del
+  otro; y lo convertido llega igual a otro equipo sincronizado.
 - `tests/terminal_osc.rs`: bash y zsh reales con los fragmentos de «Navegar
   por las órdenes» leídos dos veces (códigos de salida, salida de la última
   orden y `$?` intacto); OSC 52 y OSC 8 a través de tmux por SSH contra un
@@ -3683,7 +3857,10 @@ reforzada», es decir, contra russh 0.65.4.
   ejecutarse en el servidor al cerrarla). Y los paneles de detalle: cada uno
   recibe sus datos por la conexión real, al pasar de uno a otro o cerrarlo
   su consulta desaparece del servidor (solo cuenta los procesos de ese
-  `sshd`), y sin conexión el panel lo dice en vez de quedarse esperando.
+  `sshd`), y sin conexión el panel lo dice en vez de quedarse esperando. Con
+  dos `sshd`, la ruta propia de un equipo solo se consulta en su servidor,
+  cambiarla relanza solo esa consulta, y un ext4 lleno montado en un
+  dispositivo de bucle sale como aviso aunque no esté en la lista.
 - `tests/vnc_integration.rs`: cliente VNC contra `x11vnc`, directo y a
   través de un salto SSH.
 - `tests/rdp_integration.rs`: cliente RDP integrado contra
@@ -3733,7 +3910,9 @@ src/
   launch/         abrir desde fuera: línea de órdenes, enlaces, registro de
                   los esquemas y una sola ventana
   vault.rs        baúl cifrado
-  credentials.rs  credenciales guardadas del baúl, que usan varios equipos
+  credentials.rs  credenciales guardadas del baúl, que usan varios equipos;
+                  credentials/reuse.rs, reutilizar las contraseñas ya
+                  guardadas de otros equipos
   os_unlock/      desbloquear el baúl con el sistema (llavero del escritorio,
                   Windows Hello, Touch ID)
   keepass.rs      credenciales leídas de bases KeePass (.kdbx)
@@ -3771,15 +3950,18 @@ src/
   terminal.rs     emulador de terminal y shell local
   terminal/       secuencias que se interceptan antes de vt100: portapapeles
                   del servidor (OSC 52), enlaces OSC 8, órdenes (OSC 133) e
-                  imágenes (sixel, kitty, iTerm2); y las teclas de copiar y
-                  pegar y la selección por palabras y líneas
+                  imágenes (sixel, kitty, iTerm2); las teclas de copiar y
+                  pegar, la selección por palabras y líneas, y la selección
+                  atada al texto que desplaza el historial (selection.rs)
   tmux.rs         sesiones de tmux al conectar y al reconectar
   containers.rs   contenedores (Docker, Podman, Kubernetes) de un equipo
   theme.rs        temas y ajustes
   fonts.rs        tipos de letra del sistema
   backdrop.rs     fondo del terminal (texto, ASCII, imagen)
   monitor.rs      consulta del estado del servidor
-  monitor/        detalle de cada dato de la barra: órdenes y análisis
+  monitor/        detalle de cada dato de la barra (órdenes y análisis), la
+                  configuración de cada equipo o carpeta (hosts.rs) y el
+                  resumen de avisos (alerts.rs)
   dashboard.rs    panel de estado: conexiones persistentes, alertas y tendencia
   checks.rs       comprobaciones programadas del panel de estado
   session_log.rs  registro de sesiones en ficheros
@@ -3790,7 +3972,8 @@ src/
   cmd_history.rs  historial de órdenes por equipo
   macros.rs       snippets de terminal, atajos y variables
   keymap.rs       atajos de teclado de la aplicación y del terminal, que se
-                  pueden cambiar
+                  pueden cambiar; keymap/alt.rs, Alt, AltGr y la tecla Opción
+                  de macOS
   menu_layout.rs  disposición de la barra de arriba (orden, grupos, ocultos)
   palette.rs      búsqueda de la paleta de órdenes
   fleet.rs        una orden en varios equipos a la vez
