@@ -230,6 +230,9 @@ impl SessionEditor {
                         }
                         if self.session.protocol.has_terminal() {
                             self.terminal_look(ui, tree);
+                        } else {
+                            let (session, parent) = (&mut self.session, self.parent);
+                            super::tree_look_view::session_color_ui(ui, tree, session, parent);
                         }
                     });
                 ui.add_space(6.0);

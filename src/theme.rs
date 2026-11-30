@@ -1323,6 +1323,10 @@ pub struct Settings {
     /// Mostrar imágenes en el terminal (sixel, kitty, iTerm2).
     #[serde(rename = "imagenes_terminal")]
     pub term_images: bool,
+    /// Marcar en el árbol de equipos el protocolo (RDP, VNC…) y los que
+    /// conectan a través de saltos.
+    #[serde(rename = "marcas_arbol")]
+    pub tree_marks: bool,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1392,6 +1396,7 @@ impl Default for Settings {
             ssh_agent_path: String::new(),
             term_integration: Default::default(),
             term_images: true,
+            tree_marks: true,
         }
     }
 }
@@ -1768,6 +1773,7 @@ mod tests {
                 result_marks: false,
             },
             term_images: false,
+            tree_marks: false,
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

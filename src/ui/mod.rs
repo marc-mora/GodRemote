@@ -35,6 +35,7 @@ mod text_highlight;
 pub mod themes_view;
 pub mod tmux_view;
 pub mod transfer_view;
+mod tree_look_view;
 pub mod triggers_view;
 pub mod tunnels_view;
 pub mod util;
@@ -267,6 +268,8 @@ enum TreeAction {
     Organizer(tags_view::Action),
     /// Carpetas de inventario: crearlas, cambiar su fuente, actualizarlas.
     Inventory(inventory_view::Action),
+    /// Soltar lo arrastrado en el árbol y el color de carpetas y equipos.
+    Look(tree_look_view::Action),
 }
 
 struct RdpPrompt {
@@ -1622,6 +1625,7 @@ impl App {
                 }
                 TreeAction::Organizer(action) => self.organizer_action(action),
                 TreeAction::Inventory(action) => self.inventory_action(action),
+                TreeAction::Look(action) => self.tree_look_action(action),
             }
         }
     }
@@ -1995,6 +1999,8 @@ impl App {
         ui.add_space(4.0);
         let mut actions = vec![];
         let folders = self.tree.folder_paths();
+        // Colores y marcas de cada nodo, para todas las filas.
+        tree_look_view::publish(ui.ctx(), &self.tree, self.settings.tree_marks);
         egui::ScrollArea::vertical()
             .id_salt("tree_scroll")
             .auto_shrink([false, false])
@@ -2004,12 +2010,21 @@ impl App {
                     let (org, tree) = (&mut self.org, &self.tree);
                     tags_view::sections(ui, org, tree, self.selected, &folders, &mut actions);
                 }
+                // (Con la búsqueda activa no se arrastra.)
+                let mut dnd = tree_look_view::Dnd::new(self.filter.trim().is_empty());
                 if self.tree.nodes.is_empty() {
                     ui.add_space(12.0);
                     ui.weak(tr("Aún no hay equipos."));
                     ui.weak(tr("Crea una sesión con «➕ Sesión»."));
                 } else if self.filter.trim().is_empty() {
-                    tree_ui(ui, &self.tree.nodes, self.selected, &folders, &mut actions);
+                    tree_ui(
+                        ui,
+                        &self.tree.nodes,
+                        self.selected,
+                        &folders,
+                        &mut actions,
+                        &mut dnd,
+                    );
                 } else {
                     // Palabras y `#etiquetas`: todas deben cumplirse.
                     let matches = crate::tags::search(&self.tree, &self.filter);
@@ -2020,8 +2035,11 @@ impl App {
                         session_row(ui, s, self.selected, &folders, &mut actions);
                     }
                 }
-                // Clic derecho en el hueco libre: crear en la raíz.
-                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                // Clic derecho en el hueco libre: crear en la raíz. (Siempre
+                // queda un poco, para soltar ahí lo que se arrastra.)
+                let free = ui.available_size().max(egui::vec2(0.0, 24.0));
+                let rest = ui.allocate_response(free, egui::Sense::click());
+                dnd.finish(ui, &self.tree, rest.rect, &mut actions);
                 rest.context_menu(|ui| {
                     if ui.button(tr("➕ Nueva sesión")).clicked() {
                         actions.push(TreeAction::NewSession(None));
@@ -4562,34 +4580,41 @@ fn session_row(
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
 ) {
-    let label = format!(
-        "{} {}{}",
-        s.protocol.icon(),
-        s.display_name(),
-        tags_view::star(s)
-    );
+    session_row_in(ui, s, selected, folders, actions, None);
+}
+
+/// Fila de un equipo; con `dnd` (en el árbol), se puede arrastrar.
+fn session_row_in(
+    ui: &mut egui::Ui,
+    s: &Session,
+    selected: Option<Uuid>,
+    folders: &[(Uuid, String)],
+    actions: &mut Vec<TreeAction>,
+    dnd: Option<&mut tree_look_view::Dnd>,
+) {
+    // (El icono, el color y las marcas los pone la fila.)
+    let label = format!("{}{}", s.display_name(), tags_view::star(s));
     // (Tenue si es de una máquina parada, según su inventario.)
     let label = inventory_view::row_label(ui, s.id, label);
-    let resp = ui
-        .selectable_label(selected == Some(s.id), label)
-        .on_hover_text(format!(
-            "{} · {}{}:{}{}{}{}",
-            s.protocol.label(),
-            if s.username.is_empty() {
-                String::new()
-            } else {
-                format!("{}@", s.username)
-            },
-            s.host,
-            s.port,
-            if s.protocol.is_ssh() && s.auth != AuthMethod::Password {
-                format!(" · {}", s.auth.label())
-            } else {
-                String::new()
-            },
-            tags_view::hover_tags(ui, s.id),
-            inventory_view::hover_state(ui, s.id)
-        ));
+    let hover = format!(
+        "{} · {}{}:{}{}{}{}",
+        s.protocol.label(),
+        if s.username.is_empty() {
+            String::new()
+        } else {
+            format!("{}@", s.username)
+        },
+        s.host,
+        s.port,
+        if s.protocol.is_ssh() && s.auth != AuthMethod::Password {
+            format!(" · {}", s.auth.label())
+        } else {
+            String::new()
+        },
+        tags_view::hover_tags(ui, s.id),
+        inventory_view::hover_state(ui, s.id)
+    );
+    let resp = tree_look_view::host_row(ui, s, selected == Some(s.id), label, hover, dnd);
     if resp.double_clicked() {
         actions.push(TreeAction::Connect(s.id));
     } else if resp.clicked() {
@@ -4652,6 +4677,7 @@ fn session_row(
             ui.close();
         }
         tags_view::favorite_entry(ui, s, actions);
+        tree_look_view::color_menu(ui, s.id, s.color, actions);
         move_menu(ui, s.id, folders, actions);
         ui.separator();
         if ui.button(tr("🗑 Eliminar…")).clicked() {
@@ -4667,6 +4693,7 @@ fn tree_ui(
     selected: Option<Uuid>,
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
+    dnd: &mut tree_look_view::Dnd,
 ) {
     for node in nodes {
         match node {
@@ -4676,22 +4703,21 @@ fn tree_ui(
                 } else {
                     RichText::new(inventory_view::folder_label(ui, f))
                 };
-                let header = egui::CollapsingHeader::new(title)
-                    .id_salt(f.id)
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        inventory_view::folder_status(ui, f, actions);
-                        if f.children.is_empty() {
-                            ui.weak(tr("(vacía)"));
-                        }
-                        tree_ui(ui, &f.children, selected, folders, actions);
-                    });
-                if header.header_response.clicked() {
+                // (Plegable, con su color; se arrastra y recibe lo que se suelta.)
+                let header = tree_look_view::folder(ui, f, title, dnd, |ui, dnd| {
+                    inventory_view::folder_status(ui, f, actions);
+                    if f.children.is_empty() {
+                        let empty = ui.weak(tr("(vacía)"));
+                        dnd.empty(&empty, f.id);
+                    }
+                    tree_ui(ui, &f.children, selected, folders, actions, dnd);
+                });
+                if header.clicked() {
                     actions.push(TreeAction::Select(f.id));
                 }
-                tags_view::folder_hover(&header.header_response, f);
-                inventory_view::folder_hover(&header.header_response, f);
-                header.header_response.context_menu(|ui| {
+                tags_view::folder_hover(&header, f);
+                inventory_view::folder_hover(&header, f);
+                header.context_menu(|ui| {
                     // Las de inventario (y lo que generan) llevan el suyo.
                     if inventory_view::folder_menu(ui, f, folders, actions) {
                         return;
@@ -4710,6 +4736,7 @@ fn tree_ui(
                         actions.push(TreeAction::RenameFolder(f.id));
                         ui.close();
                     }
+                    tree_look_view::color_menu(ui, f.id, f.defaults.color, actions);
                     if ui
                         .button(tr("▶ Ejecutar una orden en sus equipos…"))
                         .on_hover_text(tr(
@@ -4740,7 +4767,7 @@ fn tree_ui(
                     }
                 });
             }
-            Node::Session(s) => session_row(ui, s, selected, folders, actions),
+            Node::Session(s) => session_row_in(ui, s, selected, folders, actions, Some(dnd)),
         }
     }
 }
@@ -4971,6 +4998,7 @@ impl eframe::App for App {
                         };
                         open.server_info = session.server_info;
                         open.backdrop = session.backdrop.clone();
+                        open.color = session.color;
                         if let TabKind::Terminal(term) = &mut tab.kind {
                             term.set_backdrop(session.backdrop.as_ref());
                         }
@@ -5164,6 +5192,8 @@ impl eframe::App for App {
                     self.selected = Some(id);
                     self.folder_editor = None;
                     self.save_tree();
+                    // (Su color lo llevan las pestañas de sus equipos.)
+                    self.refresh_tab_colors();
                 }
             }
         }

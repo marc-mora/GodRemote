@@ -6,13 +6,14 @@ use crate::{mark, trf};
 
 /// Colores listos para marcar pestañas (el primero, para producción). El
 /// nombre va sin traducir: se traduce al enseñarlo.
-pub const TAB_COLORS: [(&str, u32); 6] = [
+pub const TAB_COLORS: [(&str, u32); 7] = [
     (mark!("Rojo"), 0xd9453c),
     (mark!("Naranja"), 0xe08a2b),
     (mark!("Amarillo"), 0xd9b93c),
     (mark!("Verde"), 0x4fae5b),
     (mark!("Azul"), 0x3f8fd9),
     (mark!("Morado"), 0x9a63d6),
+    (mark!("Gris"), 0x8c8c8c),
 ];
 
 /// Elección del color con el que se marcan las pestañas: ninguno propio

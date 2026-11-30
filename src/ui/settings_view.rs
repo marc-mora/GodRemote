@@ -76,6 +76,8 @@ impl SettingsWindow {
                         ui.separator();
                         language_ui(ui, &mut settings.language);
                         ui.add_space(8.0);
+                        super::tree_look_view::settings_section(ui, &mut settings.tree_marks);
+                        ui.add_space(8.0);
                         ui.strong(tr("Conexión"));
                         ui.horizontal(|ui| {
                     ui.checkbox(

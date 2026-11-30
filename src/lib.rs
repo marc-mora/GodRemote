@@ -51,6 +51,7 @@ pub mod terminal;
 pub mod theme;
 pub mod tmux;
 pub mod totp;
+pub mod tree_look;
 pub mod triggers;
 pub mod trust;
 pub mod tunnel_manager;
