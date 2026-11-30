@@ -100,6 +100,11 @@ fn png_file(dir: &Path) -> std::path::PathBuf {
         }
     });
     image.save(&path).unwrap();
+    // Y en base64 al lado, para la orden de iTerm2 (`base64 -w0` no existe
+    // en macOS y la alternativa portátil no cabe en una fila).
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+    std::fs::write(dir.join("prueba.png.b64"), encoded).unwrap();
     path
 }
 
@@ -129,7 +134,7 @@ fn image_commands() -> Vec<(String, Protocol)> {
         Protocol::Kitty,
     ));
     out.push((
-        format!(r#"printf '\033]1337;File=inline=1;width=4:%s\a\n' "$(base64 -w0 {png})""#),
+        format!(r#"printf '\033]1337;File=inline=1;width=4:%s\a\n' "$(cat {png}.b64)""#),
         Protocol::Iterm,
     ));
     out

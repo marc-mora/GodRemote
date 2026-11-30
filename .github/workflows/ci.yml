@@ -32,6 +32,11 @@ env:
   # En Windows, las rutinas en ensamblador de la librería criptográfica
   # vienen ya ensambladas: no hace falta instalar NASM.
   AWS_LC_SYS_PREBUILT_NASM: "1"
+  # Las pruebas sin la información de depuración completa (solo números de
+  # línea, para las trazas): con unos 45 ejecutables de prueba por edición,
+  # la completa llenaba el disco de la máquina de Linux.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   # Linux: formato, avisos y todas las pruebas, incluidas las que necesitan
