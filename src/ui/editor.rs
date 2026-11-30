@@ -253,6 +253,12 @@ impl SessionEditor {
                         }
                         if self.session.protocol.has_terminal() {
                             self.terminal_look(ui, tree);
+                            if self.session.protocol == Protocol::Ssh && self.session.server_info {
+                                let inherited = tree.inherited(self.parent).server_bar;
+                                let s = &mut self.session;
+                                let bar = &mut s.server_bar;
+                                super::server_bar::host_section(ui, s.id, bar, inherited.as_ref());
+                            }
                         } else {
                             let (session, parent) = (&mut self.session, self.parent);
                             super::tree_look_view::session_color_ui(ui, tree, session, parent);
@@ -1113,6 +1119,7 @@ impl SessionEditor {
             s.tunnels.clear();
             s.x11_forwarding = false;
             s.tmux = None;
+            s.server_bar = None;
         }
         crate::tmux::clean(&mut s.tmux)?;
         if s.protocol != Protocol::Ftp {

@@ -413,6 +413,11 @@ pub struct Session {
     /// Mostrar bajo el terminal la barra con el estado del servidor (abre
     /// un canal SSH aparte para consultarlo).
     pub server_info: bool,
+    /// Configuración propia de esa barra (rutas vigiladas, elementos,
+    /// umbrales…). Sin ella, la de su carpeta o la general de los ajustes
+    /// (véase [`crate::monitor::hosts`]).
+    #[serde(default, rename = "barra", skip_serializing_if = "Option::is_none")]
+    pub server_bar: Option<crate::monitor::ServerBar>,
     /// Fondo del terminal propio de este equipo; sin él se usa el del tema.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<crate::backdrop::Backdrop>,
@@ -497,6 +502,7 @@ impl Default for Session {
             serial: SerialOptions::default(),
             ftp: FtpOptions::default(),
             server_info: true,
+            server_bar: None,
             backdrop: None,
             color: None,
             on_connect: String::new(),
@@ -659,6 +665,9 @@ impl Session {
         crate::tags::sanitize(&mut self.tags);
         crate::sftp::bookmarks::sanitize(&mut self.bookmarks);
         self.keepalive = self.keepalive.map(crate::keepalive::Keepalive::sanitized);
+        if let Some(bar) = &mut self.server_bar {
+            bar.sanitize();
+        }
     }
 }
 
@@ -692,6 +701,9 @@ pub struct FolderDefaults {
     /// `Some(false)`: sin barra de información en estos equipos.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_info: Option<bool>,
+    /// Configuración de la barra de los equipos que no tengan la suya.
+    #[serde(default, rename = "barra", skip_serializing_if = "Option::is_none")]
+    pub server_bar: Option<crate::monitor::ServerBar>,
     /// Color de las pestañas de los equipos que no tengan el suyo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<crate::theme::Rgb>,
@@ -737,6 +749,8 @@ pub struct Inherited {
     pub tmux: Option<(String, crate::tmux::Mode)>,
     /// (carpeta, keepalive de sus equipos).
     pub keepalive: Option<(String, crate::keepalive::Keepalive)>,
+    /// (carpeta, configuración de la barra de sus equipos).
+    pub server_bar: Option<(String, crate::monitor::ServerBar)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -819,6 +833,9 @@ impl Tree {
                             .keepalive
                             .map(crate::keepalive::Keepalive::sanitized);
                         crate::tags::sanitize(&mut f.defaults.tags);
+                        if let Some(bar) = &mut f.defaults.server_bar {
+                            bar.sanitize();
+                        }
                         if let Some(inventory) = &mut f.inventory {
                             inventory.sanitize();
                         }
@@ -942,6 +959,11 @@ impl Tree {
             {
                 out.keepalive = Some((name.clone(), keepalive));
             }
+            if out.server_bar.is_none()
+                && let Some(bar) = &d.server_bar
+            {
+                out.server_bar = Some((name.clone(), bar.clone()));
+            }
             if out.server_info_off.is_none() && d.server_info == Some(false) {
                 out.server_info_off = Some(name);
             }
@@ -1001,6 +1023,9 @@ impl Tree {
             }
             if d.server_info == Some(false) {
                 out.server_info = false;
+            }
+            if out.server_bar.is_none() {
+                out.server_bar = d.server_bar.clone();
             }
             // Las etiquetas se suman: las suyas y las de todas sus carpetas.
             crate::tags::merge(&mut out.tags, &d.tags);
@@ -1373,6 +1398,7 @@ mod tests {
                     ..Default::default()
                 }),
                 server_info: None,
+                server_bar: None,
                 color: Some(crate::theme::Rgb::hex(0xcc3333)),
                 tags: vec![],
                 keepass: None,

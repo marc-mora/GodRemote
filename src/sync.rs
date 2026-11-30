@@ -1523,6 +1523,7 @@ fn field_label(field: &str) -> &str {
         "paneles" => tr("paneles de estado"),
         "keepalive" => "keepalive",
         "credencial" => tr("credencial del baúl"),
+        "barra" => tr("barra del servidor"),
         other => other,
     }
 }
@@ -3586,5 +3587,49 @@ mod tests {
                 "falta «{label}» en SETTING_LABELS (y su traducción)"
             );
         }
+    }
+
+    #[test]
+    fn the_server_bar_of_each_host_travels_validated() {
+        use crate::monitor::ServerBar;
+        let mut base = Tree::default();
+        let folder = base.add_folder(None, "Bases de datos");
+        let db = host("db-01");
+        base.upsert_session(Some(folder), db.clone());
+        // Un lado le pone su barra al equipo; el otro, a la carpeta.
+        let mut local = base.clone();
+        edit(&mut local, db.id, |s| {
+            s.server_bar = Some(ServerBar {
+                disks: vec!["/var/lib/mysql".into()],
+                ..Default::default()
+            })
+        });
+        let mut remote = base.clone();
+        if let Some(Node::Folder(f)) = remote.find_mut(folder) {
+            f.defaults.server_bar = Some(ServerBar::default());
+        }
+        let merged = merge(&items(&base), &items(&local), &items(&remote), &none());
+        assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+        let tree = build_tree(&merged.local);
+        let own = tree.session(db.id).unwrap().server_bar.clone().unwrap();
+        assert_eq!(own.disks, ["/var/lib/mysql"]);
+        assert_eq!(field_label("barra"), "barra del servidor");
+
+        // Lo que llega de la carpeta no es de fiar: las rutas que no se
+        // admitirían al escribirlas (irían en la orden del servidor) se
+        // quitan al reconstruir el árbol.
+        let mut hostile = merged.local.clone();
+        let key = format!("s/{}", db.id);
+        hostile.get_mut(&key).unwrap()["barra"]["discos"] =
+            serde_json::json!(["/srv", "/x; reboot", "$(id)", "/tmp/`id`"]);
+        hostile.get_mut(&format!("c/{folder}")).unwrap()["defaults"]["barra"]["intervalo"] =
+            serde_json::json!(0);
+        let tree = build_tree(&hostile);
+        let own = tree.session(db.id).unwrap().server_bar.clone().unwrap();
+        assert_eq!(own.disks, ["/srv"]);
+        let Some(Node::Folder(f)) = tree.find(folder) else {
+            panic!("no está la carpeta")
+        };
+        assert_eq!(f.defaults.server_bar.as_ref().unwrap().interval, 1);
     }
 }

@@ -9,8 +9,14 @@
 //! Al pulsar un dato de la barra se abre su panel de detalle; mientras está
 //! abierto, otra consulta por otro canal pide lo que la barra no necesita
 //! (todos los discos, los procesos, los usuarios…): véase [`detail`].
+//!
+//! Cada equipo (o su carpeta) puede tener su propia configuración de la
+//! barra ([`hosts`]); lo que pasa de los umbrales se resume al principio de
+//! la barra ([`alerts`]).
 
+pub mod alerts;
 mod detail;
+pub mod hosts;
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -132,7 +138,10 @@ fn items_from_json<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<BarItem>, D::E
     Ok(keys.iter().filter_map(|k| BarItem::from_key(k)).collect())
 }
 
-/// Preferencias de la barra de información del servidor.
+/// Preferencias de la barra de información del servidor: las generales de
+/// los ajustes, o las propias de un equipo o de una carpeta (véase
+/// [`hosts`]; en estas, `visible` no se usa: cada equipo la activa o la
+/// quita en su ficha).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerBar {
@@ -160,6 +169,13 @@ pub struct ServerBar {
     /// Porcentaje a partir del cual un valor se pinta de error.
     #[serde(rename = "critico")]
     pub critical: f32,
+    /// Resumir al principio de la barra lo que pasa de los umbrales.
+    #[serde(rename = "avisos")]
+    pub alerts: bool,
+    /// Avisar también de los demás discos montados (no solo de los de
+    /// `disks`): se repasan todos cada minuto, más o menos.
+    #[serde(rename = "otros_discos")]
+    pub other_disks: bool,
 }
 
 impl Default for ServerBar {
@@ -180,8 +196,32 @@ impl Default for ServerBar {
             gauges: true,
             warn: 75.0,
             critical: 90.0,
+            alerts: true,
+            other_disks: true,
         }
     }
+}
+
+/// La configuración general (la de los ajustes) que está en vigor, para
+/// quien no la tiene a mano (la ficha de un equipo, al crear la suya).
+static GENERAL: std::sync::Mutex<Option<ServerBar>> = std::sync::Mutex::new(None);
+
+/// Anota la configuración general en vigor (la aplicación, en cada vuelta).
+pub fn set_general(config: &ServerBar) {
+    if let Ok(mut general) = GENERAL.lock()
+        && general.as_ref() != Some(config)
+    {
+        *general = Some(config.clone());
+    }
+}
+
+/// La configuración general en vigor (la de fábrica si aún no se ha anotado).
+pub fn general() -> ServerBar {
+    GENERAL
+        .lock()
+        .ok()
+        .and_then(|general| general.clone())
+        .unwrap_or_default()
 }
 
 pub const MAX_DISKS: usize = 8;
@@ -240,17 +280,38 @@ impl ServerBar {
         self.critical = fix(self.critical, 90.0).max(self.warn);
     }
 
+    /// `true` si hay que repasar de vez en cuando todos los discos montados
+    /// (para avisar de los que no están en la lista).
+    pub fn scans_mounts(&self) -> bool {
+        self.alerts && self.other_disks
+    }
+
+    /// Cada cuántas muestras se repasan todos los discos montados: una vez
+    /// por minuto, más o menos (y siempre en la primera).
+    pub fn mounts_every(&self) -> u32 {
+        (60 / self.interval.clamp(1, 3600)).clamp(1, 60)
+    }
+
     /// Lo que obliga a relanzar la consulta si cambia.
-    fn probe(&self) -> (u32, Vec<String>) {
-        (self.interval, self.disks.clone())
+    fn probe(&self) -> ProbeKey {
+        (self.interval, self.disks.clone(), self.scans_mounts())
     }
 }
+
+/// Lo que distingue una consulta de la barra de otra (intervalo, rutas y si
+/// repasa todos los discos).
+type ProbeKey = (u32, Vec<String>, bool);
 
 /// Qué se pregunta al servidor en cada muestra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probe<'a> {
     /// Todo lo que puede mostrar la barra, con el espacio de estas rutas.
     Full(&'a [String]),
+    /// Como [`Probe::Full`] y, además, cada tantas muestras (la primera
+    /// incluida), el espacio de todos los sistemas de ficheros montados con
+    /// su tipo, para avisar de los que se llenan aunque no estén en la
+    /// lista.
+    FullWithMounts(&'a [String], u32),
     /// Lo justo para vigilar muchos equipos a la vez (el panel de estado):
     /// tiempo encendido, carga, CPU, memoria y el espacio de todos los
     /// sistemas de ficheros montados, con su tipo para poder descartar los
@@ -265,16 +326,32 @@ pub fn command(interval: u32, disks: &[String]) -> String {
     probe_command(interval, Probe::Full(disks))
 }
 
+/// La orden de la barra con esta configuración (la de [`command`] y, si se
+/// avisa de los demás discos, su repaso de vez en cuando).
+pub fn bar_command(config: &ServerBar) -> String {
+    let probe = if config.scans_mounts() {
+        Probe::FullWithMounts(&config.disks, config.mounts_every())
+    } else {
+        Probe::Full(&config.disks)
+    };
+    probe_command(config.interval, probe)
+}
+
+/// Repaso de todos los sistemas de ficheros montados: el tipo y las
+/// opciones de cada uno (de /proc/mounts en Linux, de `mount` en los demás) y
+/// su espacio, con la salida acotada.
+const MOUNTS_SCAN: &str = r#"echo scan=1; if [ -r /proc/mounts ]; then head -n 4096 /proc/mounts | while read -r d m t o r; do echo "mount=$t $o $m"; done; else mount 2>/dev/null | head -n 4096 | while read -r l; do echo "mnt=$l"; done; fi; df -Pk 2>/dev/null | head -n 4097 | while read -r l; do echo "fs=$l"; done"#;
+
 /// Como [`command`], eligiendo qué se pregunta.
 pub fn probe_command(interval: u32, probe: Probe) -> String {
     let interval = interval.clamp(1, 3600);
-    let mut script: Vec<String> = vec![
-        "export LC_ALL=C".into(),
-        "s=1".into(),
-        "while :".into(),
-        "do echo @@begin".into(),
-    ];
-    if matches!(probe, Probe::Full(_)) {
+    let mut script: Vec<String> = vec!["export LC_ALL=C".into(), "s=1".into()];
+    if let Probe::FullWithMounts(_, every) = probe {
+        // Cuenta atrás hasta el siguiente repaso (el primero, enseguida).
+        script.push(format!("r=0; c={}", every.clamp(1, 3600)));
+    }
+    script.extend(["while :".into(), "do echo @@begin".into()]);
+    if matches!(probe, Probe::Full(_) | Probe::FullWithMounts(..)) {
         script.extend([
             r#"echo "host=$(hostname 2>/dev/null || uname -n)""#.to_string(),
             r#"echo "kernel=$(uname -sr)""#.into(),
@@ -293,7 +370,7 @@ pub fn probe_command(interval: u32, probe: Probe) -> String {
         r#"if [ -r /proc/meminfo ]; then while read k v u; do case $k in MemTotal:|MemAvailable:|MemFree:|Buffers:|Cached:|SwapTotal:|SwapFree:) echo "mem=$k$v";; esac; done < /proc/meminfo; fi"#.into(),
     ]);
     match probe {
-        Probe::Full(disks) => {
+        Probe::Full(disks) | Probe::FullWithMounts(disks, _) => {
             let disks: Vec<&str> = disks
                 .iter()
                 .map(String::as_str)
@@ -312,6 +389,11 @@ pub fn probe_command(interval: u32, probe: Probe) -> String {
                 r#"echo "procs=$(ls -d /proc/[0-9]* 2>/dev/null | wc -l)""#.into(),
                 r#"echo "ip=$(hostname -I 2>/dev/null)""#.into(),
             ]);
+            if matches!(probe, Probe::FullWithMounts(..)) {
+                script.push(format!(
+                    "if [ $r -le 0 ]; then r=$c; {MOUNTS_SCAN}; fi; r=$((r-1))"
+                ));
+            }
         }
         Probe::Light => script.extend([
             // Tipo y opciones de cada sistema de ficheros, y su punto de
@@ -412,6 +494,10 @@ pub struct Stats {
     pub memory_info: Option<MemoryInfo>,
     /// Tráfico de cada interfaz, en el orden en que las da el servidor.
     pub interfaces: Vec<Interface>,
+    /// Los demás discos montados (sin lo que no son discos: tmpfs, overlay,
+    /// squashfs, los de solo lectura…), del último repaso; vacío si la
+    /// consulta no los repasa ([`ServerBar::other_disks`]).
+    pub mounted: Vec<Disk>,
 }
 
 /// Contadores tal como los da el servidor.
@@ -434,6 +520,10 @@ struct Raw {
     swap_free: Option<u64>,
     /// Punto de montaje → (tipo, solo lectura), si el servidor lo dijo.
     mounts: HashMap<String, (String, bool)>,
+    /// Esta muestra trae el repaso de todos los discos montados.
+    scanned: bool,
+    /// Los discos del repaso, tal como llegan.
+    others: Vec<Disk>,
 }
 
 /// Sistemas de ficheros que se anotan de cada muestra, como mucho: un
@@ -520,6 +610,36 @@ fn unescape_mount(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Una línea de `df -Pk` («Filesystem 1024-blocks Used Available Capacity
+/// Mounted on»; el punto de montaje puede llevar espacios). La cabecera no
+/// tiene esa forma.
+fn parse_df(value: &str) -> Option<Disk> {
+    let f: Vec<&str> = value.split_whitespace().collect();
+    if f.len() < 6 {
+        return None;
+    }
+    let (Ok(total), Ok(used), Ok(available)) = (f[1].parse(), f[2].parse(), f[3].parse()) else {
+        return None;
+    };
+    Some(Disk {
+        mount: f[5..].join(" "),
+        filesystem: f[0].to_string(),
+        total,
+        used,
+        available,
+        kind: String::new(),
+        read_only: false,
+    })
+}
+
+/// Añade un disco a una lista si no está ya su punto de montaje (y si no
+/// está llena: un servidor no debe poder llenar la memoria).
+fn push_disk(list: &mut Vec<Disk>, disk: Disk) {
+    if list.len() < MAX_MOUNTS && !list.iter().any(|d| d.mount == disk.mount) {
+        list.push(disk);
+    }
+}
+
 /// Interfaces que no se suman al tráfico: la de bucle local y las virtuales,
 /// cuyo tráfico ya pasa por una interfaz real.
 fn skip_interface(name: &str) -> bool {
@@ -601,25 +721,15 @@ impl Raw {
                 }
             }
             "disk" => {
-                // Filesystem 1024-blocks Used Available Capacity Mounted on
-                let f: Vec<&str> = value.split_whitespace().collect();
-                if f.len() >= 6
-                    && s.disks.len() < MAX_MOUNTS
-                    && let (Ok(total), Ok(used), Ok(available)) =
-                        (f[1].parse(), f[2].parse(), f[3].parse())
-                {
-                    let mount = f[5..].join(" ");
-                    if !s.disks.iter().any(|d| d.mount == mount) {
-                        s.disks.push(Disk {
-                            mount,
-                            filesystem: f[0].to_string(),
-                            total,
-                            used,
-                            available,
-                            kind: String::new(),
-                            read_only: false,
-                        });
-                    }
+                if let Some(disk) = parse_df(value) {
+                    push_disk(&mut s.disks, disk);
+                }
+            }
+            // El repaso de todos los discos montados.
+            "scan" => self.scanned = true,
+            "fs" => {
+                if let Some(disk) = parse_df(value) {
+                    push_disk(&mut self.others, disk);
                 }
             }
             "mount" => {
@@ -671,11 +781,21 @@ impl Raw {
         if let Some(total) = self.swap_total.filter(|t| *t > 0) {
             self.stats.swap = Some((total.saturating_sub(self.swap_free.unwrap_or(0)), total));
         }
-        for disk in &mut self.stats.disks {
+        for disk in self.stats.disks.iter_mut().chain(&mut self.others) {
             if let Some((kind, read_only)) = self.mounts.get(&disk.mount) {
                 disk.kind = kind.clone();
                 disk.read_only = *read_only;
             }
+        }
+        // Del repaso de todos los discos se guarda lo que son discos; entre
+        // repaso y repaso, lo del último.
+        if self.scanned {
+            self.stats.mounted = std::mem::take(&mut self.others)
+                .into_iter()
+                .filter(crate::dashboard::is_real_disk)
+                .collect();
+        } else if let Some((prev, _)) = previous {
+            self.stats.mounted = prev.stats.mounted.clone();
         }
         // El reloj del servidor es más fiel que el nuestro, que incluye el
         // retardo de la red.
@@ -833,7 +953,7 @@ fn next_id() -> u64 {
 pub struct Monitor {
     events: std::sync::mpsc::Receiver<Event<Stats>>,
     _stop: tokio::sync::oneshot::Sender<()>,
-    probe: (u32, Vec<String>),
+    probe: ProbeKey,
     /// Última muestra recibida.
     pub stats: Option<Stats>,
     /// Motivo por el que no hay datos, si la consulta falló.
@@ -1126,7 +1246,7 @@ pub fn spawn(
     waker: Waker,
 ) -> Monitor {
     let connection = Arc::downgrade(&handle);
-    let command = command(config.interval, &config.disks);
+    let command = bar_command(config);
     let (events, stop) = launch::<Collector>(rt, handle, command, waker.clone());
     Monitor {
         events,
@@ -1438,6 +1558,129 @@ ip=10.0.0.5 172.17.0.1
     }
 
     #[test]
+    fn the_bar_scans_all_mounts_now_and_then() {
+        let config = ServerBar::default();
+        assert!(config.scans_mounts());
+        assert_eq!(config.mounts_every(), 12);
+        assert_eq!(
+            ServerBar {
+                interval: 1,
+                ..config.clone()
+            }
+            .mounts_every(),
+            60
+        );
+        assert_eq!(
+            ServerBar {
+                interval: 600,
+                ..config.clone()
+            }
+            .mounts_every(),
+            1
+        );
+        let cmd = bar_command(&config);
+        let body = &cmd["exec sh -c '".len()..cmd.len() - 1];
+        assert!(!body.contains(['\'', '\\', '\n']), "{body}");
+        assert!(body.contains("r=0; c=12; while :"), "{body}");
+        assert!(
+            body.contains("if [ $r -le 0 ]; then r=$c; echo scan=1;"),
+            "{body}"
+        );
+        assert!(body.contains("df -Pk / 2>/dev/null"), "{body}");
+        // Sin avisar de los demás discos (o sin resumen), la de siempre.
+        for off in [
+            ServerBar {
+                other_disks: false,
+                ..config.clone()
+            },
+            ServerBar {
+                alerts: false,
+                ..config.clone()
+            },
+        ] {
+            assert_eq!(bar_command(&off), command(5, &["/".into()]));
+        }
+        // Cambiar eso relanza la consulta.
+        assert_ne!(
+            config.probe(),
+            ServerBar {
+                other_disks: false,
+                ..config.clone()
+            }
+            .probe()
+        );
+
+        // El repaso llega en la primera muestra y se conserva en las
+        // siguientes hasta el próximo; solo quedan los que son discos, con
+        // su tipo.
+        let scan = "@@begin\n\
+                    disk=/dev/sda1 100 80 20 80% /\n\
+                    scan=1\n\
+                    mount=ext4 rw,relatime /\n\
+                    mount=ext4 rw /home\n\
+                    mount=tmpfs rw /run\n\
+                    mount=squashfs ro /snap/x/1\n\
+                    mount=ext4 ro /mnt/cd\n\
+                    fs=Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                    fs=/dev/sda1 100 80 20 80% /\n\
+                    fs=/dev/sdb1 100 95 5 95% /home\n\
+                    fs=tmpfs 100 99 1 99% /run\n\
+                    fs=/dev/loop0 100 100 0 100% /snap/x/1\n\
+                    fs=/dev/sr0 100 100 0 100% /mnt/cd\n\
+                    @@end\n";
+        let mut c = Collector::default();
+        let first = feed(&mut c, scan, Instant::now());
+        let mounted: Vec<(&str, &str)> = first[0]
+            .mounted
+            .iter()
+            .map(|d| (d.mount.as_str(), d.kind.as_str()))
+            .collect();
+        assert_eq!(mounted, [("/", "ext4"), ("/home", "ext4")]);
+        assert_eq!(first[0].disks.len(), 1);
+        let plain = "@@begin\ndisk=/dev/sda1 100 80 20 80% /\n@@end\n";
+        let next = feed(&mut c, plain, Instant::now());
+        assert_eq!(next[0].mounted, first[0].mounted);
+        // Un repaso nuevo sustituye al anterior (aunque venga vacío).
+        let next = feed(&mut c, "@@begin\nscan=1\n@@end\n", Instant::now());
+        assert!(next[0].mounted.is_empty());
+    }
+
+    #[test]
+    fn the_scanning_command_really_runs_in_a_posix_shell() {
+        if !std::path::Path::new("/bin/sh").exists() {
+            return;
+        }
+        // Dos vueltas con repaso en cada una (cada muestra) y la segunda sin
+        // él (cada dos).
+        for (every, scans) in [(1, 2), (2, 1)] {
+            let cmd = probe_command(1, Probe::FullWithMounts(&["/".into()], every))
+                .replace("while :;", "for once in 1 2;")
+                .replace("sleep $s;", "");
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&cmd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(text.matches("scan=1").count(), scans, "{text}");
+            let mut c = Collector::default();
+            let got: Vec<Stats> = text.lines().filter_map(|l| c.feed(l)).collect();
+            assert_eq!(got.len(), 2, "{text}");
+            if std::path::Path::new("/proc/mounts").exists() {
+                // La raíz es siempre un disco, sea lo que sea.
+                for stats in &got {
+                    assert!(stats.mounted.iter().any(|d| d.mount == "/"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn settings_are_validated() {
         let mut bar: ServerBar = serde_json::from_str(
             r#"{"intervalo":0,"elementos":["cpu","inventado","cpu","red"],
@@ -1450,9 +1693,15 @@ ip=10.0.0.5 172.17.0.1
         assert_eq!(bar.disks, vec!["/", "/srv/datos"]);
         assert_eq!((bar.warn, bar.critical), (95.0, 95.0));
         assert!(bar.enabled && bar.gauges);
+        // Los ajustes de antes no tenían el resumen de avisos: lo tienen.
+        assert!(bar.alerts && bar.other_disks);
         // Se guarda con nombres legibles.
         let json = serde_json::to_string(&bar).unwrap();
         assert!(json.contains(r#""elementos":["cpu","red"]"#), "{json}");
+        assert!(
+            json.contains(r#""avisos":true,"otros_discos":true"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<ServerBar>(&json).unwrap(), bar);
 
         let (good, bad) = parse_disks("/, /home;/var/log  `id` /home");

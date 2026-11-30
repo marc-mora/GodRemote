@@ -32,6 +32,8 @@ pub struct FolderEditor {
     define_jumps: bool,
     jumps: Vec<Uuid>,
     hide_bar: bool,
+    /// Configuración de la barra del servidor de sus equipos.
+    server_bar: Option<crate::monitor::ServerBar>,
     color: Option<crate::theme::Rgb>,
     tags: Vec<String>,
     tags_ui: super::tags_view::TagsField,
@@ -91,6 +93,7 @@ impl FolderEditor {
             define_jumps: d.jumps.is_some(),
             jumps: d.jumps.clone().unwrap_or_default(),
             hide_bar: d.server_info == Some(false),
+            server_bar: d.server_bar.clone(),
             color: d.color,
             tags: d.tags.clone(),
             tags_ui: Default::default(),
@@ -150,6 +153,7 @@ impl FolderEditor {
             jumps: self.define_jumps.then(|| self.jumps.clone()),
             backdrop: self.define_backdrop.then_some(backdrop),
             server_info: self.hide_bar.then_some(false),
+            server_bar: self.server_bar.clone(),
             color: self.color,
             tags: self.tags.clone(),
             tmux: self.tmux.clone(),
@@ -279,6 +283,7 @@ impl FolderEditor {
                     &mut self.hide_bar,
                     tr("Sin barra de información del servidor en estos equipos"),
                 );
+                super::server_bar::folder_section(ui, self.id, &mut self.server_bar);
                 super::tmux_view::folder_ui(ui, &mut self.tmux);
                 super::keepalive_view::folder_ui(ui, &mut self.keepalive);
                 super::util::tab_color_ui(

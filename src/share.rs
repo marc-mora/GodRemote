@@ -284,6 +284,12 @@ fn clean_session(session: &mut Session) -> bool {
     session.keepalive = session
         .keepalive
         .map(crate::keepalive::Keepalive::sanitized);
+    // La barra del servidor propia viaja: sus rutas van en la orden que se
+    // ejecuta en el servidor, así que solo quedan las de caracteres
+    // inofensivos (como al escribirlas aquí).
+    if let Some(bar) = &mut session.server_bar {
+        bar.sanitize();
+    }
     // Un puerto serie es de cada equipo; y sin dirección no hay a dónde ir.
     session.protocol != Protocol::Serial
         && !session.host.is_empty()
@@ -331,6 +337,10 @@ fn clean_folder(
         .map(crate::keepalive::Keepalive::sanitized);
     // tmux al conectar es ejecutar algo en el servidor: tampoco.
     defaults.tmux = None;
+    // La barra del servidor, con sus rutas validadas (véase `clean_session`).
+    if let Some(bar) = &mut defaults.server_bar {
+        bar.sanitize();
+    }
     if let Some(jumps) = &mut defaults.jumps {
         jumps.truncate(MAX_JUMPS);
     }

@@ -3255,7 +3255,7 @@ impl App {
         let mut maximize = None;
         let mut reconnect = None;
         let mut close = None;
-        let mut open_bar_settings = false;
+        let mut bar_request = None;
         for (n, &index) in tiles.iter().enumerate() {
             let rect = egui::Rect::from_min_size(
                 area.min
@@ -3370,13 +3370,14 @@ impl App {
                         let mut bar_rect = body;
                         bar_rect.min.y = term_rect.max.y;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
-                            if server_bar::show(
+                            if let Some(request) = server_bar::show(
                                 ui,
+                                &self.tree,
                                 &self.settings.server_bar,
                                 session,
                                 term.monitor.as_ref(),
                             ) {
-                                open_bar_settings = true;
+                                bar_request = Some((session.clone(), request));
                             }
                         });
                     }
@@ -3403,8 +3404,8 @@ impl App {
         if let Some(index) = close {
             self.close_tab(index);
         }
-        if open_bar_settings {
-            self.server_bar_window = Some(ServerBarWindow::new(&self.settings.server_bar));
+        if let Some((session, request)) = bar_request {
+            self.server_bar_request(&session, request);
         }
     }
 
@@ -3657,7 +3658,7 @@ impl App {
         let mut edit_here: Option<String> = None;
         let mut reconnect = false;
         let mut recorded: Option<Vec<u8>> = None;
-        let mut open_bar_settings = false;
+        let mut bar_request = None;
         // Terminales abiertos (para el menú de difusión) y cuántos reciben
         // ahora mismo lo que se escriba.
         let terminals: Vec<(u64, String, bool)> = self
@@ -3930,13 +3931,14 @@ impl App {
                     let mut bar_rect = area;
                     bar_rect.min.y = term_rect.max.y;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
-                        if server_bar::show(
+                        if let Some(request) = server_bar::show(
                             ui,
+                            &self.tree,
                             &self.settings.server_bar,
                             session,
                             term.monitor.as_ref(),
                         ) {
-                            open_bar_settings = true;
+                            bar_request = Some((session.clone(), request));
                         }
                     });
                 }
@@ -4077,8 +4079,8 @@ impl App {
         if let Some(bytes) = recorded {
             self.finish_recording(bytes);
         }
-        if open_bar_settings {
-            self.server_bar_window = Some(ServerBarWindow::new(&self.settings.server_bar));
+        if let Some((session, request)) = bar_request {
+            self.server_bar_request(&session, request);
         }
         // Soltar la sesión de tmux: se cierra la pestaña sin preguntar (la
         // sesión sigue viva en el servidor).
@@ -4913,14 +4915,17 @@ impl eframe::App for App {
                     if t.is_waiting_login() {
                         ui.ctx().request_repaint_after(Duration::from_millis(120));
                     }
-                    // Consulta del estado del servidor para la barra.
-                    let bar = &self.settings.server_bar;
-                    let wanted = tab
+                    // Consulta del estado del servidor para la barra, con la
+                    // configuración de ese equipo (la suya, la de su carpeta
+                    // o la general).
+                    let general = &self.settings.server_bar;
+                    let bar = tab
                         .session
                         .as_ref()
-                        .is_some_and(|s| wants_server_bar(bar, s));
-                    match (&t.ssh, wanted) {
-                        (Some(handle), true) => {
+                        .filter(|s| wants_server_bar(general, s))
+                        .map(|s| crate::monitor::hosts::for_session(&self.tree, general, s).0);
+                    match (&t.ssh, bar) {
+                        (Some(handle), Some(bar)) => {
                             if t.monitor.as_ref().is_none_or(|m| m.is_stale(bar)) {
                                 let mut monitor = crate::monitor::spawn(
                                     self.rt.handle(),
@@ -5162,7 +5167,7 @@ impl eframe::App for App {
                 );
             }
             if request.open_server_bar {
-                self.server_bar_window = Some(ServerBarWindow::new(&self.settings.server_bar));
+                self.server_bar_window = Some(ServerBarWindow::general());
             }
             if request.open_transfer {
                 self.transfer_window = Some(TransferWindow::default());
@@ -5213,25 +5218,7 @@ impl eframe::App for App {
                 self.focus_active_terminal();
             }
         }
-        if let Some(win) = &mut self.server_bar_window {
-            let (open, changed) = win.show(&ctx, &mut self.settings.server_bar);
-            if changed {
-                self.settings.server_bar.sanitize();
-                if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-                    self.notify(
-                        trf!(
-                            "No se pudieron guardar las preferencias: {error}",
-                            error = format!("{e:#}")
-                        ),
-                        true,
-                    );
-                }
-            }
-            if !open {
-                self.server_bar_window = None;
-                self.focus_active_terminal();
-            }
-        }
+        self.server_bar_tick(&ctx);
         if let Some(win) = &mut self.macros_window {
             let can_run = matches!(
                 self.tabs.get(self.active).map(|t| &t.kind),

@@ -1,20 +1,35 @@
-//! Barra de información del servidor (bajo los terminales SSH) y su ventana
-//! de ajustes. Al pulsar un dato se abre su panel de detalle ([`panels`]).
+//! Barra de información del servidor (bajo los terminales SSH). Al pulsar
+//! un dato se abre su panel de detalle ([`panels`]); lo que pasa de los
+//! umbrales se resume al principio ([`summary`]). Cada equipo puede tener su
+//! propia configuración ([`hosts`], con la ventana para cambiarla).
 
+mod hosts;
 mod panels;
+mod summary;
 
 use egui::{Color32, FontId, Popup, Rect, RichText};
 
+pub use hosts::{ServerBarWindow, folder_section, host_section};
 use panels::Panel;
 
 use super::util;
 use crate::i18n::tr;
-use crate::model::Session;
-use crate::monitor::{
-    BarItem, Monitor, ServerBar, Stats, format_kb, format_rate, format_uptime, parse_disks,
-};
+use crate::model::{Session, Tree};
+use crate::monitor::hosts::Source;
+use crate::monitor::{BarItem, Monitor, ServerBar, Stats, format_kb, format_rate, format_uptime};
 use crate::theme;
 use crate::trf;
+
+/// Lo que se pide desde la barra (con el botón ⚙ o su menú).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarRequest {
+    /// Cambiar la configuración de la barra de este equipo.
+    Configure,
+    /// Cambiar la configuración general.
+    General,
+    /// Quitar la configuración propia de este equipo.
+    UseInherited,
+}
 
 /// Un dato de la barra: etiqueta tenue, valor y, si es un porcentaje, su
 /// barrita de uso.
@@ -218,32 +233,82 @@ pub fn height(ui: &egui::Ui) -> f32 {
     ui.fonts_mut(|f| f.row_height(&font)) + 8.0
 }
 
-/// Dibuja la barra. Devuelve `true` si se pulsa el botón de ajustes.
+/// Dato al que apunta el panel abierto (se recuerda entre una vuelta y
+/// otra).
+#[derive(Debug, Clone, PartialEq)]
+enum Anchor {
+    /// El dato `index` de un elemento (cada disco es uno).
+    Chip(BarItem, usize),
+    /// Un aviso del resumen, por su [`crate::monitor::alerts::Alert::key`].
+    Alert(String),
+}
+
+/// Lo que se va sabiendo, mientras se dibuja la barra, del panel abierto y
+/// del dato al que apunta.
+struct Anchors {
+    /// Panel abierto y dato al que apuntaba en la vuelta anterior.
+    open: Option<Panel>,
+    key: Option<Anchor>,
+    /// Dónde está ahora ese dato; si ya no está, otro del mismo panel.
+    anchor: Option<Rect>,
+    fallback: Option<Rect>,
+    /// Dato pulsado en esta vuelta.
+    clicked: Option<(Anchor, Panel, Rect)>,
+}
+
+impl Anchors {
+    /// `true` si el panel abierto apunta a este dato.
+    fn is_active(&self, key: &Anchor, panel: Panel) -> bool {
+        self.open == Some(panel) && self.key.as_ref() == Some(key)
+    }
+
+    /// Anota dónde ha quedado un dato que abre `panel`, y si se ha pulsado.
+    fn note(&mut self, key: Anchor, panel: Panel, response: &egui::Response) {
+        if self.open == Some(panel) {
+            if self.key.as_ref() == Some(&key) {
+                self.anchor = Some(response.interact_rect);
+            } else if self.fallback.is_none() {
+                self.fallback = Some(response.interact_rect);
+            }
+        }
+        if response.clicked() {
+            self.clicked = Some((key, panel, response.interact_rect));
+        }
+    }
+}
+
+/// Dibuja la barra de un equipo, con su configuración (la suya, la de su
+/// carpeta o la general, `general`). Devuelve lo que se pida con el botón
+/// ⚙ o su menú.
 ///
 /// Con la consulta en marcha, cada dato se puede pulsar para abrir su panel
 /// de detalle, que flota encima de la barra.
 pub fn show(
     ui: &mut egui::Ui,
-    config: &ServerBar,
+    tree: &Tree,
+    general: &ServerBar,
     session: &Session,
     monitor: Option<&Monitor>,
-) -> bool {
+) -> Option<BarRequest> {
+    let (config, source) = crate::monitor::hosts::for_session(tree, general, session);
     let font = FontId::proportional(theme::server_bar_font());
     let stats = monitor.and_then(|m| m.stats.as_ref());
-    let mut open_settings = false;
+    let mut request = None;
     // Panel abierto y dato al que apunta (cada consulta tiene los suyos).
     let ctx = ui.ctx().clone();
     let panels_id = monitor.map(|m| egui::Id::unique("server_bar_panel").with(m.id()));
     let anchor_id = panels_id.map(|id| id.with("ancla"));
-    let mut open = panels_id.and_then(|id| {
-        Panel::ALL
-            .into_iter()
-            .find(|p| Popup::is_id_open(&ctx, id.with(p.key())))
-    });
-    let anchor_key = anchor_id.and_then(|id| ctx.data(|d| d.get_temp::<(BarItem, usize)>(id)));
-    let mut anchor: Option<Rect> = None;
-    let mut fallback: Option<Rect> = None;
-    let mut clicked: Option<(BarItem, usize, Rect)> = None;
+    let mut anchors = Anchors {
+        open: panels_id.and_then(|id| {
+            Panel::ALL
+                .into_iter()
+                .find(|p| Popup::is_id_open(&ctx, id.with(p.key())))
+        }),
+        key: anchor_id.and_then(|id| ctx.data(|d| d.get_temp::<Anchor>(id))),
+        anchor: None,
+        fallback: None,
+        clicked: None,
+    };
     let rect = ui.max_rect();
     ui.painter()
         .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -253,16 +318,18 @@ pub fn show(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("⚙").font(font.clone()))
-                        .frame(false)
-                        .small(),
-                )
-                .on_hover_text(tr("Elegir qué se muestra en esta barra"))
-                .clicked()
+            request = gear(ui, &font, tree, session, &source);
+            // Lo que pasa de los umbrales, al principio y siempre a la vista
+            // (fuera de lo que se desplaza).
+            if config.alerts
+                && let (Some(monitor), Some(stats), Some(id)) = (monitor, stats, panels_id)
             {
-                open_settings = true;
+                let alerts = crate::monitor::alerts::alerts(stats, &monitor.history, config);
+                if !alerts.is_empty() {
+                    let room = (rect.width() * 0.45).max(140.0);
+                    let id = id.with("avisos");
+                    summary::show(ui, &font, &alerts, config, room, id, &mut anchors);
+                }
             }
             egui::ScrollArea::horizontal()
                 .id_salt("server_bar_scroll")
@@ -277,20 +344,11 @@ pub fn show(
                                     ui.label(RichText::new("·").font(font.clone()).weak());
                                 }
                                 first = false;
-                                let key = (*item, index);
-                                let active = open == Some(panel) && anchor_key == Some(key);
+                                let key = Anchor::Chip(*item, index);
+                                let active = anchors.is_active(&key, panel);
                                 let response =
                                     chip_ui(ui, config, &font, chip, panels_id.is_some(), active);
-                                if open == Some(panel) {
-                                    if active {
-                                        anchor = Some(response.interact_rect);
-                                    } else if fallback.is_none() {
-                                        fallback = Some(response.interact_rect);
-                                    }
-                                }
-                                if response.clicked() {
-                                    clicked = Some((*item, index, response.interact_rect));
-                                }
+                                anchors.note(key, panel, &response);
                             }
                         }
                         let note = match monitor {
@@ -317,11 +375,12 @@ pub fn show(
         },
     );
     if let (Some(monitor), Some(panels_id), Some(anchor_id)) = (monitor, panels_id, anchor_id) {
+        let mut open = anchors.open;
+        let mut anchor = anchors.anchor;
         // Pulsar un dato abre su panel; pulsarlo otra vez, lo cierra.
         let mut reanchored = false;
-        if let Some((item, index, rect)) = clicked {
-            let panel = Panel::of(item);
-            if open == Some(panel) && anchor_key == Some((item, index)) {
+        if let Some((key, panel, rect)) = anchors.clicked {
+            if open == Some(panel) && anchors.key.as_ref() == Some(&key) {
                 Popup::close_id(&ctx, panels_id.with(panel.key()));
                 open = None;
             } else {
@@ -331,13 +390,13 @@ pub fn show(
                 if !reanchored {
                     Popup::open_id(&ctx, panels_id.with(panel.key()));
                 }
-                ctx.data_mut(|d| d.insert_temp(anchor_id, (item, index)));
+                ctx.data_mut(|d| d.insert_temp(anchor_id, key));
                 open = Some(panel);
                 anchor = Some(rect);
             }
         }
         if let Some(panel) = open
-            && let Some(rect) = anchor.or(fallback)
+            && let Some(rect) = anchor.or(anchors.fallback)
         {
             if let Some(kind) = panel.detail()
                 && monitor.want_detail(kind)
@@ -362,7 +421,81 @@ pub fn show(
             }
         }
     }
-    open_settings
+    request
+}
+
+/// El botón ⚙ del principio de la barra: abre la configuración de la barra
+/// de este equipo (con el botón derecho, más opciones). Si el equipo no usa
+/// la general, se pinta con el color de realce y un punto.
+fn gear(
+    ui: &mut egui::Ui,
+    font: &FontId,
+    tree: &Tree,
+    session: &Session,
+    source: &Source,
+) -> Option<BarRequest> {
+    let custom = *source != Source::General;
+    // (El color de los enlaces: se lee bien en los temas claros y en los oscuros.)
+    let accent = ui.visuals().hyperlink_color;
+    let mut text = RichText::new("⚙").font(font.clone());
+    if custom {
+        text = text.color(accent);
+    }
+    let response = ui.add(egui::Button::new(text).frame(false).small());
+    if custom {
+        // Una marca en la esquina, separada del dibujo por el color del
+        // fondo de la barra.
+        let r = response.rect;
+        ui.painter().circle(
+            egui::pos2(r.right() + 1.0, r.top() + 2.5),
+            3.0,
+            accent,
+            egui::Stroke::new(1.5, ui.visuals().faint_bg_color),
+        );
+    }
+    let hint = match source {
+        Source::General => tr("Usa la configuración general").to_string(),
+        Source::Host => {
+            tr("Esta barra tiene configuración propia, solo para este equipo").to_string()
+        }
+        Source::Folder { name, .. } => trf!(
+            "Esta barra usa la configuración de la carpeta «{carpeta}»",
+            carpeta = name
+        ),
+    };
+    let response = response.on_hover_text(format!(
+        "{}\n{hint}\n{}",
+        tr("Elegir qué se muestra en esta barra"),
+        tr("Botón derecho: más opciones")
+    ));
+    let mut request = response.clicked().then_some(BarRequest::Configure);
+    response.context_menu(|ui| {
+        if ui
+            .button(tr("Configurar la barra de este equipo…"))
+            .clicked()
+        {
+            request = Some(BarRequest::Configure);
+            ui.close();
+        }
+        if *source == Source::Host {
+            // Si su carpeta tiene una, vuelve a la de su carpeta.
+            let label = match tree.inherited(tree.parent_of(session.id)).server_bar {
+                Some((folder, _)) => {
+                    trf!("Volver a la de la carpeta «{carpeta}»", carpeta = folder)
+                }
+                None => tr("Volver a la general").to_string(),
+            };
+            if ui.button(label).clicked() {
+                request = Some(BarRequest::UseInherited);
+                ui.close();
+            }
+        }
+        if ui.button(tr("Configuración general…")).clicked() {
+            request = Some(BarRequest::General);
+            ui.close();
+        }
+    });
+    request
 }
 
 /// Dibuja un dato. Si se puede pulsar, se resalta al pasar por encima (y
@@ -431,179 +564,5 @@ fn chip_ui(
         response.on_hover_text(hint)
     } else {
         response.on_hover_text(format!("{}\n\n{hint}", chip.hover))
-    }
-}
-
-/// Ventana de ajustes de la barra.
-pub struct ServerBarWindow {
-    disks: String,
-    rejected: Vec<String>,
-}
-
-impl ServerBarWindow {
-    pub fn new(config: &ServerBar) -> Self {
-        Self {
-            disks: config.disks.join(", "),
-            rejected: vec![],
-        }
-    }
-
-    /// Devuelve (sigue abierta, han cambiado los ajustes).
-    pub fn show(&mut self, ctx: &egui::Context, config: &mut ServerBar) -> (bool, bool) {
-        let mut open = true;
-        let before = config.clone();
-        egui::Window::new(tr("Barra de información del servidor"))
-            .id(egui::Id::unique("server_bar_window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_pos([300.0, 70.0])
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.checkbox(
-                    &mut config.enabled,
-                    tr("Mostrar la barra bajo los terminales SSH"),
-                );
-                ui.weak(tr(
-                    "Los datos se piden por un canal aparte de la misma conexión, sin escribir \
-                     nada en tu terminal. Hace falta que el servidor tenga una shell POSIX; el \
-                     uso de CPU, memoria y red sale de /proc (Linux). Cada equipo puede \
-                     desactivarla en su ficha.",
-                ));
-                ui.add_space(6.0);
-                ui.add_enabled_ui(config.enabled, |ui| {
-                    egui::Grid::new("server_bar_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr("Actualizar cada"));
-                            ui.add(
-                                egui::DragValue::new(&mut config.interval)
-                                    .range(1..=3600)
-                                    .suffix(" s"),
-                            );
-                            ui.end_row();
-                            ui.label(tr("Discos"));
-                            let response = ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut self.disks)
-                                        .desired_width(260.0)
-                                        .hint_text("/, /home, /var"),
-                                )
-                                .on_hover_text(tr(
-                                    "Rutas del servidor cuyo espacio libre se muestra, \
-                                     separadas por comas",
-                                ));
-                            if response.changed() {
-                                let (good, bad) = parse_disks(&self.disks);
-                                self.rejected = bad;
-                                config.disks = if good.is_empty() {
-                                    vec!["/".into()]
-                                } else {
-                                    good
-                                };
-                            }
-                            ui.end_row();
-                            ui.label(tr("Barritas de uso"));
-                            ui.checkbox(&mut config.gauges, tr("Junto a CPU, memoria y disco"));
-                            ui.end_row();
-                            ui.label(tr("Color de aviso desde"));
-                            ui.add(
-                                egui::Slider::new(&mut config.warn, 1.0..=100.0)
-                                    .suffix(tr(" %"))
-                                    .max_decimals(0),
-                            );
-                            ui.end_row();
-                            ui.label(tr("Color de error desde"));
-                            ui.add(
-                                egui::Slider::new(&mut config.critical, 1.0..=100.0)
-                                    .suffix(tr(" %"))
-                                    .max_decimals(0),
-                            );
-                            ui.end_row();
-                        });
-                    if !self.rejected.is_empty() {
-                        ui.colored_label(
-                            theme::error_color(),
-                            trf!(
-                                "Rutas no admitidas (solo letras, números y / _ . -): {rutas}",
-                                rutas = self.rejected.join(" ")
-                            ),
-                        );
-                    }
-                    ui.add_space(6.0);
-                    ui.strong(tr("Qué se muestra, y en qué orden"));
-                    items_ui(ui, config);
-                });
-                ui.add_space(6.0);
-                if ui.button(tr("Restablecer")).clicked() {
-                    *config = ServerBar::default();
-                    *self = Self::new(config);
-                }
-            });
-        config.critical = config.critical.max(config.warn);
-        (open, *config != before)
-    }
-}
-
-/// Lista de elementos: primero los visibles, en su orden, y después el resto.
-fn items_ui(ui: &mut egui::Ui, config: &mut ServerBar) {
-    enum Action {
-        Hide(usize),
-        Show(BarItem),
-        Up(usize),
-        Down(usize),
-    }
-    let mut action = None;
-    let count = config.items.len();
-    egui::ScrollArea::vertical()
-        .id_salt("server_bar_items")
-        .max_height(250.0)
-        .show(ui, |ui| {
-            egui::Grid::new("server_bar_items_grid")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for (i, item) in config.items.iter().enumerate() {
-                        let mut visible = true;
-                        if ui.checkbox(&mut visible, tr(item.label())).changed() {
-                            action = Some(Action::Hide(i));
-                        }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(i > 0, egui::Button::new("⬆").small())
-                                .on_hover_text(tr("Antes"))
-                                .clicked()
-                            {
-                                action = Some(Action::Up(i));
-                            }
-                            if ui
-                                .add_enabled(i + 1 < count, egui::Button::new("⬇").small())
-                                .on_hover_text(tr("Después"))
-                                .clicked()
-                            {
-                                action = Some(Action::Down(i));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                    for item in BarItem::ALL {
-                        if config.items.contains(&item) {
-                            continue;
-                        }
-                        let mut visible = false;
-                        if ui.checkbox(&mut visible, tr(item.label())).changed() {
-                            action = Some(Action::Show(item));
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-    match action {
-        Some(Action::Hide(i)) => {
-            config.items.remove(i);
-        }
-        Some(Action::Show(item)) => config.items.push(item),
-        Some(Action::Up(i)) => config.items.swap(i, i - 1),
-        Some(Action::Down(i)) => config.items.swap(i, i + 1),
-        None => {}
     }
 }

@@ -4,18 +4,24 @@
 //! de detalle reciben lo suyo mientras se piden y lo dejan de pedir al
 //! cerrarse.
 //!
+//! Con dos servidores: la ruta propia de un equipo solo se consulta en ese
+//! equipo, y un disco lleno que nadie ha puesto en la lista (un ext4 en un
+//! dispositivo de bucle, si se puede montar) sale en los avisos.
+//!
 //! Se omite si no hay `sshd` o no se ejecuta como root.
 #![cfg(unix)]
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{answers, find_program, is_root, prompter, start_sshd};
 use godremote::keys::{self, KeyAlgorithm};
-use godremote::model::{AuthMethod, Session};
+use godremote::model::{AuthMethod, Session, Tree};
+use godremote::monitor::hosts::{self, Source};
 use godremote::monitor::{self, Detail, DetailKind, Monitor, ServerBar, Stats};
 use godremote::ssh::{self, Credentials, Endpoint};
 
@@ -209,6 +215,205 @@ fn detail_probes(server: u32, marker: &str) -> usize {
         .count()
 }
 
+/// Un sistema de ficheros ext4 de unos megas, montado en un dispositivo de
+/// bucle y lleno hasta arriba. Al soltarlo se desmonta.
+struct FullDisk {
+    mount: PathBuf,
+}
+
+impl FullDisk {
+    /// `None` si este equipo no deja (sin `mkfs.ext4`, sin dispositivos de
+    /// bucle, en un contenedor sin permisos…).
+    fn new(dir: &Path) -> Option<Self> {
+        find_program("mkfs.ext4")?;
+        let image = dir.join("lleno.img");
+        let mount = dir.join("disco-lleno");
+        std::fs::create_dir(&mount).ok()?;
+        std::fs::File::create(&image)
+            .ok()?
+            .set_len(8 * 1024 * 1024)
+            .ok()?;
+        let ok = |cmd: &mut Command| cmd.output().is_ok_and(|o| o.status.success());
+        if !ok(Command::new("mkfs.ext4").args(["-q", "-F"]).arg(&image)) {
+            return None;
+        }
+        if !ok(Command::new("mount")
+            .args(["-o", "loop"])
+            .arg(&image)
+            .arg(&mount))
+        {
+            return None;
+        }
+        let disk = Self { mount };
+        // Hasta que no quepa más (también lo reservado: somos root).
+        let _ = Command::new("dd")
+            .args(["if=/dev/zero", "bs=64k"])
+            .arg(format!("of={}", disk.mount.join("relleno").display()))
+            .output();
+        let _ = Command::new("sync").output();
+        Some(disk)
+    }
+}
+
+impl Drop for FullDisk {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg("-l").arg(&self.mount).output();
+    }
+}
+
+/// Dos equipos (dos servidores): uno con su propia configuración de la
+/// barra y otro con la general. Cada ruta se consulta solo donde toca, y
+/// cambiar la propia relanza solo la consulta de ese equipo.
+fn per_host_bars(dir: &Path, rt: &tokio::runtime::Runtime, first: &Session, first_sshd: u32) {
+    let second_dir = dir.join("segundo");
+    std::fs::create_dir(&second_dir).unwrap();
+    let (second_sshd, second_port, _log) =
+        start_sshd(&second_dir, &dir.join("authorized_keys"), "");
+    let mut tree = Tree::default();
+    let folder = tree.add_folder(None, "Servidores");
+    let own_host = Session {
+        name: "propio".into(),
+        ..first.clone()
+    };
+    let general_host = Session {
+        name: "general".into(),
+        port: second_port,
+        id: uuid::Uuid::new_v4(),
+        ..first.clone()
+    };
+    tree.upsert_session(Some(folder), own_host.clone());
+    tree.upsert_session(Some(folder), general_host.clone());
+
+    // Rutas poco habituales para reconocer cada consulta en el servidor.
+    let path = |name: &str| {
+        let p = dir.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        let p = p.display().to_string();
+        assert!(monitor::valid_disk(&p), "{p}");
+        p
+    };
+    let (own_path, general_path, changed_path) = (
+        path("ruta-propia"),
+        path("ruta-general"),
+        path("ruta-cambiada"),
+    );
+    let general = ServerBar {
+        interval: 1,
+        disks: vec!["/".into(), general_path.clone()],
+        ..Default::default()
+    };
+    assert!(hosts::set_host(
+        &mut tree,
+        own_host.id,
+        Some(ServerBar {
+            disks: vec!["/".into(), own_path.clone()],
+            ..general.clone()
+        })
+    ));
+    assert_eq!(
+        hosts::for_session(&tree, &general, &own_host).1,
+        Source::Host
+    );
+    assert_eq!(
+        hosts::for_session(&tree, &general, &general_host).1,
+        Source::General
+    );
+
+    // Un disco lleno que nadie ha puesto en la lista (antes de lanzar las
+    // consultas: el primer repaso de todos los discos va en la primera
+    // muestra).
+    let full = FullDisk::new(dir);
+    if full.is_none() {
+        eprintln!("OMITIDO el disco lleno: no se puede montar un ext4 en un dispositivo de bucle");
+    }
+
+    let connect = |session: &Session| {
+        rt.block_on(ssh::connect_endpoint(
+            &Endpoint::direct(session.clone(), Credentials::default()),
+            &prompter(answers(true, &[])),
+            &|_: String| {},
+        ))
+        .expect("conexión SSH")
+    };
+    let (own_conn, general_conn) = (connect(&own_host), connect(&general_host));
+    let waker: ssh::Waker = Arc::new(|| {});
+    // Como hace la aplicación en cada vuelta: la configuración de cada uno
+    // sale del árbol.
+    let spawn = |tree: &Tree, session: &Session, conn: &ssh::Connected| {
+        let config = hosts::for_session(tree, &general, session).0;
+        monitor::spawn(rt.handle(), conn.handle.clone(), config, waker.clone())
+    };
+    let mut own_probe = spawn(&tree, &own_host, &own_conn);
+    let mut general_probe = spawn(&tree, &general_host, &general_conn);
+    wait_stats(&mut own_probe, "equipo con barra propia", |_| true);
+    let stats = wait_stats(&mut general_probe, "equipo con la general", |s| {
+        full.as_ref().is_none_or(|f| {
+            let mount = f.mount.display().to_string();
+            s.mounted.iter().any(|d| d.mount == mount)
+        })
+    });
+
+    // Cada ruta, solo en su servidor.
+    let (own_server, general_server) = (first_sshd, second_sshd.0.id());
+    assert!(detail_probes(own_server, &own_path) >= 1);
+    assert_eq!(detail_probes(general_server, &own_path), 0);
+    assert!(detail_probes(general_server, &general_path) >= 1);
+    assert_eq!(detail_probes(own_server, &general_path), 0);
+
+    // El disco lleno sale en los avisos aunque no esté en la lista; la
+    // raíz, que sí está, no se repite por salir también en el repaso.
+    if let Some(full) = &full {
+        let mount = full.mount.display().to_string();
+        let config = hosts::for_session(&tree, &general, &general_host).0;
+        let alerts = monitor::alerts::alerts(&stats, &general_probe.history, config);
+        let alert = alerts.iter().find(|a| a.label == mount);
+        assert!(
+            alert.is_some_and(|a| a.unlisted && a.critical && a.percent >= 99.0),
+            "{alerts:?}\n{:?}",
+            stats.mounted
+        );
+        assert!(
+            alerts.iter().filter(|a| a.label == "/").count() <= 1,
+            "{alerts:?}"
+        );
+        // Sin avisar de los demás discos, no sale (ni se repasan).
+        let quiet = ServerBar {
+            other_disks: false,
+            ..config.clone()
+        };
+        let alerts = monitor::alerts::alerts(&stats, &general_probe.history, &quiet);
+        assert!(alerts.iter().all(|a| a.label != mount), "{alerts:?}");
+        assert!(general_probe.is_stale(&quiet));
+    }
+
+    // Cambiar la propia relanza solo la consulta de ese equipo, con la ruta
+    // nueva y en su servidor.
+    let mut changed = hosts::for_session(&tree, &general, &own_host).0.clone();
+    changed.disks = vec!["/".into(), changed_path.clone()];
+    hosts::set_host(&mut tree, own_host.id, Some(changed));
+    assert!(own_probe.is_stale(hosts::for_session(&tree, &general, &own_host).0));
+    assert!(!general_probe.is_stale(hosts::for_session(&tree, &general, &general_host).0));
+    drop(own_probe);
+    let mut own_probe = spawn(&tree, &own_host, &own_conn);
+    wait_stats(&mut own_probe, "consulta relanzada", |_| true);
+    assert!(detail_probes(own_server, &changed_path) >= 1);
+    assert_eq!(detail_probes(general_server, &changed_path), 0);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while detail_probes(own_server, &own_path) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "la consulta vieja sigue en el servidor"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Volver a la general: la consulta pasa a preguntar lo de la general.
+    hosts::set_host(&mut tree, own_host.id, None);
+    let back = hosts::for_session(&tree, &general, &own_host);
+    assert_eq!(back, (&general, Source::General));
+    assert!(own_probe.is_stale(back.0));
+    drop(full);
+}
+
 #[test]
 fn server_info_over_a_real_connection() {
     if find_program("sshd").is_none() || !is_root() {
@@ -236,7 +441,7 @@ fn server_info_over_a_real_connection() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let connected = rt
         .block_on(ssh::connect_endpoint(
-            &Endpoint::direct(session, Credentials::default()),
+            &Endpoint::direct(session.clone(), Credentials::default()),
             &prompter(answers(true, &[])),
             &|_: String| {},
         ))
@@ -331,6 +536,9 @@ fn server_info_over_a_real_connection() {
 
     // Los paneles de detalle.
     check_details(&mut again, sshd.0.id());
+
+    // La barra propia de un equipo y los avisos de los demás discos.
+    per_host_bars(dir.path(), &rt, &session, sshd.0.id());
 
     // Con la conexión cerrada, el detalle lo dice en lugar de esperar.
     drop(connected);
