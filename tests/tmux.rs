@@ -25,13 +25,18 @@ use godremote::tmux::{self, Choice, Mode};
 /// Cada prueba arranca su `sshd` en un puerto libre: de una en una.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// Carpeta común para `known_hosts` (la variable de entorno se fija una vez).
+/// Un `known_hosts` nuevo para cada prueba (la variable de entorno se fija
+/// con el candado tomado). Uno compartido haría fallar una prueba cuando el
+/// sistema le da el puerto que ya usó otra, cuyo `sshd` tenía otra clave.
 fn known_hosts() {
     static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.path().join(format!("known_hosts-{n}"));
     // SAFETY: con el candado tomado: ninguna otra prueba de este binario
     // conecta (ni lee el entorno) a la vez.
-    unsafe { std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts")) };
+    unsafe { std::env::set_var("GODREMOTE_KNOWN_HOSTS", path) };
 }
 
 fn available() -> bool {
