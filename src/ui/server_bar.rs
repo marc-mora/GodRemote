@@ -1,7 +1,11 @@
 //! Barra de información del servidor (bajo los terminales SSH) y su ventana
-//! de ajustes.
+//! de ajustes. Al pulsar un dato se abre su panel de detalle ([`panels`]).
 
-use egui::{Color32, FontId, RichText};
+mod panels;
+
+use egui::{Color32, FontId, Popup, Rect, RichText};
+
+use panels::Panel;
 
 use super::util;
 use crate::i18n::tr;
@@ -215,6 +219,9 @@ pub fn height(ui: &egui::Ui) -> f32 {
 }
 
 /// Dibuja la barra. Devuelve `true` si se pulsa el botón de ajustes.
+///
+/// Con la consulta en marcha, cada dato se puede pulsar para abrir su panel
+/// de detalle, que flota encima de la barra.
 pub fn show(
     ui: &mut egui::Ui,
     config: &ServerBar,
@@ -224,6 +231,19 @@ pub fn show(
     let font = FontId::proportional(theme::server_bar_font());
     let stats = monitor.and_then(|m| m.stats.as_ref());
     let mut open_settings = false;
+    // Panel abierto y dato al que apunta (cada consulta tiene los suyos).
+    let ctx = ui.ctx().clone();
+    let panels_id = monitor.map(|m| egui::Id::unique("server_bar_panel").with(m.id()));
+    let anchor_id = panels_id.map(|id| id.with("ancla"));
+    let mut open = panels_id.and_then(|id| {
+        Panel::ALL
+            .into_iter()
+            .find(|p| Popup::is_id_open(&ctx, id.with(p.key())))
+    });
+    let anchor_key = anchor_id.and_then(|id| ctx.data(|d| d.get_temp::<(BarItem, usize)>(id)));
+    let mut anchor: Option<Rect> = None;
+    let mut fallback: Option<Rect> = None;
+    let mut clicked: Option<(BarItem, usize, Rect)> = None;
     let rect = ui.max_rect();
     ui.painter()
         .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -251,12 +271,26 @@ pub fn show(
                     ui.horizontal_centered(|ui| {
                         let mut first = true;
                         for item in &config.items {
-                            for chip in chips(*item, session, stats) {
+                            let panel = Panel::of(*item);
+                            for (index, chip) in chips(*item, session, stats).iter().enumerate() {
                                 if !first {
                                     ui.label(RichText::new("·").font(font.clone()).weak());
                                 }
                                 first = false;
-                                chip_ui(ui, config, &font, &chip);
+                                let key = (*item, index);
+                                let active = open == Some(panel) && anchor_key == Some(key);
+                                let response =
+                                    chip_ui(ui, config, &font, chip, panels_id.is_some(), active);
+                                if open == Some(panel) {
+                                    if active {
+                                        anchor = Some(response.interact_rect);
+                                    } else if fallback.is_none() {
+                                        fallback = Some(response.interact_rect);
+                                    }
+                                }
+                                if response.clicked() {
+                                    clicked = Some((*item, index, response.interact_rect));
+                                }
                             }
                         }
                         let note = match monitor {
@@ -282,22 +316,82 @@ pub fn show(
                 });
         },
     );
+    if let (Some(monitor), Some(panels_id), Some(anchor_id)) = (monitor, panels_id, anchor_id) {
+        // Pulsar un dato abre su panel; pulsarlo otra vez, lo cierra.
+        let mut reanchored = false;
+        if let Some((item, index, rect)) = clicked {
+            let panel = Panel::of(item);
+            if open == Some(panel) && anchor_key == Some((item, index)) {
+                Popup::close_id(&ctx, panels_id.with(panel.key()));
+                open = None;
+            } else {
+                // Otro dato del mismo panel (otro disco): se queda abierto y
+                // pasa a apuntar a ese.
+                reanchored = open == Some(panel);
+                if !reanchored {
+                    Popup::open_id(&ctx, panels_id.with(panel.key()));
+                }
+                ctx.data_mut(|d| d.insert_temp(anchor_id, (item, index)));
+                open = Some(panel);
+                anchor = Some(rect);
+            }
+        }
+        if let Some(panel) = open
+            && let Some(rect) = anchor.or(fallback)
+        {
+            if let Some(kind) = panel.detail()
+                && monitor.want_detail(kind)
+            {
+                // La consulta empieza en la siguiente vuelta.
+                ctx.request_repaint();
+            }
+            let id = panels_id.with(panel.key());
+            panels::show(
+                &ctx,
+                ui.layer_id(),
+                id,
+                panel,
+                rect,
+                config,
+                session,
+                monitor,
+            );
+            if reanchored {
+                // El panel se cierra al pulsar fuera de él; aquí no toca.
+                Popup::open_id(&ctx, id);
+            }
+        }
+    }
     open_settings
 }
 
-fn chip_ui(ui: &mut egui::Ui, config: &ServerBar, font: &FontId, chip: &Chip) {
+/// Dibuja un dato. Si se puede pulsar, se resalta al pasar por encima (y
+/// mientras su panel está abierto).
+fn chip_ui(
+    ui: &mut egui::Ui,
+    config: &ServerBar,
+    font: &FontId,
+    chip: &Chip,
+    clickable: bool,
+    active: bool,
+) -> egui::Response {
+    // El fondo va debajo del texto: se reserva su sitio antes de escribirlo.
+    let background = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if !chip.label.is_empty() {
-                ui.label(RichText::new(&chip.label).font(font.clone()).weak());
+                ui.add(
+                    egui::Label::new(RichText::new(&chip.label).font(font.clone()).weak())
+                        .selectable(false),
+                );
             }
             let level = chip.percent.and_then(|p| level_color(config, p));
             let mut value = RichText::new(&chip.value).font(font.clone());
             if let Some(color) = level {
                 value = value.color(color);
             }
-            ui.label(value);
+            ui.add(egui::Label::new(value).selectable(false));
             if config.gauges
                 && let Some(percent) = chip.percent
             {
@@ -311,8 +405,32 @@ fn chip_ui(ui: &mut egui::Ui, config: &ServerBar, font: &FontId, chip: &Chip) {
             }
         })
         .response;
-    if !chip.hover.is_empty() {
-        response.on_hover_text(&chip.hover);
+    if !clickable {
+        return if chip.hover.is_empty() {
+            response
+        } else {
+            response.on_hover_text(&chip.hover)
+        };
+    }
+    let response = response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() || active {
+        let fill = if active {
+            ui.visuals().widgets.active.weak_bg_fill
+        } else {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        };
+        ui.painter().set(
+            background,
+            egui::epaint::RectShape::filled(response.rect.expand2(egui::vec2(3.0, 1.0)), 3.0, fill),
+        );
+    }
+    let hint = tr("Pulsa para ver el detalle");
+    if chip.hover.is_empty() {
+        response.on_hover_text(hint)
+    } else {
+        response.on_hover_text(format!("{}\n\n{hint}", chip.hover))
     }
 }
 

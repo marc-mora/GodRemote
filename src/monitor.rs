@@ -5,16 +5,28 @@
 //! pequeño bucle de shell que imprime los contadores del sistema cada pocos
 //! segundos. Los porcentajes y velocidades se calculan aquí, comparando cada
 //! muestra con la anterior. No toca la shell del usuario.
+//!
+//! Al pulsar un dato de la barra se abre su panel de detalle; mientras está
+//! abierto, otra consulta por otro canal pide lo que la barra no necesita
+//! (todos los discos, los procesos, los usuarios…): véase [`detail`].
 
-use std::collections::HashMap;
-use std::time::Instant;
+mod detail;
+
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use russh::ChannelMsg;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub use detail::{
+    Address, Detail, DetailKind, Login, MAX_LOGINS, Process, TOP_PROCESSES, detail_command,
+};
+
 use crate::i18n::tr;
-use crate::ssh::{SshHandle, Waker};
+use crate::ssh::{SshConnection, SshHandle, Waker};
 
 /// Datos que se pueden mostrar en la barra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -347,6 +359,32 @@ impl Disk {
     }
 }
 
+/// Memoria del servidor, en kB, como la cuenta `/proc/meminfo`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MemoryInfo {
+    pub total: u64,
+    /// Lo que se puede usar sin recurrir al intercambio (libre más la caché
+    /// que se puede soltar). En núcleos antiguos, una estimación.
+    pub available: u64,
+    pub free: u64,
+    pub buffers: u64,
+    pub cached: u64,
+}
+
+/// Tráfico de una interfaz de red.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interface {
+    pub name: String,
+    /// Bytes recibidos y enviados desde que se levantó.
+    pub received: u64,
+    pub sent: u64,
+    /// Velocidad (bajada, subida) en bytes por segundo, desde la muestra
+    /// anterior.
+    pub rates: Option<(f64, f64)>,
+    /// Cuenta en el total de la barra (no es la de bucle local ni virtual).
+    pub counted: bool,
+}
+
 /// Estado del servidor en un momento dado, ya calculado.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
@@ -370,6 +408,10 @@ pub struct Stats {
     pub network: Option<(f64, f64)>,
     pub users: Option<u32>,
     pub processes: Option<u32>,
+    /// Desglose de la memoria (para el panel de detalle).
+    pub memory_info: Option<MemoryInfo>,
+    /// Tráfico de cada interfaz, en el orden en que las da el servidor.
+    pub interfaces: Vec<Interface>,
 }
 
 /// Contadores tal como los da el servidor.
@@ -381,6 +423,8 @@ struct Raw {
     cpu: Option<(u64, u64)>,
     /// Bytes (recibidos, enviados) sumando las interfaces reales.
     net: Option<(u64, u64)>,
+    /// Bytes (recibidos, enviados) de cada interfaz.
+    interfaces: Vec<(String, u64, u64)>,
     mem_total: Option<u64>,
     mem_available: Option<u64>,
     mem_free: Option<u64>,
@@ -395,6 +439,62 @@ struct Raw {
 /// Sistemas de ficheros que se anotan de cada muestra, como mucho: un
 /// servidor no debe poder llenar la memoria con una lista interminable.
 const MAX_MOUNTS: usize = 4096;
+
+/// Interfaces de red que se anotan de cada muestra, como mucho (un equipo
+/// con muchos contenedores tiene cientos).
+const MAX_INTERFACES: usize = 512;
+
+/// Texto del servidor listo para enseñarlo: sin caracteres de control ni
+/// de cambio de sentido de la escritura (que harían parecer otra cosa), y
+/// con un largo máximo.
+pub(crate) fn clean(text: &str, max_chars: usize) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(max_chars)
+        .collect();
+    text.trim().to_string()
+}
+
+/// Tiempos de una línea `cpu…` de `/proc/stat` («cpu0 user nice system
+/// idle iowait irq softirq steal …»): (total, inactivo).
+fn cpu_times(line: &str) -> Option<(u64, u64)> {
+    let v: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    if v.len() < 4 {
+        return None;
+    }
+    let total = v.iter().fold(0u64, |a, b| a.saturating_add(*b));
+    let idle = v[3].saturating_add(v.get(4).copied().unwrap_or(0));
+    Some((total, idle))
+}
+
+/// Una línea de `mount` donde no hay `/proc/mounts`: «/dev/ada0p2 on /usr
+/// (ufs, local, journaled soft-updates)» en BSD y macOS, o «/dev/sda1 on /
+/// type ext4 (rw,relatime)» al modo de Linux. Da (punto de montaje, tipo,
+/// solo lectura).
+fn parse_mount_line(text: &str) -> Option<(String, String, bool)> {
+    let (_, rest) = text.split_once(" on ")?;
+    let (place, options) = rest.rsplit_once(" (")?;
+    let options = options.strip_suffix(')').unwrap_or(options);
+    let mut options = options.split(',').map(str::trim);
+    let (mount, kind) = match place.rsplit_once(" type ") {
+        Some((mount, kind)) => (mount, kind.trim()),
+        None => (place, options.next().unwrap_or("")),
+    };
+    let read_only = options.any(|o| o == "ro" || o == "read-only");
+    if mount.is_empty() {
+        return None;
+    }
+    Some((mount.to_string(), clean(kind, 64), read_only))
+}
 
 /// `/proc/mounts` escribe los espacios y otros caracteres raros de las
 /// rutas como `\040` (barra invertida y tres cifras en octal).
@@ -458,15 +558,8 @@ impl Raw {
             }
             "cpu" => {
                 // cpu  user nice system idle iowait irq softirq steal …
-                let v: Vec<u64> = value
-                    .split_whitespace()
-                    .skip(1)
-                    .take(8)
-                    .filter_map(|p| p.parse().ok())
-                    .collect();
-                if v.len() >= 4 {
-                    let idle = v[3] + v.get(4).copied().unwrap_or(0);
-                    self.cpu = Some((v.iter().sum(), idle));
+                if let Some(times) = cpu_times(value) {
+                    self.cpu = Some(times);
                 }
             }
             "ncpu" => s.cores = value.parse().ok().filter(|n| *n > 0),
@@ -493,9 +586,17 @@ impl Raw {
                         .split_whitespace()
                         .filter_map(|p| p.parse().ok())
                         .collect();
-                    if v.len() >= 9 && !skip_interface(name.trim()) {
+                    let name = name.trim();
+                    if v.len() >= 9 && !skip_interface(name) {
                         let (rx, tx) = self.net.unwrap_or((0, 0));
-                        self.net = Some((rx + v[0], tx + v[8]));
+                        self.net = Some((rx.saturating_add(v[0]), tx.saturating_add(v[8])));
+                    }
+                    if v.len() >= 9
+                        && !name.is_empty()
+                        && self.interfaces.len() < MAX_INTERFACES
+                        && !self.interfaces.iter().any(|i| i.0 == name)
+                    {
+                        self.interfaces.push((clean(name, 64), v[0], v[8]));
                     }
                 }
             }
@@ -534,6 +635,14 @@ impl Raw {
                         .insert(unescape_mount(mount), (kind.to_string(), read_only));
                 }
             }
+            "mnt" => {
+                // La salida de `mount` (sistemas sin /proc/mounts).
+                if self.mounts.len() < MAX_MOUNTS
+                    && let Some((mount, kind, read_only)) = parse_mount_line(value)
+                {
+                    self.mounts.insert(mount, (kind, read_only));
+                }
+            }
             "users" => s.users = value.parse().ok(),
             "procs" => s.processes = value.parse().ok().filter(|n| *n > 0),
             _ => {}
@@ -544,9 +653,20 @@ impl Raw {
     fn finish(mut self, previous: Option<&(Raw, Instant)>, now: Instant) -> (Raw, Stats) {
         if let Some(total) = self.mem_total.filter(|t| *t > 0) {
             let available = self.mem_available.unwrap_or_else(|| {
-                self.mem_free.unwrap_or(0) + self.buffers.unwrap_or(0) + self.cached.unwrap_or(0)
+                self.mem_free
+                    .unwrap_or(0)
+                    .saturating_add(self.buffers.unwrap_or(0))
+                    .saturating_add(self.cached.unwrap_or(0))
             });
-            self.stats.memory = Some((total.saturating_sub(available), total));
+            let available = available.min(total);
+            self.stats.memory = Some((total - available, total));
+            self.stats.memory_info = Some(MemoryInfo {
+                total,
+                available,
+                free: self.mem_free.unwrap_or(0).min(total),
+                buffers: self.buffers.unwrap_or(0).min(total),
+                cached: self.cached.unwrap_or(0).min(total),
+            });
         }
         if let Some(total) = self.swap_total.filter(|t| *t > 0) {
             self.stats.swap = Some((total.saturating_sub(self.swap_free.unwrap_or(0)), total));
@@ -557,7 +677,16 @@ impl Raw {
                 disk.read_only = *read_only;
             }
         }
-        if let Some((prev, at)) = previous {
+        // El reloj del servidor es más fiel que el nuestro, que incluye el
+        // retardo de la red.
+        let elapsed = previous.map(|(prev, at)| match (self.uptime, prev.uptime) {
+            (Some(a), Some(b)) if a > b => a - b,
+            _ => now.duration_since(*at).as_secs_f64(),
+        });
+        let rate = |now: u64, before: u64, elapsed: f64| {
+            (now >= before && elapsed > 0.05).then(|| (now - before) as f64 / elapsed)
+        };
+        if let (Some((prev, _)), Some(elapsed)) = (previous, elapsed) {
             if let (Some((total, idle)), Some((ptotal, pidle))) = (self.cpu, prev.cpu) {
                 let dt = total.saturating_sub(ptotal);
                 if dt > 0 {
@@ -565,21 +694,35 @@ impl Raw {
                     self.stats.cpu = Some((busy as f32 * 100.0 / dt as f32).clamp(0.0, 100.0));
                 }
             }
-            // El reloj del servidor es más fiel que el nuestro, que incluye
-            // el retardo de la red.
-            let elapsed = match (self.uptime, prev.uptime) {
-                (Some(a), Some(b)) if a > b => a - b,
-                _ => now.duration_since(*at).as_secs_f64(),
-            };
+            // Un contador que retrocede (interfaz reiniciada) no da una
+            // velocidad absurda.
             if let (Some((rx, tx)), Some((prx, ptx))) = (self.net, prev.net)
-                && elapsed > 0.05
-                && rx >= prx
-                && tx >= ptx
+                && let (Some(down), Some(up)) = (rate(rx, prx, elapsed), rate(tx, ptx, elapsed))
             {
-                self.stats.network =
-                    Some(((rx - prx) as f64 / elapsed, (tx - ptx) as f64 / elapsed));
+                self.stats.network = Some((down, up));
             }
         }
+        self.stats.interfaces = self
+            .interfaces
+            .iter()
+            .map(|(name, rx, tx)| {
+                let before =
+                    previous.and_then(|(prev, _)| prev.interfaces.iter().find(|i| &i.0 == name));
+                let rates = match (before, elapsed) {
+                    (Some((_, prx, ptx)), Some(elapsed)) => {
+                        rate(*rx, *prx, elapsed).zip(rate(*tx, *ptx, elapsed))
+                    }
+                    _ => None,
+                };
+                Interface {
+                    name: name.clone(),
+                    received: *rx,
+                    sent: *tx,
+                    rates,
+                    counted: !skip_interface(name),
+                }
+            })
+            .collect();
         let stats = self.stats.clone();
         (self, stats)
     }
@@ -623,33 +766,127 @@ impl Collector {
     }
 }
 
-enum Event {
-    Stats(Box<Stats>),
+/// Convierte las líneas de una consulta en muestras.
+trait Feed: Default + Send + 'static {
+    type Out: Send + 'static;
+
+    /// Procesa una línea; devuelve una muestra cuando se completa.
+    fn feed(&mut self, line: &str) -> Option<Self::Out>;
+}
+
+impl Feed for Collector {
+    type Out = Stats;
+
+    fn feed(&mut self, line: &str) -> Option<Stats> {
+        Collector::feed(self, line)
+    }
+}
+
+/// Muestras de los últimos minutos que se guardan para las gráficas.
+pub const HISTORY: Duration = Duration::from_secs(10 * 60);
+
+/// Puntos que se guardan como mucho (con una muestra por segundo, los
+/// últimos diez minutos y algo más).
+const MAX_POINTS: usize = 720;
+
+/// Lo que se dibuja en las gráficas de una muestra.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    pub at: Instant,
+    /// Uso de CPU, en porcentaje.
+    pub cpu: Option<f32>,
+    /// Carga media del último minuto.
+    pub load: Option<f32>,
+    /// Memoria e intercambio en uso, en porcentaje.
+    pub memory: Option<f32>,
+    pub swap: Option<f32>,
+    /// Tráfico (bajada, subida) en bytes por segundo.
+    pub network: Option<(f64, f64)>,
+}
+
+impl Point {
+    fn of(stats: &Stats, at: Instant) -> Self {
+        let percent = |(used, total): (u64, u64)| used as f32 * 100.0 / total.max(1) as f32;
+        Self {
+            at,
+            cpu: stats.cpu,
+            load: stats.load.map(|l| l[0]),
+            memory: stats.memory.map(percent),
+            swap: stats.swap.map(percent),
+            network: stats.network,
+        }
+    }
+}
+
+enum Event<T> {
+    Sample(Box<T>),
     Failed(String),
+}
+
+/// Número que distingue cada consulta (para la interfaz).
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Consulta en marcha sobre una conexión SSH. Al soltarla se detiene.
 pub struct Monitor {
-    events: std::sync::mpsc::Receiver<Event>,
+    events: std::sync::mpsc::Receiver<Event<Stats>>,
     _stop: tokio::sync::oneshot::Sender<()>,
     probe: (u32, Vec<String>),
     /// Última muestra recibida.
     pub stats: Option<Stats>,
     /// Motivo por el que no hay datos, si la consulta falló.
     pub error: Option<String>,
+    /// Muestras de los últimos minutos ([`HISTORY`]), para las gráficas.
+    pub history: VecDeque<Point>,
+    id: u64,
+    // Para abrir la consulta de detalle por la misma conexión. La conexión
+    // se guarda sin retenerla: si el terminal se cierra, se cierra.
+    rt: tokio::runtime::Handle,
+    connection: Weak<SshConnection>,
+    waker: Waker,
+    /// Detalle que la interfaz ha pedido desde la última vez que se miró.
+    wanted: Cell<Option<DetailKind>>,
+    detail: Option<DetailProbe>,
 }
 
 impl Monitor {
-    /// Recoge las muestras pendientes.
+    /// Recoge las muestras pendientes, y arranca o para la consulta de
+    /// detalle según lo que haya pedido la interfaz desde la última vez.
     pub fn poll(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Stats(stats) => {
+                Event::Sample(stats) => {
+                    self.remember(&stats, Instant::now());
                     self.stats = Some(*stats);
                     self.error = None;
                 }
                 Event::Failed(error) => self.error = Some(error),
             }
+        }
+        // El detalle solo se pide mientras su panel se dibuja: si deja de
+        // pedirse (panel cerrado, pestaña oculta), la consulta se suelta y
+        // deja de ejecutarse en el servidor.
+        match (self.wanted.take(), &self.detail) {
+            (Some(kind), Some(probe)) if probe.kind == kind => {}
+            (Some(kind), _) => self.detail = Some(self.start_detail(kind)),
+            (None, _) => self.detail = None,
+        }
+        if let Some(probe) = &mut self.detail {
+            probe.poll();
+        }
+    }
+
+    fn remember(&mut self, stats: &Stats, now: Instant) {
+        self.history.push_back(Point::of(stats, now));
+        while self.history.len() > MAX_POINTS
+            || self
+                .history
+                .front()
+                .is_some_and(|p| now.duration_since(p.at) > HISTORY)
+        {
+            self.history.pop_front();
         }
     }
 
@@ -658,25 +895,100 @@ impl Monitor {
     pub fn is_stale(&self, config: &ServerBar) -> bool {
         self.probe != config.probe()
     }
+
+    /// Número que distingue esta consulta de las demás.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Segundos entre muestras.
+    pub fn interval(&self) -> u32 {
+        self.probe.0
+    }
+
+    /// Pide el detalle de un tipo. Hay que pedirlo en cada fotograma
+    /// mientras se enseña; la consulta empieza en el siguiente
+    /// [`poll`](Self::poll). Devuelve `true` si aún no estaba en marcha
+    /// (conviene repintar enseguida para que empiece).
+    pub fn want_detail(&self, kind: DetailKind) -> bool {
+        self.wanted.set(Some(kind));
+        self.detail.as_ref().is_none_or(|p| p.kind != kind)
+    }
+
+    /// La consulta de detalle en marcha, si es de ese tipo.
+    pub fn detail(&self, kind: DetailKind) -> Option<&DetailProbe> {
+        self.detail.as_ref().filter(|p| p.kind == kind)
+    }
+
+    fn start_detail(&self, kind: DetailKind) -> DetailProbe {
+        match self.connection.upgrade() {
+            Some(handle) => {
+                let command = detail_command(self.probe.0, kind);
+                let (events, stop) = launch::<detail::DetailCollector>(
+                    &self.rt,
+                    handle,
+                    command,
+                    self.waker.clone(),
+                );
+                DetailProbe {
+                    kind,
+                    events,
+                    _stop: Some(stop),
+                    detail: None,
+                    error: None,
+                }
+            }
+            None => DetailProbe {
+                kind,
+                events: std::sync::mpsc::channel().1,
+                _stop: None,
+                detail: None,
+                error: Some(tr("La conexión se ha cerrado").to_string()),
+            },
+        }
+    }
+}
+
+/// Consulta de detalle en marcha (mientras su panel está abierto).
+pub struct DetailProbe {
+    kind: DetailKind,
+    events: std::sync::mpsc::Receiver<Event<Detail>>,
+    _stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Última muestra recibida.
+    pub detail: Option<Detail>,
+    /// Motivo por el que no hay datos (o no están al día).
+    pub error: Option<String>,
+}
+
+impl DetailProbe {
+    fn poll(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Sample(detail) => {
+                    self.detail = Some(*detail);
+                    self.error = None;
+                }
+                Event::Failed(error) => self.error = Some(error),
+            }
+        }
+    }
 }
 
 /// Tope de datos sin un salto de línea: un servidor que no habla el
 /// protocolo esperado no debe llenar la memoria.
 const MAX_PENDING: usize = 256 * 1024;
 
-/// La consulta ejecutándose en un canal propio de una conexión SSH: entrega
-/// las muestras una a una, a quien las vaya pidiendo.
-pub struct Sampler {
+/// Una consulta ejecutándose en un canal propio de una conexión SSH:
+/// entrega las muestras una a una, a quien las vaya pidiendo.
+struct Reader<C> {
     channel: russh::Channel<russh::client::Msg>,
-    collector: Collector,
+    collector: C,
     pending: Vec<u8>,
     samples: u64,
 }
 
-impl Sampler {
-    /// Abre el canal y lanza en él la orden (la de [`command`] o la de
-    /// [`probe_command`]).
-    pub async fn start(handle: SshHandle, command: String) -> Result<Self> {
+impl<C: Feed> Reader<C> {
+    async fn start(handle: SshHandle, command: String) -> Result<Self> {
         let channel = handle
             .channel_open_session()
             .await
@@ -690,22 +1002,19 @@ impl Sampler {
             .context(tr("No se pudo lanzar la consulta"))?;
         Ok(Self {
             channel,
-            collector: Collector::default(),
+            collector: C::default(),
             pending: vec![],
             samples: 0,
         })
     }
 
-    /// Espera a la siguiente muestra. Da error si el servidor corta o no
-    /// habla el protocolo esperado. Se puede abandonar la espera y volver a
-    /// llamar: no se pierde nada de lo ya recibido.
-    pub async fn next(&mut self) -> Result<Stats> {
+    async fn next(&mut self) -> Result<C::Out> {
         loop {
             while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.pending.drain(..=end).collect();
-                if let Some(stats) = self.collector.feed(&String::from_utf8_lossy(&line)) {
+                if let Some(sample) = self.collector.feed(&String::from_utf8_lossy(&line)) {
                     self.samples += 1;
-                    return Ok(stats);
+                    return Ok(sample);
                 }
             }
             if self.pending.len() > MAX_PENDING {
@@ -730,35 +1039,83 @@ impl Sampler {
         bail!("{}", tr("La consulta se interrumpió"))
     }
 
-    /// Cierra el canal: la orden deja de ejecutarse en el servidor.
-    pub async fn close(self) {
+    async fn close(self) {
         let _ = self.channel.close().await;
     }
 }
 
-async fn run(
+/// La consulta de la barra ejecutándose en un canal propio de una conexión
+/// SSH: entrega las muestras una a una, a quien las vaya pidiendo.
+pub struct Sampler(Reader<Collector>);
+
+impl Sampler {
+    /// Abre el canal y lanza en él la orden (la de [`command`] o la de
+    /// [`probe_command`]).
+    pub async fn start(handle: SshHandle, command: String) -> Result<Self> {
+        Reader::start(handle, command).await.map(Self)
+    }
+
+    /// Espera a la siguiente muestra. Da error si el servidor corta o no
+    /// habla el protocolo esperado. Se puede abandonar la espera y volver a
+    /// llamar: no se pierde nada de lo ya recibido.
+    pub async fn next(&mut self) -> Result<Stats> {
+        self.0.next().await
+    }
+
+    /// Cierra el canal: la orden deja de ejecutarse en el servidor.
+    pub async fn close(self) {
+        self.0.close().await
+    }
+}
+
+async fn run<C: Feed>(
     handle: SshHandle,
     command: String,
-    tx: &std::sync::mpsc::Sender<Event>,
+    tx: &std::sync::mpsc::Sender<Event<C::Out>>,
     waker: &Waker,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
-    let mut sampler = Sampler::start(handle, command).await?;
+    let mut reader = Reader::<C>::start(handle, command).await?;
     loop {
         tokio::select! {
             _ = &mut stop => {
-                sampler.close().await;
+                reader.close().await;
                 return Ok(());
             }
-            stats = sampler.next() => {
-                if tx.send(Event::Stats(Box::new(stats?))).is_err() {
-                    sampler.close().await;
+            sample = reader.next() => {
+                if tx.send(Event::Sample(Box::new(sample?))).is_err() {
+                    reader.close().await;
                     return Ok(());
                 }
                 waker();
             }
         }
     }
+}
+
+/// Canal por el que llegan las muestras de una consulta en segundo plano, y
+/// el que la detiene al soltarlo.
+type Launched<T> = (
+    std::sync::mpsc::Receiver<Event<T>>,
+    tokio::sync::oneshot::Sender<()>,
+);
+
+/// Lanza una consulta en segundo plano.
+fn launch<C: Feed>(
+    rt: &tokio::runtime::Handle,
+    handle: SshHandle,
+    command: String,
+    waker: Waker,
+) -> Launched<C::Out> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    rt.spawn(async move {
+        if let Err(e) = run::<C>(handle, command, &tx, &waker, stop_rx).await {
+            let _ = tx.send(Event::Failed(format!("{e:#}")));
+            waker();
+        }
+    });
+    (rx, stop_tx)
 }
 
 /// Empieza a consultar el estado del servidor por la conexión indicada.
@@ -768,21 +1125,22 @@ pub fn spawn(
     config: &ServerBar,
     waker: Waker,
 ) -> Monitor {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let connection = Arc::downgrade(&handle);
     let command = command(config.interval, &config.disks);
-    rt.spawn(async move {
-        if let Err(e) = run(handle, command, &tx, &waker, stop_rx).await {
-            let _ = tx.send(Event::Failed(format!("{e:#}")));
-            waker();
-        }
-    });
+    let (events, stop) = launch::<Collector>(rt, handle, command, waker.clone());
     Monitor {
-        events: rx,
-        _stop: stop_tx,
+        events,
+        _stop: stop,
         probe: config.probe(),
         stats: None,
         error: None,
+        history: VecDeque::new(),
+        id: next_id(),
+        rt: rt.clone(),
+        connection,
+        waker,
+        wanted: Cell::new(None),
+        detail: None,
     }
 }
 
