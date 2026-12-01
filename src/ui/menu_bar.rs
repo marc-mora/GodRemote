@@ -66,6 +66,7 @@ impl ActionInfo {
             Command::SearchTerminal => keymap::Action::Search,
             Command::PreviousPrompt => keymap::Action::PreviousPrompt,
             Command::NextPrompt => keymap::Action::NextPrompt,
+            Command::Browser => keymap::Action::Browser,
             _ => return None,
         })
     }
@@ -73,7 +74,7 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 45] = [
+const COMMANDS: [Command; 46] = [
     Command::NewSession,
     Command::NewFolder,
     Command::NewInventory,
@@ -103,6 +104,7 @@ const COMMANDS: [Command; 45] = [
     Command::XServer,
     Command::LocalContainers,
     Command::Containers,
+    Command::Browser,
     Command::RecordingsFolder,
     Command::SaveWorkspace,
     Command::Workspaces,
@@ -255,6 +257,11 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             mark!("Cambiar la contraseña maestra del baúl…"),
         ),
         Command::VaultCreate => ("crear_baul", "🔐", mark!("Crear baúl…")),
+        Command::Browser => (
+            keymap::Action::Browser.id(),
+            "🌐",
+            mark!("Navegador del equipo de este terminal"),
+        ),
     }
 }
 
@@ -683,6 +690,9 @@ impl App {
         if self.active_tab_has_containers() {
             add(Command::Containers, "Docker, Podman, Kubernetes");
         }
+        if self.active_tab_has_browser() {
+            add(Command::Browser, tr("todo su tráfico por el servidor"));
+        }
         add(Command::RecordingsFolder, "asciicast, .cast");
         if self.vault.is_some() {
             add(Command::VaultPassword, "");
@@ -709,6 +719,7 @@ impl App {
                     self.finish_recording(bytes);
                 }
             }
+            Command::Browser => self.open_browser_for_active_tab(),
             Command::LocalContainers => self.open_local_containers(),
             Command::Containers => self.open_containers_for_active_tab(),
             Command::RecordingsFolder => {

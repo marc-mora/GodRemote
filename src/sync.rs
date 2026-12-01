@@ -470,9 +470,10 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// `bw` de Bitwarden y la ruta del agente SSH (rutas de esta máquina), la
 /// barra de título integrada (lo de fábrica depende del sistema), la
 /// distribución de teclado del RDP integrado (depende del teclado de cada
-/// máquina), la tecla Opción (solo cuenta en macOS) y la categoría que se
-/// vio en la ventana de ajustes.
-pub const LOCAL_SETTINGS: [&str; 14] = [
+/// máquina), la tecla Opción (solo cuenta en macOS), la categoría que se
+/// vio en la ventana de ajustes y el navegador tunelizado (es un programa
+/// de esta máquina).
+pub const LOCAL_SETTINGS: [&str; 15] = [
     "registro",
     "editor",
     "shell_local",
@@ -487,6 +488,7 @@ pub const LOCAL_SETTINGS: [&str; 14] = [
     "teclado_rdp",
     "tecla_opcion",
     "categoria_ajustes",
+    "navegador",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden
@@ -1518,6 +1520,7 @@ fn field_label(field: &str) -> &str {
         "inventario" => tr("inventario"),
         "tmux" => "tmux",
         "sudo_contenedores" => tr("sudo para contenedores"),
+        "navegador_inicio" => tr("página de inicio del navegador"),
         "pestanas" => tr("pestañas"),
         "activa" => tr("pestaña activa"),
         "mosaico" => tr("vista dividida"),

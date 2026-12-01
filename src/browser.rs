@@ -1,0 +1,889 @@
+//! Navegador tunelizado: abre el navegador que ya esté instalado en este
+//! equipo con TODO su tráfico saliendo por la conexión SSH de un equipo del
+//! árbol. Así `localhost:8006` en ese navegador es el `localhost` del
+//! servidor (su Proxmox, su Cockpit, lo que tenga) sin configurar nada.
+//!
+//! Cómo: se levanta un proxy SOCKS5 en 127.0.0.1, en un puerto libre, sobre
+//! la conexión SSH (el que ya trae [`crate::tunnels`] con
+//! [`TunnelKind::Dynamic`]) y se lanza el navegador con
+//! `--proxy-server=socks5://…` (el esquema `socks5` hace que los nombres los
+//! resuelva el servidor), `--proxy-bypass-list=<-loopback>` (sin esto
+//! Chromium nunca manda `localhost` ni `127.0.0.1` al proxy: serían los de
+//! esta máquina) y `--user-data-dir` propio de ese equipo.
+//!
+//! El perfil propio no es un adorno: sin él, un navegador ya abierto
+//! recibiría solo la dirección y descartaría todas las banderas, proxy
+//! incluido, y el tráfico saldría fuera del túnel.
+//!
+//! GodRemote no empaqueta ningún navegador, no toca las peticiones y no
+//! mira qué puertos tiene abiertos el servidor.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use russh::Disconnect;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::i18n::tr;
+use crate::model::{Tunnel, TunnelKind};
+use crate::ssh::{Endpoint, Prompter, SshHandle};
+use crate::trf;
+use crate::tunnels::{self, TunnelStatus};
+
+/// Dónde descargar un navegador si no hay ninguno instalado.
+pub const DOWNLOAD_URL: &str = "https://www.chromium.org/getting-involved/download-chromium/";
+
+/// Largo máximo de la página de inicio de un equipo.
+pub const MAX_URL: usize = 500;
+
+// ---------------------------------------------------------------------------
+// Ajustes (son de esta máquina: no se sincronizan)
+// ---------------------------------------------------------------------------
+
+/// Ajustes del navegador tunelizado. Hablan de programas de esta máquina:
+/// no se sincronizan (véase `sync::LOCAL_SETTINGS`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    /// Ruta del navegador (o su nombre, si está en el PATH); vacía: el
+    /// primero que se encuentre.
+    #[serde(rename = "programa")]
+    pub program: String,
+    /// Ventana limpia, sin barra de direcciones (`--app`). Solo tiene
+    /// efecto en los equipos que tengan página de inicio puesta.
+    #[serde(rename = "sin_barra_de_direcciones")]
+    pub no_address_bar: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Encontrar el navegador
+// ---------------------------------------------------------------------------
+
+/// Nombres del ejecutable que se buscan en el PATH (Linux).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const PROGRAMS: &[&str] = &[
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "brave-browser",
+    "microsoft-edge",
+];
+
+/// Nombres del ejecutable que se buscan en el PATH (Windows).
+#[cfg(windows)]
+pub const PROGRAMS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "chromium.exe"];
+
+/// Nombres del ejecutable que se buscan en el PATH (macOS).
+#[cfg(target_os = "macos")]
+pub const PROGRAMS: &[&str] = &[
+    "chromium",
+    "google-chrome",
+    "brave-browser",
+    "microsoft-edge",
+];
+
+/// Carpetas del PATH, para buscar un programa en ellas.
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
+}
+
+/// Rutas en las que se busca un navegador, en orden de preferencia: primero
+/// las del PATH y después los sitios habituales de cada sistema.
+pub fn candidates() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![];
+    for dir in path_dirs() {
+        for name in PROGRAMS {
+            out.push(dir.join(name));
+        }
+    }
+    out.extend(system_candidates());
+    out
+}
+
+/// Sitios habituales de cada sistema (sin el PATH).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_candidates() -> Vec<PathBuf> {
+    let fixed = [
+        "/usr/bin",
+        "/usr/local/bin",
+        "/snap/bin",
+        "/var/lib/flatpak/exports/bin",
+        "/opt/google/chrome",
+        "/opt/microsoft/msedge",
+        "/opt/brave.com/brave",
+        "/opt/chromium.org/chromium",
+    ];
+    let mut out: Vec<PathBuf> = vec![];
+    for dir in fixed {
+        for name in PROGRAMS {
+            out.push(Path::new(dir).join(name));
+        }
+    }
+    // Los paquetes de Google, Microsoft y Brave llaman «chrome», «msedge» y
+    // «brave» al ejecutable que está dentro de su carpeta.
+    out.push(PathBuf::from("/opt/google/chrome/chrome"));
+    out.push(PathBuf::from("/opt/microsoft/msedge/msedge"));
+    out.push(PathBuf::from("/opt/brave.com/brave/brave"));
+    out
+}
+
+/// Sitios habituales de cada sistema (sin el PATH).
+#[cfg(windows)]
+fn system_candidates() -> Vec<PathBuf> {
+    /// Ruta del ejecutable dentro de cada carpeta de programas.
+    const INSIDE: &[&str] = &[
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"Chromium\Application\chrome.exe",
+    ];
+    let mut out: Vec<PathBuf> = vec![];
+    for variable in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        let Some(base) = std::env::var_os(variable).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        for inside in INSIDE {
+            out.push(Path::new(&base).join(inside));
+        }
+    }
+    // Y lo que diga el registro de Windows, si lo dice.
+    out.extend(PROGRAMS.iter().filter_map(|name| app_path(name)));
+    out
+}
+
+/// Sitios habituales de cada sistema (sin el PATH).
+#[cfg(target_os = "macos")]
+fn system_candidates() -> Vec<PathBuf> {
+    /// Cada navegador: su paquete `.app` y el ejecutable de dentro.
+    const APPS: &[(&str, &str)] = &[
+        ("Chromium.app", "Chromium"),
+        ("Google Chrome.app", "Google Chrome"),
+        ("Brave Browser.app", "Brave Browser"),
+        ("Microsoft Edge.app", "Microsoft Edge"),
+    ];
+    let mut out: Vec<PathBuf> = vec![];
+    let homed = crate::paths::home_dir().join("Applications");
+    for folder in [Path::new("/Applications"), homed.as_path()] {
+        for (app, binary) in APPS {
+            out.push(folder.join(app).join("Contents").join("MacOS").join(binary));
+        }
+    }
+    out
+}
+
+/// Ruta que el registro de Windows da para un programa («App Paths»).
+#[cfg(windows)]
+fn app_path(program: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(&format!(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{program}"
+    ));
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let root: HKEY = root;
+        // Primero se pregunta cuánto ocupa y luego se lee: el valor es una
+        // ruta, de largo desconocido.
+        let mut size: u32 = 0;
+        // SAFETY: la cadena de la clave acaba en nulo y vive durante la
+        // llamada; sin búfer, la función solo escribe el tamaño en `size`.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut size,
+            )
+        };
+        if status != ERROR_SUCCESS || size == 0 || size as usize > 64 * 1024 {
+            continue;
+        }
+        let mut data = vec![0u16; size as usize / 2 + 1];
+        let mut got = (data.len() * 2) as u32;
+        // SAFETY: `data` tiene sitio para `got` bytes, que es lo que se le
+        // dice a la función.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                std::ptr::null(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                data.as_mut_ptr().cast(),
+                &raw mut got,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            continue;
+        }
+        let text = String::from_utf16_lossy(&data);
+        let text = text.trim_end_matches('\0').trim_matches('"').trim();
+        if !text.is_empty() {
+            return Some(PathBuf::from(text));
+        }
+    }
+    None
+}
+
+/// La primera ruta de `candidates` que exista según `exists`.
+pub fn pick(candidates: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    candidates.iter().find(|path| exists(path)).cloned()
+}
+
+/// El navegador que se encuentre en este equipo, si hay alguno.
+pub fn detect() -> Option<PathBuf> {
+    pick(&candidates(), |path| path.is_file())
+}
+
+/// Mensaje de que no hay navegador, con qué instalar.
+pub fn not_found() -> String {
+    tr(
+        "No se encontró ningún navegador basado en Chromium. Instala Chromium, Google Chrome, \
+        Microsoft Edge o Brave, o indica su ruta en ⚙ Ajustes → Conexiones → Navegador \
+        tunelizado.",
+    )
+    .to_string()
+}
+
+/// El navegador que se usará: el de los ajustes o el primero que se
+/// encuentre. `GODREMOTE_NAVEGADOR` fuerza uno concreto (ruta completa).
+pub fn resolve(settings: &BrowserSettings) -> Result<PathBuf, String> {
+    if let Some(forced) = std::env::var_os("GODREMOTE_NAVEGADOR").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(forced);
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(trf!("No existe el navegador {ruta}", ruta = path.display()))
+        };
+    }
+    let chosen = settings.program.trim();
+    if chosen.is_empty() {
+        return detect().ok_or_else(not_found);
+    }
+    let path = crate::paths::expand_tilde(chosen);
+    if path.is_file() {
+        return Ok(path);
+    }
+    // Un nombre suelto se busca en el PATH.
+    if path.components().count() == 1 {
+        let dirs = path_dirs();
+        if let Some(found) = pick(
+            &dirs.iter().map(|dir| dir.join(chosen)).collect::<Vec<_>>(),
+            |p| p.is_file(),
+        ) {
+            return Ok(found);
+        }
+    }
+    Err(trf!("No existe el navegador {ruta}", ruta = path.display()))
+}
+
+/// Versión del navegador (lo que contesta a `--version`), para la
+/// comprobación de los ajustes.
+pub fn version(program: &Path) -> Option<String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next().unwrap_or_default().trim().to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+// ---------------------------------------------------------------------------
+// El perfil de cada equipo
+// ---------------------------------------------------------------------------
+
+/// Carpeta con los perfiles del navegador, uno por equipo.
+pub fn profiles_dir() -> PathBuf {
+    crate::paths::data_dir().join("navegador")
+}
+
+/// Carpeta del perfil de un equipo.
+pub fn profile_dir(session: Uuid) -> PathBuf {
+    profiles_dir().join(session.to_string())
+}
+
+/// Crea la carpeta del perfil de un equipo, solo para el usuario.
+pub fn create_profile(session: Uuid) -> std::io::Result<PathBuf> {
+    let dir = profile_dir(session);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
+    Ok(dir)
+}
+
+/// `true` si ese equipo ya tiene perfil guardado.
+pub fn has_profile(session: Uuid) -> bool {
+    profile_dir(session).is_dir()
+}
+
+/// Borra el perfil de un equipo (sus cookies y sus sesiones).
+pub fn remove_profile(session: Uuid) -> std::io::Result<()> {
+    let dir = profile_dir(session);
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// Cuántos equipos tienen perfil guardado.
+pub fn profile_count() -> usize {
+    std::fs::read_dir(profiles_dir())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|name| Uuid::parse_str(name).is_ok())
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Borra todos los perfiles guardados. Devuelve cuántos se han borrado.
+pub fn remove_all_profiles() -> std::io::Result<usize> {
+    let dir = profiles_dir();
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut removed = 0;
+    for entry in std::fs::read_dir(&dir)?.flatten() {
+        let path = entry.path();
+        let is_profile = path.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| Uuid::parse_str(name).is_ok());
+        if is_profile {
+            std::fs::remove_dir_all(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+// ---------------------------------------------------------------------------
+// La página de inicio de cada equipo
+// ---------------------------------------------------------------------------
+
+/// Valida la página de inicio que escribe el usuario: vacía (la del
+/// navegador) o una dirección `http://` o `https://`. Nada que ejecute
+/// (`file://`, `javascript:`, `chrome://`…) y nada que el navegador pueda
+/// tomar por una bandera.
+pub fn check_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(String::new());
+    }
+    if url.chars().count() > MAX_URL {
+        return Err(trf!(
+            "La página de inicio del navegador no puede pasar de {max} caracteres",
+            max = MAX_URL
+        ));
+    }
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .unwrap_or_default();
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    if (scheme != "http" && scheme != "https") || rest.is_empty() {
+        return Err(tr(
+            "La página de inicio del navegador tiene que empezar por http:// o https://",
+        )
+        .into());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(tr("La página de inicio del navegador no puede llevar espacios").into());
+    }
+    Ok(url.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Las banderas del navegador
+// ---------------------------------------------------------------------------
+
+/// Lo que se le pide al navegador para una ventana tunelizada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// Carpeta del perfil (propia de ese equipo).
+    pub profile: PathBuf,
+    /// Página de inicio, ya validada; vacía: la del navegador.
+    pub url: String,
+    /// Ventana limpia, sin barra de direcciones. Solo se obedece con una
+    /// página de inicio puesta: sin barra y sin dirección no habría a dónde
+    /// ir.
+    pub no_address_bar: bool,
+}
+
+/// Banderas con las que se lanza el navegador (sin el nombre del programa).
+/// `socks` es el puerto del proxy SOCKS5 en 127.0.0.1.
+pub fn flags(launch: &Launch, socks: u16) -> Vec<String> {
+    let mut args = vec![
+        // Imprescindible: sin perfil propio, un navegador ya abierto se
+        // quedaría solo con la dirección y descartaría el proxy.
+        format!("--user-data-dir={}", launch.profile.display()),
+        // Con el esquema socks5 los nombres los resuelve el servidor.
+        format!("--proxy-server=socks5://127.0.0.1:{socks}"),
+        // Sin esto, «localhost» y «127.0.0.1» no pasarían por el proxy:
+        // serían los de esta máquina y no los del servidor.
+        "--proxy-bypass-list=<-loopback>".to_string(),
+        // Que no moleste al abrirse.
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--no-service-autorun".to_string(),
+        "--disable-session-crashed-bubble".to_string(),
+        "--hide-crash-restore-bubble".to_string(),
+        "--disable-sync".to_string(),
+        "--disable-features=Translate".to_string(),
+    ];
+    let clean = launch.no_address_bar && !launch.url.is_empty();
+    if clean {
+        args.push(format!("--app={}", launch.url));
+    } else {
+        args.push("--new-window".to_string());
+        if !launch.url.is_empty() {
+            args.push(launch.url.clone());
+        }
+    }
+    args
+}
+
+/// Lanza el navegador con su perfil y su proxy.
+fn start_browser(program: &Path, launch: &Launch, socks: u16) -> Result<Child> {
+    let child = Command::new(program)
+        .args(flags(launch, socks))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "{}",
+                trf!(
+                    "No se pudo ejecutar {program}: {error}",
+                    program = program.display(),
+                    error = e
+                )
+            )
+        })?;
+    Ok(child)
+}
+
+// ---------------------------------------------------------------------------
+// El navegador en marcha
+// ---------------------------------------------------------------------------
+
+/// De dónde sale la conexión SSH por la que sale el tráfico.
+pub enum Source {
+    /// Reutilizar una conexión ya autenticada (la del terminal).
+    Existing(SshHandle),
+    /// Abrir una conexión propia (con su baúl, sus saltos y su proxy).
+    Connect(Box<Endpoint>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserState {
+    /// Preparándolo todo; con el último mensaje de progreso.
+    Starting(String),
+    /// Abierto, con el puerto del SOCKS5 en 127.0.0.1.
+    Open(u16),
+    /// Cerrado (por el usuario, en GodRemote o en el propio navegador).
+    Closed,
+    Failed(String),
+}
+
+enum Event {
+    Status(String),
+    Open(u16),
+    SaveSecrets(Vec<(String, String)>),
+    Closed(Option<String>),
+}
+
+/// Un navegador tunelizado abierto (o que lo estuvo).
+pub struct RunningBrowser {
+    events: std::sync::mpsc::Receiver<Event>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// El proceso del navegador, para poder matarlo desde aquí (al salir de
+    /// GodRemote el runtime de tokio puede irse antes que su tarea).
+    child: Arc<Mutex<Option<Child>>>,
+    pub state: BrowserState,
+    /// Secretos pendientes de guardar en el baúl (los recoge la app).
+    pub secrets_to_save: Vec<(String, String)>,
+}
+
+impl RunningBrowser {
+    /// Procesa lo que haya ocurrido desde la última llamada.
+    pub fn poll(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                Event::Status(text) => {
+                    if matches!(self.state, BrowserState::Starting(_)) {
+                        self.state = BrowserState::Starting(text);
+                    }
+                }
+                Event::Open(port) => self.state = BrowserState::Open(port),
+                Event::SaveSecrets(secrets) => self.secrets_to_save.extend(secrets),
+                Event::Closed(None) => self.state = BrowserState::Closed,
+                Event::Closed(Some(error)) => self.state = BrowserState::Failed(error),
+            }
+        }
+    }
+
+    /// Cierra el navegador y su túnel.
+    pub fn stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        kill(&self.child);
+    }
+
+    /// Abriéndose o abierto.
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self.state,
+            BrowserState::Starting(_) | BrowserState::Open(_)
+        )
+    }
+
+    /// Puerto del SOCKS5, si ya está abierto.
+    pub fn port(&self) -> Option<u16> {
+        match self.state {
+            BrowserState::Open(port) => Some(port),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for RunningBrowser {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Mata el proceso del navegador, si sigue vivo.
+fn kill(child: &Arc<Mutex<Option<Child>>>) {
+    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = guard.as_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    *guard = None;
+}
+
+/// Abre el túnel SOCKS5 sobre la conexión y lanza el navegador.
+pub fn spawn(
+    rt: &tokio::runtime::Handle,
+    source: Source,
+    program: PathBuf,
+    launch: Launch,
+    prompter: Prompter,
+) -> RunningBrowser {
+    let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let waker = prompter.waker();
+    let child: Arc<Mutex<Option<Child>>> = Default::default();
+    let shared = child.clone();
+    rt.spawn(async move {
+        let emit = move |event: Event| {
+            let _ = event_tx.send(event);
+            waker();
+        };
+        let result = run(
+            source, &program, &launch, &prompter, &emit, stop_rx, &shared,
+        )
+        .await;
+        kill(&shared);
+        emit(Event::Closed(result.err().map(|e| format!("{e:#}"))));
+    });
+    RunningBrowser {
+        events: event_rx,
+        stop: Some(stop_tx),
+        child,
+        state: BrowserState::Starting(tr("Conectando…").into()),
+        secrets_to_save: vec![],
+    }
+}
+
+/// Un puerto libre de 127.0.0.1 (se suelta al momento: el túnel lo vuelve a
+/// pedir, y si alguien se adelanta se prueba con otro).
+fn free_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// Levanta el proxy SOCKS5 de [`crate::tunnels`] en un puerto libre de
+/// 127.0.0.1. Devuelve los túneles en marcha y el puerto.
+async fn socks_proxy(handle: &SshHandle) -> Result<(tunnels::TunnelSet, u16)> {
+    let mut last = None;
+    for _ in 0..8 {
+        let port = free_port()?;
+        let tunnel = Tunnel {
+            kind: TunnelKind::Dynamic,
+            listen_host: "127.0.0.1".to_string(),
+            listen_port: port,
+            ..Default::default()
+        };
+        let failure: Arc<Mutex<Option<String>>> = Default::default();
+        let report: tunnels::Report = {
+            let failure = failure.clone();
+            Arc::new(move |_, status| {
+                if let TunnelStatus::Failed(error) = status {
+                    *failure.lock().unwrap() = Some(error);
+                }
+            })
+        };
+        let set = tunnels::start(handle, std::slice::from_ref(&tunnel), report).await;
+        match failure.lock().unwrap().take() {
+            None => return Ok((set, port)),
+            // Alguien se ha adelantado al puerto: se prueba con otro.
+            Some(error) => last = Some(error),
+        }
+    }
+    match last {
+        Some(error) => bail!("{error}"),
+        None => bail!("{}", tr("No se pudo abrir el proxy SOCKS5 del navegador")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    source: Source,
+    program: &Path,
+    launch: &Launch,
+    prompter: &Prompter,
+    emit: &(dyn Fn(Event) + Send + Sync),
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+    child: &Arc<Mutex<Option<Child>>>,
+) -> Result<()> {
+    // 1. La conexión SSH: la del terminal, si sigue viva, o una propia.
+    let (handle, own) = match source {
+        Source::Existing(handle) => (handle, false),
+        Source::Connect(endpoint) => {
+            let status = |text: String| emit(Event::Status(text));
+            let connected = tokio::select! {
+                connected = crate::ssh::connect_endpoint(&endpoint, prompter, &status) => connected?,
+                // Cerrado antes de terminar de conectar.
+                _ = &mut stop => return Ok(()),
+            };
+            if !connected.to_save.is_empty() {
+                emit(Event::SaveSecrets(connected.to_save));
+            }
+            (connected.handle, true)
+        }
+    };
+
+    // 2. El proxy SOCKS5 sobre ella, en un puerto libre de 127.0.0.1.
+    emit(Event::Status(tr("Abriendo el túnel del navegador…").into()));
+    let (set, port) = socks_proxy(&handle).await?;
+
+    // 3. El navegador, con su perfil y ese proxy.
+    let outcome = match start_browser(program, launch, port) {
+        Err(e) => Err(e),
+        Ok(process) => {
+            *child.lock().unwrap_or_else(|e| e.into_inner()) = Some(process);
+            emit(Event::Open(port));
+            // Abierto hasta que se cierre su ventana, se pare desde
+            // GodRemote o se caiga la conexión.
+            loop {
+                tokio::select! {
+                    _ = &mut stop => break Ok(()),
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                        let exited = {
+                            let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
+                            match guard.as_mut() {
+                                Some(process) => process.try_wait().ok().flatten().is_some(),
+                                None => true,
+                            }
+                        };
+                        if exited {
+                            break Ok(());
+                        }
+                        if handle.is_closed() {
+                            break Err(anyhow::anyhow!(
+                                "{}",
+                                tr("Se perdió la conexión con el servidor")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // 4. Al cerrarse, el túnel se va con él (y la conexión, si es propia).
+    kill(child);
+    drop(set);
+    tokio::task::yield_now().await;
+    if own && !handle.is_closed() {
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn launch(url: &str, no_address_bar: bool) -> Launch {
+        Launch {
+            profile: PathBuf::from("/datos/navegador/abc"),
+            url: url.to_string(),
+            no_address_bar,
+        }
+    }
+
+    #[test]
+    fn the_flags_tunnel_everything_including_localhost() {
+        let args = flags(&launch("", false), 41234);
+        // Lo imprescindible: perfil propio, proxy SOCKS5 y, sobre todo, que
+        // «localhost» también pase por el proxy.
+        assert!(args.contains(&"--user-data-dir=/datos/navegador/abc".to_string()));
+        assert!(args.contains(&"--proxy-server=socks5://127.0.0.1:41234".to_string()));
+        assert!(args.contains(&"--proxy-bypass-list=<-loopback>".to_string()));
+        // Nada de bajar la seguridad ni de abrir el depurador.
+        for forbidden in [
+            "--disable-web-security",
+            "--ignore-certificate-errors",
+            "--remote-debugging-port",
+        ] {
+            assert!(
+                !args.iter().any(|a| a.starts_with(forbidden)),
+                "{forbidden} en {args:?}"
+            );
+        }
+        // Sin página de inicio: ventana normal, con barra de direcciones y
+        // sin dirección ninguna.
+        assert!(args.contains(&"--new-window".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--app")));
+        assert!(args.iter().all(|a| a.starts_with("--")));
+
+        // Con página de inicio: la misma ventana normal, con la dirección.
+        let args = flags(&launch("https://localhost:8006", false), 1);
+        assert!(args.contains(&"--new-window".to_string()));
+        assert_eq!(args.last().unwrap(), "https://localhost:8006");
+
+        // Ventana limpia: solo con página de inicio puesta.
+        let args = flags(&launch("https://localhost:8006", true), 1);
+        assert!(args.contains(&"--app=https://localhost:8006".to_string()));
+        assert!(!args.contains(&"--new-window".to_string()));
+        let args = flags(&launch("", true), 1);
+        assert!(args.contains(&"--new-window".to_string()));
+        assert!(!args.iter().any(|a| a.starts_with("--app")));
+    }
+
+    #[test]
+    fn only_http_and_https_start_pages() {
+        assert_eq!(check_url("  "), Ok(String::new()));
+        assert_eq!(
+            check_url(" https://localhost:8006/ "),
+            Ok("https://localhost:8006/".to_string())
+        );
+        assert_eq!(
+            check_url("http://10.0.0.5:9090"),
+            Ok("http://10.0.0.5:9090".to_string())
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "chrome://settings",
+            "localhost:8006",
+            "HTTPS://",
+            "--app=http://x",
+            "ftp://servidor/",
+            "data:text/html,x",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+        // Espacios dentro: no (el navegador recibe un argumento, no una
+        // línea de órdenes, pero una dirección con espacios no es una
+        // dirección).
+        assert!(check_url("http://host/ a").is_err());
+        assert!(check_url(&format!("http://x/{}", "a".repeat(MAX_URL))).is_err());
+    }
+
+    /// La detección recorre las rutas en orden y se queda con la primera que
+    /// exista. (Con rutas simuladas: la máquina de las pruebas no tiene por
+    /// qué tener navegador.)
+    #[test]
+    fn the_browser_is_picked_in_order() {
+        let fake: Vec<PathBuf> = ["/no/esta/chromium", "/si/esta/chrome", "/otro/brave"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let exists = |path: &Path| path.starts_with("/si/esta") || path.starts_with("/otro");
+        assert_eq!(pick(&fake, exists), Some(PathBuf::from("/si/esta/chrome")));
+        assert_eq!(pick(&fake, |_: &Path| false), None);
+        assert_eq!(pick(&[], |_: &Path| true), None);
+
+        // Las rutas que se miran en este sistema: las del PATH con cada
+        // nombre y los sitios habituales, sin repetirse en vano.
+        let real = candidates();
+        assert!(!real.is_empty());
+        assert!(real.iter().all(|p| p.is_absolute() || p.parent().is_some()));
+        let names: Vec<String> = real
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        assert!(
+            PROGRAMS
+                .iter()
+                .any(|name| names.contains(&name.to_string())),
+            "{names:?}"
+        );
+    }
+
+    /// El navegador de los ajustes manda sobre el que se encuentre.
+    #[test]
+    fn the_configured_browser_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("mi-navegador");
+        std::fs::write(&fake, "#!/bin/sh\n").unwrap();
+        let settings = BrowserSettings {
+            program: fake.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resolve(&settings).unwrap(), fake);
+
+        // Una ruta que no existe se dice, no se busca otra a la callada.
+        let missing = BrowserSettings {
+            program: dir.path().join("no-existe").display().to_string(),
+            ..Default::default()
+        };
+        let error = resolve(&missing).unwrap_err();
+        assert!(error.contains("no-existe"), "{error}");
+    }
+
+    #[test]
+    fn each_host_has_its_own_profile() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        assert_ne!(profile_dir(a), profile_dir(b));
+        assert!(profile_dir(a).starts_with(profiles_dir()));
+        assert_eq!(
+            profile_dir(a).file_name().unwrap().to_string_lossy(),
+            a.to_string()
+        );
+    }
+}

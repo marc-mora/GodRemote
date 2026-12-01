@@ -814,6 +814,8 @@ pub struct TerminalView {
     picking: select::Picking,
     /// Se ha pedido «Abrir SFTP» en el menú (lo recoge la aplicación).
     sftp_requested: bool,
+    /// Se ha pedido «🌐 Navegador» en el menú (lo recoge la aplicación).
+    browser_requested: bool,
     /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−).
     pub font_delta: f32,
     scroll_accum: f32,
@@ -921,6 +923,7 @@ impl TerminalView {
             drag: Default::default(),
             picking: Default::default(),
             sftp_requested: false,
+            browser_requested: false,
             font_delta: 0.0,
             scroll_accum: 0.0,
             want_focus: true,
@@ -1776,6 +1779,12 @@ impl TerminalView {
         std::mem::take(&mut self.sftp_requested)
     }
 
+    /// Se ha pedido «🌐 Navegador» desde el menú del terminal (lo recoge la
+    /// aplicación, que abre el navegador tunelizado sobre esta conexión).
+    pub fn take_browser_request(&mut self) -> bool {
+        std::mem::take(&mut self.browser_requested)
+    }
+
     fn resize(&mut self, cols: u16, rows: u16) {
         if cols == self.cols && rows == self.rows {
             return;
@@ -2233,6 +2242,17 @@ impl TerminalView {
                         .clicked()
                     {
                         self.sftp_requested = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button(tr("🌐 Navegador"))
+                        .on_hover_text(tr(
+                            "Abre el navegador de esta máquina con todo su tráfico por este \
+                             servidor: en él, localhost es el del servidor",
+                        ))
+                        .clicked()
+                    {
+                        self.browser_requested = true;
                         ui.close();
                     }
                 }

@@ -29,6 +29,12 @@ pub(super) fn offers_sftp(tab: &Tab) -> bool {
         && tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh())
 }
 
+/// La pestaña es un terminal de un equipo SSH: su menú ofrece también abrir
+/// el navegador tunelizado (véase `crate::browser`).
+pub(super) fn offers_browser(tab: &Tab) -> bool {
+    offers_sftp(tab)
+}
+
 impl App {
     /// «📂 Abrir SFTP» en el menú de la pestaña `index`: lo mismo que el
     /// botón SFTP del terminal, sobre su misma conexión si sigue viva (y, si

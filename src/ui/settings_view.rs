@@ -70,6 +70,8 @@ pub struct SettingsWindow {
     links: super::launch_view::LinksState,
     /// Herramienta de Bitwarden: su comprobación.
     bitwarden: super::bitwarden_view::SettingsPart,
+    /// Navegador tunelizado: su comprobación y el borrado de los perfiles.
+    browser: super::browser_view::SettingsPart,
     /// Teclado: el editor de los atajos.
     keymap: super::keymap_view::KeymapEditor,
     /// Menú: el editor de la barra superior.
@@ -469,6 +471,7 @@ impl SettingsWindow {
             Item::Proxy => {
                 sections::proxy_section(ui, settings, vault, &mut self.proxy_password, request);
             }
+            Item::Browser => self.browser.ui(ui, settings),
 
             // --- Escritorio remoto y X11 ----------------------------------
             Item::Rdp => sections::rdp_section(ui, settings),

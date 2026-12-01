@@ -4,6 +4,7 @@ pub mod agent;
 pub mod backdrop;
 pub mod backup;
 pub mod bitwarden;
+pub mod browser;
 pub mod cast;
 pub mod checks;
 pub mod cmd_history;

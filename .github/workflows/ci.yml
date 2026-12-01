@@ -103,6 +103,9 @@ jobs:
           # Programas que muestran imágenes en el terminal (sixel, kitty,
           # iTerm2), para tests/terminal_images.rs. El que falte se omite.
           sudo apt-get install -y --no-install-recommends chafa libsixel-bin timg || true
+          # Un navegador basado en Chromium para tests/browser.rs (el
+          # navegador tunelizado). Sin él, esa prueba se omite sola.
+          sudo apt-get install -y --no-install-recommends chromium || true
       # Un Vaultwarden de verdad (por HTTPS, lo único que admite bw, con un
       # certificado propio) y la herramienta bw de Bitwarden, para la parte
       # real de tests/bitwarden.rs. Si algo no se puede preparar, esa parte

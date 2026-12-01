@@ -63,6 +63,9 @@ pub enum Command {
     /// principal (véase `detach`).
     DetachTab,
     AttachTab,
+    /// Abrir el navegador tunelizado del equipo de la pestaña activa
+    /// (véase `crate::browser`).
+    Browser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

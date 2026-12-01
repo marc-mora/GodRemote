@@ -25,6 +25,8 @@ pub enum TunnelRequest {
     Stop(Uuid),
     /// Se ha eliminado: hay que pararlo si estaba en marcha.
     Removed(Uuid),
+    /// Cerrar el navegador tunelizado de un equipo (véase `browser_view`).
+    StopBrowser(Uuid),
 }
 
 pub struct TunnelsWindow {
@@ -122,6 +124,7 @@ impl TunnelsWindow {
         store: &mut TunnelStore,
         sessions: &[(Uuid, String)],
         states: &HashMap<Uuid, TunnelView>,
+        browsers: &[(Uuid, String, Option<u16>)],
     ) -> (bool, Vec<TunnelRequest>) {
         let mut open = true;
         let mut requests = vec![];
@@ -154,6 +157,10 @@ impl TunnelsWindow {
                      sus saltos, si los tiene) y sigue en marcha aunque no haya ningún terminal \
                      abierto. Los cambios en un túnel en marcha se aplican al volver a iniciarlo.",
                 ));
+                ui.separator();
+                if let Some(id) = super::browser_view::open_list(ui, browsers) {
+                    requests.push(TunnelRequest::StopBrowser(id));
+                }
             });
         (open, requests)
     }

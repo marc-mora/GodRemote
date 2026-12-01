@@ -282,6 +282,10 @@ path = "../tests/credentials.rs"
 name = "update_check"
 path = "../tests/update_check.rs"
 
+[[test]]
+name = "browser"
+path = "../tests/browser.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

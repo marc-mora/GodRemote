@@ -4,6 +4,7 @@ mod about_view;
 pub mod auth_extras;
 pub mod backdrop_view;
 pub mod bitwarden_view;
+pub mod browser_view;
 pub mod cast_view;
 mod chrome;
 mod containers_view;
@@ -149,6 +150,8 @@ enum TabAction {
     Detach(usize),
     /// Abrir SFTP sobre su conexión SSH (véase `tab_strip::offers_sftp`).
     OpenSftp(usize),
+    /// Abrir el navegador tunelizado del equipo de la pestaña.
+    Browser(usize),
 }
 
 /// Reconexión automática de un terminal cuya conexión se cayó.
@@ -290,6 +293,8 @@ enum TreeAction {
     Containers(Uuid),
     /// Diagnóstico de conexión de un equipo.
     Diagnose(Uuid),
+    /// Abrir el navegador tunelizado de un equipo SSH.
+    Browser(Uuid),
     Move(Uuid, Option<Uuid>),
     /// Favoritos, recientes y vistas guardadas (lo de arriba del árbol).
     Organizer(tags_view::Action),
@@ -426,6 +431,9 @@ pub struct App {
     diagnostics: diagnostics_view::DiagnosticsUi,
     /// Pestañas sueltas, cada una en su propia ventana.
     detach: detach::DetachUi,
+    /// Navegadores tunelizados abiertos, por equipo (véase
+    /// [`crate::browser`]).
+    browsers: HashMap<Uuid, browser_view::BrowserRun>,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -673,6 +681,7 @@ impl App {
             workspaces: workspaces_view::WorkspacesUi::load(),
             diagnostics: Default::default(),
             detach: Default::default(),
+            browsers: HashMap::new(),
         }
     }
 
@@ -1058,7 +1067,9 @@ impl App {
         };
         let sessions = self.tree.ssh_sessions();
         let views = self.tunnel_views();
-        let (open, requests) = window.show(ctx, &mut self.tunnel_store, &sessions, &views);
+        let browsers = self.open_browsers();
+        let (open, requests) =
+            window.show(ctx, &mut self.tunnel_store, &sessions, &views, &browsers);
         for request in requests {
             match request {
                 TunnelRequest::Start(id) => {
@@ -1070,6 +1081,7 @@ impl App {
                 TunnelRequest::Removed(id) => {
                     self.tunnel_runs.remove(&id);
                 }
+                TunnelRequest::StopBrowser(id) => self.stop_browser(id),
             }
         }
         if open {
@@ -1719,6 +1731,7 @@ impl App {
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
                 TreeAction::Containers(id) => self.open_containers(id),
                 TreeAction::Diagnose(id) => self.diagnose_tree_session(id),
+                TreeAction::Browser(id) => self.open_browser_for_session(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
                         self.save_tree();
@@ -2290,6 +2303,9 @@ impl App {
                                 if tab_strip::offers_sftp(tab) {
                                     item(ui, tr("📂 Abrir SFTP"), TabAction::OpenSftp(i));
                                 }
+                                if tab_strip::offers_browser(tab) {
+                                    item(ui, tr("🌐 Navegador"), TabAction::Browser(i));
+                                }
                                 detach_chosen = detach::menu_entry(ui, why_not);
                                 ui.separator();
                                 ui.add_enabled_ui(before, |ui| {
@@ -2469,6 +2485,7 @@ impl App {
             }
             TabAction::Detach(i) => self.detach_tab(i, None),
             TabAction::OpenSftp(i) => self.open_sftp_from_tab(i),
+            TabAction::Browser(i) => self.open_browser_from_tab(i),
         }
     }
 
@@ -2800,6 +2817,7 @@ impl App {
             | Command::RecordSnippet
             | Command::LocalContainers
             | Command::Containers
+            | Command::Browser
             | Command::RecordingsFolder
             | Command::VaultPassword
             | Command::VaultCreate => self.run_bar_command(command),
@@ -3124,15 +3142,20 @@ impl App {
         if self.unsaved_quit_guard(ctx) {
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.quit_confirmed
-            && self.settings.confirm_close
-        {
+        let mut leaving = ctx.input(|i| i.viewport().close_requested());
+        if leaving && !self.quit_confirmed && self.settings.confirm_close {
             let (sessions, tunnels) = self.live_counts();
             if sessions + tunnels > 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending_quit.get_or_insert(false);
+                leaving = false;
             }
+        }
+        // Al salir de verdad, los navegadores tunelizados se cierran con su
+        // túnel. (No se deja a lo que haga la librería de ventanas al
+        // terminar: la ventana del navegador es un programa aparte.)
+        if leaving {
+            self.browsers.clear();
         }
         if self.pending_quit.is_none() {
             return;
@@ -3210,6 +3233,8 @@ impl App {
         }
         self.broadcast.chosen.remove(&closed.id);
         self.split.chosen.remove(&closed.id);
+        // El navegador que salió de esta pestaña se cierra con ella.
+        self.close_browsers_of_tab(closed.id);
         if self
             .tab_rename
             .as_ref()
@@ -3589,6 +3614,7 @@ impl App {
                 Action::PreviousTab => Command::PreviousTab,
                 Action::NewTerminal => Command::LocalTerminal,
                 Action::CloseTab => Command::CloseTab,
+                Action::Browser => Command::Browser,
                 // (Las del terminal las atiende él.)
                 _ => return,
             });
@@ -3652,6 +3678,9 @@ impl App {
 
     fn active_tab_ui(&mut self, ui: &mut egui::Ui) {
         let mut open_sftp: Option<(Session, Option<SshHandle>)> = None;
+        // Lo que se ha pedido sobre el navegador tunelizado del equipo de
+        // esta pestaña (véase `browser_view`).
+        let mut browser: Option<browser_view::BrowserRequest> = None;
         let mut edit_here: Option<String> = None;
         let mut reconnect = false;
         let mut recorded: Option<Vec<u8>> = None;
@@ -3744,6 +3773,12 @@ impl App {
                                 .clicked()
                         {
                             open_sftp = Some((s.clone(), term.ssh.clone()));
+                        }
+                        // El navegador tunelizado de este equipo: se abre
+                        // desde aquí y, mientras esté abierto, se ve y se
+                        // cierra desde aquí.
+                        if s.protocol.is_ssh() {
+                            browser = browser_view::header_button(ui, self.browsers.get(&s.id));
                         }
                         if !term.tunnels.is_empty() {
                             let active = term
@@ -3913,6 +3948,10 @@ impl App {
                 {
                     open_sftp = Some((s.clone(), term.ssh.clone()));
                 }
+                // Y «🌐 Navegador», igual.
+                if term.take_browser_request() {
+                    browser = Some(browser_view::BrowserRequest::Open);
+                }
                 mirrored = term.mirror.take().unwrap_or_default();
                 if sending {
                     // Un marco bien visible: escribir en varios servidores a
@@ -4069,6 +4108,25 @@ impl App {
         }
         if let Some((session, handle)) = open_sftp {
             self.open_sftp_for_terminal(session, handle, tab_id);
+        }
+        match browser {
+            Some(browser_view::BrowserRequest::Open) => {
+                if let Some(index) = self.tabs.iter().position(|t| t.id == tab_id) {
+                    self.open_browser_from_tab(index);
+                }
+            }
+            Some(browser_view::BrowserRequest::Stop) => {
+                if let Some(id) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .and_then(|t| t.session.as_ref())
+                    .map(|s| s.id)
+                {
+                    self.stop_browser(id);
+                }
+            }
+            None => {}
         }
         if let Some(path) = edit_here {
             self.open_remote_editor(tab_id, path);
@@ -4691,6 +4749,17 @@ fn session_row_in(
                     ui.close();
                 }
                 if ui
+                    .button(tr("🌐 Navegador"))
+                    .on_hover_text(tr(
+                        "Abre el navegador de esta máquina con todo su tráfico por este \
+                         servidor: en él, localhost es el del servidor",
+                    ))
+                    .clicked()
+                {
+                    actions.push(TreeAction::Browser(s.id));
+                    ui.close();
+                }
+                if ui
                     .button(tr("🐳 Contenedores…"))
                     .on_hover_text(tr(
                         "Docker, Podman y Kubernetes de este equipo: shell, registro, arrancar y \
@@ -4963,6 +5032,7 @@ impl eframe::App for App {
             self.notify(notice, true);
         }
         self.poll_tunnels(ui.ctx(), &mut secrets);
+        self.poll_browsers(ui.ctx(), &mut secrets);
         if let Some(run) = self.fleet_window.as_mut().and_then(|w| w.run.as_mut()) {
             run.poll();
             secrets.append(&mut run.secrets_to_save);

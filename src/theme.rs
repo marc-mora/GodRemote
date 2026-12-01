@@ -1386,6 +1386,11 @@ pub struct Settings {
     /// sincroniza.
     #[serde(rename = "categoria_ajustes")]
     pub settings_category: String,
+    /// Navegador tunelizado: qué navegador de esta máquina se usa y cómo se
+    /// abre su ventana (véase [`crate::browser`]). Es de cada máquina: no se
+    /// sincroniza.
+    #[serde(rename = "navegador")]
+    pub browser: crate::browser::BrowserSettings,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1463,6 +1468,7 @@ impl Default for Settings {
             keepalive: Default::default(),
             top_bar: Default::default(),
             settings_category: String::new(),
+            browser: Default::default(),
         }
     }
 }
@@ -1871,6 +1877,10 @@ mod tests {
                 layout
             },
             settings_category: "terminal".into(),
+            browser: crate::browser::BrowserSettings {
+                program: "/usr/bin/chromium".into(),
+                no_address_bar: true,
+            },
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

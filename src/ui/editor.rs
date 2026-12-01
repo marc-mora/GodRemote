@@ -45,6 +45,9 @@ pub struct SessionEditor {
     new_credential: Option<String>,
     /// «Guardadas en otros equipos» del selector de la credencial.
     pub(super) reuse: super::credentials_view::ReusePicker,
+    /// Lo último que ha contestado el navegador tunelizado (al borrar su
+    /// perfil).
+    browser_note: Option<String>,
 }
 
 pub enum EditorResult {
@@ -204,6 +207,7 @@ impl SessionEditor {
             save_as: Default::default(),
             new_credential: None,
             reuse: Default::default(),
+            browser_note: None,
         }
     }
 
@@ -250,6 +254,7 @@ impl SessionEditor {
                         }
                         if self.session.protocol == Protocol::Ssh {
                             self.advanced_ssh(ui);
+                            self.browser_section(ui);
                         }
                         if self.session.protocol.has_terminal() {
                             self.terminal_look(ui, tree);
@@ -966,6 +971,26 @@ impl SessionEditor {
             });
     }
 
+    /// El navegador tunelizado de este equipo: a dónde entra y su perfil
+    /// (véase [`crate::browser`]).
+    fn browser_section(&mut self, ui: &mut egui::Ui) {
+        let configured = !self.session.browser_url.trim().is_empty();
+        let id = self.session.id;
+        let mut note = None;
+        egui::CollapsingHeader::new(tr("Navegador tunelizado"))
+            .id_salt("session_browser")
+            .default_open(configured)
+            .show(ui, |ui| {
+                note = super::browser_view::host_section(ui, id, &mut self.session.browser_url);
+                if let Some(message) = &self.browser_note {
+                    ui.weak(message);
+                }
+            });
+        if let Some(note) = note {
+            self.browser_note = Some(note);
+        }
+    }
+
     /// Aspecto del terminal de este equipo: barra de información y fondo.
     fn terminal_look(&mut self, ui: &mut egui::Ui, tree: &Tree) {
         let inherited = tree.inherited(self.parent);
@@ -1120,7 +1145,10 @@ impl SessionEditor {
             s.x11_forwarding = false;
             s.tmux = None;
             s.server_bar = None;
+            s.browser_url.clear();
         }
+        // La página de inicio del navegador: solo http y https.
+        s.browser_url = crate::browser::check_url(&s.browser_url)?;
         crate::tmux::clean(&mut s.tmux)?;
         if s.protocol != Protocol::Ftp {
             s.ftp = Default::default();

@@ -175,7 +175,10 @@ fn disarm(session: &mut Session) -> bool {
         // Lo mismo una credencial guardada del baúl de quien lo recibe.
         || session.credential.is_some()
         // Ejecutaría tmux al conectar.
-        || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off);
+        || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off)
+        // Abriría en el navegador una dirección puesta por otro.
+        || !session.browser_url.trim().is_empty();
+    session.browser_url.clear();
     session.on_connect.clear();
     session.keepass = None;
     session.bitwarden = None;
@@ -278,6 +281,8 @@ fn clean_session(session: &mut Session) -> bool {
     crate::sftp::bookmarks::sanitize(&mut session.bookmarks);
     // Usar sudo en un equipo lo decide cada uno: ni se publica ni se acepta.
     session.containers_sudo = false;
+    // (La página de inicio del navegador se borra en `disarm`: haría que
+    // GodRemote abriera una dirección puesta por otro.)
     // Y no avisar antes de enviar una contraseña de FTP sin cifrar, también.
     session.ftp.plain_ok = false;
     // El keepalive viaja (solo decide cada cuánto se manda), acotado.
@@ -1211,6 +1216,7 @@ mod tests {
         web.tunnels = vec![Tunnel::default()];
         web.totp_autofill = true;
         web.bypass_proxy = true;
+        web.browser_url = "https://localhost:8006".into();
         web.notes = "ojo:\nreinicia despacio".into();
         tree.upsert_session(Some(folder), web.clone());
         tree.upsert_session(Some(folder), db.clone());
@@ -1276,6 +1282,32 @@ mod tests {
         }
     }
 
+    /// La página de inicio del navegador haría que GodRemote abriera una
+    /// dirección puesta por otro: no se publica, y si llega, no se acepta.
+    #[test]
+    fn the_browser_start_page_never_travels() {
+        let mut web = host("web");
+        web.browser_url = "https://localhost:8006".into();
+        // Al leer una carpeta publicada por otro.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("suya{FILE_SUFFIX}"));
+        forge(
+            &path,
+            &published(folder("Suya", vec![Node::Session(web.clone())])),
+        );
+        let mut keys = Keyring::new(PASSWORD);
+        let fetched = fetch(&path, &mut keys).unwrap();
+        assert_eq!(fetched.report.disarmed, 1);
+        assert!(
+            find(&fetched.published.folder, "web")
+                .browser_url
+                .is_empty()
+        );
+        // Y al publicarla.
+        assert!(disarm(&mut web));
+        assert!(web.browser_url.is_empty());
+    }
+
     #[test]
     fn publishing_leaves_out_what_is_not_shared() {
         let (tree, team, web, db, bastion) = team();
@@ -1293,6 +1325,8 @@ mod tests {
         let shared = find(&export.folder, "web");
         assert!(shared.on_connect.is_empty() && shared.tunnels.is_empty());
         assert!(!shared.agent_forwarding && !shared.x11_forwarding);
+        // La página de inicio del navegador abriría una dirección de otro.
+        assert!(shared.browser_url.is_empty());
         assert!(!shared.totp_autofill && !shared.bypass_proxy);
         // Lo que sí se comparte: dirección, usuario, saltos, notas.
         assert_eq!(

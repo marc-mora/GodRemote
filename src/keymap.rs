@@ -49,17 +49,20 @@ pub enum Action {
     /// Pegar el portapapeles en el terminal (con la protección de pegado
     /// de varias líneas).
     Paste,
+    /// Abrir el navegador tunelizado del equipo de la pestaña activa.
+    Browser,
 }
 
 impl Action {
     /// En el orden en que se enseñan. Si dos acciones tienen la misma
     /// combinación (un fichero editado a mano), se la queda la primera.
-    pub const ALL: [Action; 10] = [
+    pub const ALL: [Action; 11] = [
         Action::Palette,
         Action::NextTab,
         Action::PreviousTab,
         Action::NewTerminal,
         Action::CloseTab,
+        Action::Browser,
         Action::Search,
         Action::PreviousPrompt,
         Action::NextPrompt,
@@ -80,6 +83,7 @@ impl Action {
             Action::NextPrompt => "indicador_siguiente",
             Action::Copy => "copiar",
             Action::Paste => "pegar",
+            Action::Browser => "navegador",
         }
     }
 
@@ -100,6 +104,7 @@ impl Action {
             Action::NextPrompt => mark!("Ir al indicador siguiente"),
             Action::Copy => mark!("Copiar lo seleccionado"),
             Action::Paste => mark!("Pegar"),
+            Action::Browser => mark!("🌐 Navegador del equipo"),
         }
     }
 
@@ -141,6 +146,7 @@ impl Action {
             Action::PreviousTab => mark!("pasar a la pestaña anterior"),
             Action::NewTerminal => mark!("abrir un terminal local"),
             Action::CloseTab => mark!("cerrar la pestaña"),
+            Action::Browser => mark!("abrir el navegador del equipo"),
         };
         trf!(
             "{shortcut} está reservado para {purpose}",
@@ -166,6 +172,8 @@ impl Action {
         };
         match self {
             Action::Palette => vec![ctrl_shift(Key::P)],
+            // Sin combinación de fábrica: quien la quiera se la pone.
+            Action::Browser => vec![],
             Action::NextTab => vec![ctrl(Key::Tab), ctrl(Key::PageDown)],
             Action::PreviousTab => vec![ctrl_shift(Key::Tab), ctrl(Key::PageUp)],
             Action::NewTerminal => vec![ctrl_shift(Key::T)],

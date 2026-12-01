@@ -475,6 +475,16 @@ pub struct Session {
     /// identificador. No viaja en las carpetas compartidas.
     #[serde(rename = "credencial", skip_serializing_if = "Option::is_none")]
     pub credential: Option<Uuid>,
+    /// Página de inicio del navegador tunelizado de este equipo (véase
+    /// [`crate::browser`]); vacía: la del navegador. Solo `http://` o
+    /// `https://`. No viaja en las carpetas compartidas: haría que
+    /// GodRemote abriera una dirección de otro.
+    #[serde(
+        default,
+        rename = "navegador_inicio",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub browser_url: String,
     pub notes: String,
 }
 
@@ -517,6 +527,7 @@ impl Default for Session {
             tmux: None,
             keepalive: None,
             credential: None,
+            browser_url: String::new(),
             notes: String::new(),
         }
     }
