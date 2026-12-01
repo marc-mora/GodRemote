@@ -67,6 +67,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Autenticación SSH** | Contraseña, keyboard-interactive (PAM, códigos OTP), clave privada (OpenSSH, PEM, PuTTY `.ppk`), certificados OpenSSH, agente SSH (el de OpenSSH, en Windows Pageant, o el de un gestor de contraseñas como Bitwarden o 1Password) y llaves de seguridad FIDO2 a través del agente. El código del segundo factor (TOTP) puede rellenarse solo al conectar. |
 | **Saltos (bastiones)** | Cada equipo tiene su lista ordenada de saltos SSH, como `ProxyJump a,b,c`. Vale para SSH, SFTP, Telnet, VNC y RDP integrado. |
 | **Túneles** | Reenvío local (`-L`), remoto (`-R`) y dinámico SOCKS5 (`-D`). Ligados a una sesión (se abren y se cierran con su terminal) o guardados en el **gestor de túneles**, que los inicia y los detiene sin abrir un terminal. |
+| **Navegador** | **🌐 Navegador** abre el navegador que ya tengas instalado (Chromium, Chrome, Edge, Brave) con todo su tráfico saliendo por la conexión SSH del equipo elegido, con un perfil propio de ese equipo. En esa ventana `localhost` es el del servidor: escribes la dirección y el puerto que quieras (`localhost:8006` para un Proxmox) sin configurar nada. |
 | **X11** | Servidor X propio, escrito en Rust e integrado: las aplicaciones gráficas remotas (clásicas, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) se ven en una pestaña sin instalar VcXsrv, Xming ni XQuartz, con sus ventanas (mover, redimensionar, minimizar, maximizar) y el puntero que pide cada aplicación; de forma experimental, cada una en su propia ventana del sistema. También puede usarse el servidor X del sistema. Reenvío por SSH con cookie de autenticación. |
 | **Agente y proxy** | Reenvío del agente SSH a un equipo (como `ssh -A`) y salida a través de un proxy HTTP o SOCKS5 de empresa. |
 | **Verificación de host** | Usa `~/.ssh/known_hosts`, compartido con OpenSSH. Pregunta la primera vez y **rechaza** la conexión si la clave del servidor cambia. |
@@ -1123,6 +1124,63 @@ pasa (con sus saltos y su autenticación, heredada o propia), el tipo (`-L`,
   esperas y el mismo límite de intentos que los terminales (**⚙ Ajustes →
   Conexiones**).
 - Los túneles se guardan en `tunnels.json` y entran en la copia de seguridad.
+
+### Navegador tunelizado por el servidor
+
+**🌐 Navegador** abre el navegador que ya tengas instalado (Chromium, Google
+Chrome, Microsoft Edge o Brave) con **todo su tráfico saliendo por la
+conexión SSH del equipo elegido**. En esa ventana, `localhost` es el del
+servidor: escribe `localhost:8006` y sale su Proxmox, `localhost:9090` y sale
+su Cockpit, o el nombre interno y el puerto que quieras. No hay que
+configurar nada, ni en el navegador ni en el servidor. GodRemote no instala
+ni descarga ningún navegador.
+
+Está en:
+
+- el menú del botón derecho de un equipo SSH del árbol;
+- el menú del botón derecho de su pestaña de terminal y el del propio
+  terminal, junto a **📂 Abrir SFTP**;
+- la paleta de órdenes (`Ctrl+Mayús+P`): «Navegador del equipo de este
+  terminal»;
+- **⚙ Ajustes → Teclado y ratón**, como acción **🌐 Navegador del equipo**,
+  para ponerle un atajo (de fábrica no tiene) o meterla en la barra de
+  arriba desde **⚙ Ajustes → Menú**.
+
+Al activarla, GodRemote reutiliza la conexión SSH del terminal de ese equipo
+si sigue viva (y si no, conecta como siempre, con su baúl, sus saltos y su
+proxy), levanta un **proxy SOCKS5 en 127.0.0.1 y un puerto libre** sobre esa
+conexión y lanza el navegador contra él. Los nombres los resuelve el
+servidor, no tu equipo.
+
+Mientras está abierto se ve y se cierra desde la cabecera del terminal de ese
+equipo, donde el botón pasa a **🌐 Navegador ⏹** en verde (al pasar el ratón
+dice el puerto), y desde **🔀 Túneles → 🌐 Navegadores abiertos**, con el
+equipo, su puerto y un **⏹**. Se cierra solo al cerrar su ventana, al cerrar
+la pestaña de la que salió, al perderse la conexión y al salir de GodRemote;
+su túnel se va con él. Puedes tener varios equipos a la vez, cada uno con su
+ventana y su puerto.
+
+**Página de inicio por equipo**: en la ficha del equipo, **Navegador
+tunelizado → Navegador: página de inicio**. Vacía (lo de fábrica), la ventana
+se abre en blanco y escribes tú la dirección. Solo se admiten `http://` y
+`https://`.
+
+**⚙ Ajustes → Conexiones → Navegador tunelizado** (de cada máquina: no se
+sincroniza):
+
+- **Navegador**: la ruta, o el nombre si está en el PATH; vacío, el primero
+  que se encuentre. **📂** para elegirlo y **Comprobar** para ver cuál se
+  usará y su versión.
+- **Ventana limpia, sin barra de direcciones**: apagada de fábrica; solo
+  tiene efecto en los equipos que tengan página de inicio puesta.
+- **🗑 Borrar los perfiles guardados**, con cuántos equipos tienen perfil. En
+  la ficha de cada equipo está **🗑 Borrar el perfil del navegador**.
+
+Si no se encuentra ningún navegador se dice qué instalar, con un botón
+**Descargar Chromium**, y no queda ningún túnel abierto.
+
+GodRemote **no intercepta ni modifica las peticiones**, y no mira qué puertos
+tiene abiertos el servidor: solo abre el navegador ya configurado.
 
 ### Barra de información del servidor
 
@@ -2519,6 +2577,7 @@ Linux, `%APPDATA%\godremote` en Windows; se puede cambiar con la variable
 | `edit/` | Copias temporales de los ficheros remotos abiertos con el editor de este equipo (**📝 Editar**). |
 | `macros.json` | Snippets y sus atajos. |
 | `tunnels.json` | Túneles del gestor de túneles. |
+| `navegador/` | Un perfil del navegador tunelizado por equipo (`navegador/<id>/`), creado solo para tu usuario. Guarda las cookies y las sesiones de ese servidor. No se sincroniza ni entra en la copia de seguridad; se borra desde los ajustes o desde la ficha del equipo. |
 | `sync.json` | Carpeta, intervalo y nombre de este equipo para la sincronización. |
 | `sync-estado.json` | Lo último acordado con la carpeta de sincronización (base de la fusión) y los conflictos pendientes. |
 | `antes-de-sincronizar-*.json` | Copias previas a aplicar cambios sincronizados (las 10 últimas). |
@@ -2572,6 +2631,20 @@ recuperar; el resto de la configuración sigue intacta.
   el contenido, que va cifrado en SSH, RDP y FTPS; en Telnet, VNC y FTP sin
   cifrar sí lo vería).
   Con un proxy HTTP el usuario y la contraseña viajan sin cifrar hasta él.
+- **Navegador tunelizado**: su proxy SOCKS5 escucha solo en `127.0.0.1`, en
+  un puerto al azar y únicamente mientras el navegador está abierto.
+  Chromium no admite usuario y contraseña en SOCKS5, así que mientras tanto
+  cualquier programa de tu propio equipo que acierte el puerto podría usar
+  el túnel: es el mismo riesgo que un `ssh -D` a mano. El perfil de cada
+  equipo vive en la carpeta de datos de GodRemote, creada solo para tu
+  usuario (permisos `0700` en Linux y macOS), y guarda las cookies y las
+  sesiones de ese servidor; se puede borrar. El perfil propio no es un
+  adorno: sin él, un navegador ya abierto se quedaría solo con la dirección
+  y descartaría el proxy, y el tráfico saldría fuera del túnel. No se pasa
+  `--disable-web-security`, ni `--ignore-certificate-errors`, ni
+  `--remote-debugging-port`. La página de inicio de un equipo no viaja en
+  las carpetas compartidas: se borra al publicar y al recibir, porque haría
+  que GodRemote abriera una dirección puesta por otro.
 - El servidor X integrado solo atiende las conexiones que llegan por un
   reenvío SSH y presentan la cookie de esa sesión. Si activas «Aceptar
   también programas de este equipo», escucha además en `127.0.0.1` **sin
@@ -3391,6 +3464,20 @@ recuperar; el resto de la configuración sigue intacta.
 - **Gestor de túneles**: un túnel por conexión (dos túneles al mismo equipo
   abren dos conexiones SSH); no cuenta las conexiones ni el tráfico que
   pasan por cada túnel.
+- **Navegador tunelizado**:
+  - Solo navegadores basados en Chromium (Chromium, Chrome, Edge, Brave).
+    Firefox no acepta estas banderas y no se ofrece.
+  - El SOCKS5 no lleva autenticación, porque Chromium no la admite (véase
+    «Seguridad»).
+  - Con un certificado autofirmado (Proxmox y compañía) sale el aviso del
+    navegador de siempre y hay que aceptarlo a mano, una vez por perfil.
+  - El perfil de un equipo no se borra solo al eliminar el equipo del árbol.
+  - Si GodRemote termina de forma anormal (un `kill -9`, un cierre de sesión
+    gráfica), la ventana del navegador puede quedarse abierta; sin el proxy
+    no llega a ninguna parte, pero hay que cerrarla a mano.
+  - La pregunta de «¿Salir de GodRemote?» cuenta las sesiones y los túneles,
+    no los navegadores abiertos: esos se cierran sin preguntar.
+  - En Windows y macOS no se ha probado a mano: solo se ha compilado.
 - **Enlaces**: solo direcciones web, escritas tal cual o marcadas por el
   servidor (OSC 8); no se reconocen rutas de ficheros. Si la línea de una
   dirección escrita tal cual empieza más arriba de lo que se ve en pantalla,
@@ -3734,6 +3821,14 @@ reforzada», es decir, contra russh 0.65.4.
 - `tests/ssh_features.rs`: uno y varios saltos encadenados (tres `sshd`
   reales), túneles `-L`/`-R`/`-D` y X11; Telnet contra un `telnetd` real,
   directo y a través de dos saltos.
+- `tests/browser.rs`: el navegador tunelizado de punta a punta. Monta un
+  servidor HTTP mínimo en `127.0.0.1` («la web del servidor»), levanta el
+  proxy SOCKS5 sobre un `sshd` real y lanza un Chromium de verdad sin
+  ventana con las banderas que construye el programa: la página del servidor
+  llega por el túnel, **sin `--proxy-bypass-list=<-loopback>` no llega**, y
+  con esas mismas banderas por el camino directo sí llega (para que la
+  prueba no pase en falso si el navegador no arrancara). Y que al cerrar la
+  ventana se va su túnel.
 - `tests/tunnel_manager.rs`: gestor de túneles contra un `sshd` real: local,
   SOCKS a través de un salto y remoto, sin terminal; parar y volver a
   iniciar, puerto ocupado, caída de la conexión y servidor apagado.
@@ -3981,6 +4076,8 @@ src/
   agent.rs        agente SSH (OpenSSH, Pageant o el de la ruta de los
                   ajustes) y su reenvío
   tunnels.rs      reenvío de puertos y SOCKS5
+  browser.rs      navegador tunelizado: encontrarlo, sus banderas, su perfil
+                  y el SOCKS5 sobre la conexión del equipo
   tunnel_manager.rs  túneles guardados, con su propia conexión
   x11.rs          reenvío X11
   xserver/        servidor X propio (protocolo, dibujo, fuentes, ventanas,
@@ -4063,7 +4160,8 @@ src/
                   los ajustes), option_key_view.rs (tecla Opción),
                   server_bar/hosts.rs y summary.rs (barra por equipo y
                   resumen de avisos) y credentials_view/reuse.rs
-                  (reutilizar contraseñas de otros equipos)
+                  (reutilizar contraseñas de otros equipos); y de la 0.13,
+                  browser_view.rs (el navegador tunelizado y sus ajustes)
 ```
 
 ## Privacidad
@@ -4072,6 +4170,11 @@ GodRemote no recoge ni envía datos de uso, y no lleva telemetría ni
 publicidad. Solo se conecta a los equipos que tú le indiques; la
 configuración y las credenciales se quedan en tu equipo (y, si activas la
 sincronización, en la carpeta que elijas, cifradas).
+
+Si usas el **navegador tunelizado**, todo lo que haga ese navegador sale por
+el servidor elegido y lo ve ese servidor, incluidas las consultas propias del
+navegador (comprobación de versiones, servicios de su fabricante…). Su perfil
+guarda las cookies y las sesiones de ese servidor hasta que lo borres.
 
 La única conexión que hace por su cuenta es el **aviso de versión nueva**:
 como mucho una vez al día (al arrancar o con el programa abierto; si falla,

@@ -69,6 +69,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **SSH authentication** | Password, keyboard-interactive (PAM, OTP codes), private key (OpenSSH, PEM, PuTTY `.ppk`), OpenSSH certificates, SSH agent (the OpenSSH one, Pageant on Windows, or a password manager's such as Bitwarden or 1Password) and FIDO2 security keys through the agent. The second-factor code (TOTP) can be filled in automatically when connecting. |
 | **Jump hosts (bastions)** | Each host has its own ordered list of SSH jump hosts, like `ProxyJump a,b,c`. Works for SSH, SFTP, Telnet, VNC and built-in RDP. |
 | **Tunnels** | Local (`-L`), remote (`-R`) and dynamic SOCKS5 (`-D`) forwarding. Tied to a session (they open and close with its terminal) or saved in the **tunnel manager**, which starts and stops them without opening a terminal. |
+| **Browser** | **🌐 Browser** opens the browser you already have installed (Chromium, Chrome, Edge, Brave) with all its traffic going out through the SSH connection of the chosen host, with a profile of its own for that host. In that window `localhost` is the server's: you type whatever address and port you want (`localhost:8006` for a Proxmox) with nothing to configure. |
 | **X11** | Its own X server, written in Rust and built in: remote graphical applications (classic, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) are shown in a tab without installing VcXsrv, Xming or XQuartz, with their windows (move, resize, minimize, maximize) and the pointer each application asks for; experimentally, each one in its own system window. The system X server can also be used. Forwarding over SSH with an authentication cookie. |
 | **Agent and proxy** | Forwarding the SSH agent to a host (like `ssh -A`) and going out through a corporate HTTP or SOCKS5 proxy. |
 | **Host verification** | Uses `~/.ssh/known_hosts`, shared with OpenSSH. Asks the first time and **rejects** the connection if the server's key changes. |
@@ -1120,6 +1121,61 @@ terminal. Each one has a name, the SSH host in the tree it goes through
   waits and the same limit of attempts as the terminals (**⚙ Settings →
   Connections**).
 - The tunnels are stored in `tunnels.json` and are included in the backup.
+
+### Browser tunnelled through the server
+
+**🌐 Browser** opens the browser you already have installed (Chromium,
+Google Chrome, Microsoft Edge or Brave) with **all its traffic going out
+through the SSH connection of the chosen host**. In that window, `localhost`
+is the server's: type `localhost:8006` and its Proxmox comes up,
+`localhost:9090` and its Cockpit does, or whatever internal name and port you
+want. Nothing to configure, neither in the browser nor on the server.
+GodRemote does not install or download any browser.
+
+It is in:
+
+- the right-click menu of an SSH host in the tree;
+- the right-click menu of its terminal tab and of the terminal itself, next
+  to **📂 Open SFTP**;
+- the command palette (`Ctrl+Shift+P`): "Browser for this terminal's host";
+- **⚙ Settings → Keyboard and mouse**, as the **🌐 Host browser** action, to
+  give it a shortcut (it has none by default) or to put it on the top bar
+  from **⚙ Settings → Menu**.
+
+When you use it, GodRemote reuses that host's terminal SSH connection if it
+is still alive (and if not, connects as usual, with its vault, its jump
+hosts and its proxy), brings up a **SOCKS5 proxy on 127.0.0.1 and a free
+port** over that connection and launches the browser against it. Names are
+resolved by the server, not by your computer.
+
+While it is open you can see it and close it from that host's terminal
+header, where the button becomes **🌐 Browser ⏹** in green (hovering it
+shows the port), and from **🔀 Tunnels → 🌐 Open browsers**, with the host,
+its port and a **⏹**. It closes by itself when its window is closed, when
+the tab it came from is closed, when the connection is lost and when you
+quit GodRemote; its tunnel goes with it. You can have several hosts at once,
+each with its own window and port.
+
+**Start page per host**: in the host's settings, **Tunnelled browser →
+Browser: start page**. Empty (the default), the window opens blank and you
+type the address yourself. Only `http://` and `https://` are accepted.
+
+**⚙ Settings → Connections → Tunnelled browser** (per computer: not synced):
+
+- **Browser**: the path, or the name if it is in the PATH; empty, the first
+  one found. **📂** to choose it and **Check** to see which one will be used
+  and its version.
+- **Clean window, without an address bar**: off by default; it only applies
+  to hosts that have a start page set.
+- **🗑 Delete the saved profiles**, with how many hosts have one. Each host's
+  settings have **🗑 Delete the browser profile**.
+
+If no browser is found it says what to install, with a **Download Chromium**
+button, and no tunnel is left open.
+
+GodRemote **does not intercept or modify requests**, and does not look at
+which ports the server has open: it only opens the already-configured
+browser.
 
 ### Server info bar
 
@@ -2510,6 +2566,7 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). |
 | `macros.json` | Snippets and their shortcuts. |
 | `tunnels.json` | The tunnel manager's tunnels. |
+| `navegador/` | One tunnelled-browser profile per host (`navegador/<id>/`), created for your user only. It holds that server's cookies and sessions. It is not synced and is not in the backup; it is deleted from the settings or from the host's settings. |
 | `sync.json` | Folder, interval and name of this computer for sync. |
 | `sync-estado.json` | The last state agreed with the sync folder (the base for the merge) and the pending conflicts. |
 | `antes-de-sincronizar-*.json` | Backups taken before applying synced changes (the last 10). |
@@ -2560,6 +2617,20 @@ recovered; the rest of the configuration remains intact.
   administers the remote host can use your keys through the agent (not copy
   them). Enable it only on trusted hosts. Agent channels opened by a server
   that was not asked to forward the agent are rejected.
+- **Tunnelled browser**: its SOCKS5 proxy listens on `127.0.0.1` only, on a
+  random port and only while the browser is open. Chromium does not support
+  a username and password for SOCKS5, so meanwhile any program on your own
+  computer that guesses the port could use the tunnel: the same risk as an
+  `ssh -D` by hand. Each host's profile lives in GodRemote's data folder,
+  created for your user only (`0700` permissions on Linux and macOS), and
+  holds that server's cookies and sessions; it can be deleted. The separate
+  profile is not a nicety: without it, an already-open browser would keep
+  only the address and drop the flags, proxy included, and the traffic would
+  go outside the tunnel. `--disable-web-security`,
+  `--ignore-certificate-errors` and `--remote-debugging-port` are never
+  passed. A host's start page does not travel in shared folders: it is
+  removed when publishing and when receiving, because it would make
+  GodRemote open an address set by someone else.
 - **Outbound proxy**: the proxy sees which hosts and ports you connect to
   (not the content, which is encrypted in SSH, RDP and FTPS; in Telnet, VNC
   and unencrypted FTP it would see it). With an HTTP proxy the user and the
@@ -3369,6 +3440,21 @@ recovered; the rest of the configuration remains intact.
     with the fake one. Untested: Windows and macOS at run time (in
     particular, npm's `bw.cmd` and the `bw login` terminal on Windows), the
     bitwarden.com service and organization entries.
+- **Tunnelled browser**:
+  - Chromium-based browsers only (Chromium, Chrome, Edge, Brave). Firefox
+    does not take these flags and is not offered.
+  - The SOCKS5 proxy has no authentication, because Chromium does not
+    support it (see "Security").
+  - With a self-signed certificate (Proxmox and friends) you get the
+    browser's usual warning and have to accept it by hand, once per profile.
+  - A host's profile is not deleted by itself when the host is removed from
+    the tree.
+  - If GodRemote ends abnormally (a `kill -9`, a graphical session closing),
+    the browser window can be left open; without the proxy it reaches
+    nowhere, but it has to be closed by hand.
+  - The "Quit GodRemote?" question counts sessions and tunnels, not open
+    browsers: those are closed without asking.
+  - Not tested by hand on Windows or macOS: only compiled.
 - **Tunnel manager**: one tunnel per connection (two tunnels to the same
   host open two SSH connections); it does not count the connections or the
   traffic that go through each tunnel.
@@ -3706,6 +3792,14 @@ SSH" edition, that is, against russh 0.65.4.
 - `tests/ssh_features.rs`: one and several chained jump hosts (three real
   `sshd`), `-L`/`-R`/`-D` tunnels and X11; Telnet against a real `telnetd`,
   direct and through two jump hosts.
+- `tests/browser.rs`: the tunnelled browser end to end. It brings up a
+  minimal HTTP server on `127.0.0.1` ("the server's web"), starts the SOCKS5
+  proxy over a real `sshd` and launches a real Chromium headless with the
+  flags the program builds: the server's page arrives through the tunnel,
+  **without `--proxy-bypass-list=<-loopback>` it does not**, and with those
+  same flags over the direct route it does (so the test cannot pass by
+  accident if the browser failed to start). And that closing the window
+  takes its tunnel with it.
 - `tests/tunnel_manager.rs`: tunnel manager against a real `sshd`: local,
   SOCKS through a jump host and remote, without a terminal; stopping and
   starting again, port in use, connection drop and server down.
@@ -3954,6 +4048,8 @@ src/
   agent.rs        SSH agent (OpenSSH, Pageant or the one at the path in the
                   settings) and its forwarding
   tunnels.rs      port forwarding and SOCKS5
+  browser.rs      tunnelled browser: finding it, its flags, its profile and
+                  the SOCKS5 proxy over the host's connection
   tunnel_manager.rs  saved tunnels, with their own connection
   x11.rs          X11 forwarding
   xserver/        own X server (protocol, drawing, fonts, windows,
@@ -4036,7 +4132,8 @@ src/
                   the settings), option_key_view.rs (Option key),
                   server_bar/hosts.rs and summary.rs (bar per host and
                   warnings summary) and credentials_view/reuse.rs (reusing
-                  other hosts' passwords)
+                  other hosts' passwords); and from 0.13, browser_view.rs
+                  (the tunnelled browser and its settings)
 ```
 
 ## Privacy
@@ -4045,6 +4142,11 @@ GodRemote does not collect or send usage data, and has no telemetry or
 advertising. It only connects to the hosts you tell it to; the configuration
 and the credentials stay on your computer (and, if you turn sync on, in the
 folder you choose, encrypted).
+
+If you use the **tunnelled browser**, everything that browser does goes out
+through the chosen server and is seen by that server, including the
+browser's own queries (version checks, its vendor's services…). Its profile
+keeps that server's cookies and sessions until you delete it.
 
 The only connection it makes on its own is the **new-version notice**: at
 most once a day (on startup or while the program is open; if it fails, it is
