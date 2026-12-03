@@ -19,6 +19,7 @@ mod inventory;
 mod launch;
 mod menu_editor;
 mod rdp;
+mod rdp_cursor;
 mod rdp_extra;
 mod remote_editor;
 mod server_bar_hosts;
@@ -26,11 +27,15 @@ mod server_details;
 mod settings_window;
 mod sftp_extra;
 mod sftp_panes;
+mod sftp_select;
 mod shortcuts;
+mod small_fixes;
+mod status_bar;
 mod sync;
 mod tags;
 mod terminal_extra;
 mod terminal_select;
+mod terminal_zoom;
 mod tmux;
 mod tree_look;
 mod ui_main;
@@ -62,6 +67,7 @@ pub(super) fn tables() -> &'static [Table] {
         launch::T,
         menu_editor::T,
         rdp::T,
+        rdp_cursor::T,
         rdp_extra::T,
         remote_editor::T,
         server_bar_hosts::T,
@@ -69,11 +75,15 @@ pub(super) fn tables() -> &'static [Table] {
         settings_window::T,
         sftp_extra::T,
         sftp_panes::T,
+        sftp_select::T,
         shortcuts::T,
+        small_fixes::T,
+        status_bar::T,
         sync::T,
         tags::T,
         terminal_extra::T,
         terminal_select::T,
+        terminal_zoom::T,
         tmux::T,
         tree_look::T,
         ui_main::T,
