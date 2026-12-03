@@ -6,7 +6,7 @@ pub mod backdrop_view;
 pub mod bitwarden_view;
 pub mod browser_view;
 pub mod cast_view;
-mod chrome;
+pub(crate) mod chrome;
 mod containers_view;
 mod credentials_view;
 pub mod dashboard_view;
@@ -3824,19 +3824,33 @@ impl App {
                     }
                     broadcast_button(ui, &mut self.broadcast, &terminals, tab_id);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let now = ui.input(|i| i.time);
                         if ui
                             .small_button("A+")
                             .on_hover_text(tr("Letra más grande"))
                             .clicked()
                         {
-                            term.font_delta = (term.font_delta + 1.0).min(24.0);
+                            term.zoom_by(1.0, now);
                         }
                         if ui
                             .small_button("A−")
                             .on_hover_text(tr("Letra más pequeña"))
                             .clicked()
                         {
-                            term.font_delta = (term.font_delta - 1.0).max(-8.0);
+                            term.zoom_by(-1.0, now);
+                        }
+                        // Con zoom, su porcentaje: pulsándolo se vuelve al
+                        // tamaño del tema.
+                        if term.font_delta != 0.0
+                            && ui
+                                .small_button(trf!("{pct} %", pct = term.zoom_percent()))
+                                .on_hover_text(tr(
+                                    "Zoom de esta pestaña: pulsa para volver al 100 %. También \
+                                     se cambia con Ctrl + rueda.",
+                                ))
+                                .clicked()
+                        {
+                            term.zoom_reset(now);
                         }
                         if ui
                             .small_button("🔍")

@@ -220,7 +220,7 @@ fn luminance(color: Color32) -> f32 {
 }
 
 /// Contraste entre dos colores (WCAG 2): de 1 a 21.
-pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
+pub(crate) fn contrast(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }

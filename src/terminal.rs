@@ -38,6 +38,10 @@ mod sixel;
 mod keys;
 mod select;
 mod selection;
+// Colores de cada celda (atenuado legible incluido) y el aviso flotante
+// del zoom y de la pista del ratón.
+mod dim;
+mod notice;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
@@ -816,9 +820,18 @@ pub struct TerminalView {
     sftp_requested: bool,
     /// Se ha pedido «🌐 Navegador» en el menú (lo recoge la aplicación).
     browser_requested: bool,
-    /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−).
+    /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−,
+    /// Ctrl + rueda): el zoom de esta pestaña.
     pub font_delta: f32,
     scroll_accum: f32,
+    /// Logaritmo del zoom de Ctrl + rueda aún sin convertir en pasos.
+    zoom_accum: f32,
+    /// Aviso flotante y efímero encima del terminal (el porcentaje del
+    /// zoom, la pista del clic derecho).
+    notice: notice::Notice,
+    /// Veces que queda por recordar que, mientras la aplicación remota
+    /// tiene cogido el ratón, el menú sale con Mayús + clic derecho.
+    mouse_hints: u8,
     want_focus: bool,
     /// El menú del botón derecho estaba abierto en el fotograma anterior: al
     /// cerrarse, el teclado vuelve al terminal.
@@ -898,6 +911,19 @@ pub struct TerminalView {
     extras: integration::Extras,
 }
 
+/// Límites del zoom de una pestaña (puntos sobre el tamaño del tema) y
+/// del tamaño de letra que sale de aplicarlo.
+const ZOOM_MIN: f32 = -8.0;
+const ZOOM_MAX: f32 = 24.0;
+const FONT_MIN: f32 = 6.0;
+const FONT_MAX: f32 = 60.0;
+/// Cuánto zoom (en logaritmo) es una muesca de la rueda: egui convierte
+/// Ctrl + rueda en un factor suavizado en varios fotogramas, 40 puntos
+/// por línea entre los 200 de su `scroll_zoom_speed`.
+const ZOOM_NOTCH: f32 = 0.2;
+/// Veces que se recuerda lo de Mayús + clic derecho en cada pestaña.
+const MOUSE_HINTS: u8 = 3;
+
 pub const INITIAL_COLS: u16 = 100;
 pub const INITIAL_ROWS: u16 = 30;
 
@@ -926,6 +952,9 @@ impl TerminalView {
             browser_requested: false,
             font_delta: 0.0,
             scroll_accum: 0.0,
+            zoom_accum: 0.0,
+            notice: Default::default(),
+            mouse_hints: MOUSE_HINTS,
             want_focus: true,
             menu_was_open: false,
             refocus_after_menu: false,
@@ -1802,6 +1831,43 @@ impl TerminalView {
         let _ = self.backend.cmd.send(TermCmd::Resize { cols, rows });
     }
 
+    /// Zoom de esta pestaña, en porcentaje del tamaño de letra del tema.
+    pub fn zoom_percent(&self) -> u32 {
+        let base = crate::theme::terminal_palette().font_size;
+        notice::percent(base, (base + self.font_delta).clamp(FONT_MIN, FONT_MAX))
+    }
+
+    /// Cambia el zoom de esta pestaña `steps` pasos (de un punto cada uno)
+    /// y lo dice encima del terminal.
+    pub fn zoom_by(&mut self, steps: f32, now: f64) {
+        self.font_delta = (self.font_delta + steps).clamp(ZOOM_MIN, ZOOM_MAX);
+        self.announce_zoom(now);
+    }
+
+    /// Vuelve al tamaño del tema (100 %).
+    pub fn zoom_reset(&mut self, now: f64) {
+        self.font_delta = 0.0;
+        self.zoom_accum = 0.0;
+        self.announce_zoom(now);
+    }
+
+    fn announce_zoom(&mut self, now: f64) {
+        let text = notice::zoom_text(self.zoom_percent());
+        self.notice.show(text, now);
+    }
+
+    /// Recordatorio de que el menú del terminal sale con Mayús + clic
+    /// derecho mientras la aplicación remota tiene cogido el ratón (vim,
+    /// nano, mc…). El clic sigue siendo de la aplicación.
+    fn mouse_menu_hint(&mut self, now: f64) {
+        if self.mouse_hints == 0 {
+            return;
+        }
+        self.mouse_hints -= 1;
+        self.notice
+            .show(tr("Mayús + clic derecho para el menú del terminal"), now);
+    }
+
     /// Tamaño de letra con el que la grabación que se reproduce cabe entera
     /// en el hueco disponible (nunca mayor que el del tema).
     fn fitting_font_size(&self, ui: &egui::Ui, palette: &TermPalette, size: f32) -> f32 {
@@ -1837,7 +1903,7 @@ impl TerminalView {
         self.poll();
 
         let palette = crate::theme::terminal_palette();
-        let mut font_size = (palette.font_size + self.font_delta).clamp(6.0, 60.0);
+        let mut font_size = (palette.font_size + self.font_delta).clamp(FONT_MIN, FONT_MAX);
         if self.viewer {
             font_size = self.fitting_font_size(ui, &palette, font_size);
         }
@@ -1938,6 +2004,11 @@ impl TerminalView {
                             self.drag_end();
                             self.mouse_down = Some(code);
                             self.mouse_cell = (row, col);
+                            if code == 2 {
+                                // El clic derecho es suyo: se recuerda
+                                // cómo sacar el menú del terminal.
+                                self.mouse_menu_hint(now);
+                            }
                             if let Some(r) =
                                 mouse_report(mouse_encoding, code, modifiers, col, row, false)
                             {
@@ -2082,6 +2153,19 @@ impl TerminalView {
 
         // --- Rueda ---------------------------------------------------------
         if response.hovered() {
+            // Ctrl + rueda: el zoom de esta pestaña. egui no pasa esa
+            // rueda como desplazamiento, sino como un factor de zoom
+            // repartido entre varios fotogramas: se suman sus logaritmos
+            // y cada muesca es un paso.
+            let zoom = ui.input(|i| i.zoom_delta());
+            if zoom > 0.0 && zoom != 1.0 && !self.viewer {
+                self.zoom_accum += zoom.ln();
+                let steps = (self.zoom_accum / ZOOM_NOTCH).trunc();
+                if steps != 0.0 {
+                    self.zoom_accum -= steps * ZOOM_NOTCH;
+                    self.zoom_by(steps.clamp(-4.0, 4.0), now);
+                }
+            }
             let dy = ui.input(|i| i.smooth_scroll_delta().y);
             if dy != 0.0 {
                 self.scroll_accum += dy / cell_h;
@@ -2177,14 +2261,21 @@ impl TerminalView {
         // Si el botón derecho pega (ajuste), el menú se abre con Ctrl+clic
         // derecho.
         let right_click = !app_mouse && response.secondary_clicked();
+        // Quien ya saca el menú con Mayús mientras la aplicación remota
+        // tiene el ratón no necesita que se le recuerde.
+        if right_click && mouse_mode != vt100::MouseProtocolMode::None {
+            self.mouse_hints = 0;
+        }
         let with_ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
         let right_paste = right_click && keymap.right_click_paste && !with_ctrl;
         if right_paste {
             paste_request = true;
         }
         let first = |action| keymap.first(action);
-        // (Si la aplicación remota usa el ratón, el clic derecho es suyo.)
-        let menu_response = if app_mouse { None } else { Some(&response) };
+        // (Si la aplicación remota usa el ratón, el clic derecho es suyo.
+        // El menú que ya se abrió con Mayús sigue abierto aunque se suelte:
+        // si no, desaparecería antes de poder elegir nada.)
+        let menu_response = (!app_mouse || self.menu_was_open).then_some(&response);
         let shown = menu_response.map(|r| {
             keys::context_popup(r, right_click && !right_paste).show(|ui| {
                 // Sobre una imagen: copiarla o guardarla.
@@ -2323,6 +2414,12 @@ impl TerminalView {
 
         let decor = self.decor(&rules);
         let screen = self.parser.screen();
+        // Colores de cada celda de la fila (`None`: la continuación de una
+        // de ancho doble). Se resuelven una vez y se pintan en dos vueltas,
+        // antes todos los fondos y después todo el texto: pintados a la vez,
+        // el fondo de un tramo largo tapaba el texto de los tramos de color
+        // que hubieran terminado antes.
+        let mut colors: Vec<Option<(Color32, Color32)>> = Vec::with_capacity(cols as usize);
         for row in 0..rows {
             let y = origin.y + row as f32 * cell_h;
             // Fondo: tramos consecutivos del mismo color.
@@ -2355,42 +2452,50 @@ impl TerminalView {
                 }
             };
 
+            colors.clear();
             for col in 0..cols {
-                let Some(cell) = screen.cell(row, col) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let mut fg = match decor.color(row, col) {
-                    // Palabra resaltada por una regla de los ajustes.
-                    Some(color) => color.resolve(&palette),
-                    None => resolve(cell.fgcolor(), palette.foreground, cell.bold(), &palette),
-                };
-                let mut bg = resolve(cell.bgcolor(), palette.background, false, &palette);
-                if cell.inverse() {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if cell.dim() {
-                    fg = fg.gamma_multiply(0.6);
-                }
-                if in_selection(row, col) {
-                    bg = palette.selection_bg;
-                    fg = palette.selection_fg;
-                }
+                let cell = screen.cell(row, col);
+                colors.push(cell.filter(|c| !c.is_wide_continuation()).map(|cell| {
+                    let fg = match decor.color(row, col) {
+                        // Palabra resaltada por una regla de los ajustes.
+                        Some(color) => color.resolve(&palette),
+                        None => resolve(cell.fgcolor(), palette.foreground, cell.bold(), &palette),
+                    };
+                    let bg = resolve(cell.bgcolor(), palette.background, false, &palette);
+                    dim::cell_colors(
+                        fg,
+                        bg,
+                        cell.inverse(),
+                        cell.dim(),
+                        in_selection(row, col)
+                            .then_some((palette.selection_fg, palette.selection_bg)),
+                    )
+                }));
+            }
 
-                // Fondo
+            // Primera vuelta: los fondos.
+            for (col, cell) in colors.iter().enumerate() {
+                let Some((_, bg)) = cell else {
+                    continue;
+                };
                 match &bg_run {
-                    Some((_, c)) if *c == bg => {}
+                    Some((_, c)) if c == bg => {}
                     _ => {
-                        flush_bg(&mut bg_run, col);
-                        if bg != palette.background {
-                            bg_run = Some((col, bg));
+                        flush_bg(&mut bg_run, col as u16);
+                        if *bg != palette.background {
+                            bg_run = Some((col as u16, *bg));
                         }
                     }
                 }
+            }
+            flush_bg(&mut bg_run, cols);
 
-                // Texto
+            // Segunda vuelta: el texto y los subrayados, por encima.
+            for col in 0..cols {
+                let (Some((fg, _)), Some(cell)) = (colors[col as usize], screen.cell(row, col))
+                else {
+                    continue;
+                };
                 let contents = cell.contents();
                 // Con separación entre letras cada carácter va en su celda:
                 // un tramo dibujado de una vez no la respetaría.
@@ -2429,7 +2534,6 @@ impl TerminalView {
                     );
                 }
             }
-            flush_bg(&mut bg_run, cols);
             flush_text(&mut text_run);
         }
 
@@ -2498,6 +2602,12 @@ impl TerminalView {
                 FontId::proportional(12.0),
                 crate::theme::warn_color(),
             );
+        }
+        // Aviso flotante (el porcentaje del zoom, la pista del ratón):
+        // encima de todo lo demás y mientras dure, repintando para que se
+        // vaya apagando.
+        if self.notice.paint(&painter, rect, ui.visuals(), now) {
+            ui.ctx().request_repaint();
         }
         self.search_bar(ui, rect);
         self.paste_dialog(ui, rect);
