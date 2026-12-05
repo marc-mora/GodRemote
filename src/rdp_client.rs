@@ -52,7 +52,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_rustls::client::TlsStream;
 
-use crate::desktop::{DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, SharedFrame};
+use crate::desktop::{
+    CursorShape, DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, SharedFrame,
+};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::rdp::keyboard::{self, Detection, Layout};
@@ -62,6 +64,7 @@ use crate::trust::{self, TrustStatus};
 
 mod audio;
 mod clipboard;
+mod cursor;
 mod files;
 mod input;
 mod pacing;
@@ -69,6 +72,7 @@ mod resize;
 mod tls;
 
 use self::clipboard::{ClipChannel, ClipSignal, Clipboard, with_cliprdr};
+use self::cursor::RemotePointer;
 use self::input::InputEncoder;
 use self::pacing::InputPacer;
 use self::resize::ResizeTracker;
@@ -1023,9 +1027,11 @@ fn build_config(
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
         compression_type: Some(CompressionType::K64),
-        // El puntero remoto se dibuja dentro de la propia imagen.
+        // El puntero remoto lo pone la interfaz como puntero del sistema
+        // (véase `cursor`): no se dibuja dentro de la imagen, que es lo que
+        // haría que se vieran dos punteros a la vez sobre el escritorio.
         enable_server_pointer: true,
-        pointer_software_rendering: true,
+        pointer_software_rendering: false,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: false,
     })
@@ -1282,6 +1288,8 @@ where
     let mut backlog: VecDeque<Vec<u8>> = VecDeque::new();
     // Entrada pendiente de enviar, a su ritmo (véase `pacing`).
     let mut pacer = InputPacer::new();
+    // El puntero que pide el servidor (véase `cursor`).
+    let mut pointer = RemotePointer::default();
 
     // Vencimientos internos del canal de portapapeles.
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -1536,8 +1544,31 @@ where
                             .context(tr("Se perdió la conexión con el servidor"))?;
                     }
                 }
-                // El puntero se dibuja en la imagen; el resto son avisos que
-                // esta interfaz no usa.
+                // El puntero que pide el servidor: lo pone la interfaz como
+                // puntero del sistema, así que no se dibuja en la imagen.
+                ActiveStageOutput::PointerDefault => {
+                    if let Some(event) = pointer.shape(CursorShape::Default) {
+                        emit.emit(event);
+                    }
+                }
+                ActiveStageOutput::PointerHidden => {
+                    if let Some(event) = pointer.shape(CursorShape::Hidden) {
+                        emit.emit(event);
+                    }
+                }
+                ActiveStageOutput::PointerBitmap(bitmap) => {
+                    trace!(
+                        "el servidor manda un puntero de {}×{}",
+                        bitmap.width, bitmap.height
+                    );
+                    if let Some(event) = pointer.bitmap(&bitmap) {
+                        emit.emit(event);
+                    }
+                }
+                // Dónde dice el servidor que está el puntero: no se usa, que
+                // lo mueve el usuario con su ratón.
+                ActiveStageOutput::PointerPosition { .. } => {}
+                // El resto son avisos que esta interfaz no usa.
                 _ => {}
             }
         }

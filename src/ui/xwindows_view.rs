@@ -558,12 +558,13 @@ fn window_ui(
             }
         }
         native.had_focus = has_focus;
-        // El puntero que pide la aplicación.
-        if let Some(pos) = ui.input(|i| i.pointer.latest_pos())
-            && (over || native.buttons.iter().any(|b| *b))
-        {
-            view.cursor().show(ctx, pos, 1.0);
-        }
+        // El puntero que pide la aplicación, mientras esté encima (o se esté
+        // arrastrando algo que empezó en ella). Se pide en todos los
+        // fotogramas, y fuera no se pide nada: así vuelve el del ordenador.
+        let on_window = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|_| over || native.buttons.iter().any(|b| *b));
+        view.cursor().show(ctx, on_window, 1.0);
     });
     has_focus
 }

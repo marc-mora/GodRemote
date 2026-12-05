@@ -16,7 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{Answers, answers, prompter};
-use godremote::desktop::{DesktopBackend, DesktopEvent, DesktopInput, KeyCode, MouseButton};
+use godremote::desktop::{
+    DesktopBackend, DesktopCursor, DesktopEvent, DesktopInput, KeyCode, MouseButton,
+};
 use godremote::model::{Protocol, Session};
 use godremote::{paths, rdp_client, trust};
 use tokio_rustls::rustls;
@@ -275,6 +277,18 @@ fn wait_closed(backend: &DesktopBackend) -> Option<String> {
     }
 }
 
+/// Recoge los punteros que la sesión ha pedido hasta ahora (y descarta el
+/// resto de los avisos).
+fn collect_cursors(backend: &DesktopBackend, cursors: &mut Vec<DesktopCursor>) {
+    while let Ok(event) = backend.events.try_recv() {
+        match event {
+            DesktopEvent::Cursor(cursor) => cursors.push(cursor),
+            DesktopEvent::Closed(error) => panic!("la sesión se cerró: {error:?}"),
+            _ => {}
+        }
+    }
+}
+
 /// Fracción de píxeles de la imagen remota con el color dado (con un pequeño
 /// margen: el códec RemoteFX tiene pérdidas).
 fn share_of(backend: &DesktopBackend, rgb: [u8; 3]) -> f64 {
@@ -437,14 +451,51 @@ fn rdp_embedded_client_end_to_end() {
     }
     assert!(backend.frame.lock().unwrap().take_dirty().is_some());
 
-    // 4. Ratón: el puntero se mueve en el servidor X.
-    backend
-        .input
-        .send(DesktopInput::PointerMove { x: 321, y: 123 })
-        .unwrap();
-    eventually("movimiento del puntero", || {
-        xdotool(&display, &["getmouselocation"]).starts_with("x:321 y:123 ")
-    });
+    // 4. Ratón: el puntero se mueve en el servidor X. Se pasa primero por la
+    //    zona sin ventanas, que tiene otro puntero, porque el servidor solo
+    //    avisa cuando cambia.
+    let mut cursors: Vec<DesktopCursor> = Vec::new();
+    for (x, y) in [(1000, 750), (321, 123)] {
+        backend
+            .input
+            .send(DesktopInput::PointerMove { x, y })
+            .unwrap();
+        eventually("movimiento del puntero", || {
+            collect_cursors(&backend, &mut cursors);
+            xdotool(&display, &["getmouselocation"]).starts_with(&format!("x:{x} y:{y} "))
+        });
+    }
+
+    // 4 bis. El puntero que pide el servidor llega como aviso, para que la
+    //    interfaz lo ponga como puntero del sistema, y NO se dibuja dentro
+    //    de la imagen remota: si se dibujara allí, encima se vería además el
+    //    del ordenador y se verían dos punteros a la vez.
+    //    (Este servidor de pruebas solo pide «el puntero de siempre»: no
+    //    manda mapas de bits, aunque tenga XFixes. Lo de los mapas de bits
+    //    se comprueba en `rdp_client::session_tests`, con un servidor de
+    //    pega que manda un «Pointer Update» de color.)
+    eventually(
+        "el puntero que pide el servidor llega a la interfaz",
+        || {
+            collect_cursors(&backend, &mut cursors);
+            !cursors.is_empty()
+        },
+    );
+    // Donde está el puntero sigue estando el fondo del xterm, intacto.
+    {
+        let fb = backend.frame.lock().unwrap();
+        let width = fb.width();
+        for y in 110..140 {
+            for x in 310..345 {
+                let i = ((y * width + x) * 4) as usize;
+                let px = &fb.pixels[i..i + 3];
+                assert!(
+                    (0..3).all(|c| px[c].abs_diff(BACKGROUND[c]) <= 6),
+                    "el puntero remoto está dibujado en la imagen, en {x},{y}: {px:?}"
+                );
+            }
+        }
+    }
 
     // 5. Teclado por códigos de exploración: «Hola» (con Mayús) y Enter.
     let key = |key, pressed| {

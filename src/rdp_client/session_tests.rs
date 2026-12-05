@@ -31,6 +31,7 @@ use ironrdp_pdu::fast_path::{
 };
 use ironrdp_pdu::input::fast_path::{FastPathInput, KeyboardFlags};
 use ironrdp_pdu::mcs::{DisconnectReason, McsMessage, SendDataIndication, SendDataIndicationCtx};
+use ironrdp_pdu::pointer::{ColorPointerAttribute, Point16};
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, DemandActive, General, Input, InputFlags,
     ServerDemandActive,
@@ -48,7 +49,7 @@ use ironrdp_svc::{
 use tokio::io::DuplexStream;
 
 use super::*;
-use crate::desktop::KeyCode;
+use crate::desktop::{DesktopCursor, KeyCode};
 
 /// Canales MCS de la sesión de pega.
 const IO_CHANNEL: u16 = 1003;
@@ -501,6 +502,8 @@ struct Rig {
     server: Server,
     input: mpsc::UnboundedSender<DesktopInput>,
     frame: SharedFrame,
+    /// Lo que la sesión le cuenta a la interfaz.
+    events: std::sync::mpsc::Receiver<DesktopEvent>,
     /// Resultado del bucle de la sesión y si se había pedido el cierre.
     session: tokio::task::JoinHandle<(Result<()>, bool)>,
 }
@@ -569,7 +572,9 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         desktop_size,
         input_flags: InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
         enable_server_pointer: true,
-        pointer_software_rendering: true,
+        // Como en la de verdad (véase `build_config`): el puntero remoto no
+        // se dibuja en la imagen, se le pide a la interfaz.
+        pointer_software_rendering: false,
         refresh_rect_support: redraw,
         suppress_output_support: redraw,
         window_support_level: None,
@@ -579,7 +584,7 @@ fn start(size: (u16, u16), options: Options) -> Rig {
     };
     let frame = Framebuffer::shared(u32::from(size.0), u32::from(size.1));
     let (input, mut input_rx) = mpsc::unbounded_channel();
-    let (events, _) = std::sync::mpsc::channel();
+    let (events, events_rx) = std::sync::mpsc::channel();
     let (prompts, _) = std::sync::mpsc::channel();
     let emit = Emitter {
         tx: events,
@@ -634,6 +639,7 @@ fn start(size: (u16, u16), options: Options) -> Rig {
         server,
         input,
         frame,
+        events: events_rx,
         session,
     }
 }
@@ -872,6 +878,106 @@ async fn a_discarded_update_asks_for_a_full_redraw() {
         pixel(&frame, 11, 11) == [0x00, 0xFF, 0x00]
     })
     .await;
+    close_cleanly(rig).await;
+}
+
+/// Un «Pointer Update» de vía rápida con este contenido.
+fn pointer_update(code: UpdateCode, data: &[u8]) -> Vec<u8> {
+    let update = FastPathUpdatePdu {
+        fragmentation: Fragmentation::Single,
+        update_code: code,
+        compression_flags: None,
+        compression_type: None,
+        data,
+    };
+    fast_path_frame(&encode_vec(&update).unwrap())
+}
+
+/// Un puntero de color de 2×2 con su punto caliente en la esquina de abajo
+/// a la derecha (XOR de 24 bits y AND de 1 bit, con las filas alineadas a
+/// 16 bits, como manda [MS-RDPBCGR] 2.2.9.1.1.4.4).
+fn color_pointer() -> Vec<u8> {
+    let pointer = ColorPointerAttribute {
+        cache_index: 0,
+        hot_spot: Point16 { x: 1, y: 1 },
+        width: 2,
+        height: 2,
+        xor_mask: &[0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 255, 255],
+        and_mask: &[0, 0, 0, 0],
+    };
+    pointer_update(UpdateCode::ColorPointer, &encode_vec(&pointer).unwrap())
+}
+
+/// El siguiente puntero que la sesión le pide a la interfaz.
+async fn next_cursor(events: &std::sync::mpsc::Receiver<DesktopEvent>) -> DesktopCursor {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        match events.try_recv() {
+            Ok(DesktopEvent::Cursor(cursor)) => return cursor,
+            Ok(_) => continue,
+            Err(_) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "la sesión no pidió ningún puntero"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+}
+
+/// El puntero que pide el servidor llega a la interfaz, que lo pone como
+/// puntero del sistema, y no se dibuja dentro de la imagen remota: si se
+/// dibujara allí se verían dos punteros a la vez, el remoto y el del
+/// ordenador.
+#[tokio::test]
+async fn the_server_pointer_is_announced_and_not_drawn_into_the_image() {
+    let mut rig = start_session((64, 48), false, None);
+    assert!(matches!(rig.server.recv().await, FromClient::Input(_)));
+    // Un fondo conocido, para poder ver si algo lo tapa.
+    rig.server
+        .write(solid_update(0, 0, 64, 48, [0x20, 0x40, 0x80, 0x00]))
+        .await;
+    let frame = rig.frame.clone();
+    eventually("el fondo se pinta", || {
+        pixel(&frame, 20, 20) == [0x80, 0x40, 0x20]
+    })
+    .await;
+    // Donde el servidor dice que está el puntero (no se usa, pero es donde
+    // lo dibujaría quien lo pintara dentro de la imagen).
+    rig.server
+        .write(pointer_update(
+            UpdateCode::PositionPointer,
+            &encode_vec(&Point16 { x: 20, y: 20 }).unwrap(),
+        ))
+        .await;
+    rig.server.write(color_pointer()).await;
+    let cursor = next_cursor(&rig.events).await;
+    let DesktopCursor::Image(frames) = cursor else {
+        panic!("se esperaba la imagen del puntero del servidor, no {cursor:?}");
+    };
+    assert_eq!(frames.len(), 1);
+    let image = &frames[0].image;
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!((image.hot_x, image.hot_y), (1, 1));
+    // El fondo sigue intacto: el puntero no se ha pintado en la imagen.
+    assert_eq!(pixel(&frame, 20, 20), [0x80, 0x40, 0x20]);
+    assert_eq!(pixel(&frame, 21, 21), [0x80, 0x40, 0x20]);
+    // Y las dos formas que el servidor pide sin imagen.
+    rig.server
+        .write(pointer_update(UpdateCode::HiddenPointer, &[]))
+        .await;
+    assert_eq!(
+        next_cursor(&rig.events).await,
+        DesktopCursor::Shape(CursorShape::Hidden)
+    );
+    rig.server
+        .write(pointer_update(UpdateCode::DefaultPointer, &[]))
+        .await;
+    assert_eq!(
+        next_cursor(&rig.events).await,
+        DesktopCursor::Shape(CursorShape::Default)
+    );
     close_cleanly(rig).await;
 }
 

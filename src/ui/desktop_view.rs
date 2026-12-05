@@ -167,13 +167,87 @@ pub fn cursor_icon(shape: CursorShape) -> egui::CursorIcon {
     }
 }
 
-/// Puntero del escritorio remoto tal como lo pone la interfaz: las formas
-/// habituales las dibuja el sistema; las imágenes propias, egui, encima de
-/// todo y con el puntero del sistema escondido.
+/// Qué hay que hacer con el puntero en este fotograma, ya decidido y sin
+/// egui de por medio (así se puede probar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorPlan {
+    /// No se toca: el puntero no está sobre la imagen remota, así que el del
+    /// ordenador vuelve a ser el que la interfaz pida en cada sitio. egui
+    /// olvida lo pedido al acabar cada fotograma, así que basta con callarse.
+    Leave,
+    /// Que lo dibuje el sistema con una de sus formas (`None`: sin puntero).
+    Shape(egui::CursorIcon),
+    /// Que el sistema use la imagen de este fotograma del puntero remoto
+    /// como puntero suyo de verdad: no hay nada que esconder ni que pintar.
+    System(usize),
+    /// Que lo pinte la interfaz encima de la imagen remota, con el del
+    /// sistema escondido: solo donde el sistema no sabe de imágenes.
+    Painted(usize),
+}
+
+/// Decide qué hacer con el puntero.
+///
+/// - `cursor`: lo que pide el escritorio remoto, o `None` si el puntero no
+///   está encima de su imagen.
+/// - `os_images`: el sistema sabe poner una imagen como puntero suyo.
+/// - `frame`: fotograma que toca de los animados (véase [`frame_now`]).
+pub fn cursor_plan(cursor: Option<&DesktopCursor>, os_images: bool, frame: usize) -> CursorPlan {
+    match cursor {
+        None => CursorPlan::Leave,
+        // Esconder el puntero es lo único que el sistema hace mejor con una
+        // imagen (en blanco) que con su forma «sin puntero»: en Windows eso
+        // se esconde con `ShowCursor`, que lleva una cuenta común a todas
+        // las ventanas del programa, así que otra ventana puede volver a
+        // enseñarlo; un puntero propio transparente es solo de esta.
+        Some(DesktopCursor::Shape(CursorShape::Hidden)) if os_images => CursorPlan::System(frame),
+        Some(DesktopCursor::Shape(shape)) => CursorPlan::Shape(cursor_icon(*shape)),
+        Some(DesktopCursor::Image(frames)) if frames.is_empty() => {
+            // No debería llegar vacía; si llega, al menos hay un puntero.
+            CursorPlan::Shape(egui::CursorIcon::Default)
+        }
+        Some(DesktopCursor::Image(_)) if os_images => CursorPlan::System(frame),
+        Some(DesktopCursor::Image(_)) => CursorPlan::Painted(frame),
+    }
+}
+
+/// Fotograma que toca de un puntero animado en el instante `time_ms`, y
+/// dentro de cuántos milisegundos cambia (los animados dan vueltas sin
+/// parar). `None` en la espera: no hay nada que repintar.
+pub fn frame_now(delays_ms: &[u32], time_ms: u64) -> (usize, Option<u64>) {
+    let total: u64 = delays_ms.iter().map(|d| u64::from(*d)).sum();
+    if delays_ms.len() < 2 || total == 0 {
+        return (0, None);
+    }
+    let mut left = time_ms % total;
+    for (i, delay) in delays_ms.iter().enumerate() {
+        let delay = u64::from(*delay);
+        if left < delay {
+            return (i, Some((delay - left).max(1)));
+        }
+        left -= delay;
+    }
+    (0, None)
+}
+
+/// Puntero del escritorio remoto tal como lo pone la interfaz.
+///
+/// Las formas habituales las dibuja el sistema. Las imágenes propias del
+/// escritorio remoto se le entregan también al sistema, como puntero suyo de
+/// verdad (`egui::Context::set_cursor_image`), que es lo que hace que se vea
+/// uno solo: egui no pinta nada y no hay que esconder el del ordenador. Donde
+/// el sistema no las admite (las ventanas sueltas son «viewports» inmediatos
+/// y eframe no se las pasa a winit) se vuelve a pintarla aquí encima de la
+/// imagen remota con el puntero del sistema escondido.
 pub struct CursorPainter {
     cursor: DesktopCursor,
-    /// Texturas de los fotogramas de la imagen actual (se crean al usarla).
+    /// Texturas de los fotogramas de la imagen actual (solo al pintarla).
     textures: Vec<TextureHandle>,
+    /// Los fotogramas de la imagen actual sin multiplicar por el alfa, que
+    /// es como los quiere el sistema. Se guardan para que egui los reconozca
+    /// por su dirección y no vuelva a cargarlos en cada fotograma.
+    os_frames: Vec<std::sync::Arc<[u8]>>,
+    /// Imagen de un punto transparente: un puntero del sistema invisible.
+    blank: Option<std::sync::Arc<[u8]>>,
 }
 
 impl Default for CursorPainter {
@@ -181,6 +255,8 @@ impl Default for CursorPainter {
         Self {
             cursor: DesktopCursor::Shape(CursorShape::Default),
             textures: vec![],
+            os_frames: vec![],
+            blank: None,
         }
     }
 }
@@ -190,19 +266,104 @@ impl CursorPainter {
         if self.cursor != cursor {
             self.cursor = cursor;
             self.textures.clear();
+            self.os_frames.clear();
         }
     }
 
-    /// Pone el puntero para este fotograma. `pos` es dónde está y `scale`,
-    /// los puntos de pantalla por píxel remoto.
-    pub fn show(&mut self, ctx: &egui::Context, pos: Pos2, scale: f32) {
+    /// Pone el puntero para este fotograma. `pos` es dónde está el puntero,
+    /// o `None` si no está sobre la imagen remota, y `scale`, los puntos de
+    /// pantalla por píxel remoto.
+    ///
+    /// Hay que llamarla en TODOS los fotogramas mientras se pinte la imagen
+    /// remota, también con `pos` a `None`: egui olvida lo pedido al acabar
+    /// cada uno, y en eso se confía para que el puntero del ordenador vuelva
+    /// al salir de la imagen, al cambiar de pestaña y al cerrar la sesión.
+    pub fn show(&mut self, ctx: &egui::Context, pos: Option<Pos2>, scale: f32) {
+        // Las imágenes como puntero del sistema solo llegan a winit desde la
+        // ventana principal: las sueltas son «viewports» inmediatos y eframe
+        // las atiende sin el bucle de eventos, que es lo que hace falta para
+        // registrar un puntero propio.
+        let os_images = ctx.viewport_id() == egui::ViewportId::ROOT;
+        let delays: Vec<u32> = match &self.cursor {
+            DesktopCursor::Image(frames) => frames.iter().map(|f| f.delay_ms).collect(),
+            DesktopCursor::Shape(_) => vec![],
+        };
+        let (index, wait) = frame_now(&delays, (ctx.input(|i| i.time) * 1000.0) as u64);
+        match cursor_plan(pos.map(|_| &self.cursor), os_images, index) {
+            CursorPlan::Leave => return,
+            CursorPlan::Shape(icon) => ctx.set_cursor_icon(icon),
+            CursorPlan::System(index) => self.system_cursor(ctx, index),
+            // (`pos` es `Some`: lo acaba de decir `cursor_plan`.)
+            CursorPlan::Painted(index) => self.paint(ctx, index, pos.unwrap_or_default(), scale),
+        }
+        if let Some(wait) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_millis(wait));
+        }
+    }
+
+    /// Entrega la imagen al sistema para que la use como puntero suyo. Si no
+    /// pudiera, egui recurre a la forma que se pida aquí, que nunca es «sin
+    /// puntero»: más vale el del ordenador que ninguno.
+    fn system_cursor(&mut self, ctx: &egui::Context, index: usize) {
         let frames = match &self.cursor {
+            // Esconderlo es lo único que el sistema hace mejor con una
+            // imagen (un punto transparente) que con su forma «sin puntero»
+            // (véase el porqué en `cursor_plan`), que queda de reserva por
+            // si no la admitiera. Aquí solo llega esa forma, pero cualquier
+            // otra se pide tal cual, no en blanco.
             DesktopCursor::Shape(shape) => {
                 ctx.set_cursor_icon(cursor_icon(*shape));
+                if *shape == CursorShape::Hidden {
+                    let rgba = self
+                        .blank
+                        .get_or_insert_with(|| std::sync::Arc::from(vec![0u8; 4]))
+                        .clone();
+                    ctx.set_cursor_image(Some(egui::CustomCursorImage {
+                        rgba,
+                        size: [1, 1],
+                        hotspot: [0, 0],
+                    }));
+                }
                 return;
             }
             DesktopCursor::Image(frames) => frames.clone(),
         };
+        if self.os_frames.len() != frames.len() {
+            self.os_frames = frames.iter().map(|f| straight_rgba(&f.image)).collect();
+        }
+        let (Some(frame), Some(rgba)) = (frames.get(index), self.os_frames.get(index).cloned())
+        else {
+            return;
+        };
+        let image = &frame.image;
+        // La reserva si el sistema no lo admitiera: la flecha de siempre, no
+        // «sin puntero» (más vale el del ordenador que ninguno).
+        ctx.set_cursor_icon(egui::CursorIcon::Default);
+        // winit no admite punteros de más de 2048 píxeles de lado.
+        let (Ok(width), Ok(height)) = (u16::try_from(image.width), u16::try_from(image.height))
+        else {
+            return;
+        };
+        if width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return;
+        }
+        ctx.set_cursor_image(Some(egui::CustomCursorImage {
+            rgba,
+            size: [width, height],
+            hotspot: [
+                image.hot_x.min(image.width - 1) as u16,
+                image.hot_y.min(image.height - 1) as u16,
+            ],
+        }));
+    }
+
+    /// Pinta la imagen del puntero remoto encima de todo y esconde el del
+    /// sistema (solo donde el sistema no sabe de imágenes).
+    fn paint(&mut self, ctx: &egui::Context, index: usize, pos: Pos2, scale: f32) {
+        let DesktopCursor::Image(frames) = &self.cursor else {
+            return;
+        };
+        let frames = frames.clone();
         if self.textures.len() != frames.len() {
             self.textures = frames
                 .iter()
@@ -212,21 +373,6 @@ impl CursorPainter {
                     ctx.load_texture("puntero-remoto", image, TextureOptions::LINEAR)
                 })
                 .collect();
-        }
-        // Fotograma que toca (los animados dan vueltas sin parar).
-        let total: u64 = frames.iter().map(|f| f.delay_ms as u64).sum();
-        let mut index = 0;
-        if frames.len() > 1 && total > 0 {
-            let mut left = (ctx.input(|i| i.time) * 1000.0) as u64 % total;
-            for (i, frame) in frames.iter().enumerate() {
-                if left < frame.delay_ms as u64 {
-                    index = i;
-                    let wait = frame.delay_ms as u64 - left;
-                    ctx.request_repaint_after(std::time::Duration::from_millis(wait.max(1)));
-                    break;
-                }
-                left -= frame.delay_ms as u64;
-            }
         }
         let (Some(frame), Some(texture)) = (frames.get(index), self.textures.get(index)) else {
             return;
@@ -246,6 +392,30 @@ impl CursorPainter {
             Color32::WHITE,
         );
     }
+}
+
+/// La imagen del puntero sin multiplicar por el alfa, que es como la quiere
+/// el sistema (dentro va multiplicada, como la quiere egui para pintarla).
+fn straight_rgba(image: &crate::desktop::CursorImage) -> std::sync::Arc<[u8]> {
+    let mut out = Vec::with_capacity(image.rgba.len());
+    for pixel in image.rgba.chunks_exact(4) {
+        let alpha = pixel[3];
+        if alpha == 0 || alpha == 255 {
+            // Los dos casos de casi todos los píxeles de un puntero: la
+            // vuelta es exacta.
+            out.extend_from_slice(if alpha == 0 { &[0, 0, 0, 0] } else { pixel });
+            continue;
+        }
+        let back =
+            |v: u8| ((u32::from(v) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255);
+        out.extend_from_slice(&[
+            back(pixel[0]) as u8,
+            back(pixel[1]) as u8,
+            back(pixel[2]) as u8,
+            alpha,
+        ]);
+    }
+    std::sync::Arc::from(out)
 }
 
 /// Teclado hacia un escritorio remoto: lleva la cuenta de lo que está
@@ -948,12 +1118,13 @@ impl DesktopView {
         }
         self.flush_pending_offer(ui);
         // El puntero que pide el escritorio remoto, mientras esté encima (o
-        // se esté arrastrando algo que empezó en él).
-        if let Some(pos) = ui.input(|i| i.pointer.latest_pos())
-            && ((over && rect.contains(pos)) || self.buttons.iter().any(|b| *b))
-        {
-            self.cursor.show(ui.ctx(), pos, scale);
-        }
+        // se esté arrastrando algo que empezó en él). Se pide en todos los
+        // fotogramas, y fuera no se pide nada: así el puntero del ordenador
+        // vuelve al salir de la imagen, al cambiar de pestaña y al cerrar.
+        let on_image = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|pos| (over && rect.contains(*pos)) || self.buttons.iter().any(|b| *b));
+        self.cursor.show(ui.ctx(), on_image, scale);
         // Al volver a esta pestaña (o a la ventana) el portapapeles local
         // puede haber cambiado: se pide para entregarlo.
         let window_back = ui.input(|i| {
@@ -984,6 +1155,154 @@ impl Drop for DesktopView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::desktop::{CursorFrame, CursorImage};
+    use std::sync::Arc;
+
+    fn image_cursor(frames: &[u32]) -> DesktopCursor {
+        let frames: Vec<CursorFrame> = frames
+            .iter()
+            .map(|delay_ms| CursorFrame {
+                image: Arc::new(CursorImage {
+                    width: 2,
+                    height: 2,
+                    hot_x: 0,
+                    hot_y: 1,
+                    rgba: vec![255; 16],
+                }),
+                delay_ms: *delay_ms,
+            })
+            .collect();
+        DesktopCursor::Image(Arc::from(frames))
+    }
+
+    /// Un fotograma con el puntero donde diga `pos`, y lo que de él sale
+    /// hacia el sistema.
+    fn frame(
+        ctx: &egui::Context,
+        painter: &mut CursorPainter,
+        pos: Option<Pos2>,
+    ) -> egui::PlatformOutput {
+        let mut out = ctx.run_pass(Default::default(), |ctx| painter.show(ctx, pos, 1.0));
+        let platform = std::mem::take(&mut out.platform_output);
+        // (Las texturas de egui protestan si se tiran sin aplicar.)
+        out.drop_without_applying_deltas();
+        platform
+    }
+
+    /// Lo que de verdad sale de egui hacia el sistema en cada fotograma,
+    /// que es lo que decide si se ven uno o dos punteros: encima de la
+    /// imagen, el del servidor; fuera, nada (y así vuelve el del ordenador).
+    #[test]
+    fn what_egui_asks_the_system_for() {
+        let ctx = egui::Context::default();
+        let mut painter = CursorPainter::default();
+        let over = Pos2::new(10.0, 10.0);
+        // Con la imagen del servidor: se le entrega al sistema como puntero
+        // suyo, con su punto caliente, y NO se le pide esconder el del
+        // ordenador (eso es lo que no siempre funciona en Windows).
+        painter.set(image_cursor(&[0]));
+        let out = frame(&ctx, &mut painter, Some(over));
+        let image = out
+            .cursor_image
+            .expect("el puntero del servidor va al sistema");
+        assert_eq!(image.size, [2, 2]);
+        assert_eq!(image.hotspot, [0, 1]);
+        assert_ne!(out.cursor_icon, egui::CursorIcon::None);
+        // Al salir de la imagen no se pide nada: el puntero del ordenador
+        // vuelve a ser el que pida el resto de la interfaz.
+        let out = frame(&ctx, &mut painter, None);
+        assert!(out.cursor_image.is_none());
+        assert_eq!(out.cursor_icon, egui::CursorIcon::Default);
+        // Una forma conocida: la del sistema, sin imagen de por medio.
+        painter.set(DesktopCursor::Shape(CursorShape::Text));
+        let out = frame(&ctx, &mut painter, Some(over));
+        assert!(out.cursor_image.is_none());
+        assert_eq!(out.cursor_icon, egui::CursorIcon::Text);
+        // Escondido: un puntero del sistema transparente (y «sin puntero»
+        // de reserva), no una capa pintada encima.
+        painter.set(DesktopCursor::Shape(CursorShape::Hidden));
+        let out = frame(&ctx, &mut painter, Some(over));
+        let image = out
+            .cursor_image
+            .expect("escondido es un puntero transparente");
+        assert_eq!(image.size, [1, 1]);
+        assert!(image.rgba.iter().all(|b| *b == 0));
+        assert_eq!(out.cursor_icon, egui::CursorIcon::None);
+        // Y también desde escondido vuelve el del ordenador al salir.
+        let out = frame(&ctx, &mut painter, None);
+        assert!(out.cursor_image.is_none());
+        assert_eq!(out.cursor_icon, egui::CursorIcon::Default);
+    }
+
+    /// Qué puntero se pide en cada caso.
+    #[test]
+    fn cursor_plan_asks_for_one_pointer() {
+        let shape = DesktopCursor::Shape(CursorShape::Text);
+        let hidden = DesktopCursor::Shape(CursorShape::Hidden);
+        let image = image_cursor(&[0]);
+        // Fuera de la imagen remota no se toca: vuelve el del ordenador.
+        assert_eq!(cursor_plan(None, true, 0), CursorPlan::Leave);
+        assert_eq!(cursor_plan(None, false, 0), CursorPlan::Leave);
+        // Una forma conocida la dibuja el sistema, haya imágenes o no.
+        for os in [true, false] {
+            assert_eq!(
+                cursor_plan(Some(&shape), os, 0),
+                CursorPlan::Shape(egui::CursorIcon::Text)
+            );
+        }
+        // Una imagen: el puntero del sistema donde se pueda, pintada donde no.
+        assert_eq!(cursor_plan(Some(&image), true, 0), CursorPlan::System(0));
+        assert_eq!(cursor_plan(Some(&image), false, 0), CursorPlan::Painted(0));
+        // Esconderlo: con un puntero en blanco del sistema si se puede.
+        assert_eq!(cursor_plan(Some(&hidden), true, 0), CursorPlan::System(0));
+        assert_eq!(
+            cursor_plan(Some(&hidden), false, 0),
+            CursorPlan::Shape(egui::CursorIcon::None)
+        );
+        // Una imagen sin fotogramas no deja al usuario sin puntero.
+        let empty = DesktopCursor::Image(Arc::from(Vec::new()));
+        assert_eq!(
+            cursor_plan(Some(&empty), true, 0),
+            CursorPlan::Shape(egui::CursorIcon::Default)
+        );
+    }
+
+    /// El fotograma que toca de un puntero animado.
+    #[test]
+    fn animated_cursor_frames() {
+        // Uno solo: ni fotograma que elegir ni repintado que pedir.
+        assert_eq!(frame_now(&[], 0), (0, None));
+        assert_eq!(frame_now(&[50], 1234), (0, None));
+        // Sin duración tampoco hay vuelta que dar.
+        assert_eq!(frame_now(&[0, 0], 1234), (0, None));
+        // Dos de 100 ms: dan vueltas sin parar.
+        assert_eq!(frame_now(&[100, 100], 0), (0, Some(100)));
+        assert_eq!(frame_now(&[100, 100], 40), (0, Some(60)));
+        assert_eq!(frame_now(&[100, 100], 100), (1, Some(100)));
+        assert_eq!(frame_now(&[100, 100], 199), (1, Some(1)));
+        assert_eq!(frame_now(&[100, 100], 200), (0, Some(100)));
+    }
+
+    /// La vuelta al alfa sin multiplicar (como lo quiere el sistema).
+    #[test]
+    fn straight_alpha_round_trip() {
+        let image = CursorImage {
+            width: 3,
+            height: 1,
+            hot_x: 0,
+            hot_y: 0,
+            // Opaco, transparente y medio transparente (ya multiplicado).
+            rgba: vec![10, 20, 30, 255, 99, 99, 99, 0, 64, 32, 16, 128],
+        };
+        let out = straight_rgba(&image);
+        assert_eq!(&out[..4], &[10, 20, 30, 255]);
+        assert_eq!(&out[4..8], &[0, 0, 0, 0]);
+        assert_eq!(out[7], 0);
+        // 64/128 ≈ 0,5 → 128 (±1 por el redondeo).
+        assert!((i32::from(out[8]) - 128).abs() <= 1, "{:?}", &out[8..12]);
+        assert_eq!(out[11], 128);
+    }
 
     #[test]
     fn key_mapping() {

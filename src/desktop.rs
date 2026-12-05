@@ -451,8 +451,9 @@ pub struct CursorFrame {
 #[derive(Debug, Clone)]
 pub enum DesktopCursor {
     Shape(CursorShape),
-    /// Imagen propia: se dibuja encima de la pantalla remota, sin el
-    /// puntero del sistema. Nunca está vacía.
+    /// Imagen propia: se le entrega al sistema como puntero suyo y, donde
+    /// no se pueda, se dibuja encima de la pantalla remota escondiendo el
+    /// del sistema. Nunca está vacía.
     Image(Arc<[CursorFrame]>),
 }
 
@@ -476,8 +477,8 @@ pub enum DesktopEvent {
     Connected,
     /// El portapapeles remoto contiene este texto.
     ClipboardText(String),
-    /// El puntero sobre el escritorio remoto debe tener esta forma (hoy
-    /// solo lo avisa el servidor X integrado).
+    /// El puntero sobre el escritorio remoto debe tener esta forma (lo
+    /// avisan el servidor X integrado y RDP).
     Cursor(DesktopCursor),
     /// Secretos validados que el usuario pidió guardar en el baúl.
     SaveSecrets(Vec<(String, String)>),
