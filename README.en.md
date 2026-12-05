@@ -3593,6 +3593,12 @@ recovered; the rest of the configuration remains intact.
   terminal starts with an empty scrollback, because it is a new session. It
   is not there for local terminals, the built-in X server screen or the
   editor.
+- **Input when connecting to a remote desktop**: if the server renegotiates
+  the capabilities right after activating the session (those that impose
+  their own desktop size do), there are a few milliseconds in which
+  whatever is sent is discarded. The keyboard locks and the pointer's
+  position are told to it again when that ends, so they recover; a key
+  pressed in that window would be lost.
 - **The remote desktop's pointer**: it is handed to the system at its real
   size, so it does not scale with the remote image. In a detached tab and
   in the X server's loose windows GodRemote draws it and it does scale. On

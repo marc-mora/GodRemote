@@ -3599,6 +3599,12 @@ recuperar; el resto de la configuración sigue intacta.
   terminal» y vuelve a su carpeta inicial, y el terminal reconectado empieza
   con el historial en blanco, porque es una sesión nueva. No sale en los
   terminales locales, en la pantalla del servidor X ni en el editor.
+- **Entrada al conectar con el escritorio remoto**: si el servidor
+  renegocia las capacidades justo después de activar la sesión (lo hacen
+  los que imponen su propio tamaño de escritorio), hay unos milisegundos en
+  los que lo que se mande se descarta. Los bloqueos del teclado y la
+  posición del puntero se le vuelven a decir al terminar, así que se
+  recuperan; una tecla pulsada en esa ventana de tiempo sí se perdería.
 - **Puntero del escritorio remoto**: se le entrega al sistema a su tamaño
   real, así que no se escala con la imagen remota. En una pestaña
   desacoplada y en las ventanas sueltas del servidor X lo dibuja GodRemote y
