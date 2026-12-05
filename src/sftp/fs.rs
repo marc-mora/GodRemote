@@ -141,6 +141,11 @@ pub trait RemoteFs: Send + Sync + 'static {
     /// El mismo sistema de ficheros, para prestarlo a otra tarea (copiar de
     /// un servidor a otro).
     fn share(self: &Arc<Self>) -> AnyFs;
+    /// El modo sudo de esta conexión, si lo admite (solo SFTP: hace falta
+    /// el canal de órdenes de SSH). Véase [`super::sudo`].
+    fn sudo(&self) -> Option<&super::sudo::Sudo> {
+        None
+    }
     /// Se sabe que la conexión se ha perdido: no vale la pena seguir.
     fn is_closed(&self) -> bool {
         false
@@ -152,6 +157,24 @@ pub struct SftpFs {
     pub sftp: Arc<SftpSession>,
     /// La conexión de debajo, para saber si se ha perdido.
     pub handle: Option<crate::ssh::SshHandle>,
+    /// Modo sudo: mientras está encendido, otra sesión SFTP que corre como
+    /// root y por la que van todas las operaciones.
+    pub sudo: super::sudo::Sudo,
+}
+
+impl SftpFs {
+    pub fn new(sftp: Arc<SftpSession>, handle: Option<crate::ssh::SshHandle>) -> Self {
+        Self {
+            sftp,
+            handle,
+            sudo: super::sudo::Sudo::default(),
+        }
+    }
+
+    /// La sesión por la que hablar ahora: la de sudo si está encendido.
+    fn session(&self) -> Arc<SftpSession> {
+        self.sudo.session().unwrap_or_else(|| self.sftp.clone())
+    }
 }
 
 impl RemoteFs for SftpFs {
@@ -166,13 +189,17 @@ impl RemoteFs for SftpFs {
         self.handle.as_ref().is_some_and(|h| h.is_closed())
     }
 
+    fn sudo(&self) -> Option<&super::sudo::Sudo> {
+        Some(&self.sudo)
+    }
+
     async fn canonicalize(&self, path: &str) -> Result<String> {
-        Ok(self.sftp.canonicalize(path).await?.to_string())
+        Ok(self.session().canonicalize(path).await?.to_string())
     }
 
     async fn read_dir(&self, path: &str) -> Result<Vec<Entry>> {
         let mut entries = vec![];
-        for entry in self.sftp.read_dir(path).await? {
+        for entry in self.session().read_dir(path).await? {
             let name = entry.file_name().to_string();
             if name == "." || name == ".." {
                 continue;
@@ -186,34 +213,37 @@ impl RemoteFs for SftpFs {
     }
 
     async fn metadata(&self, path: &str) -> Result<Meta> {
-        Ok(Meta::from_sftp(&self.sftp.metadata(path).await?))
+        Ok(Meta::from_sftp(&self.session().metadata(path).await?))
     }
 
     async fn symlink_metadata(&self, path: &str) -> Result<Meta> {
-        Ok(Meta::from_sftp(&self.sftp.symlink_metadata(path).await?))
+        Ok(Meta::from_sftp(
+            &self.session().symlink_metadata(path).await?,
+        ))
     }
 
     async fn create_dir(&self, path: &str) -> Result<()> {
-        Ok(self.sftp.create_dir(path).await?)
+        Ok(self.session().create_dir(path).await?)
     }
 
     async fn remove_file(&self, path: &str) -> Result<()> {
-        Ok(self.sftp.remove_file(path).await?)
+        Ok(self.session().remove_file(path).await?)
     }
 
     async fn remove_dir(&self, path: &str) -> Result<()> {
-        Ok(self.sftp.remove_dir(path).await?)
+        Ok(self.session().remove_dir(path).await?)
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
-        Ok(self.sftp.rename(from, to).await?)
+        Ok(self.session().rename(from, to).await?)
     }
 
     async fn rename_over(&self, from: &str, to: &str) -> Result<()> {
         // Sin la extensión de OpenSSH, `rename` no pisa un destino.
-        if !self.sftp.posix_rename(from, to).await? {
-            let _ = self.sftp.remove_file(to).await;
-            self.sftp.rename(from, to).await?;
+        let session = self.session();
+        if !session.posix_rename(from, to).await? {
+            let _ = session.remove_file(to).await;
+            session.rename(from, to).await?;
         }
         Ok(())
     }
@@ -234,11 +264,11 @@ impl RemoteFs for SftpFs {
             mtime,
             ..FileAttributes::empty()
         };
-        Ok(self.sftp.set_metadata(path, attrs).await?)
+        Ok(self.session().set_metadata(path, attrs).await?)
     }
 
     async fn open_read(&self, path: &str, offset: u64) -> Result<File> {
-        let mut file = self.sftp.open(path).await?;
+        let mut file = self.session().open(path).await?;
         if offset > 0 {
             file.seek(std::io::SeekFrom::Start(offset)).await?;
         }
@@ -251,11 +281,14 @@ impl RemoteFs for SftpFs {
     }
 
     async fn create(&self, path: &str) -> Result<File> {
-        Ok(self.sftp.create(path).await?)
+        Ok(self.session().create(path).await?)
     }
 
     async fn append(&self, path: &str, offset: u64) -> Result<File> {
-        let mut file = self.sftp.open_with_flags(path, OpenFlags::WRITE).await?;
+        let mut file = self
+            .session()
+            .open_with_flags(path, OpenFlags::WRITE)
+            .await?;
         file.seek(std::io::SeekFrom::Start(offset)).await?;
         Ok(file)
     }
@@ -320,6 +353,10 @@ impl RemoteFs for AnyFs {
 
     fn is_closed(&self) -> bool {
         each!(self, fs => fs.is_closed())
+    }
+
+    fn sudo(&self) -> Option<&super::sudo::Sudo> {
+        each!(self, fs => fs.sudo())
     }
 
     async fn canonicalize(&self, path: &str) -> Result<String> {

@@ -170,7 +170,7 @@ impl SftpView {
             Outcome::Cancel => {}
             Outcome::Save(name) => {
                 if let Err(e) = bookmarks::save(self.bookmark_list_mut(place), path, &name) {
-                    self.message = Some((e.to_string(), true));
+                    self.message = Some(super::Notice::new(e.to_string(), true));
                 }
             }
             Outcome::Remove => {

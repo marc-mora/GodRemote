@@ -797,3 +797,93 @@ fn contents_cannot_be_compared_on_a_server_without_commands() {
     drop(client);
     drop(sftp_only);
 }
+
+/// Lo que ha fallado al borrar varios elementos: cada uno con su motivo (y
+/// los que sí se han podido borrar, contados).
+fn removals(client: &SftpClient, id: u64) -> (u32, u32, Vec<(String, String)>) {
+    let mut failures = vec![];
+    let (done, failed) = wait(client, |ev| match ev {
+        SftpEvent::FileFailed {
+            id: of,
+            path,
+            error,
+        } if of == id => {
+            failures.push((path, error));
+            None
+        }
+        SftpEvent::BatchFinished {
+            id: of,
+            done,
+            failed,
+        } if of == id => Some((done, failed)),
+        _ => None,
+    });
+    (done, failed, failures)
+}
+
+#[test]
+fn deleting_several_items_keeps_every_reason() {
+    let Some(mut env) = Env::start() else {
+        return;
+    };
+    let dir = env.folder("borrar");
+    write(&dir.join("uno.txt"), "1", OLD);
+
+    // Uno se borra; de los que no, llega el motivo de cada uno (y borrar no
+    // se detiene en el primero).
+    let id = env.id();
+    env.a
+        .cmd
+        .send(SftpCmd::RemoveMany {
+            id,
+            paths: vec![
+                (dir.join("uno.txt").display().to_string(), false),
+                (dir.join("no-existe.txt").display().to_string(), false),
+                (dir.join("tampoco").display().to_string(), true),
+            ],
+        })
+        .unwrap();
+    let (done, failed, failures) = removals(&env.a, id);
+    assert_eq!((done, failed), (1, 2), "{failures:?}");
+    assert_eq!(failures.len(), 2);
+    for (path, error) in &failures {
+        assert!(
+            path.ends_with("no-existe.txt") || path.ends_with("tampoco"),
+            "{path}"
+        );
+        assert!(!error.is_empty(), "{path}: sin motivo");
+    }
+    assert!(!dir.join("uno.txt").exists());
+
+    // Una carpeta en la que no se puede escribir (un servidor que solo deja
+    // leer: como root, los permisos del disco no detienen a nadie): fallan
+    // todos y el motivo lo dice.
+    let read_only = server(
+        env.dir.path(),
+        "solo-lectura",
+        &env.key,
+        &env.authorized,
+        &format!("Subsystem sftp {} -R\n", sftp_server()),
+    );
+    let client = connect(&env.rt, &read_only.endpoint);
+    write(&dir.join("dos.txt"), "2", OLD);
+    write(&dir.join("tres.txt"), "3", OLD);
+    let id = env.id();
+    client
+        .cmd
+        .send(SftpCmd::RemoveMany {
+            id,
+            paths: vec![
+                (dir.join("dos.txt").display().to_string(), false),
+                (dir.join("tres.txt").display().to_string(), false),
+            ],
+        })
+        .unwrap();
+    let (done, failed, failures) = removals(&client, id);
+    assert_eq!((done, failed), (0, 2), "{failures:?}");
+    for (_, error) in &failures {
+        assert!(error.to_lowercase().contains("permission"), "{error}");
+    }
+    assert!(dir.join("dos.txt").exists() && dir.join("tres.txt").exists());
+    drop(read_only);
+}

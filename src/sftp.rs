@@ -10,6 +10,7 @@ pub mod bookmarks;
 pub mod compare;
 mod copy;
 pub mod fs;
+pub mod sudo;
 
 pub use copy::RemoteTarget;
 
@@ -155,6 +156,15 @@ pub enum SftpCmd {
         path: String,
         is_dir: bool,
     },
+    /// Elimina varios elementos (una selección): uno que falle no detiene
+    /// los demás y su motivo llega en [`SftpEvent::FileFailed`]. Al acabar
+    /// se dice cuántos salieron y cuántos no ([`SftpEvent::BatchFinished`]).
+    RemoveMany {
+        id: u64,
+        /// Ruta y si es una carpeta de verdad (un enlace a carpeta se borra
+        /// como fichero, sin seguirlo).
+        paths: Vec<(String, bool)>,
+    },
     Rename {
         from: String,
         to: String,
@@ -193,6 +203,8 @@ pub enum SftpCmd {
         items: Vec<SyncItem>,
     },
     Cancel(u64),
+    /// Enciende o apaga el modo sudo del explorador (véase [`sudo`]).
+    Sudo(bool),
     /// Entrega la conexión SSH sobre la que va esta sesión, para quien
     /// quiera abrir otro canal sobre ella (el editor de ficheros).
     Share(oneshot::Sender<SshHandle>),
@@ -257,12 +269,21 @@ pub enum SftpEvent {
         id: u64,
         result: Result<SyncScan, String>,
     },
-    /// Un fichero de una copia entre servidores no se ha podido copiar; la
-    /// copia sigue con los demás.
+    /// Un elemento de una operación sobre varios (copiar, eliminar…) no se
+    /// ha podido hacer; la operación sigue con los demás. El motivo ya
+    /// viene saneado ([`shown_error`]): es texto del servidor.
     FileFailed {
         id: u64,
         path: String,
         error: String,
+    },
+    /// Una operación sobre varios elementos ha terminado: cuántos salieron
+    /// bien y cuántos no (los motivos han llegado antes en
+    /// [`SftpEvent::FileFailed`]).
+    BatchFinished {
+        id: u64,
+        done: u32,
+        failed: u32,
     },
     /// Resultado de [`SftpCmd::Checksums`].
     Checksummed {
@@ -270,6 +291,12 @@ pub enum SftpEvent {
         result: Result<compare::Checksums, String>,
     },
     Error(String),
+    /// Cómo ha quedado el modo sudo tras pedir encenderlo o apagarlo.
+    Sudo {
+        on: bool,
+        /// Por qué no se ha podido encender.
+        error: Option<String>,
+    },
     SaveSecrets(Vec<(String, String)>),
     Closed(Option<String>),
     /// Lo que admite esta conexión (si no llega, todo: es SFTP).
@@ -313,6 +340,36 @@ pub struct SftpClient {
     pub cmd: mpsc::UnboundedSender<SftpCmd>,
     pub events: std::sync::mpsc::Receiver<SftpEvent>,
 }
+
+/// Lo que se le dice al usuario de un error, listo para enseñarlo. Los
+/// mensajes vienen del servidor, así que no son de fiar: se les quitan los
+/// caracteres de control y los que invierten la escritura, y se recortan
+/// (véase [`crate::containers::shown`]).
+///
+/// Además se quita lo que ya se ha dicho: el error de una operación de SFTP
+/// lleva el código de estado y el texto que manda el servidor, que suelen
+/// ser el mismo («Permission denied: Permission denied»), y una causa puede
+/// repetir la de más adentro. Se mira trozo a trozo, no solo causa a causa.
+pub fn shown_error(error: &anyhow::Error) -> String {
+    let mut parts: Vec<String> = vec![];
+    for cause in error.chain() {
+        for part in cause.to_string().split(": ") {
+            let part = part.trim();
+            if !part.is_empty() && !parts.iter().any(|seen| seen == part) {
+                parts.push(part.to_string());
+            }
+        }
+    }
+    shown_text(&parts.join(": "))
+}
+
+/// Lo mismo para un texto que ya viene hecho.
+pub fn shown_text(text: &str) -> String {
+    crate::containers::shown(text, MAX_SHOWN_ERROR)
+}
+
+/// Cuánto de un mensaje del servidor se enseña.
+const MAX_SHOWN_ERROR: usize = 300;
 
 /// Une una ruta remota (POSIX) con un nombre.
 pub fn join_remote(dir: &str, name: &str) -> String {
@@ -786,10 +843,7 @@ async fn run(
 
     emit(SftpEvent::Status(tr("Iniciando SFTP…").into()));
     let sftp = Arc::new(open_session(&handle).await?);
-    let fs = Arc::new(fs::SftpFs {
-        sftp: sftp.clone(),
-        handle: Some(handle.clone()),
-    });
+    let fs = Arc::new(fs::SftpFs::new(sftp.clone(), Some(handle.clone())));
     let ssh = SshParts {
         handle: handle.clone(),
         prompter: prompter.clone(),
@@ -836,7 +890,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo listar {path}: {error}",
                     path,
-                    error = format!("{e:#}")
+                    error = shown_error(&e)
                 ))),
             },
             SftpCmd::Mkdir(path) => match fs.create_dir(path.as_str()).await {
@@ -844,7 +898,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo crear {path}: {e}",
                     path,
-                    e
+                    e = shown_error(&e)
                 ))),
             },
             SftpCmd::Remove { path, is_dir } => {
@@ -858,13 +912,43 @@ pub(crate) async fn serve<F: RemoteFs>(
                     Err(e) => emit(SftpEvent::Error(trf!(
                         "No se pudo eliminar {path}: {error}",
                         path,
-                        error = format!("{e:#}")
+                        error = shown_error(&e)
                     ))),
                 }
             }
+            SftpCmd::RemoveMany { id, paths } => {
+                let (mut done, mut failed) = (0, 0);
+                for (path, is_dir) in paths {
+                    let res = if is_dir {
+                        remove_dir_all(&*fs, &path).await
+                    } else {
+                        fs.remove_file(path.as_str()).await
+                    };
+                    match res {
+                        Ok(()) => done += 1,
+                        Err(e) => {
+                            failed += 1;
+                            // Con un destino sin permisos fallaría cada
+                            // elemento: se cuentan todos y se detallan los
+                            // primeros.
+                            if failed as usize <= MAX_REPORTED_FAILURES {
+                                emit(SftpEvent::FileFailed {
+                                    id,
+                                    path,
+                                    error: shown_error(&e),
+                                });
+                            }
+                        }
+                    }
+                }
+                emit(SftpEvent::BatchFinished { id, done, failed });
+            }
             SftpCmd::Rename { from, to } => match fs.rename(from.as_str(), to.as_str()).await {
                 Ok(()) => emit(SftpEvent::Done(trf!("Renombrado a {to}", to))),
-                Err(e) => emit(SftpEvent::Error(trf!("No se pudo renombrar: {e}", e))),
+                Err(e) => emit(SftpEvent::Error(trf!(
+                    "No se pudo renombrar: {e}",
+                    e = shown_error(&e)
+                ))),
             },
             SftpCmd::Chmod {
                 path,
@@ -885,12 +969,36 @@ pub(crate) async fn serve<F: RemoteFs>(
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudieron cambiar los permisos de {path}: {error}",
                     path,
-                    error = format!("{e:#}")
+                    error = shown_error(&e)
                 ))),
             },
             SftpCmd::Cancel(id) => {
                 if let Some(flag) = cancels.lock().unwrap().get(&id) {
                     flag.store(true, Ordering::Relaxed);
+                }
+            }
+            SftpCmd::Sudo(on) => {
+                // Hace falta el canal de órdenes de SSH y, por tanto, una
+                // conexión SFTP: en FTP ni se ofrece.
+                match (fs.sudo(), &ssh) {
+                    (Some(sudo), Some(ssh)) if on => {
+                        let result = sudo.turn_on(&ssh.handle, &ssh.prompter).await;
+                        emit(SftpEvent::Sudo {
+                            on: result.is_ok(),
+                            error: result.err().map(|e| shown_error(&e)),
+                        });
+                    }
+                    (Some(sudo), _) => {
+                        sudo.turn_off().await;
+                        emit(SftpEvent::Sudo {
+                            on: false,
+                            error: None,
+                        });
+                    }
+                    _ => emit(SftpEvent::Sudo {
+                        on: false,
+                        error: Some(unsupported()),
+                    }),
                 }
             }
             SftpCmd::Share(reply) => {
@@ -1175,7 +1283,7 @@ impl Transfer {
         cancels.lock().unwrap().remove(&self.id);
         emit(SftpEvent::TransferFinished {
             id: self.id,
-            error: result.err().map(|e| format!("{e:#}")),
+            error: result.err().map(|e| shown_error(&e)),
             stats: *self.stats.lock().unwrap(),
         });
     }
@@ -1208,7 +1316,7 @@ impl Transfer {
             (self.emit)(SftpEvent::FileFailed {
                 id: self.id,
                 path: path.to_string(),
-                error: format!("{error:#}"),
+                error: shown_error(error),
             });
         }
     }
@@ -1898,6 +2006,44 @@ mod tests {
         assert_eq!(parent_remote("/home"), "/");
         assert_eq!(parent_remote("/"), "/");
         assert_eq!(parent_remote("/a/b/"), "/a");
+    }
+
+    /// Lo que escribe un servidor acaba a la vista del usuario: se recorta,
+    /// se le quitan los caracteres de control y los que invierten la
+    /// escritura, y no se repite la misma causa dos veces.
+    #[test]
+    fn what_the_server_says_is_cut_down_before_being_shown() {
+        use anyhow::{Context, anyhow};
+
+        // Un error cuyo texto es el de su causa se dice una sola vez.
+        let repeated = anyhow!("Permission denied").context("Permission denied");
+        assert_eq!(shown_error(&repeated), "Permission denied");
+        // Y lo mismo cuando la repetición viene dentro de un solo mensaje:
+        // así los manda `russh_sftp` («código: lo que diga el servidor»).
+        let from_sftp = anyhow!("Permission denied: Permission denied");
+        assert_eq!(shown_error(&from_sftp), "Permission denied");
+        assert_eq!(
+            shown_error(&anyhow!("No such file: no existe").context("No se pudo eliminar /srv/x")),
+            "No se pudo eliminar /srv/x: No such file: no existe"
+        );
+        // Y una cadena de verdad se mantiene entera, de fuera adentro.
+        let chain = anyhow!("Permission denied").context("No se pudo abrir /srv/x");
+        assert_eq!(
+            shown_error(&chain),
+            "No se pudo abrir /srv/x: Permission denied"
+        );
+
+        // Caracteres de control y de los que invierten la escritura.
+        let nasty: anyhow::Result<()> = Err(anyhow!("gpj.\u{202e}exe\u{7}\nborrado"));
+        let said = shown_error(&nasty.context("No se pudo copiar").unwrap_err());
+        assert!(!said.contains('\u{202e}'), "{said}");
+        assert!(!said.chars().any(char::is_control), "{said}");
+        assert!(said.starts_with("No se pudo copiar: "), "{said}");
+
+        // Y un mensaje larguísimo se corta.
+        let long = shown_error(&anyhow!("{}", "x".repeat(5_000)));
+        assert_eq!(long.chars().count(), MAX_SHOWN_ERROR + 1);
+        assert!(long.ends_with('…'), "{long}");
     }
 
     #[test]

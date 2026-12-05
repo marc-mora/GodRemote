@@ -5,10 +5,15 @@
 mod bookmarks;
 mod compare;
 mod ftp;
+mod issues;
 mod panes;
+mod select;
+mod sudo;
 
+use issues::Issues;
 pub use panes::PaneHost;
 use panes::{HostPicker, LeftHost, PaneDrag, Place, RemotePane};
+use select::{Mods, Selection};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -74,6 +79,18 @@ struct TransferRow {
 }
 
 impl TransferRow {
+    /// Los fallos de esta transferencia, para enseñarlos.
+    fn failures(&self, stats: &TransferStats) -> Issues {
+        if stats.failed == 0 {
+            return Issues::default();
+        }
+        Issues::new(
+            tr("No se han podido copiar:").to_string(),
+            self.issues.clone(),
+            stats.failed,
+        )
+    }
+
     fn new(id: u64, kind: TransferKind, label: String, batch: u64) -> Self {
         Self {
             id,
@@ -233,6 +250,25 @@ pub struct Requests {
 /// Acción diferida al cerrar un diálogo.
 type AfterDialog = Box<dyn FnOnce(&mut SftpView)>;
 
+/// El aviso de la barra de abajo: su texto y, si algo ha fallado, el motivo
+/// de cada fichero (véase [`issues`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Notice {
+    text: String,
+    is_error: bool,
+    issues: Issues,
+}
+
+impl Notice {
+    fn new(text: String, is_error: bool) -> Self {
+        Self {
+            text,
+            is_error,
+            issues: Issues::default(),
+        }
+    }
+}
+
 pub struct SftpView {
     /// El panel de la derecha: el servidor de la pestaña.
     remote: RemotePane,
@@ -250,7 +286,7 @@ pub struct SftpView {
     local_path: PathBuf,
     local_edit: String,
     local_entries: Vec<LocalEntry>,
-    local_sel: BTreeSet<String>,
+    local_sel: Selection,
     local_error: Option<String>,
     transfers: Vec<TransferRow>,
     batches: HashMap<u64, Batch>,
@@ -261,7 +297,12 @@ pub struct SftpView {
     conflicts: VecDeque<Conflict>,
     /// Casilla «hacer lo mismo con los demás» de esa pregunta.
     conflict_all: bool,
-    message: Option<(String, bool)>,
+    message: Option<Notice>,
+    /// Fallos de una operación a la vista en su ventana.
+    issues: Option<Issues>,
+    /// Eliminaciones de varios elementos en marcha, con los fallos que van
+    /// llegando.
+    removals: HashMap<u64, Vec<(String, String)>>,
     show_hidden: bool,
     pub secrets_to_save: Vec<(String, String)>,
     /// Ficheros remotos abiertos en un editor local.
@@ -286,6 +327,11 @@ pub struct SftpView {
     /// Orden y filtro de cada lista (este equipo, el servidor de la
     /// izquierda y el de la derecha).
     views: [ListView; 3],
+    /// Panel en el que se está trabajando: el último que se pulsó. `Ctrl+A`
+    /// y Escape van a su lista.
+    focus: Place,
+    /// Teclas de este fotograma para la lista con el foco.
+    keys: Keys,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -363,6 +409,18 @@ struct ListAction {
     activated: Option<(String, bool)>,
     /// Orden del menú contextual sobre la entrada con ese nombre.
     menu: Option<(String, MenuCmd)>,
+    /// Se ha pulsado o arrastrado en la lista: es la que manda ahora para
+    /// `Ctrl+A` y Escape.
+    touched: bool,
+}
+
+/// Teclas que llegan a la lista del panel en el que se está trabajando.
+#[derive(Default, Clone, Copy)]
+struct Keys {
+    /// `Ctrl+A`: marcar todo lo que se ve.
+    all: bool,
+    /// Escape: desmarcar.
+    none: bool,
 }
 
 /// Lo que ofrece el menú contextual de una lista.
@@ -443,12 +501,12 @@ fn list_header(ui: &mut egui::Ui, view: &mut ListView) {
 /// Deja en la lista lo que pasa el filtro, en su orden (las carpetas,
 /// siempre primero). Lo seleccionado que no se ve deja de estarlo: una
 /// transferencia no debe llevarse lo que no está a la vista.
-fn arrange(rows: &mut Vec<Row<'_>>, view: &ListView, selection: &mut BTreeSet<String>) {
+fn arrange(rows: &mut Vec<Row<'_>>, view: &ListView, selection: &mut Selection) {
     let needle = crate::palette::normalize(view.filter.trim());
     if !needle.is_empty() {
         rows.retain(|row| crate::palette::normalize(row.name).contains(&needle));
         let shown: BTreeSet<&str> = rows.iter().map(|row| row.name).collect();
-        selection.retain(|name| shown.contains(name.as_str()));
+        selection.retain(|name| shown.contains(name));
     }
     let by_name = |a: &Row<'_>, b: &Row<'_>| {
         a.name
@@ -482,18 +540,56 @@ struct Row<'a> {
 }
 
 /// La lista de ficheros de un panel. Las entradas se pueden arrastrar al
-/// otro panel (lo seleccionado, o la entrada si no lo estaba).
+/// otro panel (lo seleccionado, o la entrada si no lo estaba); arrastrar por
+/// el hueco, en cambio, dibuja un rectángulo y marca lo que toca (véase
+/// [`select`]).
 fn file_list(
     ui: &mut egui::Ui,
     id: &str,
     rows: &[Row<'_>],
-    selection: &mut BTreeSet<String>,
+    selection: &mut Selection,
     menu: &ListMenu,
     place: Place,
+    keys: Keys,
 ) -> ListAction {
     let mut action = ListAction::default();
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
     let list_id = ui.scope_id().with(id);
+    let shown: Vec<&str> = rows.iter().map(|row| row.name).collect();
+    if keys.all {
+        selection.all(&shown);
+    } else if keys.none {
+        selection.clear();
+    }
+    // El hueco de la lista: arrastrar por él dibuja el rectángulo de
+    // selección y un clic desmarca. Se registra antes que las filas, así
+    // que ellas quedan por encima y conservan su arrastre (soltarlas en el
+    // otro panel sigue transfiriéndolas).
+    let area = ui.available_rect_before_wrap();
+    // (El identificador va con un número: los de las filas son su nombre,
+    // y un fichero podría llamarse como esto.)
+    let gap = ui.interact(area, list_id.with(0u8), egui::Sense::click_and_drag());
+    let mods = ui.input(Mods::of);
+    if gap.drag_started()
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
+    {
+        selection.band_start(pos, mods);
+    }
+    if gap.clicked() {
+        selection.clear();
+    }
+    action.touched |= gap.clicked() || gap.drag_started();
+    // El rectángulo de este fotograma (acotado a la lista: lo que no se ve
+    // no se marca).
+    let band = match (selection.banding(), ui.ctx().pointer_latest_pos()) {
+        (true, Some(pos)) if gap.dragged() => selection.band_rect(pos).map(|r| r.intersect(area)),
+        _ => None,
+    };
+    if band.is_some() {
+        ui.ctx().request_repaint();
+    }
+    // Lo que toca el rectángulo, en el orden en que se ve.
+    let mut touched: Vec<&str> = vec![];
     egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
@@ -512,6 +608,9 @@ fn file_list(
                 // entrada aunque la lista se desplace o se actualice.
                 let response =
                     ui.interact(rect, list_id.with(row.name), egui::Sense::click_and_drag());
+                if band.is_some_and(|band| band.intersects(rect)) {
+                    touched.push(row.name);
+                }
                 if selected {
                     ui.painter()
                         .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
@@ -573,31 +672,25 @@ fn file_list(
                     // Se arrastra lo seleccionado; si la entrada no lo
                     // estaba, pasa a serlo ella sola.
                     if !selected {
-                        selection.clear();
-                        selection.insert(row.name.to_string());
+                        selection.only(row.name);
                     }
+                    action.touched = true;
                     response.dnd_set_drag_payload(PaneDrag {
                         from: place,
-                        names: selection.iter().cloned().collect(),
+                        names: selection.names(),
                     });
                 }
                 if response.double_clicked() {
                     action.activated = Some((row.name.to_string(), row.is_dir));
+                    action.touched = true;
                 } else if response.clicked() {
-                    let multi = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-                    if multi {
-                        if !selection.remove(row.name) {
-                            selection.insert(row.name.to_string());
-                        }
-                    } else {
-                        selection.clear();
-                        selection.insert(row.name.to_string());
-                    }
-                } else if response.secondary_clicked() && !selected {
+                    selection.clicked(&shown, row.name, mods);
+                    action.touched = true;
+                } else if response.secondary_clicked() {
                     // El menú actúa sobre la selección: la entrada pulsada
                     // pasa a serlo si no formaba parte de ella.
-                    selection.clear();
-                    selection.insert(row.name.to_string());
+                    selection.right_clicked(row.name);
+                    action.touched = true;
                 }
                 response.context_menu(|ui| {
                     let mut item = |ui: &mut egui::Ui, text: &str, cmd: MenuCmd| {
@@ -638,6 +731,15 @@ fn file_list(
                 }
             }
         });
+    match band {
+        Some(band) => {
+            selection.band_touches(&touched);
+            select::paint_band(ui, band);
+        }
+        // Se ha soltado el ratón (o se ha ido): lo marcado se queda.
+        None if selection.banding() => selection.band_end(),
+        None => {}
+    }
     action
 }
 
@@ -654,7 +756,7 @@ impl SftpView {
             local_edit: local_path.display().to_string(),
             local_path,
             local_entries: vec![],
-            local_sel: BTreeSet::new(),
+            local_sel: Selection::default(),
             local_error: None,
             transfers: vec![],
             batches: HashMap::new(),
@@ -663,6 +765,8 @@ impl SftpView {
             conflicts: VecDeque::new(),
             conflict_all: false,
             message: None,
+            issues: None,
+            removals: HashMap::new(),
             show_hidden: false,
             secrets_to_save: vec![],
             edited: vec![],
@@ -676,6 +780,8 @@ impl SftpView {
             requests: Requests::default(),
             compare: None,
             views: Default::default(),
+            focus: Place::Right,
+            keys: Keys::default(),
         };
         view.refresh_local();
         view
@@ -693,7 +799,7 @@ impl SftpView {
 
     /// Un aviso en la barra de mensajes de la vista.
     pub fn notify(&mut self, message: String, is_error: bool) {
-        self.message = Some((message, is_error));
+        self.message = Some(Notice::new(message, is_error));
     }
 
     /// Pide a la tarea SFTP su conexión SSH, para que el editor integrado
@@ -747,7 +853,7 @@ impl SftpView {
                 path = dir.display(),
                 error = e
             );
-            self.message = Some((msg, true));
+            self.message = Some(Notice::new(msg, true));
             return;
         }
         let local = dir.join(safe);
@@ -905,7 +1011,7 @@ impl SftpView {
             }
         }
         let names: BTreeSet<&str> = self.local_entries.iter().map(|e| e.name.as_str()).collect();
-        self.local_sel.retain(|n| names.contains(n.as_str()));
+        self.local_sel.retain(|n| names.contains(n));
     }
 
     fn go_local(&mut self, path: PathBuf) {
@@ -924,7 +1030,7 @@ impl SftpView {
                     path = path.display(),
                     error = e
                 );
-                self.message = Some((msg, true));
+                self.message = Some(Notice::new(msg, true));
             }
         }
     }
@@ -1015,7 +1121,7 @@ impl SftpView {
                 }
             }
             SftpEvent::Done(msg) => {
-                self.message = Some((msg, false));
+                self.message = Some(Notice::new(msg, false));
                 refresh.insert(from);
             }
             SftpEvent::Progress {
@@ -1087,6 +1193,23 @@ impl SftpView {
             SftpEvent::FileFailed { id, path, error } => {
                 if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
                     t.issues.push((path, error));
+                } else if let Some(failures) = self.removals.get_mut(&id) {
+                    failures.push((path, error));
+                }
+            }
+            SftpEvent::BatchFinished { id, done, failed } => {
+                if let Some(failures) = self.removals.remove(&id) {
+                    let issues = Issues::new(
+                        tr("No se han podido eliminar:").to_string(),
+                        failures,
+                        failed,
+                    );
+                    self.message = Some(Notice {
+                        text: removed_text(done, failed, issues.only_reason()),
+                        is_error: failed > 0 && done == 0,
+                        issues,
+                    });
+                    refresh.insert(from);
                 }
             }
             SftpEvent::Checksummed { id, result } => {
@@ -1098,8 +1221,9 @@ impl SftpView {
                 if let Some(pane) = self.pane_mut(from) {
                     pane.failed();
                 }
-                self.message = Some((e, true));
+                self.message = Some(Notice::new(e, true));
             }
+            SftpEvent::Sudo { on, error } => self.sudo_answered(from, on, error),
             SftpEvent::SaveSecrets(s) => self.secrets_to_save.extend(s),
             SftpEvent::Closed(err) => {
                 match from {
@@ -1198,7 +1322,7 @@ impl SftpView {
                         "No se puede subir {path}: no tiene nombre",
                         path = path.display()
                     );
-                    self.message = Some((msg, true));
+                    self.message = Some(Notice::new(msg, true));
                 }
             }
         }
@@ -1404,6 +1528,34 @@ impl SftpView {
         });
     }
 
+    /// Elimina la selección de un panel. Con un solo elemento se manda la
+    /// orden de siempre (el aviso dice su nombre); con varios, una sola
+    /// orden que no se detiene en el primer fallo y guarda cada motivo.
+    fn remove(&mut self, place: Place, names: Vec<(String, bool)>) {
+        let id = self.new_id();
+        let Some(pane) = self.pane_mut(place) else {
+            return;
+        };
+        let paths: Vec<(String, bool)> = names
+            .into_iter()
+            .map(|(name, is_dir)| (join_remote(&pane.path, &name), is_dir))
+            .collect();
+        let cmd = match &paths[..] {
+            [] => return,
+            [(path, is_dir)] => SftpCmd::Remove {
+                path: path.clone(),
+                is_dir: *is_dir,
+            },
+            _ => SftpCmd::RemoveMany { id, paths },
+        };
+        let many = matches!(cmd, SftpCmd::RemoveMany { .. });
+        let _ = pane.client.cmd.send(cmd);
+        pane.sel.clear();
+        if many {
+            self.removals.insert(id, vec![]);
+        }
+    }
+
     fn confirm_delete(&mut self, place: Place) {
         let Some(pane) = self.pane(place) else {
             return;
@@ -1455,6 +1607,7 @@ impl SftpView {
 
         let area = ui.max_rect();
         let dragging = self.accept_drops(ui);
+        self.keys = self.read_keys(ui);
 
         // --- Ficheros en edición y cola de transferencias (abajo) ----------
         if !self.edited.is_empty() {
@@ -1466,15 +1619,20 @@ impl SftpView {
                 .default_size(110.0)
                 .show(ui, |ui| self.transfers_ui(ui));
         }
-        if let Some((msg, is_error)) = self.message.clone() {
+        if let Some(notice) = self.message.clone() {
             egui::Panel::bottom("sftp_message").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let color = if is_error {
+                    let color = if notice.is_error {
                         ui.visuals().error_fg_color
                     } else {
                         ui.visuals().weak_text_color()
                     };
-                    ui.colored_label(color, msg);
+                    let text = RichText::new(&notice.text).color(color);
+                    if notice.issues.is_empty() {
+                        ui.label(text);
+                    } else if clickable_issues(ui, text, &notice.issues) {
+                        self.issues = Some(notice.issues.clone());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").clicked() {
                             self.message = None;
@@ -1482,6 +1640,11 @@ impl SftpView {
                     });
                 });
             });
+        }
+        if let Some(issues) = &self.issues
+            && !issues::window(ui.ctx(), issues)
+        {
+            self.issues = None;
         }
 
         // --- Paneles ------------------------------------------------------
@@ -1505,6 +1668,39 @@ impl SftpView {
         self.plain_warning_ui(ui.ctx(), Place::Left);
         if dragging {
             self.drop_hint(ui, area);
+        }
+    }
+
+    /// `Ctrl+A` (marcar todo) y Escape (desmarcar) para la lista del panel
+    /// en el que se esté trabajando. No se tocan si hay un diálogo delante,
+    /// si se está comparando o si lo que se está escribiendo es texto (el
+    /// filtro, la ruta): allí significan otra cosa.
+    fn read_keys(&self, ui: &egui::Ui) -> Keys {
+        let busy = self.dialog.is_some()
+            || !self.conflicts.is_empty()
+            || self.compare.is_some()
+            || ui.ctx().memory(|m| m.focused().is_some());
+        if busy {
+            return Keys::default();
+        }
+        Keys {
+            all: ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)),
+            none: ui.input(|i| i.key_pressed(egui::Key::Escape)),
+        }
+    }
+
+    /// Las teclas van a la lista de ese panel solo si es la que manda. Si
+    /// el panel izquierdo ha cambiado de lo que enseña, las recoge el que
+    /// esté ahora.
+    fn keys_for(&self, place: Place) -> Keys {
+        let focus = match self.focus {
+            Place::Right => Place::Right,
+            _ => self.left_place(),
+        };
+        if focus == place {
+            self.keys
+        } else {
+            Keys::default()
         }
     }
 
@@ -1578,7 +1774,7 @@ impl SftpView {
         ui.horizontal(|ui| {
             self.left_selector(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let names: Vec<String> = self.local_sel.iter().cloned().collect();
+                let names: Vec<String> = self.local_sel.names();
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(tr("Subir ➡")))
                     .on_hover_text(tr("Subir la selección a la carpeta remota"))
@@ -1671,6 +1867,7 @@ impl SftpView {
             edit: false,
             other_server: false,
         };
+        let keys = self.keys_for(Place::Local);
         let action = file_list(
             ui,
             "local_list",
@@ -1678,7 +1875,11 @@ impl SftpView {
             &mut self.local_sel,
             &menu,
             Place::Local,
+            keys,
         );
+        if action.touched {
+            self.focus = Place::Local;
+        }
         if let Some((name, is_dir)) = action.activated {
             if is_dir {
                 self.go_local(self.local_path.join(name));
@@ -1688,7 +1889,7 @@ impl SftpView {
         }
         if action.menu.is_some() {
             // El menú local solo tiene «Subir».
-            self.request_transfer(true, self.local_sel.iter().cloned().collect());
+            self.request_transfer(true, self.local_sel.names());
         }
         self.drop_zone(ui, &zone, Place::Local);
     }
@@ -1735,7 +1936,8 @@ impl SftpView {
         };
         let features = pane.features;
         let loading = pane.loading;
-        let names: Vec<String> = pane.sel.iter().cloned().collect();
+        let sudo_state = pane.sudo;
+        let names: Vec<String> = pane.sel.names();
         let one = (names.len() == 1).then(|| names[0].clone());
         let one_file = one
             .as_ref()
@@ -1756,6 +1958,7 @@ impl SftpView {
             if loading {
                 ui.spinner();
             }
+            sudo::badge(ui, sudo_state);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
@@ -1857,6 +2060,7 @@ impl SftpView {
             {
                 self.confirm_delete(place);
             }
+            self.sudo_button(ui, place);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(path) = self.bookmark_buttons(ui, place)
                     && let Some(pane) = self.pane_mut(place)
@@ -1885,6 +2089,7 @@ impl SftpView {
             // el otro servidor.
             other_server: right && other == Place::Local,
         };
+        let keys = self.keys_for(place);
         let Some(pane) = self.pane_mut(place) else {
             return;
         };
@@ -1903,8 +2108,8 @@ impl SftpView {
             .collect();
         arrange(&mut rows, &view, &mut pane.sel);
         let list_id = if right { "remote_list" } else { "left_list" };
-        let action = file_list(ui, list_id, &rows, &mut pane.sel, &menu, place);
-        let selection: Vec<String> = pane.sel.iter().cloned().collect();
+        let action = file_list(ui, list_id, &rows, &mut pane.sel, &menu, place, keys);
+        let selection: Vec<String> = pane.sel.names();
         if let Some((name, is_dir)) = action.activated {
             if is_dir {
                 pane.list(join_remote(&pane.path, &name));
@@ -1936,6 +2141,9 @@ impl SftpView {
             Some((name, MenuCmd::Permissions)) => self.open_permissions(place, &name),
             Some((_, MenuCmd::Delete)) => self.confirm_delete(place),
             None => {}
+        }
+        if action.touched {
+            self.focus = place;
         }
         self.drop_zone(ui, &zone, place);
     }
@@ -1993,6 +2201,7 @@ impl SftpView {
             });
         });
         let mut cancel = None;
+        let mut show = None;
         egui::ScrollArea::vertical()
             .id_salt("transfer_list")
             .auto_shrink([false, false])
@@ -2037,10 +2246,16 @@ impl SftpView {
                                 } else {
                                     crate::theme::ok_color()
                                 };
-                                let label =
-                                    ui.colored_label(color, finished_text(t.kind, t.done, stats));
-                                if !t.issues.is_empty() {
-                                    label.on_hover_ui(|ui| issues_ui(ui, t, stats));
+                                let issues = t.failures(stats);
+                                let text =
+                                    finished_text(t.kind, t.done, stats, issues.only_reason());
+                                let text = RichText::new(text).color(color);
+                                // Con fallos, el resultado se puede pulsar
+                                // para ver cada fichero y su motivo.
+                                if issues.is_empty() {
+                                    ui.label(text);
+                                } else if clickable_issues(ui, text, &issues) {
+                                    show = Some(issues);
                                 }
                             }
                             TransferState::Failed(e) => {
@@ -2055,6 +2270,9 @@ impl SftpView {
             });
         if let Some(id) = cancel {
             self.cancel(id);
+        }
+        if show.is_some() {
+            self.issues = show;
         }
     }
 
@@ -2185,7 +2403,7 @@ impl SftpView {
                                         Ok(()) => this.refresh_local(),
                                         Err(e) => {
                                             let msg = trf!("No se pudo crear: {error}", error = e);
-                                            this.message = Some((msg, true))
+                                            this.message = Some(Notice::new(msg, true))
                                         }
                                     }
                                 }
@@ -2270,18 +2488,7 @@ impl SftpView {
                             .clicked()
                         {
                             let (place, names) = (*place, names.clone());
-                            after = Some(Box::new(move |this| {
-                                let Some(pane) = this.pane_mut(place) else {
-                                    return;
-                                };
-                                for (name, is_dir) in names {
-                                    let _ = pane.client.cmd.send(SftpCmd::Remove {
-                                        path: join_remote(&pane.path, &name),
-                                        is_dir,
-                                    });
-                                }
-                                pane.sel.clear();
-                            }));
+                            after = Some(Box::new(move |this| this.remove(place, names)));
                             close = true;
                         }
                         if ui.button(tr("Cancelar")).clicked() {
@@ -2477,7 +2684,12 @@ impl SftpView {
 
 /// Texto de una transferencia terminada: lo principal y, separado por
 /// comas, lo que haya que añadir.
-fn finished_text(kind: TransferKind, done: u64, stats: &TransferStats) -> String {
+fn finished_text(
+    kind: TransferKind,
+    done: u64,
+    stats: &TransferStats,
+    reason: Option<&str>,
+) -> String {
     let mut parts = vec![match kind {
         TransferKind::ToLeft | TransferKind::ToRight
             if stats.copied == 0 && stats.skipped == 0 && stats.failed > 0 =>
@@ -2514,27 +2726,47 @@ fn finished_text(kind: TransferKind, done: u64, stats: &TransferStats) -> String
         ));
     }
     if stats.failed > 0 {
-        parts.push(counted(
-            stats.failed,
-            mark!("{n} con error"),
-            mark!("{n} con errores"),
-        ));
+        parts.push(failures_text(stats.failed, reason));
     }
     parts.join(", ")
 }
 
-/// Ficheros que no se pudieron copiar, al pasar el ratón por el resultado.
-fn issues_ui(ui: &mut egui::Ui, row: &TransferRow, stats: &TransferStats) {
-    ui.set_max_width(560.0);
-    ui.strong(tr("No se han podido copiar:"));
-    const SHOWN: usize = 15;
-    for (path, error) in row.issues.iter().take(SHOWN) {
-        ui.label(RichText::new(path).monospace());
-        ui.label(RichText::new(error).weak());
+/// «Eliminados 3 elementos» y, si algo ha fallado, cuántos y por qué.
+fn removed_text(done: u32, failed: u32, reason: Option<&str>) -> String {
+    let mut parts = vec![if done == 0 && failed > 0 {
+        tr("No se ha eliminado nada").to_string()
+    } else {
+        counted(
+            done,
+            mark!("Eliminado {n} elemento"),
+            mark!("Eliminados {n} elementos"),
+        )
+    }];
+    if failed > 0 {
+        parts.push(failures_text(failed, reason));
     }
-    let more = (stats.failed as usize).saturating_sub(SHOWN.min(row.issues.len()));
-    if more > 0 {
-        ui.label(trf!("…y {n} más", n = more));
+    parts.join(", ")
+}
+
+/// Un aviso con fallos: subrayado para que se vea que se puede pulsar, con
+/// los primeros motivos al pasar el ratón. `true` si se ha pulsado.
+fn clickable_issues(ui: &mut egui::Ui, text: RichText, issues: &Issues) -> bool {
+    let label = egui::Label::new(text.underline()).sense(egui::Sense::click());
+    ui.add(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            ui.set_max_width(560.0);
+            issues.list_ui(ui, 6);
+            ui.label(RichText::new(tr("Púlsalo para ver la lista entera")).weak());
+        })
+        .clicked()
+}
+
+/// «1 con error: no se puede escribir» o «4 con errores».
+fn failures_text(failed: u32, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) if failed == 1 => trf!("1 con error: {motivo}", motivo = reason),
+        _ => counted(failed, mark!("{n} con error"), mark!("{n} con errores")),
     }
 }
 
@@ -2975,17 +3207,33 @@ mod tests {
         }
 
         fn click_at(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
+            self.click_at_with(pos, button, egui::Modifiers::NONE);
+        }
+
+        fn click_at_with(
+            &mut self,
+            pos: egui::Pos2,
+            button: egui::PointerButton,
+            modifiers: egui::Modifiers,
+        ) {
             // Separado del clic anterior, para que no cuente como doble.
             self.time += 1.0;
-            let press = |pressed| egui::Event::PointerButton {
+            let press = move |pressed| egui::Event::PointerButton {
                 pos,
                 button,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
             };
-            self.frame_with(|i| i.events.push(egui::Event::PointerMoved(pos)));
+            self.frame_with(|i| {
+                i.events.push(egui::Event::ModifiersChanged(modifiers));
+                i.events.push(egui::Event::PointerMoved(pos));
+            });
             self.frame_with(|i| i.events.push(press(true)));
             self.frame_with(|i| i.events.push(press(false)));
+            self.frame_with(|i| {
+                let none = egui::Modifiers::NONE;
+                i.events.push(egui::Event::ModifiersChanged(none));
+            });
             self.settle();
         }
 
@@ -3599,7 +3847,7 @@ mod tests {
             deleted,
             failed: 0,
         };
-        let text = |kind, done, stats| finished_text(kind, done, &stats);
+        let text = |kind, done, stats| finished_text(kind, done, &stats, None);
         use TransferKind::*;
         assert_eq!(
             text(Upload, 2048, stats(2048, 1, 0, 0, 0)),
@@ -3729,20 +3977,34 @@ mod tests {
 
         /// Arrastra con el ratón de un punto a otro.
         fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.drag_with(from, to, egui::Modifiers::NONE);
+        }
+
+        /// Lo mismo con unas teclas pulsadas (Ctrl, Mayús).
+        fn drag_with(&mut self, from: egui::Pos2, to: egui::Pos2, modifiers: egui::Modifiers) {
             self.time += 1.0;
-            let press = |pos, pressed| egui::Event::PointerButton {
+            let press = move |pos, pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
             };
-            self.frame_with(|i| i.events.push(egui::Event::PointerMoved(from)));
-            self.frame_with(|i| i.events.push(press(from, true)));
+            let step_to = |h: &mut Self, event: egui::Event| {
+                h.frame_with(|i| i.events.push(event));
+            };
+            self.frame_with(|i| i.events.push(egui::Event::ModifiersChanged(modifiers)));
+            step_to(self, egui::Event::PointerMoved(from));
+            step_to(self, press(from, true));
             for step in 1..=10 {
                 let pos = from + (to - from) * (step as f32 / 10.0);
-                self.frame_with(|i| i.events.push(egui::Event::PointerMoved(pos)));
+                step_to(self, egui::Event::PointerMoved(pos));
             }
-            self.frame_with(|i| i.events.push(press(to, false)));
+            // Un fotograma más: el rectángulo marca lo que toca en el
+            // siguiente a aquel en el que se mueve.
+            step_to(self, egui::Event::PointerMoved(to));
+            step_to(self, press(to, false));
+            let none = egui::Modifiers::NONE;
+            step_to(self, egui::Event::ModifiersChanged(none));
             self.settle();
         }
     }
@@ -3921,10 +4183,172 @@ mod tests {
                 &TransferStats {
                     failed: 2,
                     ..Default::default()
-                }
+                },
+                None
             ),
             "No se ha copiado nada, 2 con errores"
         );
+        // Con un solo fallo, el motivo sale en el propio aviso.
+        assert_eq!(
+            finished_text(
+                TransferKind::ToLeft,
+                0,
+                &TransferStats {
+                    failed: 1,
+                    ..Default::default()
+                },
+                Some("Permiso denegado")
+            ),
+            "No se ha copiado nada, 1 con error: Permiso denegado"
+        );
+    }
+
+    #[test]
+    fn failures_say_which_file_and_why() {
+        let mut h = Harness::new();
+        let stats = |failed| TransferStats {
+            failed,
+            ..Default::default()
+        };
+        // Una subida con un solo fallo: el motivo sale en el aviso.
+        let ids = h.drop_files(&["/tmp/x/informe.pdf"]);
+        h.event(SftpEvent::FileFailed {
+            id: ids[0],
+            path: "/srv/datos/informe.pdf".into(),
+            error: "Permiso denegado".into(),
+        });
+        h.event(SftpEvent::TransferFinished {
+            id: ids[0],
+            error: None,
+            stats: stats(1),
+        });
+        h.settle();
+        assert!(
+            h.sees("1 con error: Permiso denegado"),
+            "{:?}",
+            h.all_texts()
+        );
+
+        // Con varios, el aviso se pulsa y abre la lista con cada fichero.
+        h.sent();
+        let ids = h.drop_files(&["/tmp/x/carpeta"]);
+        for name in ["uno", "dos"] {
+            h.event(SftpEvent::FileFailed {
+                id: ids[0],
+                path: format!("/srv/datos/carpeta/{name}"),
+                error: format!("No se pudo escribir {name}"),
+            });
+        }
+        h.event(SftpEvent::TransferFinished {
+            id: ids[0],
+            error: None,
+            stats: stats(2),
+        });
+        h.settle();
+        assert!(h.sees("2 con errores"), "{:?}", h.all_texts());
+        assert!(!h.sees("Qué ha fallado"));
+        h.click("2 con errores");
+        assert!(h.sees("Qué ha fallado"), "{:?}", h.all_texts());
+        assert!(h.sees("/srv/datos/carpeta/uno") && h.sees("No se pudo escribir uno"));
+        assert!(h.sees("/srv/datos/carpeta/dos") && h.sees("No se pudo escribir dos"));
+        // Y se puede copiar como texto.
+        h.click("Copiar");
+        assert!(h.sees("Qué ha fallado"));
+
+        // Eliminar varios va en una sola orden, que no se detiene en el
+        // primer fallo y guarda el motivo de cada uno.
+        h.click("📄 script-remoto.sh");
+        let pos = h.rect_of("📁 carpeta-remota").center();
+        h.click_at_with(pos, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        h.sent();
+        h.click("🗑");
+        h.click("Eliminar");
+        let id = match h.sent()[..] {
+            [SftpCmd::RemoveMany { id, ref paths }] => {
+                assert_eq!(
+                    paths,
+                    &[
+                        ("/srv/datos/carpeta-remota".to_string(), true),
+                        ("/srv/datos/script-remoto.sh".to_string(), false),
+                    ]
+                );
+                id
+            }
+            _ => panic!("se esperaba una sola orden de eliminar"),
+        };
+        h.event(SftpEvent::FileFailed {
+            id,
+            path: "/srv/datos/carpeta-remota".into(),
+            error: "No está vacía".into(),
+        });
+        h.event(SftpEvent::BatchFinished {
+            id,
+            done: 1,
+            failed: 1,
+        });
+        h.settle();
+        assert!(
+            h.sees("Eliminado 1 elemento, 1 con error: No está vacía"),
+            "{:?}",
+            h.all_texts()
+        );
+    }
+
+    #[test]
+    fn the_mouse_marks_several_files_dragging_and_with_shift() {
+        let mut h = Harness::new();
+        let file = |name: &str| entry(name, false, false, 0o100644);
+        h.event(SftpEvent::Listing {
+            path: "/srv/datos".into(),
+            entries: vec![
+                file("uno.txt"),
+                file("dos.txt"),
+                file("tres.txt"),
+                file("cuatro.txt"),
+            ],
+        });
+        h.settle();
+        // Ordenada por nombre: cuatro, dos, tres, uno.
+        let row = |h: &Harness, name: &str| h.rect_of(&format!("📄 {name}"));
+        let marked = |h: &Harness| h.view.remote.sel.names();
+
+        // Un clic marca uno; Mayús+clic, el rango de lo que se ve.
+        h.click("📄 dos.txt");
+        assert_eq!(marked(&h), ["dos.txt"]);
+        let pos = row(&h, "uno.txt").center();
+        h.click_at_with(pos, egui::PointerButton::Primary, egui::Modifiers::SHIFT);
+        assert_eq!(marked(&h), ["dos.txt", "tres.txt", "uno.txt"]);
+        // Ctrl+clic quita de uno en uno.
+        let pos = row(&h, "tres.txt").center();
+        h.click_at_with(pos, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        assert_eq!(marked(&h), ["dos.txt", "uno.txt"]);
+        // Escape desmarca y Ctrl+A marca todo lo del panel.
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(marked(&h).is_empty());
+        h.key(egui::Key::A, egui::Modifiers::COMMAND);
+        assert_eq!(
+            marked(&h),
+            ["cuatro.txt", "dos.txt", "tres.txt", "uno.txt"],
+            "Ctrl+A marca todo"
+        );
+
+        // Arrastrar por el hueco de debajo hacia arriba marca lo que toca.
+        let bottom = row(&h, "uno.txt");
+        let gap = egui::pos2(bottom.center().x, bottom.max.y + 24.0);
+        h.drag(gap, row(&h, "tres.txt").center());
+        assert_eq!(marked(&h), ["tres.txt", "uno.txt"], "{:?}", h.all_texts());
+        // Un clic en el hueco lo desmarca todo.
+        h.click_at(gap, egui::PointerButton::Primary);
+        assert!(marked(&h).is_empty());
+        // Con Ctrl, el rectángulo suma a lo que ya estaba.
+        h.click("📄 cuatro.txt");
+        h.drag_with(gap, row(&h, "uno.txt").center(), egui::Modifiers::COMMAND);
+        assert_eq!(marked(&h), ["cuatro.txt", "uno.txt"]);
+
+        // El panel de este equipo va por su cuenta: Ctrl+A marca el suyo.
+        assert!(h.view.local_sel.is_empty());
+        h.key(egui::Key::A, egui::Modifiers::COMMAND);
+        assert!(h.view.local_sel.is_empty());
     }
 
     #[test]

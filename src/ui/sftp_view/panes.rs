@@ -18,6 +18,8 @@ use egui::RichText;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::select::Selection;
+use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
 use crate::i18n::tr;
 use crate::sftp::{
@@ -52,8 +54,10 @@ pub(super) struct RemotePane {
     pub(super) path: String,
     pub(super) edit: String,
     pub(super) entries: Vec<RemoteEntry>,
-    pub(super) sel: BTreeSet<String>,
+    pub(super) sel: Selection,
     pub(super) loading: bool,
+    /// Modo sudo de este panel (véase [`super::sudo`]).
+    pub(super) sudo: Sudo,
 }
 
 impl RemotePane {
@@ -67,8 +71,9 @@ impl RemotePane {
             path: String::new(),
             edit: String::new(),
             entries: vec![],
-            sel: BTreeSet::new(),
+            sel: Selection::default(),
             loading: false,
+            sudo: Sudo::default(),
         }
     }
 
@@ -110,7 +115,7 @@ impl RemotePane {
         self.path = path;
         self.entries = entries;
         let names: BTreeSet<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
-        self.sel.retain(|n| names.contains(n.as_str()));
+        self.sel.retain(|n| names.contains(n));
     }
 
     /// Una orden falló: la barra de ruta vuelve a la carpeta que se ve.
@@ -337,7 +342,7 @@ impl SftpView {
 
     /// La aplicación no ha podido conectar el panel izquierdo.
     pub fn left_failed(&mut self, error: String) {
-        self.message = Some((error, true));
+        self.message = Some(super::Notice::new(error, true));
     }
 
     /// Transferencias en marcha que dependen del panel izquierdo.
@@ -398,7 +403,7 @@ impl SftpView {
     /// presta la del destino.
     pub(super) fn copy_between(&mut self, from: Place, to: Place, names: Vec<String>) {
         if !self.place_ready(from) || !self.place_ready(to) {
-            self.message = Some((
+            self.message = Some(super::Notice::new(
                 tr("Los dos servidores tienen que estar conectados para copiar").to_string(),
                 true,
             ));

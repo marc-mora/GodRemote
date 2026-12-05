@@ -186,10 +186,7 @@ impl<S: RemoteFs> Copier<'_, S> {
             Ok(session) => {
                 let session = Arc::new(session);
                 Ok(Dest {
-                    fs: AnyFs::Sftp(Arc::new(SftpFs {
-                        sftp: session.clone(),
-                        handle: Some(handle.clone()),
-                    })),
+                    fs: AnyFs::Sftp(Arc::new(SftpFs::new(session.clone(), Some(handle.clone())))),
                     session: Some(session),
                     owned: owned.then_some(handle),
                 })

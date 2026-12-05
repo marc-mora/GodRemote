@@ -239,6 +239,10 @@ name = "sftp_bookmarks"
 path = "../tests/sftp_bookmarks.rs"
 
 [[test]]
+name = "sftp_sudo"
+path = "../tests/sftp_sudo.rs"
+
+[[test]]
 name = "tmux"
 path = "../tests/tmux.rs"
 
