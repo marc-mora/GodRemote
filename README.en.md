@@ -85,7 +85,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Automation** | Commands that are sent automatically when connecting to a host, and running a command on all the hosts in a folder, collecting the output and the exit code of each one, with identical outputs grouped and the differences shown. |
 | **Split view** | Several terminals at once, tiled; can be combined with broadcast. |
 | **Workspaces** | Named sets of tabs, with their split view and, if you like, the tunnel manager's tunnels and the status dashboard, that open all at once from the menu, the palette or the command line. |
-| **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Another server in the left pane to copy from one to the other (with buttons, with the menu or by dragging), sorting and filtering the lists, comparing folders (also by contents) and bookmarks. It can be opened over a terminal's SSH connection, follow its folder and edit remote files with the local editor or in a tab of its own. Dates in local time. |
+| **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Selecting several by dragging the mouse or with Shift+click, elevation with sudo, the detail of every error, drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Another server in the left pane to copy from one to the other (with buttons, with the menu or by dragging), sorting and filtering the lists, comparing folders (also by contents) and bookmarks. It can be opened over a terminal's SSH connection, follow its folder and edit remote files with the local editor or in a tab of its own. Dates in local time. |
 | **FTP and FTPS** | Full edition only. The same two-pane browser as SFTP, with explicit or implicit FTPS (or unencrypted, with a warning), a checked certificate, resuming, permissions, syncing and comparing folders, and copying between servers, also through SSH jump hosts and the outbound proxy. |
 | **Remote editor** | Edits a file on the server (up to 4 MB) in a tab: simple highlighting, find and replace, go to line. It saves without breaking the owner, permissions or line endings, and warns you if the file changed on the server. |
 | **RDP** | Built-in client in a tab, with the desktop resized to the tab without reconnecting, this computer's keyboard layout, files through the clipboard and sound; or the system's external client (FreeRDP / `mstsc`). |
@@ -93,7 +93,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Telnet and serial** | Terminals for Telnet and for serial ports (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Named texts and commands that are sent to the terminal from the menu or with their own keyboard shortcut (`Ctrl+Alt+D`, `F6`…). They are written by hand or recorded by typing, and accept variables (`{{host}}`, `{{?Question}}`). |
 | **Broadcast** | What you type in one terminal is sent at the same time to all the open terminals or only to the ones you choose. |
-| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated, for all hosts or for each host or folder, and whatever goes over the threshold is summarised at the start ("⚠ /home:95% /:80% +2"). Clicking a value opens its detail: all the disks, the processes that use the most, CPU, memory and network graphs, logged-in users and the system sheet. |
+| **Info bar** | Under each SSH terminal: server name, system, uptime, CPU, memory, disk, network… You choose what is shown, in what order and how often it is updated, for all hosts or for each host or folder, and whatever goes over the threshold is summarised at the end, on the right, with the two worst and a "+N" ("⚠ /home:95% /:80% +2"). Clicking a value opens its detail: all the disks, the processes that use the most, CPU, memory and network graphs, logged-in users and the system sheet. |
 | **Status dashboard** | All the SSH hosts in a folder at once: connection, latency, CPU, load, memory, fullest disk, uptime and a trend sparkline; threshold alerts with history. Scheduled checks of your own (a command and when it passes), also with the window closed. |
 | **Themes** | Light or dark according to the operating system, changing along with it. Five built-in themes (the light one with measured contrast) and a live editor for colors, fonts and font sizes, line spacing, spacing and borders. Import and export as JSON. |
 | **Terminal background** | A text, an ASCII drawing or an image behind the text, with whatever opacity you want. Per theme or per host. |
@@ -257,6 +257,13 @@ no longer be needed.
     screen does not scroll by itself.
   - In a connected SSH terminal, the right-click menu offers
     **📂 Open SFTP** (also in detached windows).
+  - **Zoom**: the **A+** and **A−** buttons on the terminal's bar, and
+    **Ctrl + wheel** over it, change that tab's font size. On changing it
+    the percentage appears for a moment ("Zoom 110%") and, while it is not
+    at 100%, a button with it returns to the theme's size.
+  - With a remote program that uses the mouse (vim, nano, mc, htop), the
+    right button is its own: with **Shift + right click** the terminal's
+    menu appears, and right-clicking without Shift reminds you.
   - When a remote application uses the mouse, `Shift` gives the mouse back
     to local selection, also for the double-click. What is selected that way
     stays selected after releasing `Shift`, until you click in the
@@ -270,7 +277,10 @@ no longer be needed.
   reopened. On an SSH terminal tab, the right-click also offers
   **📂 Open SFTP**, like the **📂 SFTP** button: if the connection is still
   alive it reuses it and follows the terminal's folder; if not, it opens a
-  new one.
+  new one. And **🔄 Reconnect**, which closes that tab's connection and
+  opens it again in the same tab, without losing its place, its name or its
+  color: it is there for SSH terminals, SFTP and FTP browsers and remote
+  desktops, and it asks first if the session is still alive.
 - In SFTP: a double-click enters a folder or transfers a file; `Ctrl+click`
   selects several; dragging the selection to the other pane takes it there.
 - In a remote desktop: the keyboard and the mouse go to the remote host
@@ -314,6 +324,11 @@ one on the right, with its own scrolling:
   current language, in the Spanish original and by synonyms ("password"
   leads to the vault, "font" to the themes). If nothing matches, it says
   "Nothing matches".
+- **Numbers** (here and everywhere in the application) have **⬆/⬇** on
+  their right: they can be held down to repeat, they go dim at the minimum
+  and the maximum, and the value can be typed or dragged sideways. The
+  mouse wheel over them does **not** change them, so they are not moved by
+  accident while scrolling a window.
 - The window can be resized (880×620 the first time) and remembers the
   chosen category, also between launches (the `categoria_ajustes` setting,
   per computer, not synced).
@@ -983,9 +998,12 @@ With the built-in one:
   at the bottom of the X screen, and it comes back with a click.
   Applications that minimize or restore themselves are honored too.
   Maximized windows leave room for the strip.
-- The **pointer** is the one the application asks for: shape pointers (text,
-  hand, wait, resize…) with the system cursor, and image or animated ones
-  drawn as they are. Over the window edges the resize pointer appears.
+- The **pointer** is the one the application asks for, and over the X
+  screen there is only one: both the known shapes (text, hand, wait,
+  resize…) and the image and animated pointers are handed to the system to
+  be its pointer. With **each application in its own window**, image
+  pointers are drawn on top with the system's hidden. Over the window edges
+  the resize pointer appears.
 - The screen adjusts itself to the size of the tab, and maximized windows
   follow it.
 - The clipboard goes both ways: what you select in an application reaches
@@ -1041,6 +1059,13 @@ application that sends it is kicked out) and the memory it can make the
 server allocate is bounded.
 
 ### Built-in RDP: size, keyboard, files and sound
+
+- **Pointer**: over the remote desktop there is a single pointer, the one
+  the server asks for. It is not drawn inside the image: it is handed to
+  the system to be its pointer, with the same shape and the same hotspot,
+  so it is the computer's pointer that changes its look. On leaving the
+  image, on changing tab, when the window loses the focus and when the
+  session closes, the usual one comes back.
 
 - **Live resizing**: in the RDP settings, with "Use the size of the tab",
   the option **Resize the desktop to fit the tab** (on by default) makes
@@ -1122,6 +1147,32 @@ terminal. Each one has a name, the SSH host in the tree it goes through
   Connections**).
 - The tunnels are stored in `tunnels.json` and are included in the backup.
 
+**The tunnel at hand, in the status bar.** On the left of the bottom bar
+(the one that says on the right how the vault is) there is always one of
+the manager's tunnels, with its name and its state —**Stopped**,
+**Starting…**, **Running**, **Failed** or **Reconnecting…**— in the same
+colors as the manager.
+
+- **Clicking it** starts it if it is stopped and stops it if it is running.
+- With the **right button**: **▶ Start** / **⏹ Stop**, **⭐ Pin to the bar**
+  (or **Remove from the bar**) and **🔀 Tunnel manager…**.
+- Which tunnel: the **favorite**, if there is one; if not, the one running;
+  if there are several, **🔀 N tunnels running**, which opens the manager;
+  if none is running, a discreet **🔀 Tunnels**; and with no saved tunnels,
+  nothing.
+- The **favorite** is set with the **⭐ Favorite** checkbox in the tunnel's
+  settings, and a **⭐** appears next to its name in the list. Only one can
+  be it. It is stored in `tunnels.json` (`favorito`), and files from earlier
+  versions load the same, with no favorite.
+- With a narrow window, the tunnel's name is cut before it pushes anything
+  on the right.
+
+**Notices take turns.** That same corner is where the application's notices
+appear. Each notice takes the tunnel's place for a few seconds and then the
+tunnel comes back: 6 seconds for normal ones and 15 for errors, or 3 each
+while others are waiting their turn, so that a burst does not keep the bar
+busy for a minute. None is lost and none gets stuck.
+
 ### Browser tunnelled through the server
 
 **🌐 Browser** opens the browser you already have installed (Chromium,
@@ -1169,6 +1220,11 @@ type the address yourself. Only `http://` and `https://` are accepted.
   to hosts that have a start page set.
 - **🗑 Delete the saved profiles**, with how many hosts have one. Each host's
   settings have **🗑 Delete the browser profile**.
+- **View and choose the profiles** opens the list, one row per profile: the
+  **host's name**, what it takes on disk, when it was used and its own
+  **🗑**. Profiles of hosts no longer in the tree are marked as
+  **orphan**, which are the ones worth cleaning up. The profile of an open
+  browser cannot be deleted: it says so instead of failing.
 
 If no browser is found it says what to install, with a **Download Chromium**
 button, and no tunnel is left open.
@@ -1217,19 +1273,21 @@ and folders have their own.
   reconnecting the terminal.
 
 **Warnings at a glance.** Whatever goes over the warning (orange) or error
-(red) color shows up at the start of the bar, for example
-"⚠ /home:95% /:80% Mem:85% +2".
+(red) color shows up **at the end of the bar, on the right**, for example
+"⚠ /home:95% /:80% +3".
 
-- Red comes first, then from highest to lowest. What does not fit is
-  counted in "+N". The triangle and the "+N" have a tooltip listing all of
-  them.
+- **At most the two most urgent** are shown and the rest are counted in
+  **"+N"** (so is whatever does not fit by width). Red comes first, then
+  from highest to lowest. The triangle has a tooltip listing them all; the
+  "+N", one for those not shown.
 - Clicking a warning opens its detail panel (disks, CPU, memory…).
 - It covers the CPU (if it has been above for about 15 seconds), memory,
   swap, load and the disks in the list, as long as the bar shows them.
 - With **Also for the other mounted disks**, it also warns about disks that
   are not in the list. All of them are checked roughly once a minute,
   leaving out what is not a disk (tmpfs, overlay, squashfs, read-only…).
-- Both options are on the **Warnings at a glance** row of the bar's window.
+- Both options are on the **Warnings at a glance** row of the bar's window;
+  the checkbox is called **Summarize them at the end of the bar**.
 - The summary does not shrink while it warns about the same things, so the
   bar does not jump in width with every sample. Long mount points are cut
   at the front ("…/lib/mysql:95%").
@@ -2114,6 +2172,54 @@ shells found on the computer (PowerShell, cmd, WSL and Git Bash on Windows;
 bash, zsh, fish… on Linux and macOS) to open one for a single tab. In the
 settings you can also type any command, for example `wsl.exe -d Ubuntu`.
 
+### SFTP: selecting, errors and sudo
+
+**Selecting several with the mouse.** In the browser's lists (this
+computer, the tab's server and the one on the left; also in FTP, which
+shares the browser):
+
+- **Dragging over the empty space** draws a selection rectangle and marks
+  whatever it touches. With **Ctrl** or **Shift** held at the start, it
+  adds to what was already marked. Dragging **from on top of a file** is
+  still drag and drop to transfer it.
+- **Shift+click** marks the range from the last one clicked, **in the order
+  shown** (the sorted and filtered list, not the internal order). The
+  anchor does not move, so the range can be stretched and shrunk.
+  **Ctrl+click** adds and removes one at a time, and **Shift+Ctrl+click**
+  adds the range.
+- **Ctrl+A** marks everything visible in that pane; **Escape**, or a click
+  on the empty space, clears it.
+- The right-click acts on the selection: if the entry clicked was not in
+  it, it becomes the only one marked.
+
+**What the errors were.** When an operation leaves failures, the notice at
+the bottom is underlined and **can be clicked**: it opens **"What went
+wrong"**, with each file and its error and a **Copy** button that puts it
+all on the clipboard. Hovering the notice already shows the first reasons,
+and **with a single failure the reason is in the notice itself** ("Nothing
+was copied, 1 failed: Permission denied"). Deleting several items no longer
+stops at the first failure: it deletes what it can and keeps each reason.
+What the servers write is trimmed and stripped of control characters.
+
+**Elevation with sudo.** In a pane showing a server over SFTP, the **sudo**
+button on the toolbar turns the mode on: another `sftp-server` is opened
+**as root** over the same SSH connection and **everything that pane does**
+goes through it (listing, entering, reading, writing, deleting, renaming,
+permissions and the transfers). While it is on, **⚠ with sudo** is shown
+next to the server's name and the button is highlighted; the same button
+turns it off.
+
+- If `sudo` asks for no password, it turns on without asking. If it does,
+  GodRemote asks for it in a window and sends it over standard input, never
+  on the command line nor in a file. **It is not stored**: when the mode is
+  turned off or the tab closed, nothing is left.
+- If the user has no sudo, if the password is wrong or if OpenSSH's
+  `sftp-server` is not on the host, it says so clearly and the browser
+  stays as it was. In FTP the button does not appear.
+- Copies between the two panes carry each pane's mode. Copying to a server
+  that is not open in a pane ("🔀 Copy to another server…") does **not**
+  use sudo: it opens its own session and writes as the user.
+
 ### SFTP: drop, permissions, resume and sync
 
 - **Drag and drop**: drop files or folders from the system's file browser
@@ -2304,6 +2410,10 @@ computer, GodRemote opens it in a tab of its own:
   "Match case" checkbox. The "Replace" checkbox adds **Replace** and
   **Replace all**. Esc closes the bar and leaves the match selected.
 - **Go to line** (`Ctrl+G` or **Go to line…**): `line[:column]`.
+- **Right-click**: **Cut**, **Copy**, **Paste** and **Select all**, with
+  their shortcuts, disabling what does not apply (copying without a
+  selection, pasting with an empty clipboard). Right-clicking inside the
+  selection does not clear it.
 - **Save** (`Ctrl+S` or **💾 Save**):
   - It writes a temporary file next to the file, with its owner and
     permissions, and renames it over it. If the server does not allow that
@@ -2565,7 +2675,7 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `command_history.json` | Command history per host. Not included in the backup. |
 | `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). |
 | `macros.json` | Snippets and their shortcuts. |
-| `tunnels.json` | The tunnel manager's tunnels. |
+| `tunnels.json` | The tunnel manager's tunnels, with which one is the status bar's favorite (`favorito`). |
 | `navegador/` | One tunnelled-browser profile per host (`navegador/<id>/`), created for your user only. It holds that server's cookies and sessions. It is not synced and is not in the backup; it is deleted from the settings or from the host's settings. |
 | `sync.json` | Folder, interval and name of this computer for sync. |
 | `sync-estado.json` | The last state agreed with the sync folder (the base for the merge) and the pending conflicts. |
@@ -3455,6 +3565,51 @@ recovered; the rest of the configuration remains intact.
   - The "Quit GodRemote?" question counts sessions and tunnels, not open
     browsers: those are closed without asking.
   - Not tested by hand on Windows or macOS: only compiled.
+- **The status bar's tunnel**: there can be only one favorite. If the sync
+  merges a favorite set on each computer, the first one in the manager's
+  list wins. The application's notices take that place while they last, so
+  during a burst the tunnel takes a while to come back; if more than 32
+  arrive without time to show them, the oldest are lost.
+- **The server bar's summary** shows at most two warnings even if more
+  would fit; the rest go in the "+N", whose tooltip lists them.
+- **Mouse selection in the browser**: the rectangle only marks what is
+  visible; it does not scroll the list while dragging. For the rest there
+  are `Ctrl+A` and Shift+click.
+- **The browser's sudo mode**: it needs OpenSSH's `sftp-server` on the
+  server and a user who can run it with `sudo`. It does not work with other
+  SFTP servers nor with a `sudo` that does not take `-n`/`-S` (BSD and
+  `doas` untested), and in FTP it does not exist. While it is on, the pane
+  sees and touches the server as root, transfers included. Copying to a
+  server not open in a pane does not use it. The password is not stored: on
+  turning it on again it is asked for. Changing permissions recursively and
+  a sync's deletions still stop at the first failure, saying which. At most
+  100 failures are detailed per operation.
+- **Browser profiles**: the list measures the folders by walking them, so
+  with a very large profile it takes a moment and, past about 200,000
+  entries, it shows "more than X". It does not follow symbolic links. The
+  "used on …" date is that of the most recent file inside, not a usage log.
+- **🔄 Reconnect**: reconnecting an SFTP browser stops it from "Following
+  the terminal" and returns to its initial folder, and the reconnected
+  terminal starts with an empty scrollback, because it is a new session. It
+  is not there for local terminals, the built-in X server screen or the
+  editor.
+- **The remote desktop's pointer**: it is handed to the system at its real
+  size, so it does not scale with the remote image. In a detached tab and
+  in the X server's loose windows GodRemote draws it and it does scale. On
+  Windows it could not be checked that an image pointer keeps its
+  transparency.
+- **The terminal's dim text**: it is not lightened beyond what the remote
+  program chose. If the color it sends already had poor contrast with its
+  background, it is left as it is instead of being dimmed further, but it is
+  not improved either. Contrast is measured against the cell's background:
+  with a decorative backdrop behind the terminal, cells with no background
+  of their own are measured against the theme's color.
+- **The terminal's zoom**: it belongs to each tab and is not saved; on
+  reopening it, it goes back to the theme's size. It has no keyboard
+  shortcut.
+- **Numeric fields**: the mouse wheel does not change them on purpose, so
+  they are not moved while scrolling a window; use the arrows, type the
+  number or drag sideways.
 - **Tunnel manager**: one tunnel per connection (two tunnels to the same
   host open two SSH connections); it does not count the connections or the
   traffic that go through each tunnel.
@@ -3768,7 +3923,18 @@ SSH" edition, that is, against russh 0.65.4.
   list, converting, copying, inheriting folders, failure when saving the
   tree, shared folders and sync); and the settings search (accents, case,
   start of word, synonyms, English and original, every section having its
-  category and drawing a category not changing any setting).
+  category and drawing a category not changing any setting). And from 0.14:
+  the terminal's dimming (over the theme's background and over backgrounds
+  set by the application, with `inverse` and inside a selection, that it
+  never lowers the opacity and always reaches the minimum contrast) and the
+  zoom notice; the browser's selection range with the sorted and filtered
+  list, and the rectangle; the collection of errors and their trimming; the
+  building of the sudo commands only from constants, against hostile names;
+  which tunnel the status bar shows and the notices taking turns; the
+  trimming to two warnings and "+N"; the numeric fields' arrows actually
+  moved in an egui context; which entries of the editor's menu are enabled;
+  and the remote desktop's pointer, looking at what the interface asks the
+  system for in each case.
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
   in-process SSH server.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
@@ -3800,6 +3966,14 @@ SSH" edition, that is, against russh 0.65.4.
   same flags over the direct route it does (so the test cannot pass by
   accident if the browser failed to start). And that closing the window
   takes its tunnel with it.
+- `tests/sftp_sudo.rs`: the browser's sudo mode against a real `sshd`, with
+  a user who cannot even list root's folder: without sudo it fails, with
+  sudo it lists, downloads, uploads, changes permissions, renames and
+  deletes, and on turning it off it goes back to what the user can do. A
+  file called `aqui-$(touch MARCA)-no` (with backticks, quotes, `;`,
+  newlines and something that looks like an option) **runs nothing**: the
+  mark is looked for in every folder it could have landed in. And the three
+  error cases: no sudo rights, right password and wrong password.
 - `tests/tunnel_manager.rs`: tunnel manager against a real `sshd`: local,
   SOCKS through a jump host and remote, without a terminal; stopping and
   starting again, port in use, connection drop and server down.
@@ -4050,6 +4224,8 @@ src/
   tunnels.rs      port forwarding and SOCKS5
   browser.rs      tunnelled browser: finding it, its flags, its profile and
                   the SOCKS5 proxy over the host's connection
+  sftp/sudo.rs    opening another sftp-server as root over the same
+                  connection
   tunnel_manager.rs  saved tunnels, with their own connection
   x11.rs          X11 forwarding
   xserver/        own X server (protocol, drawing, fonts, windows,
@@ -4133,7 +4309,10 @@ src/
                   server_bar/hosts.rs and summary.rs (bar per host and
                   warnings summary) and credentials_view/reuse.rs (reusing
                   other hosts' passwords); and from 0.13, browser_view.rs
-                  (the tunnelled browser and its settings)
+                  (the tunnelled browser and its settings); and from 0.14,
+                  status_bar.rs (the bottom bar's tunnel and notices),
+                  number.rs (numbers with arrows) and terminal/dim.rs and
+                  notice.rs (dim text and the zoom notice)
 ```
 
 ## Privacy
