@@ -29,7 +29,11 @@ use ironrdp_pdu::bitmap::{BitmapData, BitmapUpdateData, Compression};
 use ironrdp_pdu::fast_path::{
     EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode,
 };
-use ironrdp_pdu::input::fast_path::{FastPathInput, KeyboardFlags};
+use ironrdp_pdu::input::MousePdu;
+use ironrdp_pdu::input::fast_path::{
+    FastPathInput, FastPathInputEvent, KeyboardFlags, SynchronizeFlags,
+};
+use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::mcs::{DisconnectReason, McsMessage, SendDataIndication, SendDataIndicationCtx};
 use ironrdp_pdu::pointer::{ColorPointerAttribute, Point16};
 use ironrdp_pdu::rdp::capability_sets::{
@@ -298,6 +302,17 @@ impl Server {
             match self.recv().await {
                 FromClient::Share(pdu) => return *pdu,
                 FromClient::Input(_) | FromClient::Dynamic | FromClient::Clipboard => {}
+                FromClient::Disconnect(reason) => panic!("el cliente se despidió: {reason:?}"),
+            }
+        }
+    }
+
+    /// Lee la siguiente entrada que envíe el cliente (atendiendo lo demás).
+    async fn recv_input(&mut self) -> Vec<FastPathInputEvent> {
+        loop {
+            match self.recv().await {
+                FromClient::Input(events) => return events,
+                FromClient::Share(_) | FromClient::Dynamic | FromClient::Clipboard => {}
                 FromClient::Disconnect(reason) => panic!("el cliente se despidió: {reason:?}"),
             }
         }
@@ -1002,6 +1017,64 @@ async fn server_ending_the_session_while_reactivating_is_not_an_error() {
         .unwrap();
     assert!(!close_requested);
     outcome.expect("una despedida ordenada no es un error");
+}
+
+#[tokio::test]
+async fn the_input_state_is_resent_when_the_session_reactivates() {
+    // El servidor descarta la entrada que le llegue mientras renegocia las
+    // capacidades, y el cliente no se entera de que ha dejado de estar
+    // activo hasta que lee su Deactivate All: lo enviado por el camino se
+    // pierde. Al reactivarse hay que ponerlo al día (los bloqueos del
+    // teclado y dónde está el puntero, que también olvida).
+    let sync = FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK);
+    let move_to = |x_position, y_position| {
+        FastPathInputEvent::MouseEvent(MousePdu {
+            flags: PointerFlags::MOVE,
+            number_of_wheel_rotation_units: 0,
+            x_position,
+            y_position,
+        })
+    };
+    let mut rig = start_session((800, 600), false, None);
+    let server = &mut rig.server;
+    assert_eq!(server.recv_input().await, [sync]);
+    rig.input
+        .send(DesktopInput::PointerMove { x: 300, y: 200 })
+        .unwrap();
+    assert_eq!(server.recv_input().await, [move_to(300, 200)]);
+
+    // El servidor desactiva la sesión y ofrece un escritorio más pequeño.
+    server
+        .send_share(ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll))
+        .await;
+    server.demand_active(256, 192, false).await;
+    match server.recv_share().await {
+        ShareControlPdu::ClientConfirmActive(_) => {}
+        other => panic!("se esperaba Confirm Active, no {other:?}"),
+    }
+    // Lo que se teclee mientras dura la secuencia no se pierde: espera.
+    rig.input
+        .send(DesktopInput::Key {
+            key: KeyCode::Letter(b'a'),
+            pressed: true,
+        })
+        .unwrap();
+    server.finalize().await;
+    server
+        .send_data(ShareDataPdu::FontMap(FontPdu::default()))
+        .await;
+
+    // Reactivada la sesión: primero el estado de la entrada (con el puntero
+    // recortado al escritorio nuevo) y detrás lo que estaba esperando.
+    assert_eq!(
+        server.recv_input().await,
+        [
+            sync,
+            move_to(255, 191),
+            FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1E),
+        ]
+    );
+    close_cleanly(rig).await;
 }
 
 #[tokio::test]

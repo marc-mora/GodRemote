@@ -9,6 +9,11 @@
 //! ráfaga, se espera entre uno y otro ([`GAP`] por cada [`CHUNK`] eventos):
 //! al teclear a mano nunca se nota.
 //!
+//! Mientras la sesión no está activa (el servidor ha enviado un Deactivate
+//! All y está renegociando las capacidades) no se envía nada: lo que le
+//! llegue entretanto lo descarta sin avisar. La entrada espera en la cola y
+//! sale al reactivarse.
+//!
 //! Además, tras anunciar al remoto el texto del portapapeles local (lo que
 //! hace la interfaz justo antes de reenviar Ctrl+V) la entrada que sigue
 //! espera a que el remoto lo acepte (Format List Response, MS-RDPECLIP
@@ -43,13 +48,26 @@ enum Item {
 }
 
 /// Cola de la entrada pendiente de enviar.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct InputPacer {
     queue: VecDeque<Item>,
     /// Antes de esto no se envía nada más (ritmo de las ráfagas).
     ready_at: Option<Instant>,
     /// Listas de formatos que el remoto ha contestado.
     answered: u64,
+    /// La sesión está activa: si no, el servidor descartaría la entrada.
+    active: bool,
+}
+
+impl Default for InputPacer {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            ready_at: None,
+            answered: 0,
+            active: true,
+        }
+    }
 }
 
 impl InputPacer {
@@ -60,6 +78,20 @@ impl InputPacer {
     /// Añade eventos al final de la cola.
     pub(super) fn push(&mut self, events: impl IntoIterator<Item = FastPathInputEvent>) {
         self.queue.extend(events.into_iter().map(Item::Event));
+    }
+
+    /// Añade eventos al principio de la cola, delante de lo que espere: es
+    /// lo que pone al día al servidor en cuanto se activa la sesión.
+    pub(super) fn push_front(&mut self, events: Vec<FastPathInputEvent>) {
+        for event in events.into_iter().rev() {
+            self.queue.push_front(Item::Event(event));
+        }
+    }
+
+    /// La sesión está activa (o ha dejado de estarlo): mientras no lo esté,
+    /// la entrada espera en la cola.
+    pub(super) fn set_active(&mut self, active: bool) {
+        self.active = active;
     }
 
     /// Lo que se añada a partir de ahora espera a que el remoto conteste a
@@ -86,6 +118,9 @@ impl InputPacer {
 
     /// Lo siguiente que toca enviar ya, si hay algo.
     pub(super) fn next(&mut self, now: Instant) -> Option<Vec<FastPathInputEvent>> {
+        if !self.active {
+            return None;
+        }
         // Las esperas ya cumplidas (o vencidas) se quitan de delante.
         while let Some(front) = self.queue.front() {
             match front {
@@ -128,6 +163,9 @@ impl InputPacer {
     /// Cuándo volver a mirar ([`Self::next`]) si no pasa nada antes. `None`:
     /// no hay nada pendiente.
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
+        if !self.active {
+            return None;
+        }
         for item in &self.queue {
             match item {
                 Item::Barrier { list, until } if *list > self.answered => return Some(*until),
@@ -196,6 +234,26 @@ mod tests {
         // Tres trozos llenos y uno corto: tres pausas enteras entre ellos.
         assert!(now - start >= GAP * 3, "{:?}", now - start);
         assert!(now - start < GAP * 4, "{:?}", now - start);
+    }
+
+    #[test]
+    fn nothing_is_sent_while_the_session_is_not_active() {
+        let mut pacer = InputPacer::new();
+        let now = Instant::now();
+        pacer.push(keys(0..2));
+        // El servidor renegocia las capacidades: lo pendiente espera (y el
+        // bucle de la sesión no tiene por qué despertar a mirarlo).
+        pacer.set_active(false);
+        assert_eq!(pacer.deadline(now), None);
+        assert_eq!(pacer.next(now), None);
+        pacer.push(keys(2..4));
+        assert_eq!(pacer.next(now), None);
+        // Al reactivarse sale todo, y lo que pone al día al servidor va
+        // delante de lo que estaba esperando.
+        pacer.set_active(true);
+        pacer.push_front(keys(100..102));
+        assert_eq!(pacer.deadline(now), Some(now));
+        assert_eq!(pacer.next(now), Some([keys(100..102), keys(0..4)].concat()));
     }
 
     #[test]

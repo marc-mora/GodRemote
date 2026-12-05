@@ -2,7 +2,7 @@
 
 use ironrdp_connector::DesktopSize;
 use ironrdp_pdu::input::MousePdu;
-use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags, SynchronizeFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::rdp::capability_sets::InputFlags;
 
@@ -78,6 +78,28 @@ impl InputEncoder {
     pub(super) fn set_size(&mut self, size: DesktopSize) {
         self.width = size.width;
         self.height = size.height;
+    }
+
+    /// Los eventos con que se pone al día el servidor cada vez que la sesión
+    /// se activa (al conectar y después de cada desactivación-reactivación):
+    /// los bloqueos del teclado en un estado conocido (sin Bloq Mayús),
+    /// porque el texto se teclea contando con ello, y la última posición del
+    /// puntero.
+    ///
+    /// Hace falta repetirlos porque el servidor **descarta** la entrada que
+    /// le llegue mientras renegocia las capacidades (FreeRDP 3.33 avisa con
+    /// «Input event before activation, ignoring»), y el cliente no se entera
+    /// de que ha dejado de estar activo hasta que lee su Deactivate All: lo
+    /// enviado por el camino se pierde sin más. Es justo lo que pasa al
+    /// conectar con un servidor que impone otro tamaño de escritorio, que
+    /// reactiva la sesión en cuanto termina de activarla.
+    pub(super) fn activation_events(&mut self) -> Vec<FastPathInputEvent> {
+        let mut out = vec![FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK)];
+        if let Some((x, y)) = self.pointer {
+            // Con el escritorio nuevo puede caer fuera: `move_to` lo recorta.
+            self.move_to(x, y, &mut out);
+        }
+        out
     }
 
     /// Añade a `out` los eventos RDP que corresponden a una entrada.
@@ -653,6 +675,30 @@ mod tests {
                 key(ALT, true),
             ]
         );
+    }
+
+    #[test]
+    fn activating_the_session_syncs_the_keyboard_locks_and_the_pointer() {
+        let sync = FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK);
+        let move_to = |x, y| {
+            FastPathInputEvent::MouseEvent(MousePdu {
+                flags: PointerFlags::MOVE,
+                number_of_wheel_rotation_units: 0,
+                x_position: x,
+                y_position: y,
+            })
+        };
+        let mut enc = encoder(true);
+        // Sin puntero todavía: solo los bloqueos del teclado.
+        assert_eq!(enc.activation_events(), vec![sync]);
+        enc.push(DesktopInput::PointerMove { x: 300, y: 200 }, &mut vec![]);
+        assert_eq!(enc.activation_events(), vec![sync, move_to(300, 200)]);
+        // Con un escritorio nuevo más pequeño, la posición se recorta.
+        enc.set_size(DesktopSize {
+            width: 256,
+            height: 192,
+        });
+        assert_eq!(enc.activation_events(), vec![sync, move_to(255, 191)]);
     }
 
     #[test]

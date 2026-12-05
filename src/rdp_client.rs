@@ -37,7 +37,6 @@ use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
 use ironrdp_pdu::geometry::InclusiveRectangle;
-use ironrdp_pdu::input::fast_path::{FastPathInputEvent, SynchronizeFlags};
 use ironrdp_pdu::nego::{FailureCode, SecurityProtocol};
 use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
@@ -1296,20 +1295,9 @@ where
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Desde que se pide el cierre ordenado: hasta cuándo se espera al servidor.
     let mut closing: Option<tokio::time::Instant> = None;
-    // Lo primero, los bloqueos del teclado remoto en un estado conocido (sin
-    // Bloq Mayús): el texto se teclea contando con ello.
-    let sync = FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK);
-    for output in stage
-        .process_fastpath_input(&mut image, &[sync])
-        .map_err(session_error)?
-    {
-        if let ActiveStageOutput::ResponseFrame(data) = output {
-            writer
-                .write_all(&data)
-                .await
-                .context(tr("Se perdió la conexión con el servidor"))?;
-        }
-    }
+    // Lo primero, poner al día la entrada del servidor (los bloqueos del
+    // teclado remoto; véase `InputEncoder::activation_events`).
+    pacer.push(encoder.activation_events());
 
     loop {
         let outputs = if let Some(update) = backlog.pop_front() {
@@ -1456,6 +1444,15 @@ where
             }
         };
         let mut outputs = outputs;
+        // Si el servidor desactiva la sesión, deja de aceptar entrada hasta
+        // que termine de renegociar las capacidades: lo que le llegue por el
+        // camino lo descarta sin avisar, así que espera en la cola.
+        if outputs
+            .iter()
+            .any(|output| matches!(output, ActiveStageOutput::DeactivateAll))
+        {
+            pacer.set_active(false);
+        }
         // La entrada que toque enviar ya va antes que lo demás (así, lo que
         // se tecleó antes de un anuncio del portapapeles llega antes que él).
         if let Some(chunk) = pacer.next(std::time::Instant::now()) {
@@ -1531,6 +1528,12 @@ where
                     desktop = size;
                     image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
                     encoder.set_size(size);
+                    // Sesión activa otra vez: primero se pone al día la
+                    // entrada del servidor (los bloqueos del teclado y dónde
+                    // está el puntero, que ha olvidado) y después sale lo que
+                    // esperaba en la cola.
+                    pacer.set_active(true);
+                    pacer.push_front(encoder.activation_events());
                     resize.applied((size.width, size.height));
                     lock(frame).resize(u32::from(size.width), u32::from(size.height));
                     painted = true;
