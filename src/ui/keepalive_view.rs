@@ -9,6 +9,7 @@ use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::keepalive::{Keepalive, MAX_INTERVAL, MAX_UNANSWERED};
 use crate::trf;
+use crate::ui::number::Number;
 
 /// Las dos cifras: cada cuántos segundos y tras cuántos sin respuesta.
 fn numbers_ui(ui: &mut egui::Ui, keepalive: &mut Keepalive) -> egui::Response {
@@ -16,13 +17,13 @@ fn numbers_ui(ui: &mut egui::Ui, keepalive: &mut Keepalive) -> egui::Response {
     ui.horizontal_wrapped(|ui| {
         ui.label(tr("Mantener viva la conexión: cada"));
         let mut changed = ui
-            .add(egui::DragValue::new(&mut keepalive.interval).range(0..=MAX_INTERVAL))
+            .add(Number::new(&mut keepalive.interval).range(0..=MAX_INTERVAL))
             .changed();
         ui.label(tr("s; darla por perdida tras"));
         changed |= ui
             .add_enabled(
                 keepalive.interval > 0,
-                egui::DragValue::new(&mut keepalive.max).range(0..=MAX_UNANSWERED),
+                Number::new(&mut keepalive.max).range(0..=MAX_UNANSWERED),
             )
             .changed();
         ui.label(tr("sin respuesta"));

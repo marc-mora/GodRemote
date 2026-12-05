@@ -34,8 +34,9 @@ mod kitty;
 mod sixel;
 // Copiar, pegar y los demás atajos del terminal (mapa de teclas), la
 // selección atada al texto (también al desplazar el historial) y por
-// palabras y líneas (doble y triple clic).
-mod keys;
+// palabras y líneas (doble y triple clic). El menú del botón derecho
+// (`keys::context_popup`) lo comparte el editor de ficheros remotos.
+pub(crate) mod keys;
 mod select;
 mod selection;
 // Colores de cada celda (atenuado legible incluido) y el aviso flotante

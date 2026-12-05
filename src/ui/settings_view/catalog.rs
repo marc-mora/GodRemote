@@ -477,7 +477,8 @@ impl Item {
             }
             Item::Browser => {
                 "navegador chromium chrome edge brave web proxmox cockpit socks socks5 túnel \
-                 dinámico localhost perfil cookies burp browser tunnel dynamic profile proxy"
+                 dinámico localhost perfil perfiles cookies burp borrar huérfanos browser \
+                 tunnel dynamic profile profiles proxy delete orphan"
             }
             Item::Rdp => {
                 "rdp escritorio remoto mstsc freerdp teclado distribución russh librería \

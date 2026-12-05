@@ -8,6 +8,7 @@ use crate::model::{
     AuthMethod, Protocol, SerialFlow, SerialParity, Session, Tree, Tunnel, TunnelKind,
 };
 use crate::trf;
+use crate::ui::number::Number;
 use crate::vault::Vault;
 
 pub struct SessionEditor {
@@ -357,7 +358,7 @@ impl SessionEditor {
                                 .desired_width(FIELD_WIDTH - 110.0),
                         );
                         ui.label(tr("Puerto"));
-                        ui.add(egui::DragValue::new(&mut s.port).range(1..=65535).speed(1));
+                        ui.add(Number::new(&mut s.port).range(1..=65535).speed(1));
                     });
                     ui.end_row();
                 }
@@ -638,9 +639,9 @@ impl SessionEditor {
                         };
                         ui.add_enabled_ui(fixed_size, |ui| {
                             ui.horizontal(|ui| {
-                                ui.add(egui::DragValue::new(&mut s.rdp.width).range(640..=7680));
+                                ui.add(Number::new(&mut s.rdp.width).range(640..=7680));
                                 ui.label("×");
-                                ui.add(egui::DragValue::new(&mut s.rdp.height).range(480..=4320));
+                                ui.add(Number::new(&mut s.rdp.height).range(480..=4320));
                             });
                         });
                         ui.checkbox(&mut s.rdp.clipboard, tr("Compartir portapapeles"));
@@ -699,7 +700,7 @@ impl SessionEditor {
                                 }
                             });
                         ui.add(
-                            egui::DragValue::new(&mut s.serial.baud)
+                            Number::new(&mut s.serial.baud)
                                 .range(50..=4_000_000)
                                 .speed(100),
                         );
@@ -941,7 +942,7 @@ impl SessionEditor {
                             TunnelKind::Remote => tr("Dirección de escucha en el servidor"),
                             _ => tr("Dirección de escucha en este equipo"),
                         });
-                        ui.add(egui::DragValue::new(&mut t.listen_port).range(1..=65535));
+                        ui.add(Number::new(&mut t.listen_port).range(1..=65535));
                         if t.kind != TunnelKind::Dynamic {
                             ui.label(tr("hacia"));
                             ui.add(
@@ -949,7 +950,7 @@ impl SessionEditor {
                                     .desired_width(110.0)
                                     .hint_text(tr("destino")),
                             );
-                            ui.add(egui::DragValue::new(&mut t.target_port).range(1..=65535));
+                            ui.add(Number::new(&mut t.target_port).range(1..=65535));
                         }
                         if ui
                             .small_button("🗑")

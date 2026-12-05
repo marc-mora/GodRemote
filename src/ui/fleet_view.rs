@@ -13,6 +13,7 @@ use crate::macros::MacroStore;
 use crate::model::Tree;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
+use crate::ui::number::Number;
 
 /// Lo que la ventana pide a la aplicación.
 pub enum FleetRequest {
@@ -175,14 +176,11 @@ impl FleetWindow {
                     });
                     ui.separator();
                     ui.label(tr("A la vez"));
-                    ui.add_enabled(
-                        !running,
-                        egui::DragValue::new(&mut self.parallel).range(1..=32),
-                    );
+                    ui.add_enabled(!running, Number::new(&mut self.parallel).range(1..=32));
                     ui.label(tr("Tiempo máximo"));
                     ui.add_enabled(
                         !running,
-                        egui::DragValue::new(&mut self.timeout_secs)
+                        Number::new(&mut self.timeout_secs)
                             .range(2..=3600)
                             .suffix(" s"),
                     )

@@ -7,6 +7,7 @@ use crate::cmd_history::{
 use crate::i18n::tr;
 use crate::theme::warn_color;
 use crate::trf;
+use crate::ui::number::Number;
 
 /// Lo que la ventana pide a la aplicación.
 pub enum HistoryRequest {
@@ -314,7 +315,7 @@ impl HistoryWindow {
             ui.label(tr("hasta"));
             ui.add_enabled(
                 settings.enabled,
-                egui::DragValue::new(&mut settings.max_per_host).range(MIN_PER_HOST..=MAX_PER_HOST),
+                Number::new(&mut settings.max_per_host).range(MIN_PER_HOST..=MAX_PER_HOST),
             );
             ui.label(tr("por equipo"));
         });

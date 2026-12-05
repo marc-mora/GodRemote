@@ -26,6 +26,7 @@ use crate::inventory::{
 use crate::model::{Folder, Node, Protocol, Session};
 use crate::sync::Stamp;
 use crate::theme::{error_color, warn_color};
+use crate::ui::number::Number;
 use crate::{mark, trf};
 
 /// Cada cuánto se mira si el árbol ha cambiado.
@@ -1380,7 +1381,7 @@ impl InventoryWindow {
                     ui.radio_value(&mut self.auto, true, tr("cada"));
                     ui.add_enabled(
                         self.auto,
-                        egui::DragValue::new(&mut self.minutes).range(1..=inventory::MAX_MINUTES),
+                        Number::new(&mut self.minutes).range(1..=inventory::MAX_MINUTES),
                     );
                     ui.label(tr("minutos, mientras la aplicación esté abierta"));
                 });

@@ -442,6 +442,8 @@ pub(super) enum Dialog {
     Palette,
     /// ¿Cerrar pestañas con sesiones conectadas?
     Close,
+    /// ¿Reconectar una pestaña con la sesión conectada?
+    Reconnect,
     /// Los valores de las preguntas de un snippet.
     Snippet,
     /// Contraseñas y huellas que piden las conexiones (en la ventana en la
@@ -450,9 +452,10 @@ pub(super) enum Dialog {
 }
 
 impl Dialog {
-    const ALL: [Dialog; 4] = [
+    const ALL: [Dialog; 5] = [
         Dialog::Palette,
         Dialog::Close,
+        Dialog::Reconnect,
         Dialog::Snippet,
         Dialog::Prompt,
     ];
@@ -889,18 +892,19 @@ impl App {
         match dialog {
             Dialog::Palette => self.palette.is_some(),
             Dialog::Close => self.pending_close.is_some(),
+            Dialog::Reconnect => self.pending_reconnect.is_some(),
             Dialog::Snippet => self.snippet_prompt.is_some(),
             Dialog::Prompt => !self.prompts.is_empty(),
         }
     }
 
-    fn open_dialogs(&self) -> [bool; 4] {
+    fn open_dialogs(&self) -> [bool; 5] {
         Dialog::ALL.map(|dialog| self.dialog_open(dialog))
     }
 
     /// Las preguntas que se han abierto desde la ventana suelta de `tab`
     /// (no lo estaban en `before`) salen en ella.
-    fn claim_dialogs(&mut self, before: [bool; 4], tab: u64) {
+    fn claim_dialogs(&mut self, before: [bool; 5], tab: u64) {
         for (dialog, was_open) in Dialog::ALL.into_iter().zip(before) {
             if dialog != Dialog::Prompt && !was_open && self.dialog_open(dialog) {
                 self.detach.owners.insert(dialog, Some(tab));
@@ -1131,6 +1135,7 @@ impl App {
                     }
                 }
                 Dialog::Close => self.close_confirm_ui(&ctx),
+                Dialog::Reconnect => self.reconnect_confirm_ui(&ctx),
                 Dialog::Snippet => self.snippet_prompt_ui(&ctx),
                 Dialog::Prompt => self.prompt_ui(&ctx),
             }
@@ -1164,10 +1169,15 @@ impl App {
     /// pestaña y el botón que la devuelve a la ventana principal (devuelve
     /// si se ha pulsado). Con la barra de título integrada, hace de barra de
     /// título.
-    fn detached_bar(&self, ui: &mut egui::Ui, fit: titlebar::Fit) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
+    fn detached_bar(&mut self, ui: &mut egui::Ui, fit: titlebar::Fit) -> bool {
+        let active = self.active;
+        let Some(tab) = self.tabs.get(active) else {
             return false;
         };
+        // Lo mismo que el menú de la pestaña en la barra de la principal,
+        // con lo que tiene sentido aquí.
+        let offers_reconnect = super::tab_strip::offers_reconnect(tab);
+        let mut reconnect = false;
         let mut attach = false;
         titlebar::row(ui, fit, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1189,15 +1199,27 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let (icon, color) = tab_badge(tab, ui.visuals());
                     status_dot(ui, color);
-                    ui.add(
+                    let label = ui.add(
                         egui::Label::new(
                             RichText::new(format!("{}{icon} {}", tab.mark(), tab.title)).strong(),
                         )
-                        .truncate(),
+                        .truncate()
+                        .sense(egui::Sense::click()),
                     );
+                    if offers_reconnect {
+                        label.context_menu(|ui| {
+                            if ui.button(tr("🔄 Reconectar")).clicked() {
+                                reconnect = true;
+                                ui.close();
+                            }
+                        });
+                    }
                 });
             });
         });
+        if reconnect {
+            self.request_reconnect(active);
+        }
         attach
     }
 

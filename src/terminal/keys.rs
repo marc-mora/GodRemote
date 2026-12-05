@@ -334,7 +334,7 @@ impl TerminalView {
 
 /// El menú contextual del terminal: se abre con el botón derecho o, si el
 /// botón derecho pega, con Ctrl+clic derecho (`open`).
-pub(super) fn context_popup(response: &egui::Response, open: bool) -> egui::Popup<'static> {
+pub(crate) fn context_popup(response: &egui::Response, open: bool) -> egui::Popup<'static> {
     use egui::SetOpenCommand;
     let command = if open {
         Some(SetOpenCommand::Bool(true))

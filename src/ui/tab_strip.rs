@@ -8,8 +8,8 @@
 //! incluye también las pestañas sueltas, que van en su propia ventana
 //! (`detach`): salen marcadas y al elegirlas se trae su ventana al frente.
 //!
-//! También, lo que hace la entrada «📂 Abrir SFTP» del menú de una pestaña
-//! de terminal SSH.
+//! También, lo que hacen las entradas «📂 Abrir SFTP» y «🔄 Reconectar» del
+//! menú de una pestaña.
 
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 use super::chrome::{self, Icon};
 use super::{App, Tab, TabKind};
 use crate::i18n::tr;
+use crate::model::Protocol;
 use crate::trf;
 
 /// La pestaña es un terminal de un equipo SSH: su menú ofrece abrir SFTP.
@@ -33,6 +34,30 @@ pub(super) fn offers_sftp(tab: &Tab) -> bool {
 /// el navegador tunelizado (véase `crate::browser`).
 pub(super) fn offers_browser(tab: &Tab) -> bool {
     offers_sftp(tab)
+}
+
+/// La pestaña se puede reconectar: es de un equipo del árbol y tiene una
+/// conexión que volver a abrir (un terminal, un explorador SFTP o FTP o un
+/// escritorio remoto). Un terminal local no se reconecta (no hay a dónde),
+/// ni la pantalla del servidor X integrado, ni el editor de un fichero
+/// remoto (que no mantiene conexión propia).
+pub(super) fn offers_reconnect(tab: &Tab) -> bool {
+    tab.session.is_some()
+        && matches!(
+            tab.kind,
+            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_)
+        )
+}
+
+/// Pestaña que se ha pedido reconectar y tiene la sesión viva: se pregunta
+/// antes, como al cerrarla (ajuste «Preguntar antes de cerrar pestañas con
+/// sesiones conectadas»).
+pub(super) struct PendingReconnect {
+    /// Identificador de la pestaña (no su posición: puede moverse).
+    pub id: u64,
+    pub title: String,
+    /// El botón «Cancelar» ya tiene el foco.
+    pub focused: bool,
 }
 
 impl App {
@@ -52,6 +77,119 @@ impl App {
         let handle = term.ssh.clone().filter(|_| term.is_connected());
         let id = tab.id;
         self.open_sftp_for_terminal(session, handle, id);
+    }
+
+    /// «🔄 Reconectar» en el menú de la pestaña `index`: cierra su conexión
+    /// y la vuelve a abrir en la misma pestaña. Si la sesión sigue viva y
+    /// los ajustes lo piden, pregunta antes; desconectada, reconecta sin
+    /// preguntar.
+    pub(super) fn request_reconnect(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).filter(|tab| offers_reconnect(tab)) else {
+            return;
+        };
+        if self.settings.confirm_close && self.tab_is_live(tab) {
+            self.pending_reconnect = Some(PendingReconnect {
+                id: tab.id,
+                title: tab.title.clone(),
+                focused: false,
+            });
+        } else {
+            self.reconnect_tab_now(index);
+        }
+    }
+
+    /// Reconecta la pestaña `index` en su sitio: la misma posición, el mismo
+    /// nombre y el mismo color, porque solo se cambia su conexión. Los
+    /// terminales van por el mismo camino que la reconexión automática
+    /// (`App::restart_terminal`).
+    fn reconnect_tab_now(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).filter(|tab| offers_reconnect(tab)) else {
+            return;
+        };
+        let Some(session) = tab.session.clone() else {
+            return;
+        };
+        match &tab.kind {
+            TabKind::Terminal(_) => match self.restart_terminal(index, tr("[Reconectando…]")) {
+                Ok(()) => {
+                    self.tabs[index].reconnect = None;
+                    if index == self.active {
+                        self.focus_active_terminal();
+                    }
+                }
+                Err(e) => self.notify(e, true),
+            },
+            TabKind::Desktop(_) => match self.new_desktop(&session) {
+                Ok(view) => {
+                    self.tabs[index].kind = TabKind::Desktop(Box::new(view));
+                }
+                Err(e) => self.notify(e, true),
+            },
+            TabKind::Sftp(_) => self.reconnect_sftp_tab(index, &session),
+            TabKind::Editor(_) => {}
+        }
+    }
+
+    /// Reconecta el explorador de una pestaña con una conexión propia (ya no
+    /// comparte la del terminal del que pudo salir).
+    fn reconnect_sftp_tab(&mut self, index: usize, session: &crate::model::Session) {
+        let client = if session.protocol == Protocol::Ftp {
+            match self.ftp_client(session) {
+                Ok(client) => client,
+                Err(e) => return self.notify(e, true),
+            }
+        } else {
+            match self.endpoint_for(session) {
+                Ok(endpoint) => crate::sftp::spawn(
+                    self.rt.handle(),
+                    crate::sftp::SftpSource::Connect(Box::new(endpoint)),
+                    self.prompter.clone(),
+                ),
+                Err(e) => return self.notify(e, true),
+            }
+        };
+        self.tabs[index].kind = TabKind::Sftp(Box::new(super::sftp_view::SftpView::new(client)));
+        self.tabs[index].follows = None;
+    }
+
+    /// La pregunta antes de reconectar una pestaña con la sesión viva.
+    pub(super) fn reconnect_confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &mut self.pending_reconnect else {
+            return;
+        };
+        let title = pending.title.clone();
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("reconnect_confirm")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading(trf!("¿Reconectar «{title}»?", title));
+            ui.label(tr(
+                "Tiene una sesión conectada o transferencias a medias: se cerrará y se volverá a \
+                 abrir en esta misma pestaña.",
+            ));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr("Reconectar")).clicked() {
+                    decision = Some(true);
+                }
+                let cancel = ui.button(tr("Cancelar"));
+                if !pending.focused {
+                    cancel.request_focus();
+                    pending.focused = true;
+                }
+                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = decision {
+            let pending = self.pending_reconnect.take();
+            if yes
+                && let Some(pending) = pending
+                && let Some(index) = self.tabs.iter().position(|tab| tab.id == pending.id)
+            {
+                self.reconnect_tab_now(index);
+            }
+        }
     }
 }
 
@@ -452,6 +590,51 @@ fn list_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Una pestaña cualquiera con ese tipo y esa sesión (o ninguna: un
+    /// terminal local).
+    fn tab(session: Option<crate::model::Session>, kind: TabKind) -> Tab {
+        Tab {
+            id: 1,
+            title: "una".into(),
+            session,
+            kind,
+            reconnect: None,
+            follows: None,
+            unseen: false,
+            rang: false,
+            renamed: false,
+            x_server: false,
+            alert: None,
+        }
+    }
+
+    /// Un terminal sin nada al otro lado (el del reproductor), que sirve
+    /// para una pestaña de prueba.
+    fn terminal() -> TabKind {
+        TabKind::Terminal(Box::new(crate::terminal::TerminalView::viewer(80, 24)))
+    }
+
+    /// «🔄 Reconectar» sale en las pestañas que tienen conexión que volver a
+    /// abrir, y no en las demás.
+    #[test]
+    fn reconnect_is_offered_where_it_makes_sense() {
+        let session = crate::model::Session {
+            protocol: Protocol::Ssh,
+            ..Default::default()
+        };
+        assert!(offers_reconnect(&tab(Some(session), terminal())));
+        // Un terminal local no es de ningún equipo: no hay a dónde (y la
+        // pantalla del servidor X integrado tampoco tiene sesión).
+        assert!(!offers_reconnect(&tab(None, terminal())));
+        // Las mismas pestañas que ofrecen SFTP ofrecen reconectar.
+        let ssh = crate::model::Session {
+            protocol: Protocol::Ssh,
+            ..Default::default()
+        };
+        let ssh_tab = tab(Some(ssh), terminal());
+        assert!(offers_sftp(&ssh_tab) && offers_reconnect(&ssh_tab));
+    }
 
     /// Diez pestañas de 100 puntos seguidas, con 10 de separación.
     fn spans() -> Vec<(f32, f32)> {

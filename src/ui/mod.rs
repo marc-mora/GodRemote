@@ -27,6 +27,9 @@ mod launch_view;
 pub mod macros_view;
 mod menu_bar;
 mod menu_editor;
+/// Campos numéricos con flechas para subir y bajar (en vez del
+/// `DragValue` de egui a secas).
+pub mod number;
 mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
@@ -152,6 +155,9 @@ enum TabAction {
     OpenSftp(usize),
     /// Abrir el navegador tunelizado del equipo de la pestaña.
     Browser(usize),
+    /// Cerrar su conexión y volver a abrirla en la misma pestaña (véase
+    /// `tab_strip::offers_reconnect`).
+    Reconnect(usize),
 }
 
 /// Reconexión automática de un terminal cuya conexión se cayó.
@@ -390,6 +396,9 @@ pub struct App {
     /// Proxy de salida que está en vigor ahora mismo.
     applied_proxy: Option<crate::proxy::ProxyConfig>,
     pending_close: Option<PendingClose>,
+    /// Pestaña que se ha pedido reconectar desde su menú y tiene la sesión
+    /// viva: se pregunta antes (véase `tab_strip::PendingReconnect`).
+    pending_reconnect: Option<tab_strip::PendingReconnect>,
     /// Se ha pedido salir con sesiones vivas; `Some(true)` cuando el botón
     /// «Cancelar» de la pregunta ya tiene el foco.
     pending_quit: Option<bool>,
@@ -663,6 +672,7 @@ impl App {
             after_unlock: vec![],
             applied_proxy: None,
             pending_close: None,
+            pending_reconnect: None,
             pending_quit: None,
             quit_confirmed: false,
             xhost,
@@ -2300,6 +2310,9 @@ impl App {
                                 };
                                 item(ui, tr("✏ Renombrar…"), TabAction::Rename(i));
                                 item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                if tab_strip::offers_reconnect(tab) {
+                                    item(ui, tr("🔄 Reconectar"), TabAction::Reconnect(i));
+                                }
                                 if tab_strip::offers_sftp(tab) {
                                     item(ui, tr("📂 Abrir SFTP"), TabAction::OpenSftp(i));
                                 }
@@ -2486,6 +2499,7 @@ impl App {
             TabAction::Detach(i) => self.detach_tab(i, None),
             TabAction::OpenSftp(i) => self.open_sftp_from_tab(i),
             TabAction::Browser(i) => self.open_browser_from_tab(i),
+            TabAction::Reconnect(i) => self.request_reconnect(i),
         }
     }
 
@@ -3594,6 +3608,7 @@ impl App {
         // salvo con una pregunta en pantalla.
         let asking = self.palette.is_some()
             || self.pending_close.is_some()
+            || self.pending_reconnect.is_some()
             || self.pending_quit.is_some()
             || self.vault_dialog.is_some()
             || self.editors.asking()
@@ -5197,7 +5212,14 @@ impl eframe::App for App {
                     .as_ref()
                     .is_some_and(|v| v.contains(crate::proxy::PASSWORD_KEY)),
             };
-            let (open, changed, mut request) = win.show(&ctx, &mut self.settings, proxy_vault);
+            // Los perfiles del navegador se llaman por el identificador del
+            // equipo: la lista de los ajustes necesita el árbol para poner
+            // su nombre (véase `browser_view::ProfileHosts`).
+            let tree = &self.tree;
+            let name = |id: Uuid| tree.session(id).map(|s| s.display_name());
+            let hosts = browser_view::ProfileHosts { name: &name };
+            let (open, changed, mut request) =
+                win.show(&ctx, &mut self.settings, proxy_vault, hosts);
             if let Some(order) = request.os_unlock.take() {
                 self.os_unlock_order(order);
             }
@@ -5328,6 +5350,9 @@ impl eframe::App for App {
         self.editor_dialogs_ui(&ctx);
         if self.shows_dialog(detach::Dialog::Close, None) {
             self.close_confirm_ui(&ctx);
+        }
+        if self.shows_dialog(detach::Dialog::Reconnect, None) {
+            self.reconnect_confirm_ui(&ctx);
         }
         self.workspaces_ui(&ctx);
         self.quit_guard(&ctx);

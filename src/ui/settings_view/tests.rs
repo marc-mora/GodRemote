@@ -212,7 +212,9 @@ fn paint(window: &mut SettingsWindow, settings: &mut Settings) {
     let mut sizes = vec![];
     for _ in 0..6 {
         let mut output = ctx.run_ui(input(), |ui| {
-            let (open, _, _) = window.show(ui.ctx(), settings, vault);
+            let name = |_: uuid::Uuid| None;
+            let hosts = crate::ui::browser_view::ProfileHosts { name: &name };
+            let (open, _, _) = window.show(ui.ctx(), settings, vault, hosts);
             assert!(open);
         });
         output.textures_delta.clear();

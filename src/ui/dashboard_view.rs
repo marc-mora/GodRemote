@@ -21,6 +21,7 @@ use crate::i18n::tr;
 use crate::model::Tree;
 use crate::monitor::{format_kb, format_uptime};
 use crate::theme::{error_color, ok_color, warn_color};
+use crate::ui::number::Number;
 use crate::{mark, trf};
 
 /// Lo que la ventana pide a la aplicación.
@@ -354,7 +355,7 @@ fn threshold_ui(
     label: &str,
     value: &mut f32,
     default: f32,
-    widget: impl FnOnce(&mut f32) -> egui::DragValue<'_>,
+    widget: impl FnOnce(&mut f32) -> Number<'_, f32>,
 ) {
     let mut on = *value > 0.0;
     if ui.checkbox(&mut on, label).changed() {
@@ -377,7 +378,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
             .show(ui, |ui| {
                 ui.label(tr("Actualizar cada"));
                 ui.add(
-                    egui::DragValue::new(&mut settings.interval)
+                    Number::new(&mut settings.interval)
                         .range(DashboardSettings::MIN_INTERVAL..=DashboardSettings::MAX_INTERVAL)
                         .suffix(" s"),
                 );
@@ -390,7 +391,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     ));
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut settings.max_connections)
+                        Number::new(&mut settings.max_connections)
                             .range(1..=DashboardSettings::MAX_CONNECTIONS),
                     );
                     if restart_needed {
@@ -414,7 +415,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                         });
                     ui.label(tr("de los últimos"));
                     ui.add(
-                        egui::DragValue::new(&mut settings.trend_minutes)
+                        Number::new(&mut settings.trend_minutes)
                             .range(1..=DashboardSettings::MAX_TREND_MINUTES)
                             .suffix(" min"),
                     );
@@ -445,7 +446,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     &mut limits.cpu,
                     defaults.cpu,
                     |v| {
-                        egui::DragValue::new(v)
+                        Number::new(v)
                             .range(1.0..=100.0)
                             .max_decimals(0)
                             .suffix(tr(" %"))
@@ -458,11 +459,11 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     defaults.load,
                     |v| {
                         // Con la coma (o el punto) decimal del idioma en uso.
-                        egui::DragValue::new(v)
+                        Number::new(v)
                             .range(0.1..=100.0)
                             .speed(0.1)
-                            .custom_formatter(|n, _| decimal(n as f32, 1))
-                            .custom_parser(|text| text.trim().replace(',', ".").parse().ok())
+                            .formatter(|n, _| decimal(n as f32, 1))
+                            .parser(|text| text.trim().replace(',', ".").parse().ok())
                     },
                 );
                 ui.label(tr("     …sostenidas durante")).on_hover_text(tr(
@@ -471,7 +472,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                          por resuelta",
                 ));
                 ui.add(
-                    egui::DragValue::new(&mut limits.sustained)
+                    Number::new(&mut limits.sustained)
                         .range(1..=20)
                         .suffix(tr(" muestras seguidas")),
                 );
@@ -482,7 +483,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     &mut limits.memory,
                     defaults.memory,
                     |v| {
-                        egui::DragValue::new(v)
+                        Number::new(v)
                             .range(1.0..=100.0)
                             .max_decimals(0)
                             .suffix(tr(" %"))
@@ -494,7 +495,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut DashboardSettings, restart_need
                     &mut limits.disk,
                     defaults.disk,
                     |v| {
-                        egui::DragValue::new(v)
+                        Number::new(v)
                             .range(1.0..=100.0)
                             .max_decimals(0)
                             .suffix(tr(" %"))
@@ -738,7 +739,7 @@ fn check_form(
             ui.label(tr("Cada"));
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::DragValue::new(&mut draft.every)
+                    Number::new(&mut draft.every)
                         .range(checks::MIN_EVERY..=checks::MAX_EVERY)
                         .suffix(" s"),
                 );
@@ -746,7 +747,7 @@ fn check_form(
                 ui.add_space(12.0);
                 ui.label(tr("Tiempo máximo"));
                 ui.add(
-                    egui::DragValue::new(&mut draft.timeout)
+                    Number::new(&mut draft.timeout)
                         .range(1..=checks::MAX_TIMEOUT)
                         .suffix(" s"),
                 )
@@ -775,7 +776,7 @@ fn check_form(
                         "Se busca tal cual, con sus mayúsculas, en lo que escriba la orden",
                     ));
                 } else if draft.pass.needs_value() {
-                    ui.add(egui::DragValue::new(&mut draft.value).speed(1.0))
+                    ui.add(Number::new(&mut draft.value).speed(1.0))
                         .on_hover_text(tr(
                             "Se compara con el primer número suelto de la salida (con punto o \
                              coma decimal)",
@@ -785,7 +786,7 @@ fn check_form(
             ui.end_row();
             ui.label(tr("Avisar tras"));
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut draft.failures).range(1..=checks::MAX_FAILURES));
+                ui.add(Number::new(&mut draft.failures).range(1..=checks::MAX_FAILURES));
                 ui.label(tr("fallos seguidos")).on_hover_text(tr(
                     "Un solo fallo puede ser un tropiezo: se ve en la tabla, pero no se \
                          avisa hasta que se repite. Tras un fallo la comprobación se repite \

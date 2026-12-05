@@ -10,6 +10,7 @@ use crate::model::TunnelKind;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::tunnel_manager::{RunState, SavedTunnel, TunnelStore};
+use crate::ui::number::Number;
 
 /// Estado de un túnel, tal como lo ve la ventana.
 #[derive(Clone)]
@@ -288,7 +289,7 @@ impl TunnelsWindow {
                         "127.0.0.1 solo deja entrar desde el propio equipo; 0.0.0.0 lo abre a \
                          toda su red",
                     ));
-                    ui.add(egui::DragValue::new(&mut draft.tunnel.listen_port).range(1..=65535));
+                    ui.add(Number::new(&mut draft.tunnel.listen_port).range(1..=65535));
                 });
                 ui.end_row();
 
@@ -303,9 +304,7 @@ impl TunnelsWindow {
                                 .desired_width(180.0)
                                 .hint_text("host"),
                         );
-                        ui.add(
-                            egui::DragValue::new(&mut draft.tunnel.target_port).range(1..=65535),
-                        );
+                        ui.add(Number::new(&mut draft.tunnel.target_port).range(1..=65535));
                     });
                     ui.end_row();
                 }

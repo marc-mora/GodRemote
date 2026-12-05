@@ -227,6 +227,15 @@ impl App {
                 );
             }
         }
+        // Qué perfiles están en uso, para que no se borren desde los
+        // ajustes ni desde la ficha del equipo (véase `browser::set_open`).
+        browser::set_open(
+            self.browsers
+                .iter()
+                .filter(|(_, run)| run.running.is_running())
+                .map(|(id, _)| *id)
+                .collect(),
+        );
     }
 
     /// Los navegadores abiertos, para el gestor de túneles: equipo, nombre
@@ -289,6 +298,15 @@ struct Checked {
     version: Option<String>,
 }
 
+/// Lo que la ventana de ajustes le dice al apartado del navegador para que
+/// pueda enseñar la lista de perfiles: de quién es cada uno (la carpeta se
+/// llama por el identificador del equipo, que hay que cruzar con el árbol).
+#[derive(Clone, Copy)]
+pub struct ProfileHosts<'a> {
+    /// Nombre del equipo de un perfil; `None`: ya no está en el árbol.
+    pub name: &'a dyn Fn(Uuid) -> Option<String>,
+}
+
 /// El apartado «Navegador tunelizado» de los ajustes.
 #[derive(Default)]
 pub struct SettingsPart {
@@ -296,10 +314,14 @@ pub struct SettingsPart {
     checked: Option<Checked>,
     /// Resultado de borrar los perfiles.
     message: Option<(String, bool)>,
+    /// Los perfiles guardados, midiéndose y ya medidos (véase
+    /// `browser::profiles`).
+    listing: Option<Receiver<Vec<browser::Profile>>>,
+    profiles: Option<Vec<browser::Profile>>,
 }
 
 impl SettingsPart {
-    pub fn ui(&mut self, ui: &mut Ui, settings: &mut Settings) {
+    pub fn ui(&mut self, ui: &mut Ui, settings: &mut Settings, hosts: ProfileHosts<'_>) {
         if let Some(rx) = &self.checking
             && let Ok(checked) = rx.try_recv()
         {
@@ -381,7 +403,7 @@ impl SettingsPart {
              ficha: sin barra y sin página de inicio no habría a dónde ir",
         ));
         ui.add_space(4.0);
-        let profiles = browser::profile_count();
+        let count = browser::profile_count();
         ui.weak(tr(
             "Cada equipo tiene su propio perfil del navegador en la carpeta de datos de \
              GodRemote, solo para tu usuario: sus cookies y sus sesiones no se mezclan con las \
@@ -390,26 +412,218 @@ impl SettingsPart {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    profiles > 0,
+                    count > 0,
                     egui::Button::new(tr("🗑 Borrar los perfiles guardados")),
                 )
+                .on_hover_text(tr(
+                    "Borra los de todos los equipos, menos los de los navegadores que estén \
+                     abiertos",
+                ))
                 .on_disabled_hover_text(tr("No hay ningún perfil guardado"))
                 .clicked()
             {
-                self.message = Some(match browser::remove_all_profiles() {
-                    Ok(n) => (trf!("Perfiles borrados: {n}", n), false),
-                    Err(e) => (trf!("No se pudieron borrar: {error}", error = e), true),
-                });
+                self.remove_all();
             }
-            if profiles > 0 {
-                ui.weak(trf!("{n} equipo(s) con perfil", n = profiles));
+            if count > 0 {
+                ui.weak(trf!("{n} equipo(s) con perfil", n = count));
             }
         });
+        if count > 0 {
+            self.profiles_ui(ui, hosts);
+        }
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
             ui.colored_label(color, message);
         }
     }
+
+    /// La lista de los perfiles guardados, para elegir cuál se borra: de
+    /// quién es cada uno, lo que ocupa, cuándo se usó y su propio 🗑. Se
+    /// mide al abrirla (recorre carpetas) y no en cuanto se abren los
+    /// ajustes.
+    fn profiles_ui(&mut self, ui: &mut Ui, hosts: ProfileHosts<'_>) {
+        let open = egui::CollapsingHeader::new(tr("Ver y elegir los perfiles"))
+            .id_salt("browser_profiles")
+            .show(ui, |ui| {
+                self.poll_listing();
+                let Some(profiles) = self.profiles.clone() else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr("Midiendo los perfiles…"));
+                    });
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    return;
+                };
+                if profiles.is_empty() {
+                    ui.weak(tr("No hay ningún perfil guardado"));
+                    return;
+                }
+                let total: u64 = profiles.iter().map(|p| p.size).sum();
+                ui.horizontal(|ui| {
+                    ui.weak(trf!(
+                        "En total ocupan {tamano}",
+                        tamano = crate::remote_edit::human_size(total)
+                    ));
+                    if ui
+                        .small_button("🔄")
+                        .on_hover_text(tr("Volver a medirlos"))
+                        .clicked()
+                    {
+                        self.profiles = None;
+                    }
+                });
+                let mut remove = None;
+                egui::Grid::new("browser_profiles_grid")
+                    .num_columns(4)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for profile in &profiles {
+                            let busy = browser::is_open(profile.session);
+                            let button = ui
+                                .add_enabled(!busy, egui::Button::new("🗑").small())
+                                .on_hover_text(tr("Borrar este perfil"));
+                            if match busy {
+                                true => button.on_disabled_hover_text(browser::in_use()),
+                                false => button,
+                            }
+                            .clicked()
+                            {
+                                remove = Some(profile.session);
+                            }
+                            match (hosts.name)(profile.session) {
+                                Some(name) => {
+                                    ui.label(name);
+                                }
+                                // El equipo ya no está en el árbol: es justo
+                                // el perfil que interesa limpiar.
+                                None => {
+                                    ui.colored_label(warn_color(), tr("huérfano"))
+                                        .on_hover_text(trf!(
+                                            "Su equipo ya no está en el árbol (perfil {id})",
+                                            id = profile.session
+                                        ));
+                                }
+                            }
+                            let size = crate::remote_edit::human_size(profile.size);
+                            ui.label(match profile.partial {
+                                true => trf!("más de {tamano}", tamano = size),
+                                false => size,
+                            });
+                            match profile.used {
+                                Some(secs) => {
+                                    ui.weak(trf!("usado el {fecha}", fecha = local_time(secs)));
+                                }
+                                None => {
+                                    ui.weak("");
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(session) = remove {
+                    self.remove_one(session);
+                }
+            })
+            .openness
+            > 0.0;
+        // Cerrada la lista, la siguiente vez se vuelve a medir.
+        if !open && self.profiles.is_some() {
+            self.profiles = None;
+        }
+    }
+
+    /// Recoge la medición de los perfiles, o la empieza si no hay ninguna.
+    fn poll_listing(&mut self) {
+        if let Some(rx) = &self.listing {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.profiles = Some(list);
+                    self.listing = None;
+                }
+                // El hilo se fue sin contestar: mejor una lista vacía que un
+                // «midiendo…» para siempre.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.profiles = Some(vec![]);
+                    self.listing = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.profiles.is_none() && self.listing.is_none() {
+            self.listing = Some(list_profiles());
+        }
+    }
+
+    /// 🗑 de una fila: el perfil de un equipo.
+    fn remove_one(&mut self, session: Uuid) {
+        if browser::is_open(session) {
+            self.message = Some((browser::in_use(), true));
+            return;
+        }
+        self.message = Some(match browser::remove_profile(session) {
+            Ok(()) => (tr("Perfil del navegador borrado").to_string(), false),
+            Err(e) => (
+                trf!("No se pudo borrar el perfil: {error}", error = e),
+                true,
+            ),
+        });
+        // Vuelve a medirse: ya no está.
+        self.profiles = None;
+    }
+
+    /// «🗑 Borrar los perfiles guardados»: todos menos los de los
+    /// navegadores abiertos, que se dicen en vez de fallar.
+    fn remove_all(&mut self) {
+        let mut removed = 0usize;
+        let mut busy = 0usize;
+        let mut failed = None;
+        for profile in browser::profiles() {
+            if browser::is_open(profile.session) {
+                busy += 1;
+                continue;
+            }
+            match browser::remove_profile(profile.session) {
+                Ok(()) => removed += 1,
+                Err(e) => failed = Some(e.to_string()),
+            }
+        }
+        self.message = Some(match (failed, busy) {
+            (Some(error), _) => (trf!("No se pudieron borrar: {error}", error), true),
+            (None, 0) => (trf!("Perfiles borrados: {n}", n = removed), false),
+            (None, busy) => (
+                trf!(
+                    "Perfiles borrados: {n}. Quedan {abiertos} de navegadores abiertos",
+                    n = removed,
+                    abiertos = busy
+                ),
+                false,
+            ),
+        });
+        self.profiles = None;
+    }
+}
+
+/// Mide los perfiles en otro hilo: recorrer carpetas no debe parar la
+/// ventana.
+fn list_profiles() -> Receiver<Vec<browser::Profile>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(browser::profiles());
+    });
+    rx
+}
+
+/// Fecha y hora locales de un instante en segundos desde 1970.
+fn local_time(secs: u64) -> String {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 /// Busca el navegador y su versión en otro hilo (lanzar un programa y leer
@@ -445,14 +659,22 @@ pub fn host_section(ui: &mut Ui, session: Uuid, url: &mut String) -> Option<Stri
     });
     if browser::has_profile(session) {
         ui.horizontal(|ui| {
-            if ui
-                .small_button(tr("🗑 Borrar el perfil del navegador"))
+            // Con su navegador abierto no se borra: se dice.
+            let busy = browser::is_open(session);
+            let button = ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(tr("🗑 Borrar el perfil del navegador")).small(),
+                )
                 .on_hover_text(tr(
                     "Olvida las cookies y las sesiones que el navegador tunelizado haya \
                      guardado de este equipo",
-                ))
-                .clicked()
-            {
+                ));
+            let button = match busy {
+                true => button.on_disabled_hover_text(browser::in_use()),
+                false => button,
+            };
+            if button.clicked() {
                 message = Some(match browser::remove_profile(session) {
                     Ok(()) => tr("Perfil del navegador borrado").to_string(),
                     Err(e) => trf!("No se pudo borrar el perfil: {error}", error = e),

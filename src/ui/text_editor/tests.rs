@@ -474,6 +474,52 @@ fn words_are_whole_runs_of_letters_or_signs() {
     assert_eq!(area::words_for_tests(text, text.len()).1, text.len());
 }
 
+/// Qué entradas del menú del botón derecho salen y cuáles están activas,
+/// según la selección, el portapapeles y si el texto se puede cambiar.
+#[test]
+fn the_context_menu_enables_what_applies() {
+    use area::MenuAction::{Copy, Cut, Paste, SelectAll};
+    let state = |selection, clipboard, any_text, editable| area::MenuState {
+        selection,
+        clipboard,
+        any_text,
+        editable,
+    };
+
+    // Con texto, sin seleccionar nada y con algo en el portapapeles: solo
+    // pegar y seleccionar todo.
+    let plain = state(false, Some(true), true, true);
+    assert_eq!(plain.entries(), vec![Cut, Copy, Paste, SelectAll]);
+    assert!(!plain.enabled(Cut) && !plain.enabled(Copy));
+    assert!(plain.enabled(Paste) && plain.enabled(SelectAll));
+
+    // Con selección, las cuatro.
+    let selected = state(true, Some(true), true, true);
+    assert!(
+        [Cut, Copy, Paste, SelectAll]
+            .iter()
+            .all(|action| selected.enabled(*action))
+    );
+
+    // Portapapeles vacío: pegar, no.
+    let empty = state(true, Some(false), true, true);
+    assert!(!empty.enabled(Paste));
+    assert!(empty.enabled(Cut) && empty.enabled(Copy));
+    // Mientras no se sabe, pegar sigue activo.
+    assert!(state(true, None, true, true).enabled(Paste));
+
+    // Un fichero vacío: nada que copiar ni que seleccionar.
+    let blank = state(false, Some(true), false, true);
+    assert!(!blank.enabled(SelectAll) && !blank.enabled(Copy));
+    assert!(blank.enabled(Paste));
+
+    // Un texto de solo lectura no ofrece lo que lo cambiaría.
+    let read_only = state(true, Some(true), true, false);
+    assert_eq!(read_only.entries(), vec![Copy, SelectAll]);
+    assert!(read_only.enabled(Copy) && read_only.enabled(SelectAll));
+    assert!(!read_only.enabled(Cut) && !read_only.enabled(Paste));
+}
+
 /// Los rectángulos de los textos pintados que son líneas del fichero.
 fn painted_lines<'a>(h: &'a Harness, lines: &[&str]) -> Vec<&'a egui::Rect> {
     lines

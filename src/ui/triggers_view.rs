@@ -11,6 +11,7 @@ use crate::triggers::{
     Line, LongCommand, MAX_COOLDOWN, MAX_PATTERN_CHARS, MAX_RULES, MAX_SEND_CHARS,
     MIN_SEND_COOLDOWN, Pattern, Scope, Trigger, TriggerSettings,
 };
+use crate::ui::number::Number;
 
 pub struct TriggersWindow {
     /// Regla guardada que se está editando; `None` es una nueva.
@@ -355,7 +356,7 @@ impl TriggersWindow {
                 0
             };
             ui.add(
-                egui::DragValue::new(&mut draft.cooldown_secs)
+                Number::new(&mut draft.cooldown_secs)
                     .range(min..=MAX_COOLDOWN)
                     .suffix(" s"),
             )
@@ -419,7 +420,7 @@ fn long_command_section(ui: &mut egui::Ui, long: &mut LongCommand) {
         );
         ui.add_enabled(
             long.enabled,
-            egui::DragValue::new(&mut long.seconds)
+            Number::new(&mut long.seconds)
                 .range(LongCommand::MIN_SECONDS..=LongCommand::MAX_SECONDS)
                 .suffix(" s"),
         );

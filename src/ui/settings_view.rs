@@ -19,6 +19,7 @@ use egui::{Align2, FontId, Key, Modifiers, RichText, Sense, TextStyle, Ui, pos2,
 use crate::i18n::tr;
 use crate::theme::Settings;
 use crate::trf;
+use crate::ui::number::Number;
 
 /// Tamaño de la ventana la primera vez que se abre (luego, el que se le
 /// dé, mientras GodRemote siga abierto).
@@ -133,6 +134,7 @@ impl SettingsWindow {
         ctx: &egui::Context,
         settings: &mut Settings,
         vault: ProxyVault,
+        hosts: super::browser_view::ProfileHosts<'_>,
     ) -> (bool, bool, SettingsRequest) {
         let mut open = true;
         let before = settings.clone();
@@ -188,13 +190,21 @@ impl SettingsWindow {
                                 ui.set_max_width(ui.available_width() - 12.0);
                                 match &search {
                                     Some(search) => {
-                                        self.results_ui(ui, search, settings, vault, &mut request);
+                                        self.results_ui(
+                                            ui,
+                                            search,
+                                            settings,
+                                            vault,
+                                            hosts,
+                                            &mut request,
+                                        );
                                     }
                                     None => self.items_ui(
                                         ui,
                                         current.items(),
                                         settings,
                                         vault,
+                                        hosts,
                                         &mut request,
                                     ),
                                 }
@@ -293,6 +303,7 @@ impl SettingsWindow {
         search: &Search,
         settings: &mut Settings,
         vault: ProxyVault,
+        hosts: super::browser_view::ProfileHosts<'_>,
         request: &mut SettingsRequest,
     ) {
         let mut any = false;
@@ -318,7 +329,7 @@ impl SettingsWindow {
                 self.choose(category, settings);
             }
             ui.separator();
-            self.items_ui(ui, found, settings, vault, request);
+            self.items_ui(ui, found, settings, vault, hosts, request);
         }
         if !any {
             ui.add_space(24.0);
@@ -339,6 +350,7 @@ impl SettingsWindow {
         items: impl IntoIterator<Item = Item>,
         settings: &mut Settings,
         vault: ProxyVault,
+        hosts: super::browser_view::ProfileHosts<'_>,
         request: &mut SettingsRequest,
     ) {
         for (n, item) in items.into_iter().enumerate() {
@@ -351,7 +363,7 @@ impl SettingsWindow {
                     ui.add_space(6.0);
                 }
             }
-            self.item_ui(ui, item, settings, vault, request);
+            self.item_ui(ui, item, settings, vault, hosts, request);
         }
     }
 
@@ -362,6 +374,7 @@ impl SettingsWindow {
         item: Item,
         settings: &mut Settings,
         vault: ProxyVault,
+        hosts: super::browser_view::ProfileHosts<'_>,
         request: &mut SettingsRequest,
     ) {
         match item {
@@ -454,7 +467,7 @@ impl SettingsWindow {
                     );
                     ui.add_enabled(
                         settings.reconnect,
-                        egui::DragValue::new(&mut settings.reconnect_attempts)
+                        Number::new(&mut settings.reconnect_attempts)
                             .range(1..=50)
                             .suffix(tr(" intentos")),
                     );
@@ -471,7 +484,7 @@ impl SettingsWindow {
             Item::Proxy => {
                 sections::proxy_section(ui, settings, vault, &mut self.proxy_password, request);
             }
-            Item::Browser => self.browser.ui(ui, settings),
+            Item::Browser => self.browser.ui(ui, settings, hosts),
 
             // --- Escritorio remoto y X11 ----------------------------------
             Item::Rdp => sections::rdp_section(ui, settings),

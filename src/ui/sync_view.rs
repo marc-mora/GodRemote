@@ -25,6 +25,7 @@ use crate::sync::{
 use crate::theme::{Settings, ThemeStore, error_color, ok_color, warn_color};
 use crate::trf;
 use crate::tunnel_manager::TunnelStore;
+use crate::ui::number::Number;
 
 /// Nombre con el que se guarda en el baúl la contraseña de sincronización.
 pub const PASSWORD_KEY: &str = "sincronización/password";
@@ -885,7 +886,7 @@ impl App {
                             );
                             ui.label(tr("Cada"));
                             ui.add(
-                                egui::DragValue::new(&mut sync.config.minutes)
+                                Number::new(&mut sync.config.minutes)
                                     .range(1..=1440)
                                     .suffix(" min"),
                             )

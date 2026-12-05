@@ -6,6 +6,7 @@ use crate::highlight::{Highlight, HlColor, MAX_RULES, Rule};
 use crate::i18n::tr;
 use crate::theme::{Rgb, Settings};
 use crate::trf;
+use crate::ui::number::Number;
 
 /// Proxy por el que salen las conexiones.
 pub(super) fn proxy_section(
@@ -33,7 +34,7 @@ pub(super) fn proxy_section(
                     .desired_width(200.0)
                     .hint_text(tr("servidor del proxy")),
             );
-            ui.add(egui::DragValue::new(&mut proxy.port).range(1..=65535));
+            ui.add(Number::new(&mut proxy.port).range(1..=65535));
         });
     });
     if proxy.kind != ProxyKind::None {

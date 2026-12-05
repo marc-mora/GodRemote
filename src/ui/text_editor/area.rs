@@ -21,6 +21,7 @@ use egui::{Color32, Event, Galley, Key, Modifiers};
 
 use super::super::text_highlight::{Carry, Span, Token, highlight_line};
 use super::{EditBuffer, Style};
+use crate::i18n::tr;
 use crate::remote_edit::Syntax;
 
 // --- Líneas -----------------------------------------------------------------
@@ -473,6 +474,100 @@ pub(super) struct Shown {
     pub(super) top: f32,
 }
 
+// --- El menú del botón derecho ----------------------------------------------
+
+/// Lo que ofrece el menú del botón derecho del área de texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl MenuAction {
+    /// Su nombre en el menú.
+    fn label(self) -> &'static str {
+        match self {
+            MenuAction::Cut => tr("Cortar"),
+            MenuAction::Copy => tr("Copiar"),
+            MenuAction::Paste => tr("Pegar"),
+            MenuAction::SelectAll => tr("Seleccionar todo"),
+        }
+    }
+
+    /// El atajo que hace lo mismo con el teclado.
+    fn shortcut(self) -> egui::KeyboardShortcut {
+        let key = match self {
+            MenuAction::Cut => Key::X,
+            MenuAction::Copy => Key::C,
+            MenuAction::Paste => Key::V,
+            MenuAction::SelectAll => Key::A,
+        };
+        egui::KeyboardShortcut::new(Modifiers::COMMAND, key)
+    }
+}
+
+/// Con qué cuenta el menú del botón derecho: lo que hay seleccionado, lo
+/// que se sabe del portapapeles y si el texto se puede cambiar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MenuState {
+    /// Hay algo seleccionado.
+    pub(super) selection: bool,
+    /// Hay algo en el portapapeles; `None`: todavía no se sabe (véase
+    /// [`ClipboardPeek`]).
+    pub(super) clipboard: Option<bool>,
+    /// El texto no está vacío.
+    pub(super) any_text: bool,
+    /// El texto se puede cambiar; si no, solo se copia y se selecciona.
+    pub(super) editable: bool,
+}
+
+impl MenuState {
+    /// Las entradas que salen, en orden. Un texto de solo lectura no ofrece
+    /// las que lo cambiarían.
+    pub(super) fn entries(&self) -> Vec<MenuAction> {
+        if self.editable {
+            vec![
+                MenuAction::Cut,
+                MenuAction::Copy,
+                MenuAction::Paste,
+                MenuAction::SelectAll,
+            ]
+        } else {
+            vec![MenuAction::Copy, MenuAction::SelectAll]
+        }
+    }
+
+    /// Si una entrada está activa. Lo que no se sabe del portapapeles no
+    /// desactiva nada: más vale intentar pegar y que no haya nada que no
+    /// dejar pegar lo que sí hay.
+    pub(super) fn enabled(&self, action: MenuAction) -> bool {
+        match action {
+            MenuAction::Cut => self.editable && self.selection,
+            MenuAction::Copy => self.selection,
+            MenuAction::Paste => self.editable && self.clipboard.unwrap_or(true),
+            MenuAction::SelectAll => self.any_text,
+        }
+    }
+}
+
+/// Lo que se sabe del portapapeles para el menú. egui no deja leerlo: al
+/// abrir el menú se pide un pegado y, si llega texto, es que hay algo; si
+/// no llega nada en un momento, está vacío (un pegado vacío no genera
+/// ningún evento). Hasta saberlo, «Pegar» sigue activo.
+#[derive(Debug, Clone, Copy)]
+struct ClipboardPeek {
+    /// Cuándo se pidió (segundos de egui).
+    asked: f64,
+    /// Lo que se sabe.
+    has: Option<bool>,
+}
+
+/// Lo que se espera a que llegue el pegado con el que se mira el
+/// portapapeles, en segundos.
+const PEEK_WAIT: f64 = 0.25;
+
 /// Estado del área: cursor, selección, deshacer y método de entrada.
 #[derive(Default)]
 pub(super) struct Area {
@@ -493,6 +588,14 @@ pub(super) struct Area {
     longest: usize,
     /// Arrastrando con el ratón desde el área.
     dragging: bool,
+    /// Lo que se sabe del portapapeles para el menú del botón derecho.
+    clipboard: Option<ClipboardPeek>,
+    /// Se ha pedido «Pegar» desde el menú: el texto que llegue es para el
+    /// área, aunque el menú se haya quedado con el foco.
+    menu_paste: bool,
+    /// El menú del botón derecho estaba abierto el fotograma anterior (al
+    /// cerrarse, el teclado vuelve al texto).
+    menu_was_open: bool,
 }
 
 impl Area {
@@ -561,6 +664,18 @@ impl Area {
             .record(change, kind, before, (self.anchor, self.cursor), time);
         self.want_x = None;
         self.reveal.get_or_insert(false);
+    }
+
+    /// Pone lo pegado en el sitio de la selección.
+    fn paste_text(&mut self, text: &mut EditBuffer, pasted: String, time: f64) {
+        // (Lo pegado no lleva la sangría de un Tab o un Intro.)
+        let range = self.selection();
+        let pasted = if pasted == "\t" || pasted == "\n" {
+            pasted
+        } else {
+            text.adapt(range.start, &pasted)
+        };
+        self.edit(text, range, &pasted, Kind::Other, time);
     }
 
     /// Sustituye lo seleccionado por lo tecleado (adaptado al fichero).
@@ -714,6 +829,9 @@ impl Area {
                 }
                 let page = ((viewport.height() / row_height).floor() as usize).max(2) - 1;
                 self.pointer(ui, &response, text, style, origin);
+                // (Hoy el área del editor siempre se puede cambiar; el menú
+                // está preparado para un texto de solo lectura.)
+                self.menu_ui(ui, &response, text, true);
                 if focused {
                     self.keyboard(ui, text, style, page);
                 }
@@ -804,11 +922,17 @@ impl Area {
             self.cursor = word.end;
         } else if response.hovered() && ui.input(|i| i.pointer.any_pressed()) {
             response.request_focus();
-            self.cursor = at;
-            if !shift {
-                self.anchor = at;
+            // Con el botón derecho dentro de lo seleccionado no se pierde la
+            // selección: el menú actúa sobre ella.
+            let keep = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
+                && self.selection().contains(&at);
+            if !keep {
+                self.cursor = at;
+                if !shift {
+                    self.anchor = at;
+                }
+                self.dragging = true;
             }
-            self.dragging = true;
         } else if self.dragging && response.is_pointer_button_down_on() {
             if self.cursor != at {
                 self.cursor = at;
@@ -822,6 +946,148 @@ impl Area {
         self.want_x = None;
         self.ime = None;
         self.last_interaction = ui.input(|i| i.time);
+    }
+
+    /// El menú del botón derecho: cortar, copiar, pegar y seleccionar todo,
+    /// con sus atajos a la derecha y desactivado lo que no aplique. Usa la
+    /// misma ayuda que el menú del terminal (`terminal::keys::context_popup`).
+    /// `editable`: el texto se puede cambiar.
+    fn menu_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        text: &mut EditBuffer,
+        editable: bool,
+    ) {
+        let time = ui.input(|i| i.time);
+        let opening = response.secondary_clicked();
+        if opening {
+            self.ask_clipboard(ui);
+        }
+        self.poll_clipboard(ui, text, time, self.menu_was_open || opening);
+        let state = MenuState {
+            selection: !self.selection().is_empty(),
+            clipboard: self.clipboard.and_then(|peek| peek.has),
+            any_text: !text.text().is_empty(),
+            editable,
+        };
+        let mut chosen = None;
+        let shown = crate::terminal::keys::context_popup(response, opening).show(|ui| {
+            for action in state.entries() {
+                let button = egui::Button::new(action.label())
+                    .shortcut_text(ui.ctx().format_shortcut(&action.shortcut()));
+                if ui.add_enabled(state.enabled(action), button).clicked() {
+                    chosen = Some(action);
+                    ui.close();
+                }
+            }
+        });
+        // Al cerrarse el menú, el teclado vuelve al texto sin tener que
+        // pulsar en él (como en el terminal).
+        let open = shown.is_some();
+        if self.menu_was_open && !open {
+            response.request_focus();
+            ui.ctx().request_repaint();
+        }
+        self.menu_was_open = open;
+        if let Some(action) = chosen {
+            self.apply_menu(ui, text, action, time);
+            response.request_focus();
+        }
+    }
+
+    /// Pide un pegado para saber si hay algo en el portapapeles.
+    fn ask_clipboard(&mut self, ui: &egui::Ui) {
+        self.clipboard = Some(ClipboardPeek {
+            asked: ui.input(|i| i.time),
+            has: None,
+        });
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    /// Recoge el pegado que se pidió: el de mirar el portapapeles (solo
+    /// mientras el menú está abierto, para no quedarse con un Ctrl+V del
+    /// usuario) y el de la entrada «Pegar», que sí se pone en el texto.
+    fn poll_clipboard(&mut self, ui: &egui::Ui, text: &mut EditBuffer, time: f64, menu_open: bool) {
+        let peeking = menu_open && self.clipboard.is_some_and(|peek| peek.has.is_none());
+        if !self.menu_paste && !peeking {
+            return;
+        }
+        let pasted = ui.input_mut(|i| {
+            let mut found = None;
+            i.events.retain(|event| match event {
+                Event::Paste(pasted) if found.is_none() => {
+                    found = Some(pasted.clone());
+                    false
+                }
+                _ => true,
+            });
+            found
+        });
+        match pasted {
+            Some(pasted) => {
+                if let Some(peek) = &mut self.clipboard {
+                    peek.has = Some(!pasted.is_empty());
+                }
+                if std::mem::take(&mut self.menu_paste) && !pasted.is_empty() {
+                    self.paste_text(text, pasted, time);
+                    self.reveal.get_or_insert(false);
+                }
+            }
+            // Sin pegado: pasado un momento, es que no hay nada.
+            None if self
+                .clipboard
+                .is_some_and(|peek| time - peek.asked > PEEK_WAIT) =>
+            {
+                if let Some(peek) = &mut self.clipboard {
+                    peek.has = Some(false);
+                }
+                self.menu_paste = false;
+            }
+            None => ui.ctx().request_repaint(),
+        }
+    }
+
+    /// Lo que hace cada entrada del menú.
+    fn apply_menu(&mut self, ui: &egui::Ui, text: &mut EditBuffer, action: MenuAction, time: f64) {
+        let known = |has: bool| {
+            Some(ClipboardPeek {
+                asked: time,
+                has: Some(has),
+            })
+        };
+        match action {
+            MenuAction::Cut => {
+                let selection = self.selection();
+                if !selection.is_empty() {
+                    ui.ctx()
+                        .copy_text(text.text()[selection.clone()].to_string());
+                    self.edit(text, selection, "", Kind::Other, time);
+                    self.clipboard = known(true);
+                }
+            }
+            MenuAction::Copy => {
+                let selection = self.selection();
+                if !selection.is_empty() {
+                    ui.ctx().copy_text(text.text()[selection].to_string());
+                    self.clipboard = known(true);
+                }
+            }
+            MenuAction::Paste => {
+                // El menú se queda con el foco: lo que llegue es para el
+                // área (véase `poll_clipboard`).
+                self.menu_paste = true;
+                self.clipboard = known(true);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            MenuAction::SelectAll => {
+                self.anchor = 0;
+                self.cursor = text.text().len();
+                self.want_x = None;
+            }
+        }
     }
 
     /// El teclado, con el foco en el área.
@@ -846,14 +1112,7 @@ impl Area {
                     }
                 }
                 Event::Paste(pasted) if !pasted.is_empty() => {
-                    // (Lo pegado no lleva la sangría de un Tab o un Intro.)
-                    let range = self.selection();
-                    let pasted = if pasted == "\t" || pasted == "\n" {
-                        pasted
-                    } else {
-                        text.adapt(range.start, &pasted)
-                    };
-                    self.edit(text, range, &pasted, Kind::Other, time);
+                    self.paste_text(text, pasted, time);
                 }
                 Event::Text(typed) if !typed.is_empty() && typed != "\n" && typed != "\r" => {
                     if self.ime.is_none() {

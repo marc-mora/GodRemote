@@ -17,6 +17,7 @@ use crate::monitor::hosts::{self, Source};
 use crate::monitor::{BarItem, ServerBar, parse_disks};
 use crate::theme;
 use crate::trf;
+use crate::ui::number::Number;
 use crate::ui::{App, util};
 
 /// El equipo desde cuya barra se abrió la ventana.
@@ -285,7 +286,7 @@ fn config_ui(ui: &mut egui::Ui, id: Id, config: &mut ServerBar) {
         .show(ui, |ui| {
             ui.label(tr("Actualizar cada"));
             ui.add(
-                egui::DragValue::new(&mut config.interval)
+                Number::new(&mut config.interval)
                     .range(1..=3600)
                     .suffix(" s"),
             );

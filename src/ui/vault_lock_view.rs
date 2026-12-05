@@ -11,6 +11,7 @@
 //! Bloquear, o la paleta de órdenes).
 
 use crate::i18n::tr;
+use crate::ui::number::Number;
 
 /// Minutos de fábrica del bloqueo por inactividad.
 pub const DEFAULT_MINUTES: u32 = 15;
@@ -69,7 +70,7 @@ pub fn settings_ui(ui: &mut egui::Ui, setting: &mut u32, remembered: &mut u32) {
         if ui
             .add_enabled(
                 matches!(mode, LockMode::Idle(_)),
-                egui::DragValue::new(&mut minutes)
+                Number::new(&mut minutes)
                     .range(1..=1440)
                     .suffix(tr(" min sin actividad")),
             )

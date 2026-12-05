@@ -362,26 +362,122 @@ pub fn profile_count() -> usize {
         .unwrap_or(0)
 }
 
-/// Borra todos los perfiles guardados. Devuelve cuántos se han borrado.
-pub fn remove_all_profiles() -> std::io::Result<usize> {
-    let dir = profiles_dir();
-    if !dir.is_dir() {
-        return Ok(0);
-    }
-    let mut removed = 0;
-    for entry in std::fs::read_dir(&dir)?.flatten() {
-        let path = entry.path();
-        let is_profile = path.is_dir()
-            && entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| Uuid::parse_str(name).is_ok());
-        if is_profile {
-            std::fs::remove_dir_all(&path)?;
-            removed += 1;
+/// Los equipos cuyo navegador está abierto ahora mismo: su perfil está en
+/// uso y no se puede borrar. Lo mantiene al día la aplicación
+/// (`browser_view::poll_browsers`) para que lo sepan los dos sitios desde
+/// los que se borra un perfil (los ajustes y la ficha del equipo).
+static OPEN: Mutex<Vec<Uuid>> = Mutex::new(Vec::new());
+
+/// Anota qué equipos tienen el navegador abierto.
+pub fn set_open(ids: Vec<Uuid>) {
+    *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+}
+
+/// `true` si el navegador de ese equipo está abierto.
+pub fn is_open(session: Uuid) -> bool {
+    OPEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&session)
+}
+
+/// Mensaje de que un perfil está en uso: su navegador sigue abierto.
+pub fn in_use() -> String {
+    tr("Su navegador está abierto: ciérralo antes de borrar su perfil").to_string()
+}
+
+// ---------------------------------------------------------------------------
+// La lista de los perfiles guardados
+// ---------------------------------------------------------------------------
+
+/// Un perfil guardado, con lo que ocupa y cuándo se usó por última vez.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    /// Equipo al que pertenece (su carpeta se llama por este identificador).
+    pub session: Uuid,
+    /// Lo que ocupa en disco, en bytes.
+    pub size: u64,
+    /// Lo más reciente que se tocó dentro, en segundos desde 1970.
+    pub used: Option<u64>,
+    /// El recuento se cortó por ser enorme: `size` es un mínimo.
+    pub partial: bool,
+}
+
+/// Entradas que se recorren como mucho al medir un perfil (un perfil de
+/// Chromium tiene unos miles de ficheros; mucho más que esto es que algo
+/// raro pasa y no merece la pena tener la ventana esperando).
+const MAX_ENTRIES: usize = 200_000;
+
+/// Carpetas de profundidad que se bajan como mucho (corta también los
+/// enlaces que se muerdan la cola, aunque no se siguen).
+const MAX_DEPTH: usize = 24;
+
+/// Lo que ocupa una carpeta, lo más reciente que se tocó dentro y si el
+/// recuento se cortó. No sigue enlaces simbólicos (ni para medir ni para
+/// bajar): solo cuenta lo que hay de verdad dentro.
+fn measure(dir: &Path) -> (u64, Option<u64>, bool) {
+    let mut size = 0u64;
+    let mut used: Option<u64> = None;
+    let mut seen = 0usize;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((path, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return (size, used, true);
+            }
+            let Ok(data) = entry.metadata() else {
+                continue;
+            };
+            if let Ok(at) = data.modified()
+                && let Ok(since) = at.duration_since(std::time::UNIX_EPOCH)
+            {
+                let secs = since.as_secs();
+                used = Some(used.map_or(secs, |before| before.max(secs)));
+            }
+            if data.is_dir() {
+                if depth + 1 < MAX_DEPTH {
+                    stack.push((entry.path(), depth + 1));
+                }
+            } else if data.is_file() {
+                size = size.saturating_add(data.len());
+            }
         }
     }
-    Ok(removed)
+    (size, used, false)
+}
+
+/// Los perfiles guardados, con su tamaño y cuándo se usaron, de mayor a
+/// menor. Recorre carpetas del disco: llámalo fuera del hilo que pinta.
+pub fn profiles() -> Vec<Profile> {
+    let dir = profiles_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return vec![];
+    };
+    let mut out: Vec<Profile> = vec![];
+    for entry in entries.flatten() {
+        let Some(session) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Uuid::parse_str(name).ok())
+        else {
+            continue;
+        };
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let (size, used, partial) = measure(&entry.path());
+        out.push(Profile {
+            session,
+            size,
+            used,
+            partial,
+        });
+    }
+    out.sort_by(|a, b| b.size.cmp(&a.size).then(a.session.cmp(&b.session)));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -873,6 +969,43 @@ mod tests {
         };
         let error = resolve(&missing).unwrap_err();
         assert!(error.contains("no-existe"), "{error}");
+    }
+
+    /// Medir un perfil suma lo que hay dentro, sin seguir enlaces.
+    #[test]
+    fn a_profile_is_measured_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), vec![0u8; 1000]).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub").join("b"), vec![0u8; 24]).unwrap();
+        let (size, used, partial) = measure(dir.path());
+        assert_eq!(size, 1024);
+        assert!(!partial);
+        assert!(used.is_some(), "la fecha del último cambio");
+        // Un enlace a otra carpeta no se cuenta ni se baja por él.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/usr", dir.path().join("enlace")).unwrap();
+            let (size, _, partial) = measure(dir.path());
+            assert_eq!(size, 1024);
+            assert!(!partial);
+        }
+        // Una carpeta que no existe no es ningún perfil.
+        let (size, used, partial) = measure(&dir.path().join("no-existe"));
+        assert_eq!((size, used, partial), (0, None, false));
+    }
+
+    /// Los equipos con el navegador abierto se anotan para que no se borre
+    /// su perfil mientras lo usan.
+    #[test]
+    fn an_open_browser_keeps_its_profile() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        set_open(vec![a]);
+        assert!(is_open(a));
+        assert!(!is_open(b));
+        set_open(vec![]);
+        assert!(!is_open(a));
     }
 
     #[test]
