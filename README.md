@@ -83,7 +83,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Automatización** | Órdenes que se envían solas al conectar a un equipo, y ejecutar una orden en todos los equipos de una carpeta recogiendo la salida y el código de cada uno, con las salidas iguales agrupadas y las diferencias a la vista. |
 | **Vista dividida** | Varios terminales a la vez en mosaico, combinable con la difusión. |
 | **Espacios de trabajo** | Conjuntos de pestañas con nombre, con su vista dividida y, si se quiere, los túneles del gestor y el panel de estado, que se abren de golpe desde el menú, la paleta o la línea de órdenes. |
-| **SFTP** | Dos paneles (local / remoto), subida y descarga recursivas con progreso y cancelación, crear carpeta, renombrar y eliminar. Arrastrar y soltar desde el sistema, permisos (`chmod`), reanudar transferencias a medias y sincronizar carpetas con un plan previo. Otro servidor en el panel izquierdo para copiar de uno a otro (con botones, con el menú o arrastrando), ordenar y filtrar las listas, comparar carpetas (también por contenido) y marcadores. Se puede abrir sobre la conexión SSH de un terminal, seguir su carpeta y editar ficheros remotos con el editor local o en una pestaña propia. Fechas en hora local. |
+| **SFTP** | Dos paneles (local / remoto), subida y descarga recursivas con progreso y cancelación, crear carpeta, renombrar y eliminar. Seleccionar varios arrastrando el ratón o con Mayús+clic, elevación con sudo, el detalle de cada error, arrastrar y soltar desde el sistema, permisos (`chmod`), reanudar transferencias a medias y sincronizar carpetas con un plan previo. Otro servidor en el panel izquierdo para copiar de uno a otro (con botones, con el menú o arrastrando), ordenar y filtrar las listas, comparar carpetas (también por contenido) y marcadores. Se puede abrir sobre la conexión SSH de un terminal, seguir su carpeta y editar ficheros remotos con el editor local o en una pestaña propia. Fechas en hora local. |
 | **FTP y FTPS** | Solo en la edición completa. El mismo explorador de dos paneles que SFTP, con FTPS explícito o implícito (o sin cifrar, con aviso), certificado comprobado, reanudar, permisos, sincronizar y comparar carpetas y copiar entre servidores, también a través de saltos SSH y del proxy de salida. |
 | **Editor remoto** | Edita un fichero del servidor (de hasta 4 MB) en una pestaña: resaltado sencillo, buscar y reemplazar, ir a línea. Guarda sin estropear dueño, permisos ni finales de línea, y avisa si el fichero cambió en el servidor. |
 | **RDP** | Cliente integrado en una pestaña, con el escritorio ajustado al tamaño de la pestaña sin reconectar, la distribución de teclado de este equipo, ficheros por el portapapeles y sonido; o el cliente externo del sistema (FreeRDP / `mstsc`). |
@@ -91,7 +91,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Telnet y serie** | Terminales para Telnet y para puertos serie (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Textos y órdenes con nombre que se envían al terminal desde el menú o con un atajo de teclado propio (`Ctrl+Alt+D`, `F6`…). Se escriben a mano o se graban tecleando, y admiten variables (`{{host}}`, `{{?Pregunta}}`). |
 | **Difusión** | Lo que escribes en un terminal se envía a la vez a todos los terminales abiertos o solo a los que elijas. |
-| **Barra de información** | Bajo cada terminal SSH: nombre del servidor, sistema, tiempo encendido, CPU, memoria, disco, red… Se elige qué se muestra, en qué orden y cada cuánto se actualiza, para todos o para cada equipo o carpeta, y lo que pasa del umbral sale resumido al principio («⚠ /home:95% /:80% +2»). Al pulsar un dato se abre su detalle: todos los discos, los procesos que más gastan, gráficas de CPU, memoria y red, usuarios conectados y la ficha del sistema. |
+| **Barra de información** | Bajo cada terminal SSH: nombre del servidor, sistema, tiempo encendido, CPU, memoria, disco, red… Se elige qué se muestra, en qué orden y cada cuánto se actualiza, para todos o para cada equipo o carpeta, y lo que pasa del umbral sale resumido al final, a la derecha, con los dos más graves y un «+N» («⚠ /home:95% /:80% +2»). Al pulsar un dato se abre su detalle: todos los discos, los procesos que más gastan, gráficas de CPU, memoria y red, usuarios conectados y la ficha del sistema. |
 | **Panel de estado** | Todos los equipos SSH de una carpeta a la vez: conexión, latencia, CPU, carga, memoria, disco más lleno, tiempo encendido y minigráfica de tendencia; alertas por umbrales con historial. Comprobaciones programadas propias (una orden y cuándo se da por buena), también con la ventana cerrada. |
 | **Temas** | Claro u oscuro según el sistema operativo, y cambia con él. Cinco temas integrados (el claro, con el contraste medido) y editor en vivo de colores, tipos y tamaños de letra, interlineados, separaciones y bordes. Importar y exportar en JSON. |
 | **Fondo del terminal** | Un texto, un dibujo ASCII o una imagen detrás del texto, con la opacidad que se quiera. Por tema o por equipo. |
@@ -256,6 +256,13 @@ segunda edición.
     que la pantalla no se desplaza sola.
   - En un terminal SSH conectado, el menú del botón derecho ofrece
     **📂 Abrir SFTP** (también en las ventanas desacopladas).
+  - **Zoom**: los botones **A+** y **A−** de la barra del terminal, y
+    **Ctrl + rueda** sobre él, cambian el tamaño de letra de esa pestaña.
+    Al cambiarlo sale un momento el porcentaje («Zoom 110 %») y, mientras
+    no esté al 100 %, un botón con él lo devuelve al tamaño del tema.
+  - Con un programa remoto que usa el ratón (vim, nano, mc, htop), el clic
+    derecho es suyo: con **Mayús + clic derecho** sale el menú del
+    terminal, y al pulsar el botón derecho sin Mayús se recuerda.
   - Cuando una aplicación remota usa el ratón, `Mayús` devuelve el ratón a
     la selección local, también para el doble clic. Lo seleccionado así
     sigue seleccionado al soltar `Mayús`, hasta que se pulse en la
@@ -269,7 +276,10 @@ segunda edición.
   conserva al reabrir las pestañas. En una pestaña de terminal SSH, el clic
   derecho ofrece también **📂 Abrir SFTP**, como el botón **📂 SFTP**: si la
   conexión sigue viva la reutiliza y sigue la carpeta del terminal; si no,
-  abre una nueva.
+  abre una nueva. Y **🔄 Reconectar**, que cierra la conexión de esa pestaña
+  y la vuelve a abrir en ella, sin perder su sitio, su nombre ni su color:
+  sale en terminales SSH, exploradores SFTP y FTP y escritorios remotos, y
+  pregunta antes si la sesión sigue viva.
 - En SFTP: doble clic entra en una carpeta o transfiere un fichero;
   `Ctrl+clic` selecciona varios; arrastrar lo seleccionado al otro panel lo
   lleva allí.
@@ -314,6 +324,11 @@ elegida a la derecha, con su propio desplazamiento:
   tildes, en el idioma en uso, en el original en español y por sinónimos
   («contraseña» lleva al baúl, «fuente» a los temas). Si no hay nada, dice
   «Nada coincide».
+- **Los números** (aquí y en toda la aplicación) llevan **⬆/⬇** a su
+  derecha: se pueden mantener pulsadas para repetir, se apagan en el mínimo
+  y el máximo, y el valor se puede escribir a mano o arrastrar de lado. La
+  rueda del ratón encima **no** los cambia, para no moverlos sin querer al
+  desplazar una ventana.
 - La ventana es redimensionable (880×620 la primera vez) y recuerda la
   categoría elegida también entre arranques (ajuste `categoria_ajustes`, de
   cada equipo, que no se sincroniza).
@@ -984,10 +999,12 @@ Con el integrado:
   una tira al pie de la pantalla X, y vuelve con un clic. También se atiende
   a las aplicaciones que se minimizan o se restauran solas. Las ventanas
   maximizadas dejan sitio a la tira.
-- El **puntero** es el que pide la aplicación: los de forma (texto, mano,
-  espera, redimensionar…) con el cursor del sistema, y los de imagen o
-  animados dibujados tal cual. Sobre los bordes de las ventanas aparece el
-  de redimensionar.
+- El **puntero** es el que pide la aplicación, y encima de la pantalla X se
+  ve uno solo: tanto las formas conocidas (texto, mano, espera,
+  redimensionar…) como los punteros de imagen y los animados se le entregan
+  al sistema para que sean su puntero. Con **cada aplicación en su
+  ventana**, los de imagen se dibujan encima escondiendo el del sistema.
+  Sobre los bordes de las ventanas aparece el de redimensionar.
 - La pantalla se ajusta sola al tamaño de la pestaña, y las ventanas
   maximizadas la siguen.
 - El portapapeles va en los dos sentidos: lo que selecciones en una
@@ -1045,6 +1062,12 @@ reservar está acotada.
 
 ### RDP integrado: tamaño, teclado, ficheros y sonido
 
+- **Puntero**: encima del escritorio remoto se ve un solo puntero, el que
+  pide el servidor. No se dibuja dentro de la imagen: se le entrega al
+  sistema para que sea su puntero, con la misma forma y el mismo punto de
+  agarre, así que es el puntero del ordenador el que cambia de aspecto. Al
+  salir de la imagen, al cambiar de pestaña, al perder el foco la ventana y
+  al cerrar la sesión vuelve el de siempre.
 - **Cambio de tamaño en caliente**: en la ficha RDP, con «Usar el tamaño de
   la pestaña», la opción **Ajustar el escritorio al tamaño de la pestaña**
   (activada de fábrica) hace que, al cambiar el tamaño de la ventana o de la
@@ -1125,6 +1148,32 @@ pasa (con sus saltos y su autenticación, heredada o propia), el tipo (`-L`,
   Conexiones**).
 - Los túneles se guardan en `tunnels.json` y entran en la copia de seguridad.
 
+**El túnel a mano, en la barra de estado.** A la izquierda de la barra de
+abajo del todo (la que a la derecha dice cómo está el baúl) sale siempre un
+túnel del gestor, con su nombre y su estado —**Detenido**, **Iniciando…**,
+**En marcha**, **Fallido** o **Reconectando…**— con los mismos colores que
+el gestor.
+
+- **Pulsarlo** lo inicia si está parado y lo detiene si está en marcha.
+- Con el **botón derecho**: **▶ Iniciar** / **⏹ Detener**, **⭐ Fijar en la
+  barra** (o **Quitar de la barra**) y **🔀 Gestor de túneles…**.
+- Qué túnel sale: el **favorito**, si hay uno; si no, el que esté en marcha;
+  si hay varios, **🔀 N túneles en marcha**, que abre el gestor; si no hay
+  ninguno en marcha, un discreto **🔀 Túneles**; y si no hay túneles
+  guardados, nada.
+- El **favorito** se marca con la casilla **⭐ Favorito** de la ficha del
+  túnel, y en la lista sale una **⭐** junto a su nombre. Solo uno puede
+  serlo. Se guarda en `tunnels.json` (`favorito`) y los ficheros de
+  versiones anteriores se leen igual, sin favorito.
+- Con la ventana estrecha, el nombre del túnel se recorta antes de empujar
+  nada de lo que hay a la derecha.
+
+**Los avisos, por turnos.** Esa misma esquina es donde salen los avisos de
+la aplicación. Cada aviso ocupa el sitio del túnel unos segundos y luego el
+túnel vuelve: 6 segundos los normales y 15 los errores, o 3 cada uno
+mientras haya otros esperando turno, para que una ráfaga no deje la barra
+ocupada un minuto. No se pierde ninguno ni se queda pegado.
+
 ### Navegador tunelizado por el servidor
 
 **🌐 Navegador** abre el navegador que ya tengas instalado (Chromium, Google
@@ -1175,6 +1224,12 @@ sincroniza):
   tiene efecto en los equipos que tengan página de inicio puesta.
 - **🗑 Borrar los perfiles guardados**, con cuántos equipos tienen perfil. En
   la ficha de cada equipo está **🗑 Borrar el perfil del navegador**.
+- **Ver y elegir los perfiles** abre la lista, con una fila por perfil: el
+  **nombre del equipo** al que pertenece, lo que ocupa en disco, cuándo se
+  usó y su propio **🗑**. Los perfiles de equipos que ya no están en el
+  árbol salen marcados como **huérfano**, que son los que interesa limpiar.
+  El perfil de un navegador abierto no se puede borrar: lo dice en vez de
+  fallar.
 
 Si no se encuentra ningún navegador se dice qué instalar, con un botón
 **Descargar Chromium**, y no queda ningún túnel abierto.
@@ -1223,11 +1278,13 @@ tienen la suya.
   relanza sin reconectar el terminal.
 
 **Avisos a la vista.** Lo que pasa del color de aviso (naranja) o del de
-error (rojo) sale al principio de la barra, por ejemplo
-«⚠ /home:95% /:80% Mem:85% +2».
+error (rojo) sale **al final de la barra, a la derecha**, por ejemplo
+«⚠ /home:95% /:80% +3».
 
-- Va primero lo rojo y luego de mayor a menor. Lo que no cabe se cuenta en
-  «+N». El triángulo y el «+N» tienen una ayuda que lo lista todo.
+- Se enseñan **como mucho los dos más urgentes** y el resto se cuentan en
+  **«+N»** (también lo que no quepa por ancho). Va primero lo rojo y luego
+  de mayor a menor. El triángulo tiene una ayuda que lo lista todo; el
+  «+N», la de los que no se enseñan.
 - Pulsar un aviso abre su panel de detalle (discos, CPU, memoria…).
 - Entran la CPU (si lleva unos 15 segundos por encima), la memoria, el
   intercambio, la carga y los discos de la lista, siempre que la barra los
@@ -1235,8 +1292,8 @@ error (rojo) sale al principio de la barra, por ejemplo
 - Con **También de los demás discos montados**, avisa además de discos que
   no están en la lista. Se repasan todos más o menos una vez por minuto, sin
   contar lo que no son discos (tmpfs, overlay, squashfs, solo lectura…).
-- Las dos opciones están en la fila **Avisos a la vista** de la ventana de la
-  barra.
+- Las dos opciones están en la fila **Avisos a la vista** de la ventana de
+  la barra; la casilla se llama **Resumirlos al final de la barra**.
 - El resumen no encoge mientras avise de lo mismo, para que la barra no
   salte de ancho en cada muestra. Los montajes largos se recortan por
   delante («…/lib/mysql:95%»).
@@ -2131,6 +2188,55 @@ bash, zsh, fish… en Linux y macOS— para abrir una en una sola pestaña. En
 los ajustes también se puede escribir cualquier orden, por ejemplo
 `wsl.exe -d Ubuntu`.
 
+### SFTP: seleccionar, errores y sudo
+
+**Seleccionar varios con el ratón.** En las listas del explorador (este
+equipo, el servidor de la pestaña y el de la izquierda; también en FTP, que
+comparte explorador):
+
+- **Arrastrar por el hueco** de la lista dibuja un rectángulo de selección y
+  marca lo que toca. Con **Ctrl** o **Mayús** al empezar, se suma a lo que
+  ya había. Arrastrar **desde encima de un fichero** sigue siendo arrastrar
+  y soltar para transferirlo.
+- **Mayús+clic** marca el rango desde lo último pulsado, **en el orden en
+  que se ve** (la lista ordenada y filtrada, no el orden interno). El ancla
+  no se mueve, así que el rango se puede estirar y encoger. **Ctrl+clic**
+  suma y quita de uno en uno, y **Mayús+Ctrl+clic** suma el rango.
+- **Ctrl+A** marca todo lo que se ve en ese panel; **Escape**, o un clic en
+  el hueco, lo desmarca.
+- El clic derecho actúa sobre la selección: si la entrada pulsada no estaba
+  en ella, pasa a ser lo único marcado.
+
+**Cuáles son los errores.** Cuando una operación deja fallos, el aviso de
+abajo sale subrayado y **se puede pulsar**: abre **«Qué ha fallado»**, con
+cada fichero y su error y un botón **Copiar** que lo lleva todo al
+portapapeles. Al pasar el ratón por el aviso ya se ven los primeros
+motivos, y **con un solo fallo el motivo sale directamente en el aviso**
+(«No se ha copiado nada, 1 con error: Permiso denegado»). Eliminar varios
+elementos ya no se detiene en el primer fallo: borra lo que puede y guarda
+el motivo de cada uno. Lo que escriben los servidores se recorta y se le
+quitan los caracteres de control.
+
+**Elevación con sudo.** En un panel que enseñe un servidor por SFTP, el
+botón **sudo** de la barra de herramientas enciende el modo: se abre otro
+`sftp-server` **como root** por la misma conexión SSH y **todo lo que hace
+ese panel** va por él (listar, entrar, leer, escribir, borrar, renombrar,
+permisos y las transferencias). Mientras está encendido se ve **⚠ con
+sudo** junto al nombre del servidor y el botón queda resaltado; se apaga
+con el mismo botón.
+
+- Si `sudo` no pide contraseña, se enciende sin preguntar. Si la pide,
+  GodRemote la pide en una ventana y la manda por la entrada estándar,
+  nunca en la línea de órdenes ni en un fichero. **No se guarda**: al
+  apagar el modo o cerrar la pestaña no queda nada.
+- Si el usuario no tiene sudo, si la contraseña no vale o si en el equipo no
+  está el `sftp-server` de OpenSSH, se dice claro y el explorador se queda
+  como estaba. En FTP el botón no aparece.
+- Las copias entre los dos paneles llevan el modo de cada panel. La copia a
+  un servidor que no esté abierto en un panel («🔀 Copiar a otro
+  servidor…») **no** usa sudo: abre su propia sesión y escribe como el
+  usuario.
+
 ### SFTP: soltar, permisos, reanudar y sincronizar
 
 - **Arrastrar y soltar**: suelta ficheros o carpetas del explorador del
@@ -2321,6 +2427,10 @@ equipo, GodRemote lo abre en una pestaña propia:
   «Mayúsculas». La casilla «Reemplazar» añade **Reemplazar** y **Reemplazar
   todo**. Esc cierra la barra y deja seleccionado lo encontrado.
 - **Ir a línea** (`Ctrl+G` o **Ir a línea…**): `línea[:columna]`.
+- **Clic derecho**: **Cortar**, **Copiar**, **Pegar** y **Seleccionar
+  todo**, con sus atajos, desactivando lo que no aplique (copiar sin
+  selección, pegar con el portapapeles vacío). El clic derecho dentro de lo
+  seleccionado no deshace la selección.
 - **Guardar** (`Ctrl+S` o **💾 Guardar**):
   - Escribe un temporal junto al fichero, con su dueño y permisos, y lo
     renombra encima. Si el servidor no lo permite (carpeta sin permiso de
@@ -2576,7 +2686,7 @@ Linux, `%APPDATA%\godremote` en Windows; se puede cambiar con la variable
 | `command_history.json` | Historial de órdenes por equipo. No entra en la copia de seguridad. |
 | `edit/` | Copias temporales de los ficheros remotos abiertos con el editor de este equipo (**📝 Editar**). |
 | `macros.json` | Snippets y sus atajos. |
-| `tunnels.json` | Túneles del gestor de túneles. |
+| `tunnels.json` | Túneles del gestor de túneles, con cuál es el favorito de la barra de estado (`favorito`). |
 | `navegador/` | Un perfil del navegador tunelizado por equipo (`navegador/<id>/`), creado solo para tu usuario. Guarda las cookies y las sesiones de ese servidor. No se sincroniza ni entra en la copia de seguridad; se borra desde los ajustes o desde la ficha del equipo. |
 | `sync.json` | Carpeta, intervalo y nombre de este equipo para la sincronización. |
 | `sync-estado.json` | Lo último acordado con la carpeta de sincronización (base de la fusión) y los conflictos pendientes. |
@@ -3461,6 +3571,50 @@ recuperar; el resto de la configuración sigue intacta.
     solo con el de mentira. Sin probar: Windows y macOS en ejecución (en
     concreto, el `bw.cmd` de npm y el terminal de `bw login` en Windows), el
     servicio de bitwarden.com y las entradas de organización.
+- **El túnel de la barra de estado**: solo puede haber un favorito. Si la
+  sincronización junta un favorito marcado en cada equipo, vale el primero
+  de la lista del gestor. Los avisos de la aplicación ocupan ese sitio
+  mientras duran, así que durante una ráfaga el túnel tarda en volver; si
+  llegan más de 32 sin dar tiempo a enseñarlos, se pierden los más antiguos.
+- **El resumen de la barra del servidor** enseña como mucho dos avisos
+  aunque quepan más; los demás van en el «+N», cuya ayuda los lista.
+- **Selección con el ratón en el explorador**: el rectángulo solo marca lo
+  que se ve; no desplaza la lista mientras se arrastra. Para lo demás están
+  `Ctrl+A` y Mayús+clic.
+- **Modo sudo del explorador**: necesita el `sftp-server` de OpenSSH en el
+  servidor y que el usuario pueda ejecutarlo con `sudo`. No sirve con otros
+  servidores SFTP ni con un `sudo` que no acepte `-n`/`-S` (BSD y `doas` sin
+  probar), y en FTP no existe. Mientras está encendido, el panel ve y toca
+  el servidor como root, también las transferencias. La copia a un servidor
+  que no esté abierto en un panel no lo usa. La contraseña no se guarda: al
+  volver a encenderlo se pregunta otra vez. Cambiar permisos de forma
+  recursiva y los borrados de una sincronización siguen deteniéndose en el
+  primer fallo, diciendo en cuál. De una operación se detallan como mucho
+  100 fallos.
+- **Perfiles del navegador**: la lista mide las carpetas recorriéndolas, así
+  que con un perfil muy grande tarda un momento y, pasadas unas 200 000
+  entradas, enseña «más de X». No sigue enlaces simbólicos. La fecha de
+  «usado el …» es la del fichero más reciente dentro, no un registro de uso.
+- **🔄 Reconectar**: al reconectar un explorador SFTP deja de «Seguir al
+  terminal» y vuelve a su carpeta inicial, y el terminal reconectado empieza
+  con el historial en blanco, porque es una sesión nueva. No sale en los
+  terminales locales, en la pantalla del servidor X ni en el editor.
+- **Puntero del escritorio remoto**: se le entrega al sistema a su tamaño
+  real, así que no se escala con la imagen remota. En una pestaña
+  desacoplada y en las ventanas sueltas del servidor X lo dibuja GodRemote y
+  sí se escala. En Windows no se ha podido comprobar que el puntero de
+  imagen conserve la transparencia.
+- **Texto atenuado del terminal**: no se aclara por encima de lo que eligió
+  el programa remoto. Si el color que manda ya tenía poco contraste con su
+  fondo, se deja como está en vez de atenuarlo más, pero tampoco se mejora.
+  El contraste se mide contra el fondo de la celda: con un fondo decorativo
+  detrás del terminal, las celdas sin fondo propio se miden contra el color
+  del tema.
+- **Zoom del terminal**: es de cada pestaña y no se guarda; al reabrirla
+  vuelve al tamaño del tema. No tiene atajo de teclado.
+- **Campos numéricos**: la rueda del ratón no los cambia a propósito, para
+  no moverlos al desplazar una ventana; se usan las flechas, se escribe el
+  número o se arrastra de lado.
 - **Gestor de túneles**: un túnel por conexión (dos túneles al mismo equipo
   abren dos conexiones SSH); no cuenta las conexiones ni el tráfico que
   pasan por cada túnel.
@@ -3795,9 +3949,20 @@ reforzada», es decir, contra russh 0.65.4.
   la orden que repasa los discos ejecutada en `sh`); y la reutilización de
   contraseñas de otros equipos (qué entra en la lista, convertir, copiar,
   carpetas que heredan, fallo al guardar el árbol, carpetas compartidas y
-  sincronización); y el buscador de los ajustes (tildes, mayúsculas,
+  sincronización); el buscador de los ajustes (tildes, mayúsculas,
   principio de palabra, sinónimos, inglés y original, que cada apartado
-  tiene su categoría y que pintar una categoría no cambia ningún ajuste).
+  tiene su categoría y que pintar una categoría no cambia ningún ajuste). Y
+  de la 0.14: el atenuado del terminal (sobre el fondo del tema y sobre
+  fondos puestos por la aplicación, con `inverse` y con selección, que nunca
+  baja la opacidad y que siempre llega al contraste mínimo) y el aviso del
+  zoom; el rango de la selección del explorador con la lista ordenada y
+  filtrada y el rectángulo; la recogida de errores y su recorte; el armado
+  de las órdenes de sudo solo con constantes, contra nombres hostiles; qué
+  túnel enseña la barra de estado y el turno de los avisos; el recorte a dos
+  avisos y «+N»; las flechas de los campos numéricos movidas de verdad en un
+  contexto de egui; qué entradas del menú del editor salen activas; y el
+  puntero del escritorio remoto, mirando qué pide la interfaz al sistema en
+  cada caso.
 - `tests/auth_methods.rs`: contraseña y keyboard-interactive contra un
   servidor SSH en el propio proceso.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
@@ -3829,6 +3994,14 @@ reforzada», es decir, contra russh 0.65.4.
   con esas mismas banderas por el camino directo sí llega (para que la
   prueba no pase en falso si el navegador no arrancara). Y que al cerrar la
   ventana se va su túnel.
+- `tests/sftp_sudo.rs`: el modo sudo del explorador contra un `sshd` real,
+  con un usuario que no puede ni listar la carpeta de root: sin sudo falla,
+  con sudo lista, descarga, sube, cambia permisos, renombra y borra, y al
+  apagarlo se vuelve a lo que puede el usuario. Un fichero llamado
+  `aqui-$(touch MARCA)-no` (con acentos graves, comillas, `;`, saltos de
+  línea y algo que parece una opción) **no ejecuta nada**: se busca la marca
+  en todas las carpetas donde podría haber caído. Y los tres casos de error:
+  sin derecho a sudo, con contraseña correcta y con contraseña equivocada.
 - `tests/tunnel_manager.rs`: gestor de túneles contra un `sshd` real: local,
   SOCKS a través de un salto y remoto, sin terminal; parar y volver a
   iniciar, puerto ocupado, caída de la conexión y servidor apagado.
@@ -4078,6 +4251,7 @@ src/
   tunnels.rs      reenvío de puertos y SOCKS5
   browser.rs      navegador tunelizado: encontrarlo, sus banderas, su perfil
                   y el SOCKS5 sobre la conexión del equipo
+  sftp/sudo.rs    abrir otro sftp-server como root por la misma conexión
   tunnel_manager.rs  túneles guardados, con su propia conexión
   x11.rs          reenvío X11
   xserver/        servidor X propio (protocolo, dibujo, fuentes, ventanas,
@@ -4161,7 +4335,11 @@ src/
                   server_bar/hosts.rs y summary.rs (barra por equipo y
                   resumen de avisos) y credentials_view/reuse.rs
                   (reutilizar contraseñas de otros equipos); y de la 0.13,
-                  browser_view.rs (el navegador tunelizado y sus ajustes)
+                  browser_view.rs (el navegador tunelizado y sus ajustes); y
+                  de la 0.14, status_bar.rs (el túnel y los avisos de la
+                  barra de abajo), number.rs (los números con flechas) y
+                  terminal/dim.rs y notice.rs (el texto atenuado y el aviso
+                  del zoom)
 ```
 
 ## Privacidad
