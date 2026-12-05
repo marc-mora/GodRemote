@@ -1,5 +1,5 @@
 //! Lo que pasa de los umbrales de la barra (aviso, naranja; error, rojo),
-//! para resumirlo al principio de ella: «⚠ /:80% /home:95% /var:72% +2».
+//! para resumirlo al final de ella: «⚠ /home:95% /:80% +2».
 //!
 //! Entra lo que la barra enseña con su color (la CPU, la memoria, el
 //! intercambio, la carga y los discos de la lista, si se muestran) y, si se
@@ -258,24 +258,30 @@ fn disks<'a>(stats: &'a Stats, config: &ServerBar) -> Vec<(&'a Disk, bool)> {
     out
 }
 
-/// Cuántos avisos se enseñan en `room` de ancho: `widths` es lo que ocupa
-/// cada uno (con su separación) y `more`, lo que ocupa el «+N» de los que
-/// no caben. Siempre al menos uno.
-pub fn fitting(widths: &[f32], room: f32, more: f32) -> usize {
-    let total: f32 = widths.iter().sum();
-    if total <= room {
-        return widths.len();
+/// Cuántos avisos se enseñan: como mucho `max` y los que quepan en `room`
+/// de ancho, donde `widths` es lo que ocupa cada uno (con su separación) y
+/// `more`, lo que ocupa el «+N» de los que no se enseñan. Siempre al menos
+/// uno, si hay alguno.
+pub fn fitting(widths: &[f32], room: f32, more: f32, max: usize) -> usize {
+    let head = widths.len().min(max);
+    if head == 0 {
+        return 0;
     }
+    let total: f32 = widths[..head].iter().sum();
+    if head == widths.len() && total <= room {
+        return head;
+    }
+    // Queda alguno fuera: el «+N» que los cuenta ocupa su sitio.
     let mut used = more;
     let mut shown = 0;
-    for width in widths {
+    for width in &widths[..head] {
         if used + width > room {
             break;
         }
         used += width;
         shown += 1;
     }
-    shown.max(1).min(widths.len())
+    shown.clamp(1, head)
 }
 
 #[cfg(test)]
@@ -465,13 +471,20 @@ mod tests {
 
     #[test]
     fn what_does_not_fit_is_counted() {
-        // Todo cabe.
-        assert_eq!(fitting(&[50.0, 60.0, 40.0], 150.0, 20.0), 3);
+        // Todo cabe (y el tope lo permite).
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 150.0, 20.0, 3), 3);
         // No cabe: los que quepan dejando sitio al «+N».
-        assert_eq!(fitting(&[50.0, 60.0, 40.0], 149.0, 20.0), 2);
-        assert_eq!(fitting(&[50.0, 60.0, 40.0], 120.0, 20.0), 1);
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 149.0, 20.0, 3), 2);
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 120.0, 20.0, 3), 1);
         // Siempre al menos uno.
-        assert_eq!(fitting(&[300.0, 60.0], 100.0, 20.0), 1);
-        assert_eq!(fitting(&[], 100.0, 20.0), 0);
+        assert_eq!(fitting(&[300.0, 60.0], 100.0, 20.0, 3), 1);
+        assert_eq!(fitting(&[], 100.0, 20.0, 3), 0);
+        // Con tope: aunque quepan más, no se enseñan; y el «+N» de los que
+        // sobran ocupa sitio aunque todos cupieran.
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 150.0, 20.0, 2), 2);
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 130.0, 20.0, 2), 2);
+        assert_eq!(fitting(&[50.0, 60.0, 40.0], 120.0, 20.0, 2), 1);
+        assert_eq!(fitting(&[50.0], 60.0, 20.0, 2), 1);
+        assert_eq!(fitting(&[], 100.0, 20.0, 2), 0);
     }
 }

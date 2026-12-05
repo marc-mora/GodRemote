@@ -1,7 +1,8 @@
 //! Barra de información del servidor (bajo los terminales SSH). Al pulsar
 //! un dato se abre su panel de detalle ([`panels`]); lo que pasa de los
-//! umbrales se resume al principio ([`summary`]). Cada equipo puede tener su
-//! propia configuración ([`hosts`], con la ventana para cambiarla).
+//! umbrales se resume al final, a la derecha ([`summary`]). Cada equipo
+//! puede tener su propia configuración ([`hosts`], con la ventana para
+//! cambiarla).
 
 mod hosts;
 mod panels;
@@ -319,59 +320,73 @@ pub fn show(
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             request = gear(ui, &font, tree, session, &source);
-            // Lo que pasa de los umbrales, al principio y siempre a la vista
-            // (fuera de lo que se desplaza).
-            if config.alerts
-                && let (Some(monitor), Some(stats), Some(id)) = (monitor, stats, panels_id)
-            {
-                let alerts = crate::monitor::alerts::alerts(stats, &monitor.history, config);
-                if !alerts.is_empty() {
-                    let room = (rect.width() * 0.45).max(140.0);
-                    let id = id.with("avisos");
-                    summary::show(ui, &font, &alerts, config, room, id, &mut anchors);
+            // Lo que pasa de los umbrales, al final y siempre a la vista
+            // (fuera de lo que se desplaza); los datos ocupan el resto.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if config.alerts
+                    && let (Some(monitor), Some(stats), Some(id)) = (monitor, stats, panels_id)
+                {
+                    let alerts = crate::monitor::alerts::alerts(stats, &monitor.history, config);
+                    if !alerts.is_empty() {
+                        let room = (rect.width() * 0.45).max(140.0);
+                        let id = id.with("avisos");
+                        summary::show(ui, &font, &alerts, config, room, id, &mut anchors);
+                    }
                 }
-            }
-            egui::ScrollArea::horizontal()
-                .id_salt("server_bar_scroll")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        let mut first = true;
-                        for item in &config.items {
-                            let panel = Panel::of(*item);
-                            for (index, chip) in chips(*item, session, stats).iter().enumerate() {
-                                if !first {
-                                    ui.label(RichText::new("·").font(font.clone()).weak());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("server_bar_scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                let mut first = true;
+                                for item in &config.items {
+                                    let panel = Panel::of(*item);
+                                    for (index, chip) in
+                                        chips(*item, session, stats).iter().enumerate()
+                                    {
+                                        if !first {
+                                            ui.label(RichText::new("·").font(font.clone()).weak());
+                                        }
+                                        first = false;
+                                        let key = Anchor::Chip(*item, index);
+                                        let active = anchors.is_active(&key, panel);
+                                        let response = chip_ui(
+                                            ui,
+                                            config,
+                                            &font,
+                                            chip,
+                                            panels_id.is_some(),
+                                            active,
+                                        );
+                                        anchors.note(key, panel, &response);
+                                    }
                                 }
-                                first = false;
-                                let key = Anchor::Chip(*item, index);
-                                let active = anchors.is_active(&key, panel);
-                                let response =
-                                    chip_ui(ui, config, &font, chip, panels_id.is_some(), active);
-                                anchors.note(key, panel, &response);
-                            }
-                        }
-                        let note = match monitor {
-                            Some(m) if m.stats.is_none() => match &m.error {
-                                Some(error) => Some(trf!("Sin datos del servidor: {error}", error)),
-                                None => Some(tr("Consultando el servidor…").to_string()),
-                            },
-                            Some(m) => m
-                                .error
-                                .as_ref()
-                                .map(|error| trf!("Datos sin actualizar: {error}", error)),
-                            // Conectando o desconectado: ya lo dice la
-                            // cabecera de la pestaña.
-                            None => None,
-                        };
-                        if let Some(note) = note {
-                            if !first {
-                                ui.label(RichText::new("·").font(font.clone()).weak());
-                            }
-                            ui.label(RichText::new(note).font(font.clone()).weak());
-                        }
-                    });
+                                let note = match monitor {
+                                    Some(m) if m.stats.is_none() => match &m.error {
+                                        Some(error) => {
+                                            Some(trf!("Sin datos del servidor: {error}", error))
+                                        }
+                                        None => Some(tr("Consultando el servidor…").to_string()),
+                                    },
+                                    Some(m) => m
+                                        .error
+                                        .as_ref()
+                                        .map(|error| trf!("Datos sin actualizar: {error}", error)),
+                                    // Conectando o desconectado: ya lo dice la
+                                    // cabecera de la pestaña.
+                                    None => None,
+                                };
+                                if let Some(note) = note {
+                                    if !first {
+                                        ui.label(RichText::new("·").font(font.clone()).weak());
+                                    }
+                                    ui.label(RichText::new(note).font(font.clone()).weak());
+                                }
+                            });
+                        });
                 });
+            });
         },
     );
     if let (Some(monitor), Some(panels_id), Some(anchor_id)) = (monitor, panels_id, anchor_id) {

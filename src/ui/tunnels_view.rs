@@ -209,6 +209,10 @@ impl TunnelsWindow {
                         if label.clicked() {
                             pick = Some(tunnel.clone());
                         }
+                        if tunnel.favorite {
+                            ui.weak("⭐")
+                                .on_hover_text(tr("Es el que sale en la barra de estado"));
+                        }
                     });
                 }
             });
@@ -311,6 +315,14 @@ impl TunnelsWindow {
 
                 ui.label("");
                 ui.checkbox(&mut draft.autostart, tr("Iniciarlo al abrir GodRemote"));
+                ui.end_row();
+
+                ui.label("");
+                ui.checkbox(&mut draft.favorite, tr("⭐ Favorito"))
+                    .on_hover_text(tr(
+                        "El favorito sale siempre a la izquierda de la barra de estado, para \
+                         iniciarlo o pararlo de un clic. Solo uno puede serlo.",
+                    ));
                 ui.end_row();
             });
         ui.add_space(2.0);

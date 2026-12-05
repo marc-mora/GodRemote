@@ -116,14 +116,15 @@ pub(super) const T: super::Table = &[
     ),
     ("Avisos a la vista", "Warnings at a glance"),
     (
-        "Resumirlos al principio de la barra",
-        "Summarize them at the start of the bar",
+        "Resumirlos al final de la barra",
+        "Summarize them at the end of the bar",
     ),
     (
         "Lo que pase del color de aviso o del de error (discos, CPU, memoria, carga…) se \
-         ve al principio de la barra, primero lo más grave",
+         ve al final de la barra, a la derecha: los dos más graves y «+N» por los demás",
         "Whatever goes past the warning or error color (disks, CPU, memory, load…) shows \
-         at the start of the bar, most serious first",
+         at the end of the bar, on the right: the two most serious ones and \"+N\" for the \
+         rest",
     ),
     (
         "También de los demás discos montados",

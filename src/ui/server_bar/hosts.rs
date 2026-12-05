@@ -325,14 +325,12 @@ fn config_ui(ui: &mut egui::Ui, id: Id, config: &mut ServerBar) {
             );
             ui.end_row();
             ui.label(tr("Avisos a la vista"));
-            ui.checkbox(
-                &mut config.alerts,
-                tr("Resumirlos al principio de la barra"),
-            )
-            .on_hover_text(tr(
-                "Lo que pase del color de aviso o del de error (discos, CPU, memoria, \
-                 carga…) se ve al principio de la barra, primero lo más grave",
-            ));
+            ui.checkbox(&mut config.alerts, tr("Resumirlos al final de la barra"))
+                .on_hover_text(tr(
+                    "Lo que pase del color de aviso o del de error (discos, CPU, memoria, \
+                     carga…) se ve al final de la barra, a la derecha: los dos más graves y \
+                     «+N» por los demás",
+                ));
             ui.end_row();
             ui.label("");
             ui.add_enabled(

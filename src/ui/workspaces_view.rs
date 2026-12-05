@@ -718,7 +718,7 @@ impl App {
         };
         // Sin nada más abierto, el espacio es todo lo que hay.
         let alone = self.tabs.is_empty();
-        let toast_before = self.toast.as_ref().map(|(_, _, at)| *at);
+        let notices_before = self.notices.given();
         let mut skipped: Vec<String> = vec![];
         let mut opened: Vec<Option<u64>> = vec![];
         // (Abrir un espacio no es conectarse a cada equipo: no llena los
@@ -801,7 +801,7 @@ impl App {
         if skipped.is_empty() {
             self.workspaces.report = None;
             // (Si al abrir algo ha fallado, ese aviso es el que importa.)
-            if self.toast.as_ref().map(|(_, _, at)| *at) == toast_before {
+            if self.notices.given() == notices_before {
                 self.notify(
                     trf!("Espacio de trabajo «{nombre}» abierto", nombre = name),
                     false,

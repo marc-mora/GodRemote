@@ -169,7 +169,7 @@ pub struct ServerBar {
     /// Porcentaje a partir del cual un valor se pinta de error.
     #[serde(rename = "critico")]
     pub critical: f32,
-    /// Resumir al principio de la barra lo que pasa de los umbrales.
+    /// Resumir al final de la barra lo que pasa de los umbrales.
     #[serde(rename = "avisos")]
     pub alerts: bool,
     /// Avisar también de los demás discos montados (no solo de los de

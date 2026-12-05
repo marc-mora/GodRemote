@@ -1083,11 +1083,12 @@ impl App {
                 .show(ui, |ui| {
                     title_bar.toolbar(ui, |ui, fit| attach = self.detached_bar(ui, fit));
                 });
-            if focused && let Some((message, is_error, _)) = &self.toast {
+            if focused && let Some(notice) = self.notices.current() {
+                let (message, is_error) = (&notice.text, notice.is_error);
                 egui::Panel::bottom(("detached_status", id))
                     .frame(chrome::bar_frame(ui.style()))
                     .show(ui, |ui| {
-                        let color = if *is_error {
+                        let color = if is_error {
                             ui.visuals().error_fg_color
                         } else {
                             ok_color()

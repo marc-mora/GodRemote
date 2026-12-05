@@ -39,6 +39,7 @@ pub mod settings_view;
 mod sftp_link;
 pub mod sftp_view;
 mod share_view;
+mod status_bar;
 mod sync_view;
 mod tab_strip;
 pub mod tags_view;
@@ -359,7 +360,8 @@ pub struct App {
     snippet_prompt: Option<SnippetPrompt>,
     /// Espacio disponible para el contenido de una pestaña (en puntos).
     content_size: egui::Vec2,
-    toast: Option<(String, bool, Instant)>,
+    /// Avisos de la barra de estado, por turnos (véase `status_bar`).
+    notices: status_bar::Notices,
     quick_connect: String,
     broadcast: Broadcast,
     split: SplitView,
@@ -580,18 +582,17 @@ impl App {
         let (prompt_tx, prompt_rx) = std::sync::mpsc::channel();
         let (notice_tx, notice_rx) = std::sync::mpsc::channel();
 
-        let mut toast = None;
+        let mut notices = status_bar::Notices::default();
         let tree = match Tree::load(&crate::paths::sessions_file()) {
             Ok(t) => t,
             Err(e) => {
-                toast = Some((
+                notices.push(
                     trf!(
                         "No se pudieron leer las sesiones: {error}",
                         error = format!("{e:#}")
                     ),
                     true,
-                    Instant::now(),
-                ));
+                );
                 Tree::default()
             }
         };
@@ -651,7 +652,7 @@ impl App {
             recorded_macro: None,
             snippet_prompt: None,
             content_size: egui::vec2(1024.0, 700.0),
-            toast,
+            notices,
             quick_connect: String::new(),
             broadcast: Broadcast::default(),
             split: SplitView::default(),
@@ -696,7 +697,7 @@ impl App {
     }
 
     fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.toast = Some((msg.into(), is_error, Instant::now()));
+        self.notices.push(msg.into(), is_error);
     }
 
     fn save_tree(&mut self) {
@@ -1934,16 +1935,9 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        if let Some((_, is_error, at)) = &self.toast {
-            let ttl = if *is_error { 15 } else { 6 };
-            if at.elapsed() > Duration::from_secs(ttl) {
-                self.toast = None;
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            }
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Primero el estado del baúl (derecha); el aviso ocupa el resto.
+            // Primero el estado del baúl (derecha); el túnel y los avisos
+            // ocupan el resto (véase `status_bar`).
             match &self.vault {
                 Some(v) => ui.colored_label(
                     ok_color(),
@@ -1966,15 +1960,7 @@ impl App {
             self.sync_status(ui);
             self.dashboard_status(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if let Some((msg, is_error, _)) = &self.toast {
-                    let color = if *is_error {
-                        ui.visuals().error_fg_color
-                    } else {
-                        ok_color()
-                    };
-                    ui.add(egui::Label::new(RichText::new(msg).color(color)).truncate())
-                        .on_hover_text(msg);
-                }
+                self.status_left(ui);
             });
         });
     }

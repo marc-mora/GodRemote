@@ -31,6 +31,9 @@ pub struct SavedTunnel {
     /// Ponerlo en marcha al abrir la aplicación.
     #[serde(rename = "autoarranque")]
     pub autostart: bool,
+    /// El que sale siempre en la barra de estado (solo uno lo es).
+    #[serde(default, rename = "favorito")]
+    pub favorite: bool,
 }
 
 impl Default for SavedTunnel {
@@ -41,6 +44,7 @@ impl Default for SavedTunnel {
             session: None,
             tunnel: Tunnel::default(),
             autostart: false,
+            favorite: false,
         }
     }
 }
@@ -86,12 +90,42 @@ impl TunnelStore {
         self.tunnels.iter().find(|t| t.id == id)
     }
 
-    /// Guarda un túnel nuevo o sustituye al que tenga su identificador.
+    /// Guarda un túnel nuevo o sustituye al que tenga su identificador. Si
+    /// llega marcado como favorito, deja de serlo cualquier otro.
     pub fn upsert(&mut self, tunnel: SavedTunnel) {
+        if tunnel.favorite {
+            for other in &mut self.tunnels {
+                if other.id != tunnel.id {
+                    other.favorite = false;
+                }
+            }
+        }
         match self.tunnels.iter_mut().find(|t| t.id == tunnel.id) {
             Some(existing) => *existing = tunnel,
             None => self.tunnels.push(tunnel),
         }
+    }
+
+    /// El túnel favorito, si hay alguno (el primero que lo sea: un fichero
+    /// de otra versión, o lo que llegue de la sincronización, podrían traer
+    /// más de uno).
+    pub fn favorite(&self) -> Option<&SavedTunnel> {
+        self.tunnels.iter().find(|t| t.favorite)
+    }
+
+    /// Hace favorito a un túnel (deja de serlo cualquier otro) o le quita la
+    /// marca. Devuelve `true` si algo ha cambiado.
+    pub fn set_favorite(&mut self, id: Uuid, favorite: bool) -> bool {
+        let mut changed = false;
+        for tunnel in &mut self.tunnels {
+            let wanted = favorite && tunnel.id == id;
+            // Quitar la marca solo toca al túnel elegido.
+            if (favorite || tunnel.id == id) && tunnel.favorite != wanted {
+                tunnel.favorite = wanted;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn remove(&mut self, id: Uuid) {
@@ -303,6 +337,64 @@ mod tests {
         );
         store.remove(web.id);
         assert!(store.get(web.id).is_none());
+    }
+
+    #[test]
+    fn only_one_tunnel_is_the_favorite() {
+        let mut store = TunnelStore::default();
+        let (web, bd) = (SavedTunnel::default(), SavedTunnel::default());
+        store.upsert(web.clone());
+        store.upsert(bd.clone());
+        assert!(store.favorite().is_none());
+
+        assert!(store.set_favorite(web.id, true));
+        assert_eq!(store.favorite().map(|t| t.id), Some(web.id));
+        // El segundo le quita la marca al primero.
+        assert!(store.set_favorite(bd.id, true));
+        assert_eq!(store.favorite().map(|t| t.id), Some(bd.id));
+        assert!(!store.get(web.id).unwrap().favorite);
+        // Quitarla no toca a los demás, y repetirlo no cambia nada.
+        assert!(!store.set_favorite(web.id, false));
+        assert_eq!(store.favorite().map(|t| t.id), Some(bd.id));
+        assert!(store.set_favorite(bd.id, false));
+        assert!(store.favorite().is_none());
+
+        // Guardar uno marcado como favorito desmarca a los demás.
+        store.set_favorite(web.id, true);
+        store.upsert(SavedTunnel {
+            favorite: true,
+            ..bd
+        });
+        assert_eq!(store.favorite().map(|t| t.id), Some(bd.id));
+        assert_eq!(store.tunnels.iter().filter(|t| t.favorite).count(), 1);
+    }
+
+    #[test]
+    fn an_older_tunnels_file_loads_without_a_favorite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tunnels.json");
+        // Un fichero de la 0.13: sin «favorito» (y sin el resto de campos
+        // nuevos que pueda haber).
+        let id = Uuid::new_v4();
+        let old = format!(
+            r#"{{"tuneles":[{{"id":"{id}","nombre":"Web","equipo":null,
+               "tunel":{{"kind":"Local","listen_host":"127.0.0.1",
+               "listen_port":8080,"target_host":"127.0.0.1",
+               "target_port":80}},"autoarranque":true}}]}}"#
+        );
+        std::fs::write(&path, old).unwrap();
+        let mut store = TunnelStore::load(&path);
+        assert_eq!(store.tunnels.len(), 1, "{store:?}");
+        assert_eq!(store.tunnels[0].name, "Web");
+        assert!(store.tunnels[0].autostart);
+        assert!(!store.tunnels[0].favorite);
+        assert!(store.favorite().is_none());
+
+        // Y al marcar uno, se guarda y vuelve a cargarse.
+        assert!(store.set_favorite(id, true));
+        store.save(&path).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("favorito"));
+        assert_eq!(TunnelStore::load(&path).favorite().map(|t| t.id), Some(id));
     }
 
     #[test]
