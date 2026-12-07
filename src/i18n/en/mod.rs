@@ -25,6 +25,7 @@ mod remote_editor;
 mod server_bar_hosts;
 mod server_details;
 mod settings_window;
+mod sftp_drop;
 mod sftp_extra;
 mod sftp_panes;
 mod sftp_select;
@@ -34,6 +35,7 @@ mod status_bar;
 mod sync;
 mod tags;
 mod terminal_extra;
+mod terminal_paint;
 mod terminal_select;
 mod terminal_zoom;
 mod tmux;
@@ -73,6 +75,7 @@ pub(super) fn tables() -> &'static [Table] {
         server_bar_hosts::T,
         server_details::T,
         settings_window::T,
+        sftp_drop::T,
         sftp_extra::T,
         sftp_panes::T,
         sftp_select::T,
@@ -82,6 +85,7 @@ pub(super) fn tables() -> &'static [Table] {
         sync::T,
         tags::T,
         terminal_extra::T,
+        terminal_paint::T,
         terminal_select::T,
         terminal_zoom::T,
         tmux::T,
