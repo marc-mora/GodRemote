@@ -603,6 +603,8 @@ fn row_for(
     }
     session.name = clean_text(&session.name, 80);
     session.notes = clean_text(&session.notes, 500);
+    // La ruta de la clave también viene de la lista pegada.
+    session.key_path = clean_text(&session.key_path, 500);
     crate::tags::sanitize(&mut session.tags);
     if !looks_like_user(&session.username) {
         row.error = Some(trf!(
