@@ -260,6 +260,7 @@ fn the_manager_names_each_kind_of_tab() {
     // Una pestaña FTP es FTP, no SFTP.
     assert_eq!(line("ftp", false), "web-01 (FTP)");
     assert_eq!(line("escritorio", false), "web-01 (escritorio remoto)");
+    assert_eq!(line("seguir", false), "web-01 (fichero seguido)");
     assert_eq!(line("ftp", true), "web-01 (ya no existe)");
     // Lo que guarde una versión futura se enseña tal cual.
     assert_eq!(line("pizarra", false), "web-01 (pizarra)");
@@ -489,4 +490,17 @@ fn opening_with_tabs_open_asks_how() {
     let mut h = question(2);
     h.click("Añadir a lo abierto");
     assert_eq!(h.scene.answers, [Answer::Add]);
+}
+
+#[test]
+fn a_workspace_reopens_a_followed_file_but_not_a_comparison() {
+    // Un fichero seguido se guarda con su ruta y se vuelve a abrir solo.
+    assert!(reopens_kind("seguir"));
+    // Lo de siempre sigue entrando.
+    for kind in ["terminal", "sftp", "ftp", "escritorio"] {
+        assert!(reopens_kind(kind), "{kind}");
+    }
+    // Una comparación ni se guarda ni se reabre; un editor, tampoco.
+    assert!(!reopens_kind("comparar"));
+    assert!(!reopens_kind("editor"));
 }

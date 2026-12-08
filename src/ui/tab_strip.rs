@@ -71,13 +71,31 @@ impl Closed {
 /// Una pestaña que se cierra puede volver a abrirse. Una **conexión
 /// temporal** no: no se guarda en ningún sitio (véase
 /// [`crate::temporary`]), así que no habría de dónde sacarla. Tampoco el
-/// editor de un fichero remoto, que no mantiene conexión propia.
+/// editor de un fichero remoto, que no mantiene conexión propia, ni una
+/// comparación de dos ficheros, que son dos equipos y una consulta del
+/// momento. Un fichero que se seguía sí: se vuelve a seguir desde su final.
 pub(super) fn can_be_reopened(tab: &Tab) -> bool {
     !tab.is_temporary()
         && matches!(
             tab.kind,
-            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_)
+            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_) | TabKind::Follow(_)
         )
+}
+
+/// La pestaña ofrece «Duplicar»: abrir otra igual sobre su mismo equipo.
+/// Un fichero (el editor, un fichero seguido) o una comparación no: dos
+/// pestañas con lo mismo no sirven de nada.
+pub(super) fn offers_duplicate(tab: &Tab) -> bool {
+    matches!(
+        tab.kind,
+        TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_)
+    )
+}
+
+/// La pestaña es un fichero que se está siguiendo: su menú ofrece dejar de
+/// seguirlo sin cerrarla (lo recibido se queda a la vista).
+pub(super) fn offers_stop_follow(tab: &Tab) -> bool {
+    matches!(&tab.kind, TabKind::Follow(view) if view.is_following())
 }
 
 impl App {
@@ -154,12 +172,14 @@ pub(super) fn offers_browser(tab: &Tab) -> bool {
 /// conexión que volver a abrir (un terminal, un explorador SFTP o FTP o un
 /// escritorio remoto). Un terminal local no se reconecta (no hay a dónde),
 /// ni la pantalla del servidor X integrado, ni el editor de un fichero
-/// remoto (que no mantiene conexión propia).
+/// remoto (que no mantiene conexión propia). Un fichero seguido de un
+/// equipo sí: vuelve a leerse desde su final sin perder lo recibido (uno de
+/// este equipo, no: no hay conexión que rehacer).
 pub(super) fn offers_reconnect(tab: &Tab) -> bool {
     tab.session.is_some()
         && matches!(
             tab.kind,
-            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_)
+            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_) | TabKind::Follow(_)
         )
 }
 
@@ -240,7 +260,8 @@ impl App {
                 Err(e) => self.notify(e, true),
             },
             TabKind::Sftp(_) => self.reconnect_sftp_tab(index, &session),
-            TabKind::Editor(_) => {}
+            TabKind::Follow(_) => self.restart_follow(index, &session),
+            TabKind::Editor(_) | TabKind::Diff(_) => {}
         }
     }
 
@@ -729,6 +750,64 @@ mod tests {
         TabKind::Terminal(Box::new(crate::terminal::TerminalView::viewer(80, 24)))
     }
 
+    /// Un fichero seguido y una comparación, sin conexión detrás.
+    fn follow() -> TabKind {
+        TabKind::Follow(Box::new(
+            super::super::follow_view::FollowView::without_task(
+                "/var/log/syslog",
+                "web-01 · /var/log/syslog",
+            ),
+        ))
+    }
+
+    fn diff() -> TabKind {
+        TabKind::Diff(Box::new(
+            super::super::file_diff_view::DiffView::without_tasks("/etc/hosts", "/tmp/hosts"),
+        ))
+    }
+
+    /// Lo que ofrece el menú de una pestaña de seguir o de comparar: nada de
+    /// duplicar ni de reconectar; dejar de seguir, solo mientras se sigue.
+    #[test]
+    fn the_menu_of_a_follow_or_diff_tab_offers_what_makes_sense() {
+        let session = crate::model::Session {
+            protocol: Protocol::Ssh,
+            ..Default::default()
+        };
+        let followed = tab(Some(session.clone()), follow());
+        let compared = tab(None, diff());
+        for tab in [&followed, &compared] {
+            assert!(!offers_duplicate(tab));
+            assert!(!offers_sftp(tab) && !offers_browser(tab));
+        }
+        // Un fichero seguido de un equipo se puede volver a leer; una
+        // comparación (que no es de ningún equipo en concreto), no.
+        assert!(offers_reconnect(&followed));
+        assert!(!offers_reconnect(&compared));
+        // Y uno de este equipo tampoco: no hay conexión que rehacer.
+        assert!(!offers_reconnect(&tab(None, follow())));
+        assert!(offers_stop_follow(&followed));
+        assert!(!offers_stop_follow(&compared));
+        // Ya cortado, no se ofrece dejar de seguir otra vez.
+        let mut stopped = tab(Some(session), follow());
+        if let TabKind::Follow(view) = &mut stopped.kind {
+            view.stop();
+        }
+        assert!(!offers_stop_follow(&stopped));
+    }
+
+    /// Un fichero que se seguía vuelve con `Ctrl+Mayús+Z`; una comparación
+    /// no (son dos ficheros, cada uno con su equipo).
+    #[test]
+    fn a_followed_file_can_be_reopened_but_a_comparison_cannot() {
+        let session = crate::model::Session {
+            protocol: Protocol::Ssh,
+            ..Default::default()
+        };
+        assert!(can_be_reopened(&tab(Some(session), follow())));
+        assert!(!can_be_reopened(&tab(None, diff())));
+    }
+
     /// «🔄 Reconectar» sale en las pestañas que tienen conexión que volver a
     /// abrir, y no en las demás.
     #[test]
@@ -756,6 +835,7 @@ mod tests {
             saved: SavedTab {
                 session: None,
                 kind: "terminal".into(),
+                path: None,
                 title: Some(title.to_string()),
                 tmux: None,
                 left: None,

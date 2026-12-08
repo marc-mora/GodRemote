@@ -1,9 +1,15 @@
-//! La ventana de «📜 Seguir»: los ficheros que se están siguiendo, cada uno
-//! con lo que va llegando, con los colores de las reglas de resaltado del
-//! terminal ([`crate::highlight`]), un filtro por texto y la pausa.
+//! La pestaña de «📜 Seguir»: un fichero del que se va viendo lo que se le
+//! añade, con los colores de las reglas de resaltado del terminal
+//! ([`crate::highlight`]), un filtro por texto y la pausa.
 //!
 //! Lo de leer el fichero (y volver a conectar cuando se corta) es de
 //! [`crate::sftp::follow`]; aquí solo se guarda lo recibido y se pinta.
+//!
+//! Cada fichero va en **su propia pestaña**, como el terminal o el
+//! explorador: así se renombra, se desacopla en su ventana, entra en un
+//! espacio de trabajo y vuelve con `Ctrl+Mayús+Z` como cualquier otra. Al
+//! cerrar la pestaña se corta su conexión (lo hace `FollowClient` al
+//! soltarse).
 
 use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, TextFormat};
@@ -16,11 +22,11 @@ use crate::sftp::follow::{self, Buffer, FollowClient, FollowEvent, LineKind};
 use crate::theme::TermPalette;
 use crate::trf;
 
-/// Un fichero que se está siguiendo.
-struct Followed {
-    /// Nombre corto, para la pestañita de arriba.
-    name: String,
-    /// Equipo y ruta completa.
+/// Un fichero que se está siguiendo, con lo recibido de él.
+pub struct FollowView {
+    /// Ruta del fichero, tal cual (con ella se vuelve a abrir la pestaña).
+    path: String,
+    /// «equipo · /ruta», o la ruta sola si es de este equipo.
     detail: String,
     client: Option<FollowClient>,
     buffer: Buffer,
@@ -35,9 +41,95 @@ struct Followed {
     notice: Option<(String, bool)>,
     /// Ir al final en cuanto lleguen líneas nuevas.
     tail: bool,
+    /// Han llegado líneas desde la última vez que se preguntó (para marcar
+    /// la pestaña cuando no se ve).
+    news: bool,
 }
 
-impl Followed {
+impl FollowView {
+    pub fn new(path: String, detail: String, client: FollowClient, max: u32) -> Self {
+        Self {
+            path,
+            detail,
+            client: Some(client),
+            buffer: Buffer::new(max),
+            filter: String::new(),
+            paused: false,
+            frozen_at: 0,
+            closed: None,
+            notice: None,
+            tail: true,
+            news: false,
+        }
+    }
+
+    /// Ruta del fichero que se sigue (para guardar la pestaña).
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Equipo y ruta, para el texto al pasar el ratón por la pestaña.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// Se sigue leyendo el fichero.
+    pub fn is_following(&self) -> bool {
+        self.closed.is_none()
+    }
+
+    /// Corta la conexión; lo recibido se queda a la vista. (La tarea se para
+    /// al soltar su `FollowClient`.)
+    pub fn stop(&mut self) {
+        if self.closed.is_none() {
+            self.client = None;
+            self.closed = Some(String::new());
+            self.buffer.note(tr("Se ha dejado de seguir el fichero."));
+        }
+    }
+
+    /// Vuelve a seguir el fichero con una conexión nueva, conservando lo
+    /// que ya se había recibido («🔄 Reconectar»).
+    pub fn restart(&mut self, client: FollowClient, max: u32) {
+        self.client = Some(client);
+        self.closed = None;
+        self.buffer.set_max(max);
+        self.buffer.note(tr("Se vuelve a seguir el fichero."));
+    }
+
+    /// Una vista sin tarea detrás, para las pruebas de las pestañas.
+    #[cfg(test)]
+    pub(super) fn without_task(path: &str, detail: &str) -> Self {
+        Self {
+            path: path.to_string(),
+            detail: detail.to_string(),
+            client: None,
+            buffer: Buffer::new(follow::DEFAULT_LINES),
+            filter: String::new(),
+            paused: false,
+            frozen_at: 0,
+            closed: None,
+            notice: None,
+            tail: true,
+            news: false,
+        }
+    }
+
+    /// Icono de la pestaña.
+    pub fn tab_icon(&self) -> &'static str {
+        "📜"
+    }
+
+    /// Color del punto de estado: siguiendo, cortado por el usuario o con
+    /// un fallo.
+    pub fn tab_color(&self, visuals: &egui::Visuals) -> Color32 {
+        match &self.closed {
+            None => crate::theme::ok_color(),
+            Some(error) if error.is_empty() => visuals.weak_text_color(),
+            Some(_) => visuals.error_fg_color,
+        }
+    }
+
     /// Líneas que se enseñan ahora (en pausa, las de hasta entonces).
     fn shown(&self) -> usize {
         let all = self.buffer.lines().len();
@@ -48,6 +140,12 @@ impl Followed {
         self.frozen_at.saturating_sub(front).min(all as u64) as usize
     }
 
+    /// Han llegado líneas desde la última vez que se preguntó (para marcar
+    /// la pestaña mientras no se ve).
+    pub fn take_activity(&mut self) -> bool {
+        std::mem::take(&mut self.news)
+    }
+
     /// Líneas que han llegado mientras estaba en pausa.
     fn waiting(&self) -> u64 {
         if self.paused {
@@ -56,138 +154,63 @@ impl Followed {
             0
         }
     }
-}
 
-/// La ventana con todos los ficheros que se siguen.
-#[derive(Default)]
-pub struct FollowWindow {
-    files: Vec<Followed>,
-    current: usize,
-}
-
-impl FollowWindow {
-    /// Añade un fichero a la ventana (o se va al que ya estaba).
-    pub fn add(&mut self, name: String, detail: String, client: FollowClient, max: u32) {
-        if let Some(index) = self.files.iter().position(|f| f.detail == detail) {
-            self.current = index;
-            return;
-        }
-        self.files.push(Followed {
-            name,
-            detail,
-            client: Some(client),
-            buffer: Buffer::new(max),
-            filter: String::new(),
-            paused: false,
-            frozen_at: 0,
-            closed: None,
-            notice: None,
-            tail: true,
-        });
-        self.current = self.files.len() - 1;
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
-    }
-
-    /// Recoge lo que han mandado las tareas. `true` si ha llegado algo.
+    /// Recoge lo que ha mandado la tarea. `true` si ha llegado algo.
     pub fn poll(&mut self, max: u32) -> bool {
+        if self.buffer.max() != max.clamp(follow::MIN_LINES, follow::MAX_LINES) as usize {
+            self.buffer.set_max(max);
+        }
+        let Some(client) = &self.client else {
+            return false;
+        };
         let mut news = false;
-        for file in &mut self.files {
-            if file.buffer.max() != max.clamp(follow::MIN_LINES, follow::MAX_LINES) as usize {
-                file.buffer.set_max(max);
-            }
-            let Some(client) = &file.client else {
-                continue;
-            };
-            while let Ok(event) = client.events.try_recv() {
-                news = true;
-                match event {
-                    FollowEvent::Text(text) => file.buffer.push_text(&text),
-                    // Un corte o una rotación se cuentan y se sigue, como
-                    // hace `tail -F`: no se borra lo que ya se vio.
-                    FollowEvent::Note(text) | FollowEvent::Restart(text) => {
-                        file.buffer.note(text);
-                    }
-                    FollowEvent::Closed(error) => {
-                        file.closed = Some(error.unwrap_or_default());
-                        file.buffer.note(tr("Se ha dejado de seguir el fichero."));
-                    }
+        while let Ok(event) = client.events.try_recv() {
+            news = true;
+            match event {
+                FollowEvent::Text(text) => self.buffer.push_text(&text),
+                // Un corte o una rotación se cuentan y se sigue, como hace
+                // `tail -F`: no se borra lo que ya se vio.
+                FollowEvent::Note(text) | FollowEvent::Restart(text) => {
+                    self.buffer.note(text);
+                }
+                FollowEvent::Closed(error) => {
+                    self.closed = Some(error.unwrap_or_default());
+                    self.buffer.note(tr("Se ha dejado de seguir el fichero."));
                 }
             }
-            if file.closed.is_some() {
-                file.client = None;
-            }
         }
+        if self.closed.is_some() {
+            self.client = None;
+        }
+        self.news |= news;
         news
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, palette: &TermPalette) -> bool {
-        let mut open = true;
-        egui::Window::new(tr("📜 Seguir ficheros"))
-            .id(egui::Id::unique("follow_window"))
-            .open(&mut open)
-            .default_size([760.0, 460.0])
-            .show(ctx, |ui| self.ui(ui, palette));
-        open && !self.files.is_empty()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, palette: &TermPalette) {
-        self.current = self.current.min(self.files.len().saturating_sub(1));
-        if self.files.len() > 1 {
-            let mut close = None;
-            ui.horizontal_wrapped(|ui| {
-                for (index, file) in self.files.iter().enumerate() {
-                    let waiting = file.waiting();
-                    let label = if waiting > 0 {
-                        format!("{} ⏸", file.name)
-                    } else {
-                        file.name.clone()
-                    };
-                    if ui
-                        .selectable_label(index == self.current, label)
-                        .on_hover_text(&file.detail)
-                        .clicked()
-                    {
-                        self.current = index;
-                    }
-                    if ui
-                        .small_button("✖")
-                        .on_hover_text(tr("Dejar de seguir"))
-                        .clicked()
-                    {
-                        close = Some(index);
-                    }
-                    ui.separator();
-                }
-            });
-            if let Some(index) = close {
-                self.files.remove(index);
-                self.current = self.current.min(self.files.len().saturating_sub(1));
-            }
-            ui.separator();
-        }
-        let Some(file) = self.files.get_mut(self.current) else {
-            return;
-        };
-        let mut close = false;
+    /// El contenido de la pestaña.
+    pub fn ui(&mut self, ui: &mut egui::Ui, palette: &TermPalette) {
+        let mut stop = false;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(&file.detail).monospace().strong()).truncate());
+            ui.add(egui::Label::new(RichText::new(&self.detail).monospace().strong()).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button(tr("✖ Dejar de seguir"))
+                    .add_enabled(
+                        self.is_following(),
+                        egui::Button::new(tr("✖ Dejar de seguir")),
+                    )
                     .on_hover_text(tr("Cierra la conexión de este fichero"))
                     .clicked()
                 {
-                    close = true;
+                    stop = true;
                 }
             });
         });
-        controls_ui(ui, file);
+        if stop {
+            self.stop();
+        }
+        controls_ui(ui, self);
         ui.separator();
-        lines_ui(ui, file, palette);
-        if let Some((text, error)) = &file.notice {
+        lines_ui(ui, self, palette);
+        if let Some((text, error)) = &self.notice {
             let color = if *error {
                 ui.visuals().error_fg_color
             } else {
@@ -195,14 +218,11 @@ impl FollowWindow {
             };
             ui.colored_label(color, text);
         }
-        if close {
-            self.files.remove(self.current);
-        }
     }
 }
 
 /// El filtro, la pausa, el recuento y los botones de copiar y guardar.
-fn controls_ui(ui: &mut egui::Ui, file: &mut Followed) {
+fn controls_ui(ui: &mut egui::Ui, file: &mut FollowView) {
     ui.horizontal_wrapped(|ui| {
         let pause = if file.paused {
             tr("▶ Seguir")
@@ -292,7 +312,7 @@ fn controls_ui(ui: &mut egui::Ui, file: &mut Followed) {
 }
 
 /// Guarda lo que se ve en un fichero de este equipo.
-fn save_as(file: &mut Followed) {
+fn save_as(file: &mut FollowView) {
     let name = file
         .detail
         .rsplit(['/', '\\'])
@@ -321,7 +341,7 @@ fn save_as(file: &mut Followed) {
 }
 
 /// Las líneas, con los colores de las reglas de resaltado.
-fn lines_ui(ui: &mut egui::Ui, file: &mut Followed, palette: &TermPalette) {
+fn lines_ui(ui: &mut egui::Ui, file: &mut FollowView, palette: &TermPalette) {
     let rules = crate::highlight::current();
     let font = FontId::monospace(palette.font_size.clamp(9.0, 24.0));
     let row_height = ui.ctx().fonts_mut(|f| f.row_height(&font));
@@ -368,24 +388,11 @@ fn passes(line: &follow::Line, filter: &str) -> bool {
 }
 
 // ----------------------------------------------------------------------
-// Lo que pone la aplicación: la conexión y la ventana
+// Lo que pone la aplicación: la conexión y la pestaña
 // ----------------------------------------------------------------------
 
 impl App {
-    /// La ventana de los ficheros que se siguen, en cada fotograma.
-    pub(super) fn follow_ui(&mut self, ctx: &egui::Context) {
-        let Some(window) = &mut self.follow_window else {
-            return;
-        };
-        window.poll(self.settings.follow_lines);
-        let palette = crate::theme::terminal_palette();
-        if !window.show(ctx, &palette) {
-            self.follow_window = None;
-            self.focus_active_terminal();
-        }
-    }
-
-    /// «📜 Seguir»: empieza a seguir ese fichero en su ventana. El equipo
+    /// «📜 Seguir»: empieza a seguir ese fichero en su pestaña. El equipo
     /// sale de la pestaña (el panel derecho) o del árbol (el izquierdo); un
     /// fichero de este equipo se lee sin conexión.
     pub(super) fn open_follow(&mut self, tab: u64, file: FileRef) {
@@ -408,11 +415,31 @@ impl App {
                 None => return self.notify(tr("Ese equipo ya no está en el árbol"), true),
             },
         };
-        let path = file.path();
+        self.start_follow(session, file.path());
+    }
+
+    /// Abre la pestaña que sigue `path` (de `session`, o de este equipo si
+    /// no hay ninguna). Si ya hay una pestaña con ese mismo fichero, se va a
+    /// ella.
+    pub(super) fn start_follow(&mut self, session: Option<Session>, path: String) {
+        let host = session.as_ref().map(|s| s.id);
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            tab.session.as_ref().map(|s| s.id) == host
+                && matches!(&tab.kind, TabKind::Follow(view) if view.path() == path)
+        }) {
+            self.show_tab(index);
+            return;
+        }
+        let name = path
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or(path.as_str())
+            .to_string();
         let lines = self.settings.follow_lines;
         let waker = self.prompter.waker();
-        let (detail, client) = match session {
+        let (title, detail, client) = match session.clone() {
             None => (
+                name,
                 path.clone(),
                 follow::spawn(
                     self.rt.handle(),
@@ -440,17 +467,52 @@ impl App {
                     self.prompter.clone(),
                 );
                 (
+                    format!("{name} · {}", session.display_name()),
                     format!("{} · {path}", session.display_name()),
                     follow::spawn(self.rt.handle(), source, follow::TAIL_BYTES, waker),
                 )
             }
         };
-        self.follow_window.get_or_insert_with(Default::default).add(
-            file.name(),
-            detail,
-            client,
-            lines,
+        let view = FollowView::new(path, detail, client, lines);
+        self.push_tab(title, session, TabKind::Follow(Box::new(view)));
+    }
+
+    /// «Dejar de seguir» en el menú de la pestaña `index`: corta su
+    /// conexión sin cerrarla (lo recibido se queda a la vista).
+    pub(super) fn stop_follow(&mut self, index: usize) {
+        if let Some(TabKind::Follow(view)) = self.tabs.get_mut(index).map(|tab| &mut tab.kind) {
+            view.stop();
+        }
+    }
+
+    /// «🔄 Reconectar» en una pestaña de seguir: vuelve a leer el fichero
+    /// desde su final, con una conexión nueva y sin perder lo recibido.
+    pub(super) fn restart_follow(&mut self, index: usize, session: &Session) {
+        let Some(TabKind::Follow(view)) = self.tabs.get(index).map(|tab| &tab.kind) else {
+            return;
+        };
+        let path = view.path().to_string();
+        if !session.protocol.is_ssh() {
+            return self.notify(
+                tr("Seguir un fichero necesita SFTP: esta conexión no lo es"),
+                true,
+            );
+        }
+        let endpoint = match self.endpoint_for(session) {
+            Ok(endpoint) => endpoint,
+            Err(e) => return self.notify(e, true),
+        };
+        let source = follow::RemoteSource::new(path, Box::new(endpoint), self.prompter.clone());
+        let client = follow::spawn(
+            self.rt.handle(),
+            source,
+            follow::TAIL_BYTES,
+            self.prompter.waker(),
         );
+        let lines = self.settings.follow_lines;
+        if let Some(TabKind::Follow(view)) = self.tabs.get_mut(index).map(|tab| &mut tab.kind) {
+            view.restart(client, lines);
+        }
     }
 
     /// Ficheros que las pestañas del explorador han pedido seguir.
@@ -513,4 +575,65 @@ fn colored(
         job.append(&text[at..], 0.0, TextFormat::simple(font, base));
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La pestaña dice de qué fichero es, con qué icono y en qué estado.
+    #[test]
+    fn the_tab_shows_the_file_and_its_state() {
+        let visuals = egui::Visuals::dark();
+        let mut view = FollowView::without_task("/var/log/syslog", "web-01 · /var/log/syslog");
+        assert_eq!(view.path(), "/var/log/syslog");
+        assert_eq!(view.detail(), "web-01 · /var/log/syslog");
+        assert_eq!(view.tab_icon(), "📜");
+        // Recién abierta se está siguiendo: punto verde.
+        assert!(view.is_following());
+        assert_eq!(view.tab_color(&visuals), crate::theme::ok_color());
+        // Cortado por el usuario: apagado, no es un fallo.
+        view.stop();
+        assert!(!view.is_following());
+        assert_eq!(view.tab_color(&visuals), visuals.weak_text_color());
+        // Con un fallo: en rojo.
+        view.closed = Some("se perdió la conexión".into());
+        assert_eq!(view.tab_color(&visuals), visuals.error_fg_color);
+    }
+
+    /// Dejar de seguir corta la conexión, lo dice una sola vez y deja a la
+    /// vista lo que ya había llegado.
+    #[test]
+    fn stopping_keeps_what_had_arrived() {
+        let mut view = FollowView::without_task("/tmp/x.log", "/tmp/x.log");
+        view.buffer.push_text("una\ndos\n");
+        view.stop();
+        assert_eq!(view.buffer.lines().len(), 3, "las dos líneas y el aviso");
+        assert!(
+            view.buffer
+                .lines()
+                .iter()
+                .any(|line| line.text.contains("dejado de seguir"))
+        );
+        // Dos veces no añade otro aviso.
+        view.stop();
+        assert_eq!(view.buffer.lines().len(), 3);
+    }
+
+    /// En pausa se dejan de enseñar las líneas nuevas, pero se guardan.
+    #[test]
+    fn pausing_keeps_the_new_lines_out_of_sight_but_not_lost() {
+        let mut view = FollowView::without_task("/tmp/x.log", "/tmp/x.log");
+        view.buffer.push_text("una\ndos\n");
+        assert_eq!(view.shown(), 2);
+        view.paused = true;
+        view.frozen_at = view.buffer.pushed();
+        view.buffer.push_text("tres\n");
+        assert_eq!(view.shown(), 2, "la nueva no se ve");
+        assert_eq!(view.waiting(), 1);
+        assert_eq!(view.buffer.lines().len(), 3, "pero está guardada");
+        view.paused = false;
+        assert_eq!(view.shown(), 3);
+        assert_eq!(view.waiting(), 0);
+    }
 }

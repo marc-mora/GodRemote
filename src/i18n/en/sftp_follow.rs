@@ -3,7 +3,6 @@
 pub(super) const T: super::Table = &[
     // --- Seguir un fichero: el menú y la ventana ---------------------------
     ("📜 Seguir", "📜 Follow"),
-    ("📜 Seguir ficheros", "📜 Follow files"),
     ("Seguir ficheros", "Follow files"),
     ("Dejar de seguir", "Stop following"),
     ("✖ Dejar de seguir", "✖ Stop following"),
@@ -136,7 +135,6 @@ pub(super) const T: super::Table = &[
         "Es el mismo fichero en los dos paneles.",
         "It is the same file in both panes.",
     ),
-    ("🔍 Comparar ficheros", "🔍 Compare files"),
     ("🔍 Ver las diferencias…", "🔍 See the differences…"),
     (
         "Abre los dos ficheros lado a lado, con las líneas que cambian marcadas",

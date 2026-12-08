@@ -115,6 +115,10 @@ enum TabKind {
     Desktop(Box<DesktopView>),
     /// Editor de un fichero remoto.
     Editor(Box<text_editor::TextEditorView>),
+    /// Un fichero del que se va viendo lo que se le añade («📜 Seguir»).
+    Follow(Box<follow_view::FollowView>),
+    /// Dos ficheros comparados lado a lado («🔍 Comparar ficheros»).
+    Diff(Box<file_diff_view::DiffView>),
 }
 
 struct Tab {
@@ -165,6 +169,9 @@ enum TabAction {
     OpenSftp(usize),
     /// Abrir el navegador tunelizado del equipo de la pestaña.
     Browser(usize),
+    /// Dejar de seguir el fichero de la pestaña, sin cerrarla (véase
+    /// `follow_view`).
+    StopFollow(usize),
     /// Cerrar su conexión y volver a abrirla en la misma pestaña (véase
     /// `tab_strip::offers_reconnect`).
     Reconnect(usize),
@@ -214,9 +221,12 @@ pub struct SavedTab {
     /// Sesión del árbol; `None` es un terminal local.
     #[serde(rename = "sesion")]
     pub session: Option<Uuid>,
-    /// `terminal`, `sftp`, `ftp` o `escritorio`.
+    /// `terminal`, `sftp`, `ftp`, `escritorio` o `seguir`.
     #[serde(rename = "tipo")]
     pub kind: String,
+    /// Fichero de una pestaña que lo necesita (un fichero seguido).
+    #[serde(default, rename = "ruta", skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Nombre que le puso el usuario, si la renombró.
     #[serde(default, rename = "titulo", skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -399,10 +409,6 @@ pub struct App {
     fleet_window: Option<FleetWindow>,
     /// Panel de estado de los equipos de una carpeta.
     dashboard_window: Option<dashboard_view::DashboardWindow>,
-    /// Ficheros que se están siguiendo (véase `follow_view`).
-    follow_window: Option<follow_view::FollowWindow>,
-    /// Dos ficheros comparados lado a lado (véase `file_diff_view`).
-    diff_window: Option<file_diff_view::DiffWindow>,
     /// Copias programadas de carpetas (véase `copy_tasks_view`): su
     /// ventana y las pasadas en marcha.
     copy_tasks_window: Option<copy_tasks_view::CopyTasksWindow>,
@@ -704,8 +710,6 @@ impl App {
             palette: None,
             fleet_window: None,
             dashboard_window: None,
-            follow_window: None,
-            diff_window: None,
             copy_tasks_window: None,
             copy_runs: HashMap::new(),
             vault_window: None,
@@ -1167,16 +1171,19 @@ impl App {
     }
 
     /// Marca las pestañas de terminal que han recibido salida (o en las
-    /// que ha sonado la campana) mientras no se veían.
+    /// que ha sonado la campana) mientras no se veían, y los ficheros
+    /// seguidos a los que les han llegado líneas nuevas.
     fn note_background_activity(&mut self) {
         let tiles = self.split_tiles();
         let split_visible = tiles.len() >= 2 && tiles.contains(&self.active);
         let notify = self.settings.activity_notice;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let TabKind::Terminal(term) = &mut tab.kind else {
-                continue;
+            let (output, bell) = match &mut tab.kind {
+                TabKind::Terminal(term) => term.take_activity(),
+                // (Un fichero seguido no tiene campana.)
+                TabKind::Follow(view) => (view.take_activity(), false),
+                _ => continue,
             };
-            let (output, bell) = term.take_activity();
             let visible = index == self.active
                 || (split_visible && tiles.contains(&index))
                 || self.detach.is_shown(tab.id);
@@ -1322,8 +1329,9 @@ impl App {
     /// Lo que hace falta para volver a abrir una pestaña, o `None` si no se
     /// puede reabrir: su equipo no está en el árbol (una conexión rápida o
     /// temporal, que no se guarda en ningún sitio), es de un tipo que no
-    /// mantiene conexión propia (el editor de un fichero remoto) o es la
-    /// shell de un contenedor (que sería la del equipo).
+    /// mantiene conexión propia (el editor de un fichero remoto), es una
+    /// comparación de dos ficheros (una consulta del momento, con un equipo
+    /// por lado) o es la shell de un contenedor (que sería la del equipo).
     fn saved_tab(&self, tab: &Tab) -> Option<SavedTab> {
         if self.containers.owns_tab(tab.id) {
             return None;
@@ -1339,11 +1347,16 @@ impl App {
             TabKind::Sftp(_) if session.is_some() && ftp => "ftp",
             TabKind::Sftp(_) if session.is_some() => "sftp",
             TabKind::Desktop(_) if session.is_some() => "escritorio",
+            TabKind::Follow(_) => "seguir",
             _ => return None,
         };
         Some(SavedTab {
             session,
             kind: kind.to_string(),
+            path: match &tab.kind {
+                TabKind::Follow(view) => Some(view.path().to_string()),
+                _ => None,
+            },
             title: tab.renamed.then(|| tab.title.clone()),
             tmux: match &tab.kind {
                 TabKind::Terminal(term) => term.tmux.saved(),
@@ -1403,6 +1416,14 @@ impl App {
             (Some(session), "sftp") => self.open_sftp(session, None),
             (Some(session), "ftp") => self.open_ftp(session),
             (Some(session), "escritorio") => self.connect(session, None),
+            // Un fichero que se estaba siguiendo: se vuelve a seguir desde
+            // su final, como la primera vez. (Sin equipo solo si era de
+            // este: si su equipo ya no está en el árbol, no se abre nada.)
+            (session, "seguir") if session.is_some() || tab.session.is_none() => {
+                if let Some(path) = &tab.path {
+                    self.start_follow(session, path.clone());
+                }
+            }
             _ => {}
         }
         if self.tabs.len() <= before {
@@ -2331,9 +2352,13 @@ impl App {
                             let resp = ui
                                 .selectable_label(self.active == i, label)
                                 .interact(egui::Sense::click_and_drag());
-                            // (Un explorador con dos servidores dice cuáles.)
+                            // (Un explorador con dos servidores dice cuáles;
+                            // un fichero seguido o una comparación, de qué
+                            // ficheros son.)
                             let sftp_hint = match &tab.kind {
                                 TabKind::Sftp(view) => view.tab_hint(),
+                                TabKind::Follow(view) => Some(view.detail().to_string()),
+                                TabKind::Diff(view) => Some(view.hint()),
                                 _ => None,
                             };
                             let hover = if in_group {
@@ -2374,7 +2399,12 @@ impl App {
                                     }
                                 };
                                 item(ui, tr("✏ Renombrar…"), TabAction::Rename(i));
-                                item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                if tab_strip::offers_duplicate(tab) {
+                                    item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                }
+                                if tab_strip::offers_stop_follow(tab) {
+                                    item(ui, tr("Dejar de seguir"), TabAction::StopFollow(i));
+                                }
                                 if tab_strip::offers_reconnect(tab) {
                                     item(ui, tr("🔄 Reconectar"), TabAction::Reconnect(i));
                                 }
@@ -2527,7 +2557,7 @@ impl App {
                 if self.duplicate_container_tab(i) {
                     return;
                 }
-                let Some(tab) = self.tabs.get(i) else {
+                let Some(tab) = self.tabs.get(i).filter(|t| tab_strip::offers_duplicate(t)) else {
                     return;
                 };
                 match (tab.session.clone(), &tab.kind) {
@@ -2541,8 +2571,9 @@ impl App {
                     }
                     (Some(session), TabKind::Sftp(_)) => self.open_sftp(session, None),
                     (Some(session), TabKind::Desktop(_)) => self.open_desktop(session),
-                    // Un fichero se edita en una sola pestaña.
-                    (Some(_), TabKind::Editor(_)) => {}
+                    // Un fichero se edita, se sigue o se compara en una sola
+                    // pestaña (y aquí no se llega: no ofrecen duplicarse).
+                    (Some(_), TabKind::Editor(_) | TabKind::Follow(_) | TabKind::Diff(_)) => {}
                 }
             }
             TabAction::MoveFirst(i) => self.move_tab(i, 0),
@@ -2565,6 +2596,7 @@ impl App {
             TabAction::OpenSftp(i) => self.open_sftp_from_tab(i),
             TabAction::Browser(i) => self.open_browser_from_tab(i),
             TabAction::Reconnect(i) => self.request_reconnect(i),
+            TabAction::StopFollow(i) => self.stop_follow(i),
         }
     }
 
@@ -3136,6 +3168,11 @@ impl App {
             TabKind::Sftp(view) => view.is_transferring(),
             // (Los cambios sin guardar tienen su propia pregunta.)
             TabKind::Editor(view) => view.is_saving(),
+            // Seguir un fichero solo lee: cerrar la pestaña no interrumpe
+            // nada (deja de leerse y ya). Una comparación, solo mientras
+            // copia de un lado al otro.
+            TabKind::Follow(_) => false,
+            TabKind::Diff(view) => view.is_copying(),
         }
     }
 
@@ -3925,6 +3962,8 @@ impl App {
         let mut cancel_reconnect = false;
         let mut detach_tmux = false;
         let mut diagnose: Option<String> = None;
+        // Lo que ha pedido una pestaña de comparar (véase `file_diff_view`).
+        let mut diff_request: Option<file_diff_view::DiffRequest> = None;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -4261,6 +4300,11 @@ impl App {
                 }
             }
             TabKind::Editor(view) => view.ui(ui),
+            TabKind::Follow(view) => {
+                let palette = crate::theme::terminal_palette();
+                view.ui(ui, &palette);
+            }
+            TabKind::Diff(view) => diff_request = view.ui(ui),
             TabKind::Desktop(view) if tab.x_server => {
                 ui.horizontal(|ui| {
                     status_dot(ui, ok_color());
@@ -4341,6 +4385,9 @@ impl App {
         });
 
         self.mirror_to_group(tab_id, &mirrored);
+        if let Some(request) = diff_request {
+            self.serve_diff_request(tab_id, request);
+        }
         if let Some((message, is_error)) = notice {
             self.notify(message, is_error);
         }
@@ -4923,6 +4970,8 @@ fn tab_badge(tab: &Tab, visuals: &egui::Visuals) -> (&'static str, Color32) {
             },
         ),
         TabKind::Editor(e) => (e.tab_icon(), e.tab_color(visuals)),
+        TabKind::Follow(f) => (f.tab_icon(), f.tab_color(visuals)),
+        TabKind::Diff(d) => (d.tab_icon(), d.tab_color(visuals)),
     }
 }
 
@@ -5322,6 +5371,10 @@ impl eframe::App for App {
                     e.poll();
                     secrets.append(&mut e.secrets_to_save);
                 }
+                TabKind::Follow(f) => {
+                    f.poll(self.settings.follow_lines);
+                }
+                TabKind::Diff(d) => d.poll(),
             }
         }
         if let Some(info) = infos.pop() {
@@ -5628,8 +5681,6 @@ impl eframe::App for App {
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);
         self.dashboard_ui(&ctx);
-        self.follow_ui(&ctx);
-        self.file_diff_ui(&ctx);
         self.copy_tasks_ui(&ctx);
         self.containers_ui(&ctx);
         self.diagnostics_ui(&ctx);

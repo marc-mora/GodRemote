@@ -1,5 +1,6 @@
 //! Pestañas sueltas: cualquier pestaña (terminal, explorador SFTP o FTP,
-//! escritorio remoto, editor de ficheros remotos…) se puede llevar a una
+//! escritorio remoto, editor de ficheros remotos, un fichero seguido, una
+//! comparación de dos ficheros…) se puede llevar a una
 //! ventana propia del sistema, con la misma conexión, y devolver después a
 //! la ventana principal. Se desacopla con el clic derecho en la pestaña, con
 //! la paleta o arrastrándola fuera de la barra de pestañas.
@@ -218,6 +219,8 @@ fn place_key(tab: &Tab) -> String {
         TabKind::Sftp(_) => "explorador",
         TabKind::Desktop(_) => "escritorio",
         TabKind::Editor(_) => "editor",
+        TabKind::Follow(_) => "seguir",
+        TabKind::Diff(_) => "comparar",
     };
     format!("{who}/{kind}")
 }
@@ -668,7 +671,7 @@ impl App {
                 TabKind::Terminal(view) => view.request_focus(),
                 TabKind::Desktop(view) => view.request_focus(),
                 TabKind::Editor(view) => view.request_focus(),
-                TabKind::Sftp(_) => {}
+                TabKind::Sftp(_) | TabKind::Follow(_) | TabKind::Diff(_) => {}
             }
         }
         // (Ni en el mosaico ni en la difusión cambia nada más: el mosaico
@@ -1523,6 +1526,7 @@ mod tests {
         // Las de antes (sin el campo) se leen como no sueltas…
         let old: SavedTab = serde_json::from_str(r#"{"sesion":null,"tipo":"terminal"}"#).unwrap();
         assert!(!old.detached);
+        assert_eq!(old.path, None);
         // …y una no suelta se guarda sin él.
         let text = serde_json::to_string(&old).unwrap();
         assert!(!text.contains("suelta"));

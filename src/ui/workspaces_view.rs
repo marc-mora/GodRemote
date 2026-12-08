@@ -110,6 +110,7 @@ fn tab_line(kind: &str, name: String, gone: bool) -> String {
         "sftp" => format!("{name} (SFTP)"),
         "ftp" => format!("{name} (FTP)"),
         "escritorio" => trf!("{nombre} (escritorio remoto)", nombre = name),
+        "seguir" => trf!("{nombre} (fichero seguido)", nombre = name),
         other => format!("{name} ({other})"),
     }
 }
@@ -521,6 +522,8 @@ impl App {
             tr("servidor X integrado")
         } else if matches!(tab.kind, TabKind::Editor(_)) {
             tr("editor de ficheros remotos")
+        } else if matches!(tab.kind, TabKind::Diff(_)) {
+            tr("comparación de dos ficheros")
         } else if tab.session.is_some() {
             tr("conexión rápida o enlace: no es un equipo guardado")
         } else {
@@ -711,6 +714,10 @@ impl App {
 
     /// Abre un espacio ya, junto a lo que haya abierto. Lo que ya no existe
     /// (equipos, carpetas, túneles) se salta y se avisa.
+    ///
+    /// Un fichero seguido entra aquí: se vuelve a abrir solo. Una comparación
+    /// de dos ficheros no, porque cada lado es un fichero distinto y no se
+    /// guarda (véase `unsaved_reason`).
     fn open_workspace_now(&mut self, id: Uuid) {
         let Some(workspace) = self.workspaces.store.get(id).cloned() else {
             self.notify(tr("El espacio de trabajo ya no existe"), true);
@@ -737,10 +744,7 @@ impl App {
             if missing {
                 skipped.push(trf!("«{nombre}»: el equipo ya no existe", nombre = name));
                 opened.push(None);
-            } else if !matches!(
-                tab.tab.kind.as_str(),
-                "terminal" | "sftp" | "ftp" | "escritorio"
-            ) {
+            } else if !reopens_kind(tab.tab.kind.as_str()) {
                 skipped.push(trf!(
                     "«{nombre}»: esta versión no sabe abrir pestañas de tipo «{tipo}»",
                     nombre = name,
@@ -1537,6 +1541,14 @@ impl OpenQuestion {
         });
         answer
     }
+}
+
+/// Si un espacio de trabajo sabe volver a abrir una pestaña de este tipo.
+///
+/// Entra «seguir» (un fichero seguido se vuelve a abrir con su ruta) pero no
+/// «comparar», que ni siquiera se guarda.
+pub(super) fn reopens_kind(kind: &str) -> bool {
+    matches!(kind, "terminal" | "sftp" | "ftp" | "escritorio" | "seguir")
 }
 
 #[cfg(test)]

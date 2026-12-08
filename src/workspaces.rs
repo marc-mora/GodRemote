@@ -394,6 +394,7 @@ mod tests {
             tab: SavedTab {
                 session,
                 kind: kind.into(),
+                path: None,
                 title: None,
                 tmux: None,
                 left: None,

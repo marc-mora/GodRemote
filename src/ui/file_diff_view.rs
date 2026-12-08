@@ -7,10 +7,16 @@
 //! de guardar sin dejar el fichero a medias y su aviso de «ha cambiado en el
 //! servidor desde que se cargó». El cálculo de las diferencias es
 //! [`crate::sftp::filediff`].
+//!
+//! Cada comparación es **una pestaña**, como el terminal o el explorador:
+//! se renombra, se desacopla en su ventana y se cierra como las demás (y al
+//! cerrarla se cortan las conexiones de sus dos lados). No se guarda para
+//! reabrirla: son dos ficheros, cada uno con su equipo, y una comparación
+//! es una consulta del momento (véase `App::saved_tab`).
 
 use std::path::PathBuf;
 
-use egui::RichText;
+use egui::{Color32, RichText};
 
 use super::sftp_view::FileRef;
 use super::{App, TabKind};
@@ -182,7 +188,7 @@ pub(super) enum DiffRequest {
     SaveLocal { path: PathBuf, data: Vec<u8> },
 }
 
-pub struct DiffWindow {
+pub struct DiffView {
     left: Side,
     right: Side,
     diff: Diff,
@@ -192,7 +198,7 @@ pub struct DiffWindow {
     dirty: bool,
 }
 
-impl DiffWindow {
+impl DiffView {
     fn new(left: Side, right: Side) -> Self {
         Self {
             left,
@@ -230,18 +236,59 @@ impl DiffWindow {
         }
     }
 
-    pub(super) fn show(&mut self, ctx: &egui::Context) -> (bool, Option<DiffRequest>) {
-        let mut open = true;
-        let mut request = None;
-        egui::Window::new(tr("🔍 Comparar ficheros"))
-            .id(egui::Id::unique("file_diff_window"))
-            .open(&mut open)
-            .default_size([900.0, 520.0])
-            .show(ctx, |ui| request = self.ui(ui));
-        (open, request)
+    /// Nombre de la pestaña: el del fichero si los dos se llaman igual, y
+    /// los dos nombres si no.
+    pub fn title(&self) -> String {
+        let (left, right) = (self.left.file.name(), self.right.file.name());
+        if left == right {
+            left
+        } else {
+            format!("{left} 🔀 {right}")
+        }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui) -> Option<DiffRequest> {
+    /// Los dos ficheros con su equipo, para el texto al pasar el ratón por
+    /// la pestaña.
+    pub fn hint(&self) -> String {
+        format!("{} 🔀 {}", self.left.title, self.right.title)
+    }
+
+    /// Icono de la pestaña.
+    pub fn tab_icon(&self) -> &'static str {
+        "🔍"
+    }
+
+    /// Color del punto de estado: leyendo, listo o con un fallo.
+    pub fn tab_color(&self, visuals: &egui::Visuals) -> Color32 {
+        if self.left.error.is_some() || self.right.error.is_some() {
+            visuals.error_fg_color
+        } else if self.ready() {
+            crate::theme::ok_color()
+        } else {
+            crate::theme::warn_color()
+        }
+    }
+
+    /// Hay una copia de un lado al otro en marcha: cerrar la pestaña la
+    /// interrumpiría.
+    pub fn is_copying(&self) -> bool {
+        self.left.saving.is_some() || self.right.saving.is_some()
+    }
+
+    /// Una comparación sin tareas detrás, para las pruebas de las pestañas.
+    #[cfg(test)]
+    pub(super) fn without_tasks(left: &str, right: &str) -> Self {
+        Self::new(
+            Side::new(FileRef::Tab(left.into()), format!("web-01 · {left}"), None),
+            Side::new(
+                FileRef::Local(PathBuf::from(right)),
+                right.to_string(),
+                None,
+            ),
+        )
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut egui::Ui) -> Option<DiffRequest> {
         let mut request = None;
         egui::Grid::new("file_diff_paths")
             .num_columns(2)
@@ -586,26 +633,22 @@ fn eol_name(eol: LineEnding) -> &'static str {
 // ----------------------------------------------------------------------
 
 impl App {
-    /// La ventana de comparar ficheros, en cada fotograma.
-    pub(super) fn file_diff_ui(&mut self, ctx: &egui::Context) {
-        let Some(window) = &mut self.diff_window else {
-            return;
-        };
-        window.poll();
-        let (open, request) = window.show(ctx);
-        if let Some(DiffRequest::SaveLocal { path, data }) = request {
-            let result = remote_edit::save_local_copy(&path, &data).map_err(|e| e.to_string());
-            if let Some(window) = &mut self.diff_window {
-                window.local_saved(result);
-            }
-        }
-        if !open {
-            self.diff_window = None;
-            self.focus_active_terminal();
+    /// Guarda en un fichero de este equipo lo que ha pedido la pestaña de
+    /// comparar `tab` (el otro lado no tiene tarea que lo haga).
+    pub(super) fn serve_diff_request(&mut self, tab: u64, request: DiffRequest) {
+        let DiffRequest::SaveLocal { path, data } = request;
+        let result = remote_edit::save_local_copy(&path, &data).map_err(|e| e.to_string());
+        if let Some(TabKind::Diff(view)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == tab)
+            .map(|t| &mut t.kind)
+        {
+            view.local_saved(result);
         }
     }
 
-    /// Abre la comparación de dos ficheros.
+    /// Abre la comparación de dos ficheros en su pestaña.
     pub(super) fn open_file_diff(&mut self, tab: u64, left: FileRef, right: FileRef) {
         let left = match self.diff_side(tab, left) {
             Ok(side) => side,
@@ -615,10 +658,11 @@ impl App {
             Ok(side) => side,
             Err(e) => return self.notify(e, true),
         };
-        let mut window = DiffWindow::new(left, right);
-        window.left.load();
-        window.right.load();
-        self.diff_window = Some(window);
+        let mut view = DiffView::new(left, right);
+        view.left.load();
+        view.right.load();
+        // (Sin equipo: son dos, uno por lado, cada uno con el suyo.)
+        self.push_tab(view.title(), None, TabKind::Diff(Box::new(view)));
     }
 
     /// Prepara un lado: su nombre y, si es de un servidor, su conexión.
@@ -674,5 +718,68 @@ impl App {
         if let Some((tab, left, right)) = asked {
             self.open_file_diff(tab, left, right);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded(text: &str) -> Loaded {
+        Loaded {
+            path: "/tmp/x".into(),
+            text: text.to_string(),
+            format: remote_edit::TextFormat {
+                bom: false,
+                eol: LineEnding::Lf,
+            },
+            stamp: Stamp {
+                size: text.len() as u64,
+                mtime: None,
+            },
+        }
+    }
+
+    /// Una comparación de dos ficheros ya leídos.
+    fn view(left: &str, right: &str) -> DiffView {
+        let mut view = DiffView::without_tasks(left, right);
+        view.left.loaded = Some(loaded("una\ndos\n"));
+        view.right.loaded = Some(loaded("una\nDOS\n"));
+        view
+    }
+
+    /// El nombre de la pestaña: el del fichero cuando los dos se llaman
+    /// igual, y los dos nombres cuando no.
+    #[test]
+    fn the_tab_is_named_after_the_files() {
+        let same = view("/etc/nginx/nginx.conf", "/tmp/nginx.conf");
+        assert_eq!(same.title(), "nginx.conf");
+        assert_eq!(
+            same.hint(),
+            "web-01 · /etc/nginx/nginx.conf 🔀 /tmp/nginx.conf"
+        );
+        let other = view("/etc/hosts", "/tmp/hosts.viejo");
+        assert_eq!(other.title(), "hosts 🔀 hosts.viejo");
+        assert_eq!(other.tab_icon(), "🔍");
+    }
+
+    /// El punto de estado: leyendo, listo o con un fallo.
+    #[test]
+    fn the_status_dot_follows_the_two_files() {
+        let visuals = egui::Visuals::dark();
+        let mut view = view("/etc/hosts", "/tmp/hosts");
+        assert!(view.ready());
+        assert_eq!(view.tab_color(&visuals), crate::theme::ok_color());
+        // Mientras falte uno de los dos, está leyendo.
+        view.right.loaded = None;
+        assert!(!view.ready());
+        assert_eq!(view.tab_color(&visuals), crate::theme::warn_color());
+        // Un fichero que no se pudo leer: en rojo.
+        view.right.error = Some("no existe".into());
+        assert_eq!(view.tab_color(&visuals), visuals.error_fg_color);
+        // Y una copia en marcha no deja cerrar la pestaña sin avisar.
+        assert!(!view.is_copying());
+        view.left.saving = Some(1);
+        assert!(view.is_copying());
     }
 }
