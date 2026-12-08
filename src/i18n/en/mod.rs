@@ -18,6 +18,7 @@ mod images;
 mod inventory;
 mod launch;
 mod menu_editor;
+mod private_keys;
 mod rdp;
 mod rdp_cursor;
 mod rdp_extra;
@@ -27,14 +28,17 @@ mod server_details;
 mod settings_window;
 mod sftp_drop;
 mod sftp_extra;
+mod sftp_follow;
 mod sftp_panes;
 mod sftp_select;
 mod shortcuts;
 mod small_fixes;
 mod status_bar;
 mod sync;
+mod system_notices;
 mod tags;
 mod terminal_extra;
+mod terminal_more;
 mod terminal_paint;
 mod terminal_select;
 mod terminal_zoom;
@@ -68,6 +72,7 @@ pub(super) fn tables() -> &'static [Table] {
         inventory::T,
         launch::T,
         menu_editor::T,
+        private_keys::T,
         rdp::T,
         rdp_cursor::T,
         rdp_extra::T,
@@ -77,14 +82,17 @@ pub(super) fn tables() -> &'static [Table] {
         settings_window::T,
         sftp_drop::T,
         sftp_extra::T,
+        sftp_follow::T,
         sftp_panes::T,
         sftp_select::T,
         shortcuts::T,
         small_fixes::T,
         status_bar::T,
         sync::T,
+        system_notices::T,
         tags::T,
         terminal_extra::T,
+        terminal_more::T,
         terminal_paint::T,
         terminal_select::T,
         terminal_zoom::T,
