@@ -182,11 +182,11 @@ impl Action {
             Action::Browser => vec![],
             Action::NextTab => vec![ctrl(Key::Tab), ctrl(Key::PageDown)],
             Action::PreviousTab => vec![ctrl_shift(Key::Tab), ctrl(Key::PageUp)],
-            // Ctrl+Mayús+T reabre, como en los navegadores; el terminal
-            // local pasó a Ctrl+Mayús+N.
-            Action::NewTerminal => vec![ctrl_shift(Key::N)],
+            // Ctrl+Mayús+T sigue abriendo un terminal local, como siempre;
+            // reabrir la pestaña cerrada va en Ctrl+Mayús+Z, que no se usaba.
+            Action::NewTerminal => vec![ctrl_shift(Key::T)],
             Action::CloseTab => vec![ctrl_shift(Key::W)],
-            Action::ReopenTab => vec![ctrl_shift(Key::T)],
+            Action::ReopenTab => vec![ctrl_shift(Key::Z)],
             Action::Search => vec![ctrl_shift(Key::F)],
             Action::PreviousPrompt => vec![ctrl_shift(Key::ArrowUp)],
             Action::NextPrompt => vec![ctrl_shift(Key::ArrowDown)],
