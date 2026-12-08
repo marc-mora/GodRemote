@@ -47,6 +47,7 @@ mod system_notice_view;
 mod tab_strip;
 pub mod tags_view;
 mod temp_connect;
+pub mod term_drop;
 pub mod term_integration_view;
 mod term_tools;
 pub mod text_editor;
@@ -410,6 +411,12 @@ pub struct App {
     /// Pestaña que se ha pedido reconectar desde su menú y tiene la sesión
     /// viva: se pregunta antes (véase `tab_strip::PendingReconnect`).
     pending_reconnect: Option<tab_strip::PendingReconnect>,
+    /// Últimas pestañas cerradas, de la más vieja a la más reciente, para
+    /// volver a abrirlas (véase `tab_strip::ClosedTab`).
+    closed: tab_strip::Closed,
+    /// Lo que se ha soltado sobre la pestaña de un terminal y se está
+    /// subiendo a su equipo (véase `term_drop`).
+    uploads: term_drop::Uploads,
     /// Se ha pedido salir con sesiones vivas; `Some(true)` cuando el botón
     /// «Cancelar» de la pregunta ya tiene el foco.
     pending_quit: Option<bool>,
@@ -693,6 +700,8 @@ impl App {
             applied_proxy: None,
             pending_close: None,
             pending_reconnect: None,
+            closed: Default::default(),
+            uploads: Default::default(),
             pending_quit: None,
             quit_confirmed: false,
             xhost,
@@ -1283,43 +1292,54 @@ impl App {
         let mut tabs = vec![];
         let mut ids = vec![];
         for (index, tab) in self.tabs.iter().enumerate() {
-            // (Las de un contenedor no se reabren: serían la shell del equipo.)
-            if self.containers.owns_tab(tab.id) {
+            let Some(saved) = self.saved_tab(tab) else {
                 continue;
-            }
-            let session = match &tab.session {
-                Some(s) if self.tree.session(s.id).is_some() => Some(s.id),
-                Some(_) => continue,
-                None => None,
-            };
-            let ftp = tab.session.as_ref().map(|s| s.protocol) == Some(Protocol::Ftp);
-            let kind = match &tab.kind {
-                TabKind::Terminal(_) => "terminal",
-                TabKind::Sftp(_) if session.is_some() && ftp => "ftp",
-                TabKind::Sftp(_) if session.is_some() => "sftp",
-                TabKind::Desktop(_) if session.is_some() => "escritorio",
-                _ => continue,
             };
             if index == self.active {
                 active = tabs.len();
             }
-            tabs.push(SavedTab {
-                session,
-                kind: kind.to_string(),
-                title: tab.renamed.then(|| tab.title.clone()),
-                tmux: match &tab.kind {
-                    TabKind::Terminal(term) => term.tmux.saved(),
-                    _ => None,
-                },
-                left: match &tab.kind {
-                    TabKind::Sftp(view) => view.left_session(),
-                    _ => None,
-                },
-                detached: self.detach.has(tab.id),
-            });
+            tabs.push(saved);
             ids.push(tab.id);
         }
         (SavedTabs { tabs, active }, ids)
+    }
+
+    /// Lo que hace falta para volver a abrir una pestaña, o `None` si no se
+    /// puede reabrir: su equipo no está en el árbol (una conexión rápida o
+    /// temporal, que no se guarda en ningún sitio), es de un tipo que no
+    /// mantiene conexión propia (el editor de un fichero remoto) o es la
+    /// shell de un contenedor (que sería la del equipo).
+    fn saved_tab(&self, tab: &Tab) -> Option<SavedTab> {
+        if self.containers.owns_tab(tab.id) {
+            return None;
+        }
+        let session = match &tab.session {
+            Some(s) if self.tree.session(s.id).is_some() => Some(s.id),
+            Some(_) => return None,
+            None => None,
+        };
+        let ftp = tab.session.as_ref().map(|s| s.protocol) == Some(Protocol::Ftp);
+        let kind = match &tab.kind {
+            TabKind::Terminal(_) => "terminal",
+            TabKind::Sftp(_) if session.is_some() && ftp => "ftp",
+            TabKind::Sftp(_) if session.is_some() => "sftp",
+            TabKind::Desktop(_) if session.is_some() => "escritorio",
+            _ => return None,
+        };
+        Some(SavedTab {
+            session,
+            kind: kind.to_string(),
+            title: tab.renamed.then(|| tab.title.clone()),
+            tmux: match &tab.kind {
+                TabKind::Terminal(term) => term.tmux.saved(),
+                _ => None,
+            },
+            left: match &tab.kind {
+                TabKind::Sftp(view) => view.left_session(),
+                _ => None,
+            },
+            detached: self.detach.has(tab.id),
+        })
     }
 
     /// Guarda las pestañas abiertas cuando cambian y, al arrancar, reabre
@@ -2576,6 +2596,14 @@ impl App {
                 Command::CloseTab,
             );
         }
+        if let Some(title) = self.last_closed_title() {
+            let detail = format!("{} · {title}", keymap.label(Action::ReopenTab));
+            command(
+                tr("Reabrir la pestaña cerrada"),
+                &detail,
+                Command::ReopenTab,
+            );
+        }
         if has_terminal {
             command(
                 tr("Buscar en el terminal"),
@@ -2888,6 +2916,7 @@ impl App {
                     self.request_close(&[self.active]);
                 }
             }
+            Command::ReopenTab => self.reopen_closed_tab(),
             // (Las sueltas no cuentan: van en su ventana.)
             Command::NextTab | Command::PreviousTab => {
                 self.cycle_tabs(command == Command::NextTab);
@@ -3075,7 +3104,9 @@ impl App {
     /// escritorio o aplicaciones gráficas abiertas.
     fn tab_is_live(&self, tab: &Tab) -> bool {
         match &tab.kind {
-            TabKind::Terminal(term) => tab.session.is_some() && term.is_connected(),
+            TabKind::Terminal(term) => {
+                (tab.session.is_some() && term.is_connected()) || self.uploads.busy(tab.id)
+            }
             TabKind::Desktop(_) if tab.x_server => self
                 .xhost
                 .running()
@@ -3259,6 +3290,8 @@ impl App {
             Some(true) => {
                 self.pending_quit = None;
                 self.quit_confirmed = true;
+                // Las pestañas cerradas no sobreviven a la sesión.
+                self.closed.clear();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Some(false) => {
@@ -3275,6 +3308,8 @@ impl App {
             return;
         }
         let active = self.tabs.get(self.active).map(|t| t.id);
+        // Para poder reabrirla (véase `tab_strip::ClosedTab`).
+        self.remember_closed(index);
         let closed = self.tabs.remove(index);
         if closed.x_server {
             // Cerrar su pestaña para el servidor X (y sus aplicaciones);
@@ -3283,6 +3318,8 @@ impl App {
         }
         self.broadcast.chosen.remove(&closed.id);
         self.split.chosen.remove(&closed.id);
+        // Lo que se estuviera subiendo a este equipo se corta con ella.
+        self.uploads.forget(closed.id);
         // El navegador que salió de esta pestaña se cierra con ella.
         self.close_browsers_of_tab(closed.id);
         if self
@@ -3665,6 +3702,7 @@ impl App {
                 Action::PreviousTab => Command::PreviousTab,
                 Action::NewTerminal => Command::LocalTerminal,
                 Action::CloseTab => Command::CloseTab,
+                Action::ReopenTab => Command::ReopenTab,
                 Action::Browser => Command::Browser,
                 // (Las del terminal las atiende él.)
                 _ => return,
@@ -3681,6 +3719,98 @@ impl App {
         let triggered = ctx.input_mut(|i| self.macros.triggered(&mut i.events));
         if let Some(id) = triggered {
             self.run_macro(id);
+        }
+    }
+
+    /// La ficha que sale de la caja de conexión rápida: `usuario@host`, o
+    /// una orden `ssh` pegada entera (`util::parse_quick_connect`, que solo
+    /// la lee). Lo que la orden pide y no se ha podido usar se avisa; si
+    /// pedía un salto, se busca el equipo del árbol que lo sea.
+    /// Con `complain`, un error se dice; si no (al abrir una ficha de
+    /// conexión temporal, donde la caja puede estar vacía), se calla.
+    fn quick_session(&mut self, protocol: Protocol, complain: bool) -> Option<Session> {
+        let parsed = util::parse_quick_connect(&self.quick_connect, protocol);
+        let mut parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                if complain {
+                    self.notify(e, true);
+                }
+                return None;
+            }
+        };
+        parsed.resolve_jump(&self.tree);
+        // Todos en un aviso: en la barra de estado solo cabe uno.
+        if !parsed.warnings.is_empty() {
+            self.notify(parsed.warnings.join(" · "), false);
+        }
+        Some(parsed.session)
+    }
+
+    /// Las preguntas de lo que se sube al soltarlo sobre la pestaña de un
+    /// terminal: la carpeta de inicio cuando no se sabe en qué carpeta está
+    /// el terminal, y qué hacer con un destino que ya existe.
+    fn term_drop_ui(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let (tab, title) = (tab.id, tab.title.clone());
+        self.uploads.conflict_ui(ctx, tab);
+        let Some((home, count)) = self.uploads.asking_home(tab) else {
+            return;
+        };
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("godremote_term_drop_home")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading(tr("¿A qué carpeta se sube?"));
+            ui.label(trf!(
+                "«{pestana}» no dice en qué carpeta está, así que no se puede adivinar. Se \
+                 pueden subir las {n} cosas soltadas a tu carpeta de inicio.",
+                pestana = title,
+                n = count
+            ));
+            ui.add_space(4.0);
+            ui.label(RichText::new(home.clone()).strong());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr("Subir a la carpeta de inicio")).clicked() {
+                    decision = Some(true);
+                }
+                let cancel = ui.button(tr("Cancelar"));
+                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = decision {
+            self.uploads.answer_home(tab, yes);
+        }
+    }
+
+    /// Pide la contraseña de sudo para abrir una shell de root en una
+    /// pestaña («⬆ Elevar a root»), con la misma pregunta que usa el
+    /// explorador. La respuesta llega al terminal por un canal y no se
+    /// guarda en ningún sitio: se usa y se olvida.
+    fn ask_root_password(&mut self, tab: u64) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let prompter = self.prompter.clone();
+        let title = tr("Contraseña de sudo").to_string();
+        let message = tr(
+            "sudo pide la contraseña para abrir una shell de root en esta pestaña. No se \
+             guarda: se usa y se olvida.",
+        )
+        .to_string();
+        self.rt.handle().spawn(async move {
+            let answer = prompter.secret(&title, &message, false, false).await;
+            let _ = tx.send(answer.map(|answer| answer.value));
+        });
+        if let Some(TabKind::Terminal(term)) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == tab)
+            .map(|t| &mut t.kind)
+        {
+            term.root_asking(rx);
         }
     }
 
@@ -3703,6 +3833,10 @@ impl App {
                             .hint_text(tr("usuario@host[:puerto]"))
                             .desired_width(300.0),
                     );
+                    let resp = resp.on_hover_text(tr(
+                        "También vale una orden ssh pegada entera («ssh -p 2222 -i \
+                         ~/.ssh/clave ana@equipo»): se lee, nunca se ejecuta.",
+                    ));
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = Some(Protocol::Ssh);
                     }
@@ -3713,11 +3847,10 @@ impl App {
                     }
                 });
             });
-            if let Some(protocol) = go {
-                match util::parse_quick_connect(&self.quick_connect, protocol) {
-                    Ok(session) => self.connect(session, None),
-                    Err(e) => self.notify(e, true),
-                }
+            if let Some(protocol) = go
+                && let Some(session) = self.quick_session(protocol, true)
+            {
+                self.connect(session, None);
             }
             ui.add_space(8.0);
             // La ficha completa de una conexión que no se guarda: empieza
@@ -3730,8 +3863,7 @@ impl App {
                 ))
                 .clicked()
             {
-                let start = util::parse_quick_connect(&self.quick_connect, Protocol::Ssh)
-                    .unwrap_or_default();
+                let start = self.quick_session(Protocol::Ssh, false).unwrap_or_default();
                 self.temp_connect = Some(temp_connect::TempConnect::with(start));
             }
             ui.add_space(24.0);
@@ -3845,6 +3977,11 @@ impl App {
                         // cierra desde aquí.
                         if s.protocol.is_ssh() {
                             browser = browser_view::header_button(ui, self.browsers.get(&s.id));
+                        }
+                        // «⬆ Elevar a root»: una shell de root en esta
+                        // misma sesión (véase `crate::terminal::root`).
+                        if s.protocol.is_ssh() && term.state == ConnState::Connected {
+                            crate::terminal::root::header_button(ui, term);
                         }
                         if !term.tunnels.is_empty() {
                             let active = term
@@ -3999,6 +4136,9 @@ impl App {
                         );
                     });
                 });
+                // Lo que se esté subiendo a este equipo por haberlo soltado
+                // sobre la pestaña (véase `term_drop`).
+                self.uploads.bar(ui, tab_id);
                 // La barra de información del servidor ocupa una franja fija
                 // bajo el terminal.
                 let bar = tab
@@ -4022,6 +4162,31 @@ impl App {
                 term.mirror = sending.then(Vec::new);
                 // Sin diálogos abiertos, el teclado es del terminal.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(term_rect), |ui| term.ui(ui));
+                // Ficheros soltados del explorador del sistema: se suben a
+                // la carpeta en la que está el terminal (solo por SSH).
+                if tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh())
+                    && term.state == ConnState::Connected
+                    && let Some(handle) = term.ssh.clone()
+                {
+                    let target = match term.working_dir() {
+                        Some(dir) => term_drop::Target::Dir(dir),
+                        None => term_drop::Target::Unknown,
+                    };
+                    let (hovering, paths) = dropped_files(ui, term_rect);
+                    if hovering {
+                        term_drop::drop_hint(ui, term_rect, &target);
+                    }
+                    if !paths.is_empty() {
+                        self.uploads.start(
+                            tab_id,
+                            &handle,
+                            self.rt.handle(),
+                            &self.prompter,
+                            paths,
+                            &target,
+                        );
+                    }
+                }
                 // «📂 Abrir SFTP» del menú del terminal: como el botón.
                 if term.take_sftp_request()
                     && let Some(s) = &tab.session
@@ -4766,6 +4931,32 @@ fn move_menu(
     });
 }
 
+/// Lo que se arrastra desde el explorador del sistema sobre `rect`: si hay
+/// algo encima (para indicar dónde va a caer) y las rutas de lo que se
+/// acaba de soltar.
+fn dropped_files(ui: &egui::Ui, rect: egui::Rect) -> (bool, Vec<std::path::PathBuf>) {
+    let (hovering, dropped) = ui.input(|i| {
+        let over = |pos: Option<egui::Pos2>| pos.is_none_or(|pos| rect.contains(pos));
+        (
+            !i.raw.hovered_files.is_empty() && over(i.pointer.latest_pos()),
+            i.raw.dropped_files.clone(),
+        )
+    });
+    if !hovering && dropped.is_empty() {
+        return (false, vec![]);
+    }
+    // Con una ventana o un diálogo encima, lo que se suelta es para ellos.
+    if term_drop::covered(ui.ctx()) {
+        return (false, vec![]);
+    }
+    let paths = dropped
+        .iter()
+        .map(|file| file.path().to_path_buf())
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    (hovering, paths)
+}
+
 fn session_row(
     ui: &mut egui::Ui,
     s: &Session,
@@ -5046,6 +5237,8 @@ impl eframe::App for App {
         }
         // Las pestañas en segundo plano también procesan sus eventos.
         let mut secrets = vec![];
+        // Pestaña cuyo sudo pide la contraseña para elevar a root.
+        let mut ask_root = None;
         let mut notices = vec![];
         let mut infos = vec![];
         for tab in &mut self.tabs {
@@ -5059,8 +5252,12 @@ impl eframe::App for App {
                         ui.ctx().copy_text(text);
                     }
                     infos.append(&mut t.take_infos());
-                    if t.is_waiting_login() {
+                    if t.is_waiting_login() || t.is_elevating() {
                         ui.ctx().request_repaint_after(Duration::from_millis(120));
+                    }
+                    // «⬆ Elevar a root»: sudo pide la contraseña.
+                    if t.root_needs_password() {
+                        ask_root = Some(tab.id);
                     }
                     // Consulta del estado del servidor para la barra, con la
                     // configuración de ese equipo (la suya, la de su carpeta
@@ -5111,6 +5308,15 @@ impl eframe::App for App {
         }
         if let Some(notice) = notices.pop() {
             self.notify(notice, true);
+        }
+        if let Some(id) = ask_root {
+            self.ask_root_password(id);
+        }
+        // Lo que se está subiendo por haberlo soltado sobre un terminal.
+        let mut dropped = self.uploads.poll();
+        dropped.sort_by_key(|(_, is_error)| *is_error);
+        if let Some((text, is_error)) = dropped.pop() {
+            self.notify(text, is_error);
         }
         self.poll_tunnels(ui.ctx(), &mut secrets);
         self.poll_browsers(ui.ctx(), &mut secrets);
@@ -5413,6 +5619,7 @@ impl eframe::App for App {
         if self.shows_dialog(detach::Dialog::Reconnect, None) {
             self.reconnect_confirm_ui(&ctx);
         }
+        self.term_drop_ui(&ctx);
         self.workspaces_ui(&ctx);
         self.quit_guard(&ctx);
         self.launch_ui(&ctx);

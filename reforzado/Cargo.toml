@@ -120,6 +120,14 @@ name = "ssh_integration"
 path = "../tests/ssh_integration.rs"
 
 [[test]]
+name = "terminal_root"
+path = "../tests/terminal_root.rs"
+
+[[test]]
+name = "terminal_drop"
+path = "../tests/terminal_drop.rs"
+
+[[test]]
 name = "ssh_features"
 path = "../tests/ssh_features.rs"
 

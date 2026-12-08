@@ -30,6 +30,8 @@ pub enum Command {
     NextPrompt,
     CopyLastOutput,
     CloseTab,
+    /// Volver a abrir la última pestaña cerrada.
+    ReopenTab,
     NextTab,
     PreviousTab,
     XServer,

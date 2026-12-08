@@ -39,6 +39,8 @@ pub enum Action {
     PreviousTab,
     NewTerminal,
     CloseTab,
+    /// Volver a abrir la última pestaña cerrada.
+    ReopenTab,
     /// Buscar en el terminal y su historial.
     Search,
     /// Saltar al indicador anterior o al siguiente (marcas OSC 133).
@@ -56,12 +58,13 @@ pub enum Action {
 impl Action {
     /// En el orden en que se enseñan. Si dos acciones tienen la misma
     /// combinación (un fichero editado a mano), se la queda la primera.
-    pub const ALL: [Action; 11] = [
+    pub const ALL: [Action; 12] = [
         Action::Palette,
         Action::NextTab,
         Action::PreviousTab,
         Action::NewTerminal,
         Action::CloseTab,
+        Action::ReopenTab,
         Action::Browser,
         Action::Search,
         Action::PreviousPrompt,
@@ -78,6 +81,7 @@ impl Action {
             Action::PreviousTab => "pestana_anterior",
             Action::NewTerminal => "terminal_local",
             Action::CloseTab => "cerrar_pestana",
+            Action::ReopenTab => "reabrir_pestana",
             Action::Search => "buscar_en_terminal",
             Action::PreviousPrompt => "indicador_anterior",
             Action::NextPrompt => "indicador_siguiente",
@@ -99,6 +103,7 @@ impl Action {
             Action::PreviousTab => mark!("Pestaña anterior"),
             Action::NewTerminal => mark!("Abrir un terminal local"),
             Action::CloseTab => mark!("Cerrar la pestaña"),
+            Action::ReopenTab => mark!("Reabrir la pestaña cerrada"),
             Action::Search => mark!("Buscar en el terminal"),
             Action::PreviousPrompt => mark!("Ir al indicador anterior"),
             Action::NextPrompt => mark!("Ir al indicador siguiente"),
@@ -146,6 +151,7 @@ impl Action {
             Action::PreviousTab => mark!("pasar a la pestaña anterior"),
             Action::NewTerminal => mark!("abrir un terminal local"),
             Action::CloseTab => mark!("cerrar la pestaña"),
+            Action::ReopenTab => mark!("reabrir la pestaña cerrada"),
             Action::Browser => mark!("abrir el navegador del equipo"),
         };
         trf!(
@@ -176,8 +182,11 @@ impl Action {
             Action::Browser => vec![],
             Action::NextTab => vec![ctrl(Key::Tab), ctrl(Key::PageDown)],
             Action::PreviousTab => vec![ctrl_shift(Key::Tab), ctrl(Key::PageUp)],
-            Action::NewTerminal => vec![ctrl_shift(Key::T)],
+            // Ctrl+Mayús+T reabre, como en los navegadores; el terminal
+            // local pasó a Ctrl+Mayús+N.
+            Action::NewTerminal => vec![ctrl_shift(Key::N)],
             Action::CloseTab => vec![ctrl_shift(Key::W)],
+            Action::ReopenTab => vec![ctrl_shift(Key::T)],
             Action::Search => vec![ctrl_shift(Key::F)],
             Action::PreviousPrompt => vec![ctrl_shift(Key::ArrowUp)],
             Action::NextPrompt => vec![ctrl_shift(Key::ArrowDown)],

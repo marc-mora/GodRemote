@@ -115,9 +115,103 @@ pub fn format_time_with_offset(secs: i64, offset_secs: i64) -> String {
     )
 }
 
-/// Interpreta `usuario@host[:puerto]` para la conexión rápida.
-pub fn parse_quick_connect(input: &str, protocol: Protocol) -> Result<Session, String> {
+/// Un salto (bastión) pedido en la orden `ssh` pegada, con `-J` o con
+/// `-o ProxyJump=`. Todavía no es un equipo del árbol: hay que buscarlo
+/// ([`Quick::resolve_jump`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Jump {
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Jump {
+    /// Cómo se escribe, para enseñarlo (`ana@bastion:2222`).
+    pub fn target(&self) -> String {
+        let user = if self.user.is_empty() {
+            String::new()
+        } else {
+            format!("{}@", self.user)
+        };
+        format!("{user}{}:{}", self.host, self.port)
+    }
+}
+
+/// Lo que la conexión rápida ha entendido: la ficha lista para conectar, el
+/// salto que pedía la orden pegada (si lo pedía) y lo que no se ha
+/// entendido y se ha pasado por alto.
+#[derive(Debug, Clone)]
+pub struct Quick {
+    pub session: Session,
+    pub jump: Option<Jump>,
+    /// Avisos para el usuario: lo que se ha ignorado y por qué.
+    pub warnings: Vec<String>,
+}
+
+impl Quick {
+    /// Busca en el árbol el equipo que sirve de salto. Si no hay ninguno
+    /// que valga, se dice y se conecta sin salto (nunca se inventa uno).
+    pub fn resolve_jump(&mut self, tree: &crate::model::Tree) {
+        let Some(jump) = self.jump.take() else {
+            return;
+        };
+        match find_jump(tree, &jump) {
+            Some(id) => self.session.jumps = vec![id],
+            None => self.warnings.push(trf!(
+                "No hay ningún equipo SSH del árbol que sea «{salto}»: se conecta sin salto \
+                 (añádelo como salto en la ficha del equipo)",
+                salto = jump.target()
+            )),
+        }
+    }
+}
+
+/// El equipo del árbol que encaja con un salto de la orden pegada: mismo
+/// host y mismo puerto, y el mismo usuario si la orden lo decía.
+fn find_jump(tree: &crate::model::Tree, jump: &Jump) -> Option<uuid::Uuid> {
+    let matches = |s: &Session| {
+        s.protocol.is_ssh()
+            && s.host.eq_ignore_ascii_case(&jump.host)
+            && s.port == jump.port
+            && (jump.user.is_empty() || s.username == jump.user)
+    };
+    tree.session_paths()
+        .into_iter()
+        .find(|(id, _)| tree.session(*id).is_some_and(matches))
+        .map(|(id, _)| id)
+}
+
+/// Interpreta la caja de conexión rápida: `usuario@host[:puerto]` o una
+/// orden `ssh` pegada entera (`ssh -p 2222 -i ~/.ssh/clave ana@host`).
+///
+/// La orden pegada **nunca se ejecuta**: solo se lee. Lo que no se entiende
+/// se pasa por alto y se dice en [`Quick::warnings`], en lugar de fallar o,
+/// peor, de conectar a otro sitio.
+pub fn parse_quick_connect(input: &str, protocol: Protocol) -> Result<Quick, String> {
     let input = input.trim();
+    if is_ssh_command(input) {
+        parse_ssh_command(input, protocol)
+    } else {
+        Ok(Quick {
+            session: session_for(parse_target(input, protocol)?, protocol)?,
+            jump: None,
+            warnings: vec![],
+        })
+    }
+}
+
+/// `usuario@host[:puerto]` (lo que se escribe a mano en la caja).
+fn parse_target(input: &str, protocol: Protocol) -> Result<(String, String, u16), String> {
+    let input = input.trim();
+    // `ssh://usuario@host:puerto/ruta` también vale: es como lo copia
+    // alguna herramienta.
+    let input = match input
+        .strip_prefix("ssh://")
+        .or_else(|| input.strip_prefix("sftp://"))
+    {
+        Some(rest) => rest.split('/').next().unwrap_or(""),
+        None => input,
+    };
     let (user, rest) = match input.rsplit_once('@') {
         Some((u, r)) => (u.trim(), r.trim()),
         None => ("", input),
@@ -145,6 +239,14 @@ pub fn parse_quick_connect(input: &str, protocol: Protocol) -> Result<Session, S
             _ => (rest.to_string(), protocol.default_port()),
         }
     };
+    Ok((user.to_string(), host, port))
+}
+
+/// Comprueba lo que haga falta y arma la ficha.
+fn session_for(
+    (user, host, port): (String, String, u16),
+    protocol: Protocol,
+) -> Result<Session, String> {
     if host.is_empty() || port == 0 {
         return Err(tr("Host o puerto no válidos").into());
     }
@@ -159,9 +261,379 @@ pub fn parse_quick_connect(input: &str, protocol: Protocol) -> Result<Session, S
         protocol,
         host,
         port,
-        username: user.to_string(),
+        username: user,
         auth: AuthMethod::Password,
         ..Default::default()
+    })
+}
+
+/// Lo que se ha pegado es una orden `ssh` (empieza por el programa `ssh` y
+/// lleva algo más detrás).
+fn is_ssh_command(input: &str) -> bool {
+    let Some(first) = input.split_whitespace().next() else {
+        return false;
+    };
+    if first.len() == input.trim().len() {
+        // Solo el programa: no hay destino que sacar.
+        return false;
+    }
+    let name = first
+        .trim_matches(['"', '\''])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    name == "ssh" || name == "ssh.exe"
+}
+
+/// Caracteres que en una shell harían algo (encadenar órdenes, redirigir,
+/// sustituir, comentar). La orden pegada no se ejecuta nunca, así que en
+/// cuanto aparece uno fuera de comillas se deja de leer y se avisa.
+const SHELL_CHARS: [char; 11] = [';', '&', '|', '<', '>', '`', '(', ')', '$', '\n', '\r'];
+
+/// Parte la orden en palabras como lo haría una shell con las comillas y la
+/// barra invertida, pero **sin** sustituir nada. Devuelve las palabras; si
+/// ha habido que cortar, el carácter que lo cortó; y si se han quedado unas
+/// comillas sin cerrar.
+fn tokenize(input: &str) -> (Vec<String>, Option<char>, bool) {
+    let mut words = vec![];
+    let mut word = String::new();
+    let mut started = false;
+    let mut chars = input.chars().peekable();
+    let mut cut = None;
+    let mut unclosed = false;
+    while let Some(c) = chars.next() {
+        match c {
+            _ if c.is_whitespace() && c != '\n' && c != '\r' => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    word.push(c);
+                }
+                unclosed |= !closed;
+            }
+            '"' => {
+                started = true;
+                let mut closed = false;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => {
+                            if let Some(next) = chars.next() {
+                                word.push(next);
+                            }
+                        }
+                        _ => word.push(c),
+                    }
+                }
+                unclosed |= !closed;
+            }
+            '\\' => {
+                started = true;
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            // Un comentario: lo de ahí en adelante no es de la orden.
+            '#' if !started => {
+                cut = Some('#');
+                break;
+            }
+            _ if SHELL_CHARS.contains(&c) => {
+                cut = Some(c);
+                break;
+            }
+            _ => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    (words, cut, unclosed)
+}
+
+/// Opciones de `ssh` que llevan un valor y que GodRemote no usa: hay que
+/// saltárselas con su valor para no tomarlo por el destino.
+const IGNORED_WITH_VALUE: [char; 17] = [
+    'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'L', 'm', 'O', 'P', 'Q', 'R', 'S', 'W', 'w',
+];
+
+/// Opciones de `ssh` sin valor que no cambian a dónde se conecta.
+const IGNORED_FLAGS: [char; 22] = [
+    '4', '6', 'A', 'a', 'C', 'f', 'G', 'g', 'K', 'k', 'M', 'N', 'n', 'q', 's', 'T', 't', 'V', 'v',
+    'X', 'x', 'Y',
+];
+
+/// Una palabra puede ser el destino: ni una ruta ni algo con pinta de
+/// valor de otra opción.
+fn looks_like_destination(word: &str) -> bool {
+    if word.is_empty() || word.starts_with(['/', '.', '~', '-']) {
+        return false;
+    }
+    let host = word.rsplit('@').next().unwrap_or("");
+    let host = host.trim_start_matches('[');
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._:[]".contains(c))
+}
+
+/// Lo que se saca de una orden `ssh` pegada.
+struct Parsed {
+    destination: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    key: Option<String>,
+    jump: Option<String>,
+    warnings: Vec<String>,
+}
+
+impl Parsed {
+    /// Guarda un valor que solo puede darse una vez. Si ya estaba y era
+    /// otro, se queda el primero y se dice (así no se conecta a un sitio
+    /// distinto del que se lee arriba en la orden).
+    fn keep(slot: &mut Option<String>, option: &str, value: &str, warnings: &mut Vec<String>) {
+        match slot {
+            Some(old) if old != value => warnings.push(trf!(
+                "{opcion} aparece más de una vez: se usa «{valor}» y se pasa por alto «{otro}»",
+                opcion = option,
+                valor = old.clone(),
+                otro = value
+            )),
+            Some(_) => {}
+            None => *slot = Some(value.to_string()),
+        }
+    }
+}
+
+fn parse_ssh_command(input: &str, protocol: Protocol) -> Result<Quick, String> {
+    let (words, cut, unclosed) = tokenize(input);
+    let mut out = Parsed {
+        destination: None,
+        user: None,
+        port: None,
+        key: None,
+        jump: None,
+        warnings: vec![],
+    };
+    if let Some(c) = cut {
+        out.warnings.push(trf!(
+            "Se ha pasado por alto lo que venía tras «{caracter}»: la orden solo se lee, nunca \
+             se ejecuta",
+            caracter = c.to_string()
+        ));
+    }
+    if unclosed {
+        out.warnings
+            .push(tr("Faltan comillas de cierre en la orden").into());
+    }
+    let mut port_text: Option<String> = None;
+    let mut only_arguments = false;
+    let mut extra: Vec<String> = vec![];
+    let mut next = 1;
+    while next < words.len() {
+        let word = words[next].clone();
+        next += 1;
+        if word == "--" && !only_arguments {
+            only_arguments = true;
+            continue;
+        }
+        if only_arguments || !word.starts_with('-') || word.len() < 2 {
+            match &out.destination {
+                None if looks_like_destination(&word) => out.destination = Some(word),
+                None => out.warnings.push(trf!(
+                    "«{palabra}» no parece un equipo: se ha pasado por alto",
+                    palabra = word
+                )),
+                Some(_) => extra.push(word),
+            }
+            continue;
+        }
+        if word.starts_with("--") {
+            out.warnings.push(trf!(
+                "No se entiende la opción «{opcion}»: se ha pasado por alto",
+                opcion = word
+            ));
+            continue;
+        }
+        // Las cortas se pueden juntar (`-tv`, `-vvv`, `-p2222`).
+        let letters: Vec<char> = word[1..].chars().collect();
+        let mut at = 0;
+        while at < letters.len() {
+            let letter = letters[at];
+            at += 1;
+            let wanted = matches!(letter, 'p' | 'l' | 'i' | 'J' | 'o')
+                || IGNORED_WITH_VALUE.contains(&letter);
+            // El valor va pegado (`-p2222`) o es la palabra siguiente.
+            let value = match wanted {
+                false => None,
+                true if at < letters.len() => {
+                    let tail: String = letters[at..].iter().collect();
+                    at = letters.len();
+                    Some(tail)
+                }
+                true if next < words.len() => {
+                    next += 1;
+                    Some(words[next - 1].clone())
+                }
+                true => None,
+            };
+            if wanted && value.is_none() {
+                out.warnings.push(trf!(
+                    "A «-{opcion}» le falta su valor: se ha pasado por alto",
+                    opcion = letter.to_string()
+                ));
+                continue;
+            }
+            match letter {
+                'p' | 'l' | 'i' | 'J' => {
+                    let name = format!("-{letter}");
+                    let slot = match letter {
+                        'p' => &mut port_text,
+                        'l' => &mut out.user,
+                        'i' => &mut out.key,
+                        _ => &mut out.jump,
+                    };
+                    Parsed::keep(slot, &name, &value.unwrap_or_default(), &mut out.warnings);
+                }
+                'o' => parse_option(&value.unwrap_or_default(), &mut out, &mut port_text),
+                _ if wanted || IGNORED_FLAGS.contains(&letter) => {}
+                _ => {
+                    out.warnings.push(trf!(
+                        "No se entiende la opción «-{opcion}»: se ha pasado por alto",
+                        opcion = letter.to_string()
+                    ));
+                    // Lo que llevara pegado tampoco es un equipo.
+                    at = letters.len();
+                }
+            }
+        }
+    }
+    if !extra.is_empty() {
+        out.warnings.push(trf!(
+            "No se ejecuta ninguna orden en el equipo: se ha pasado por alto «{orden}»",
+            orden = extra.join(" ")
+        ));
+    }
+    if let Some(text) = port_text {
+        match text.parse::<u16>() {
+            Ok(port) if port > 0 => out.port = Some(port),
+            _ => out.warnings.push(trf!(
+                "«{puerto}» no es un puerto válido: se usa el de siempre",
+                puerto = text
+            )),
+        }
+    }
+    build(out, protocol)
+}
+
+/// Una opción de `-o Clave=valor` (o `-o "Clave valor"`, como también la
+/// admite OpenSSH). Las que no se entienden se pasan por alto diciéndolo.
+fn parse_option(text: &str, out: &mut Parsed, port_text: &mut Option<String>) {
+    let (key, value) = match text.split_once('=') {
+        Some((k, v)) => (k.trim(), v.trim()),
+        None => match text.split_once(char::is_whitespace) {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (text.trim(), ""),
+        },
+    };
+    if value.is_empty() {
+        out.warnings.push(trf!(
+            "No se entiende «-o {opcion}»: se ha pasado por alto",
+            opcion = text.to_string()
+        ));
+        return;
+    }
+    let slot = match key.to_ascii_lowercase().as_str() {
+        "port" => port_text,
+        "user" => &mut out.user,
+        "identityfile" => &mut out.key,
+        "proxyjump" => &mut out.jump,
+        _ => {
+            out.warnings.push(trf!(
+                "No se usa la opción «{opcion}» de la orden: se ha pasado por alto",
+                opcion = key.to_string()
+            ));
+            return;
+        }
+    };
+    let name = format!("-o {key}");
+    Parsed::keep(slot, &name, value, &mut out.warnings);
+}
+
+/// Arma la ficha con lo entendido de la orden.
+fn build(out: Parsed, protocol: Protocol) -> Result<Quick, String> {
+    let Parsed {
+        destination,
+        user,
+        port,
+        key,
+        jump,
+        mut warnings,
+    } = out;
+    let destination = destination.ok_or_else(|| tr("La orden no dice a qué equipo conectar"))?;
+    let (mut target_user, host, target_port) = parse_target(&destination, protocol)?;
+    // El usuario del destino manda sobre el de `-l` o `-o User=`, como en
+    // OpenSSH; si no coinciden, se dice.
+    if let Some(user) = user {
+        if target_user.is_empty() {
+            target_user = user;
+        } else if target_user != user {
+            warnings.push(trf!(
+                "El usuario del equipo («{destino}») manda sobre el de la opción («{opcion}»)",
+                destino = target_user.clone(),
+                opcion = user
+            ));
+        }
+    }
+    // Un puerto en el destino (`host:2222`) y otro en `-p`: manda `-p`.
+    let port = port.unwrap_or(target_port);
+    let mut session = session_for((target_user, host, port), protocol)?;
+    if let Some(key) = key {
+        session.auth = AuthMethod::Key;
+        session.key_path = key;
+    }
+    let jump = match jump {
+        Some(text) if text.eq_ignore_ascii_case("none") => None,
+        // Varios saltos encadenados: solo se usa el primero.
+        Some(text) => {
+            let mut hops = text.split(',').filter(|h| !h.trim().is_empty());
+            let first = hops.next().unwrap_or("").trim().to_string();
+            if hops.next().is_some() {
+                warnings.push(tr("De los saltos encadenados solo se usa el primero").into());
+            }
+            match parse_target(&first, Protocol::Ssh) {
+                Ok((user, host, port)) if !host.is_empty() => Some(Jump { user, host, port }),
+                _ => {
+                    warnings.push(trf!(
+                        "No se entiende el salto «{salto}»: se ha pasado por alto",
+                        salto = first
+                    ));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    Ok(Quick {
+        session,
+        jump,
+        warnings,
     })
 }
 
@@ -203,31 +675,346 @@ mod tests {
         );
     }
 
+    /// La ficha que sale de la caja, sin mirar los avisos.
+    fn quick(input: &str, protocol: Protocol) -> Session {
+        parse_quick_connect(input, protocol)
+            .unwrap_or_else(|e| panic!("{input:?}: {e}"))
+            .session
+    }
+
+    /// La ficha, el salto y los avisos de una orden pegada.
+    fn ssh(input: &str) -> Quick {
+        parse_quick_connect(input, Protocol::Ssh).unwrap_or_else(|e| panic!("{input:?}: {e}"))
+    }
+
     #[test]
     fn quick_connect() {
-        let s = parse_quick_connect("root@srv.example.org", Protocol::Ssh).unwrap();
+        let s = quick("root@srv.example.org", Protocol::Ssh);
         assert_eq!(
             (s.username.as_str(), s.host.as_str(), s.port),
             ("root", "srv.example.org", 22)
         );
-        let s = parse_quick_connect(" ana@10.0.0.1:2222 ", Protocol::Sftp).unwrap();
+        let s = quick(" ana@10.0.0.1:2222 ", Protocol::Sftp);
         assert_eq!((s.host.as_str(), s.port), ("10.0.0.1", 2222));
-        let s = parse_quick_connect("u@[fe80::1]:22022", Protocol::Ssh).unwrap();
+        let s = quick("u@[fe80::1]:22022", Protocol::Ssh);
         assert_eq!((s.host.as_str(), s.port), ("fe80::1", 22022));
-        let s = parse_quick_connect("u@fe80::1", Protocol::Ssh).unwrap();
+        let s = quick("u@fe80::1", Protocol::Ssh);
         assert_eq!((s.host.as_str(), s.port), ("fe80::1", 22));
-        let s = parse_quick_connect("winsrv", Protocol::Rdp).unwrap();
+        let s = quick("winsrv", Protocol::Rdp);
         assert_eq!((s.host.as_str(), s.port), ("winsrv", 3389));
-        let s = parse_quick_connect("pc-oficina:5901", Protocol::Vnc).unwrap();
+        let s = quick("pc-oficina:5901", Protocol::Vnc);
         assert_eq!(
             (s.host.as_str(), s.port, s.protocol),
             ("pc-oficina", 5901, Protocol::Vnc)
         );
-        let s = parse_quick_connect("switch", Protocol::Telnet).unwrap();
+        let s = quick("switch", Protocol::Telnet);
         assert_eq!((s.host.as_str(), s.port), ("switch", 23));
+        // `ssh://` como lo copian algunas herramientas.
+        let s = quick("ssh://ana@equipo:2200/", Protocol::Ssh);
+        assert_eq!(
+            (s.username.as_str(), s.host.as_str(), s.port),
+            ("ana", "equipo", 2200)
+        );
         assert!(parse_quick_connect("COM3", Protocol::Serial).is_err());
         assert!(parse_quick_connect("host", Protocol::Ssh).is_err());
         assert!(parse_quick_connect("u@host:abc", Protocol::Ssh).is_err());
         assert!(parse_quick_connect("", Protocol::Ssh).is_err());
+    }
+
+    #[test]
+    fn a_pasted_ssh_command_is_understood() {
+        let q = ssh("ssh -p 2222 -i ~/.ssh/clave ana@host");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        assert_eq!(
+            (
+                q.session.username.as_str(),
+                q.session.host.as_str(),
+                q.session.port
+            ),
+            ("ana", "host", 2222)
+        );
+        assert_eq!(q.session.auth, AuthMethod::Key);
+        assert_eq!(q.session.key_path, "~/.ssh/clave");
+        assert_eq!(q.jump, None);
+        // El valor pegado a la opción, y las banderas sin valor.
+        let q = ssh("ssh -4 -tt -p2222 -i/tmp/k -l ana host");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        assert_eq!(
+            (
+                q.session.username.as_str(),
+                q.session.host.as_str(),
+                q.session.port
+            ),
+            ("ana", "host", 2222)
+        );
+        assert_eq!(q.session.key_path, "/tmp/k");
+        // Las opciones largas de `-o`, con y sin `=`.
+        let q = ssh("ssh -o Port=2022 -o User=ana -o IdentityFile=~/k host");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        assert_eq!(
+            (
+                q.session.username.as_str(),
+                q.session.port,
+                q.session.key_path.as_str()
+            ),
+            ("ana", 2022, "~/k")
+        );
+        let q = ssh("ssh -o \"User ana\" host");
+        assert_eq!(q.session.username, "ana");
+        // Mayúsculas y minúsculas de la clave de `-o`, como en OpenSSH.
+        let q = ssh("ssh -o port=2022 -o user=ana host");
+        assert_eq!((q.session.username.as_str(), q.session.port), ("ana", 2022));
+        // Con la ruta del programa delante, y con el destino antes de las
+        // opciones.
+        let q = ssh("/usr/bin/ssh ana@host -p 2222");
+        assert_eq!((q.session.host.as_str(), q.session.port), ("host", 2222));
+        // IPv6 entre corchetes.
+        let q = ssh("ssh -p 22022 ana@[fe80::1]");
+        assert_eq!(
+            (q.session.host.as_str(), q.session.port),
+            ("fe80::1", 22022)
+        );
+        // Un terminador `--` y el destino detrás.
+        let q = ssh("ssh -p 2222 -- ana@host");
+        assert_eq!((q.session.host.as_str(), q.session.port), ("host", 2222));
+    }
+
+    #[test]
+    fn a_pasted_ssh_command_keeps_the_protocol_of_the_button() {
+        // El botón elige el protocolo; la orden solo dice a dónde.
+        let q = parse_quick_connect("ssh -p 2222 ana@host", Protocol::Sftp).unwrap();
+        assert_eq!(q.session.protocol, Protocol::Sftp);
+        assert_eq!(q.session.port, 2222);
+        // Sin puerto en la orden, el de ese protocolo.
+        let q = parse_quick_connect("ssh ana@host", Protocol::Sftp).unwrap();
+        assert_eq!(q.session.port, 22);
+        // El puerto serie no se conecta así ni con una orden pegada.
+        assert!(parse_quick_connect("ssh ana@host", Protocol::Serial).is_err());
+    }
+
+    #[test]
+    fn the_jump_of_a_pasted_command_is_read_but_not_invented() {
+        let q = ssh("ssh -J ana@bastion ana@host");
+        assert_eq!(
+            q.jump,
+            Some(Jump {
+                user: "ana".into(),
+                host: "bastion".into(),
+                port: 22
+            })
+        );
+        assert_eq!(q.jump.as_ref().unwrap().target(), "ana@bastion:22");
+        let q = ssh("ssh -o ProxyJump=bastion:2222 ana@host");
+        assert_eq!(
+            q.jump,
+            Some(Jump {
+                user: String::new(),
+                host: "bastion".into(),
+                port: 2222
+            })
+        );
+        assert_eq!(q.jump.as_ref().unwrap().target(), "bastion:2222");
+        // `none` es «sin salto».
+        assert_eq!(ssh("ssh -J none ana@host").jump, None);
+        // De varios saltos encadenados, solo el primero, y se dice.
+        let q = ssh("ssh -J uno,dos ana@host");
+        assert_eq!(q.jump.map(|j| j.host), Some("uno".into()));
+        assert!(
+            q.warnings
+                .iter()
+                .any(|w| w.contains("solo se usa el primero"))
+        );
+
+        // El salto es un equipo del árbol: se busca por host y puerto.
+        let mut tree = crate::model::Tree::default();
+        let bastion = Session {
+            name: "bastión".into(),
+            host: "bastion".into(),
+            port: 22,
+            username: "ana".into(),
+            ..Default::default()
+        };
+        let id = bastion.id;
+        tree.upsert_session(None, bastion);
+        let mut q = ssh("ssh -J ana@bastion ana@host");
+        q.resolve_jump(&tree);
+        assert_eq!(q.session.jumps, vec![id]);
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        // Si no hay ninguno que valga, se conecta sin salto y se dice (no
+        // se inventa un equipo nuevo).
+        let mut q = ssh("ssh -J ana@otro ana@host");
+        q.resolve_jump(&tree);
+        assert!(q.session.jumps.is_empty());
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        assert!(q.warnings[0].contains("ana@otro:22"), "{:?}", q.warnings);
+        // Mismo host pero otro usuario: tampoco vale.
+        let mut q = ssh("ssh -J otra@bastion ana@host");
+        q.resolve_jump(&tree);
+        assert!(q.session.jumps.is_empty());
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+    }
+
+    #[test]
+    fn what_a_pasted_command_asks_and_is_not_used_is_said() {
+        // Una opción que GodRemote no usa, con su valor.
+        let q = ssh("ssh -F /etc/ssh/config -L 8080:localhost:80 ana@host");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        // Una opción desconocida.
+        let q = ssh("ssh -Ñ ana@host");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings.iter().any(|w| w.contains("No se entiende")));
+        // Una opción larga.
+        let q = ssh("ssh --raro ana@host");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings.iter().any(|w| w.contains("--raro")));
+        // Una opción de `-o` que no se usa.
+        let q = ssh("ssh -o StrictHostKeyChecking=no ana@host");
+        assert_eq!(q.session.host, "host");
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        assert!(q.warnings[0].contains("StrictHostKeyChecking"));
+        // La orden que se iba a ejecutar en el equipo: no se ejecuta nada.
+        let q = ssh("ssh ana@host sudo reboot");
+        assert_eq!(q.session.host, "host");
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        assert!(q.warnings[0].contains("sudo reboot"), "{:?}", q.warnings);
+        // A una opción le falta su valor.
+        let q = ssh("ssh ana@host -p");
+        assert_eq!(q.session.port, 22);
+        assert!(q.warnings.iter().any(|w| w.contains("-p")));
+        // Un puerto que no vale: el de siempre.
+        let q = ssh("ssh -p setenta ana@host");
+        assert_eq!(q.session.port, 22);
+        assert!(q.warnings.iter().any(|w| w.contains("setenta")));
+        let q = ssh("ssh -p 0 ana@host");
+        assert_eq!(q.session.port, 22);
+        assert!(!q.warnings.is_empty());
+        let q = ssh("ssh -p 99999 ana@host");
+        assert_eq!(q.session.port, 22);
+        assert!(!q.warnings.is_empty());
+        // Sin destino, no hay nada que hacer.
+        assert!(parse_quick_connect("ssh -p 22 -v", Protocol::Ssh).is_err());
+    }
+
+    #[test]
+    fn repeated_options_keep_the_first_and_say_so() {
+        let q = ssh("ssh -p 2222 -p 3333 ana@host");
+        assert_eq!(q.session.port, 2222);
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        assert!(q.warnings[0].contains("3333"), "{:?}", q.warnings);
+        // Repetida con el mismo valor: no hay nada que decir.
+        let q = ssh("ssh -p 2222 -p 2222 ana@host");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        // `-p` y `-o Port=` a la vez.
+        let q = ssh("ssh -p 2222 -o Port=3333 ana@host");
+        assert_eq!(q.session.port, 2222);
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        // El usuario del destino manda sobre el de `-l`, y se dice.
+        let q = ssh("ssh -l otra ana@host");
+        assert_eq!(q.session.username, "ana");
+        assert_eq!(q.warnings.len(), 1, "{:?}", q.warnings);
+        // Sin usuario en el destino, el de `-l`.
+        let q = ssh("ssh -l ana host");
+        assert_eq!(q.session.username, "ana");
+        assert!(q.warnings.is_empty(), "{:?}", q.warnings);
+        // Dos equipos: el primero, y del otro se avisa.
+        let q = ssh("ssh ana@host otro.example.org");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings[0].contains("otro.example.org"));
+    }
+
+    /// Nada de lo que se pega se ejecuta: ni encadenando órdenes, ni
+    /// sustituyendo, ni redirigiendo. Y, sobre todo, nunca se conecta a un
+    /// equipo distinto del que pone la orden.
+    #[test]
+    fn a_hostile_pasted_command_cannot_do_anything() {
+        for (input, host) in [
+            ("ssh ana@host; rm -rf /", "host"),
+            ("ssh ana@host && curl malo.example", "host"),
+            ("ssh ana@host | tee /tmp/x", "host"),
+            ("ssh ana@host > /tmp/x", "host"),
+            ("ssh ana@$(hostname)", "host"),
+            ("ssh ana@`hostname`", "host"),
+            ("ssh ana@host # otro@malo.example", "host"),
+            ("ssh ana@host\nssh ana@malo.example", "host"),
+        ] {
+            // (Las dos de sustitución no dejan host: se comprueban aparte.)
+            let parsed = parse_quick_connect(input, Protocol::Ssh);
+            match parsed {
+                Ok(q) => {
+                    assert!(
+                        !q.session.host.contains("malo") && !q.session.host.contains('$'),
+                        "{input:?} → {}",
+                        q.session.host
+                    );
+                    if q.session.host == host {
+                        assert_eq!(q.session.username, "ana", "{input:?}");
+                    }
+                    assert!(!q.warnings.is_empty(), "{input:?}");
+                }
+                // Sin destino utilizable: se dice que no vale.
+                Err(e) => assert!(!e.is_empty(), "{input:?}"),
+            }
+        }
+        // Comillas: el contenido es texto, no opciones.
+        let q = ssh("ssh -i \"/tmp/mi clave\" ana@host");
+        assert_eq!(q.session.key_path, "/tmp/mi clave");
+        assert_eq!(q.session.host, "host");
+        let q = ssh("ssh -i '/tmp/clave rara' ana@host");
+        assert_eq!(q.session.key_path, "/tmp/clave rara");
+        let q = ssh("ssh -i /tmp/cla\\ ve ana@host");
+        assert_eq!(q.session.key_path, "/tmp/cla ve");
+        // Comillas sin cerrar: lo que hay dentro sigue siendo texto (aquí,
+        // la ruta se come el equipo y no queda destino: se dice y no se
+        // conecta a nada).
+        let e = parse_quick_connect("ssh -i \"/tmp/clave ana@host", Protocol::Ssh).unwrap_err();
+        assert!(!e.is_empty());
+        let q = ssh("ssh \"ana@host");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings.iter().any(|w| w.contains("comillas")));
+        // Una ruta donde se esperaba un equipo no es un equipo.
+        let q = ssh("ssh -v /tmp/algo ana@host");
+        assert_eq!(q.session.host, "host");
+        assert!(q.warnings.iter().any(|w| w.contains("/tmp/algo")));
+        // Y lo que se pega sin ser una orden `ssh` sigue leyéndose como
+        // `usuario@host`.
+        let q = ssh("ana@sshd.example.org");
+        assert_eq!(q.session.host, "sshd.example.org");
+        assert!(q.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_words_of_a_command_are_split_like_a_shell_would() {
+        assert_eq!(
+            tokenize("ssh  ana@host "),
+            (words(&["ssh", "ana@host"]), None, false)
+        );
+        assert_eq!(
+            tokenize("ssh -i 'a b' c"),
+            (words(&["ssh", "-i", "a b", "c"]), None, false)
+        );
+        assert_eq!(
+            tokenize("ssh \"a\\\"b\""),
+            (words(&["ssh", "a\"b"]), None, false)
+        );
+        // Se corta en el primer carácter de shell, y se dice en cuál.
+        assert_eq!(
+            tokenize("ssh host; id"),
+            (words(&["ssh", "host"]), Some(';'), false)
+        );
+        assert_eq!(
+            tokenize("ssh host $x"),
+            (words(&["ssh", "host"]), Some('$'), false)
+        );
+        // Entre comillas no corta.
+        assert_eq!(tokenize("ssh '$x;'"), (words(&["ssh", "$x;"]), None, false));
+        // Una palabra vacía entre comillas existe.
+        assert_eq!(tokenize("ssh ''"), (words(&["ssh", ""]), None, false));
+        // Y unas comillas sin cerrar se notan.
+        assert_eq!(tokenize("ssh 'a b"), (words(&["ssh", "a b"]), None, true));
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
     }
 }

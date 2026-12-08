@@ -61,6 +61,7 @@ impl ActionInfo {
         Some(match command {
             Command::LocalTerminal => keymap::Action::NewTerminal,
             Command::CloseTab => keymap::Action::CloseTab,
+            Command::ReopenTab => keymap::Action::ReopenTab,
             Command::NextTab => keymap::Action::NextTab,
             Command::PreviousTab => keymap::Action::PreviousTab,
             Command::SearchTerminal => keymap::Action::Search,
@@ -74,7 +75,7 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 47] = [
+const COMMANDS: [Command; 48] = [
     Command::NewSession,
     Command::TempConnect,
     Command::NewFolder,
@@ -82,6 +83,7 @@ const COMMANDS: [Command; 47] = [
     Command::RefreshInventories,
     Command::LocalTerminal,
     Command::CloseTab,
+    Command::ReopenTab,
     Command::NextTab,
     Command::PreviousTab,
     Command::ToggleSplit,
@@ -159,6 +161,7 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
         ),
         Command::LocalTerminal => ("terminal_local", "💻", mark!("Abrir un terminal local")),
         Command::CloseTab => ("cerrar_pestana", "🗙", mark!("Cerrar la pestaña")),
+        Command::ReopenTab => ("reabrir_pestana", "🔄", mark!("Reabrir la pestaña cerrada")),
         Command::NextTab => ("pestana_siguiente", "➡", mark!("Pestaña siguiente")),
         Command::PreviousTab => ("pestana_anterior", "⬅", mark!("Pestaña anterior")),
         Command::ToggleSplit => (
@@ -637,6 +640,7 @@ impl App {
         let terminal = self.active_terminal_view().is_some();
         match command {
             Command::CloseTab => !self.tabs.is_empty(),
+            Command::ReopenTab => self.last_closed_title().is_some(),
             Command::NextTab | Command::PreviousTab => self.tabs.len() > 1,
             Command::SearchTerminal
             | Command::PreviousPrompt

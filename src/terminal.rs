@@ -44,6 +44,9 @@ mod selection;
 // del zoom y de la pista del ratón.
 mod dim;
 mod notice;
+// «⬆ Elevar a root»: abrir una shell de root en la sesión que ya está
+// abierta (sin conectarse otra vez).
+pub mod root;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
@@ -934,6 +937,9 @@ pub struct TerminalView {
     /// Lo que se intercepta antes de vt100 (portapapeles y enlaces con
     /// texto) y lo que se hace con las órdenes marcadas por la shell.
     extras: integration::Extras,
+    /// «⬆ Elevar a root»: en qué anda la shell de root de esta pestaña
+    /// (véase `root`).
+    root: root::Elevation,
 }
 
 /// Límites del zoom de una pestaña (puntos sobre el tamaño del tema) y
@@ -1013,6 +1019,7 @@ impl TerminalView {
             tracker: None,
             tmux: Default::default(),
             extras: Default::default(),
+            root: Default::default(),
         }
     }
 
@@ -1139,6 +1146,8 @@ impl TerminalView {
         self.shell.reset();
         self.watch = None;
         self.tmux.restarted();
+        // La shell de root de la conexión anterior ya no existe.
+        self.root_reset();
         // Lo que la conexión anterior dejara a medias no sigue en la nueva.
         self.extras.splitter.reset();
         self.extras.links.close();
@@ -1278,6 +1287,8 @@ impl TerminalView {
                     if let Some((_, last_output)) = &mut self.login_wait {
                         *last_output = Some(std::time::Instant::now());
                     }
+                    // «⬆ Elevar a root»: lo que contesta sudo.
+                    self.root_output(&data);
                     let now = std::time::Instant::now();
                     if let Some(watch) = &mut self.watch {
                         watch.feed(&data, now);
@@ -1328,6 +1339,7 @@ impl TerminalView {
                     self.monitor = None;
                     self.tunnels.clear();
                     self.login_wait = None;
+                    self.root_reset();
                     self.tmux.closed();
                     self.shell.reset();
                     self.extras.splitter.reset();
@@ -1376,6 +1388,9 @@ impl TerminalView {
                 self.send_raw(self.on_connect.clone());
             }
         }
+        // Lo que toque de «⬆ Elevar a root» (preguntar quién es la shell,
+        // la contraseña que haya contestado el usuario…).
+        self.root_tick();
         // Imágenes que ya se han decodificado (o no se ha podido).
         self.tick_images();
     }
@@ -1524,13 +1539,21 @@ impl TerminalView {
             rec.extend_from_slice(&data);
         }
         self.track_input(&data);
+        self.root_input(&data);
         self.send_raw(data);
     }
 
     /// Envía una secuencia de teclas ya preparada (macros).
     pub fn send_macro(&mut self, bytes: Vec<u8>) {
         self.track_input(&bytes);
+        self.root_input(&bytes);
         self.send_raw(bytes);
+    }
+
+    /// Hay una aplicación ocupando el terminal (un editor, `htop`…): lo
+    /// que se teclee no es para la shell.
+    pub fn in_alternate_screen(&self) -> bool {
+        self.parser.screen().alternate_screen()
     }
 
     /// Abre la barra de búsqueda (o le devuelve el foco).

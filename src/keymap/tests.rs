@@ -31,7 +31,10 @@ fn factory_shortcuts_are_the_ones_of_before() {
         ("Ctrl+PageDown", Action::NextTab),
         ("Ctrl+Shift+Tab", Action::PreviousTab),
         ("Ctrl+PageUp", Action::PreviousTab),
-        ("Ctrl+Shift+T", Action::NewTerminal),
+        // Ctrl+Mayús+T reabre, como en los navegadores (en la 0.14 abría
+        // un terminal local, que pasó a Ctrl+Mayús+N).
+        ("Ctrl+Shift+T", Action::ReopenTab),
+        ("Ctrl+Shift+N", Action::NewTerminal),
         ("Ctrl+Shift+W", Action::CloseTab),
         ("Ctrl+Shift+F", Action::Search),
         ("Ctrl+Shift+Up", Action::PreviousPrompt),

@@ -9,17 +9,131 @@
 //! (`detach`): salen marcadas y al elegirlas se trae su ventana al frente.
 //!
 //! También, lo que hacen las entradas «📂 Abrir SFTP» y «🔄 Reconectar» del
-//! menú de una pestaña.
+//! menú de una pestaña, y la pila de las últimas pestañas cerradas, que
+//! `Ctrl+Mayús+T` vuelve a abrir.
 
 use std::time::Duration;
 
 use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 
 use super::chrome::{self, Icon};
-use super::{App, Tab, TabKind};
+use super::{App, SavedTab, Tab, TabKind};
 use crate::i18n::tr;
 use crate::model::Protocol;
 use crate::trf;
+
+/// Pestañas cerradas que se recuerdan para volver a abrirlas. No se guardan
+/// en ningún fichero: al cerrar GodRemote no queda ninguna.
+pub(super) const CLOSED_MEMORY: usize = 5;
+
+/// Una pestaña cerrada, lista para volver a abrirla en su sitio. Lleva lo
+/// mismo que las que se reabren al arrancar (equipo, tipo, nombre, su
+/// sesión de tmux y el panel izquierdo de un explorador), así que recupera
+/// también el color, que es el de su equipo o el de su carpeta.
+pub(super) struct ClosedTab {
+    pub saved: SavedTab,
+    /// Posición que ocupaba en la fila.
+    pub index: usize,
+    /// Su nombre, para la paleta y el aviso.
+    pub title: String,
+}
+
+/// Las últimas pestañas cerradas, de la más vieja a la más reciente. Solo
+/// vive en memoria: nada de esto se guarda, así que al cerrar GodRemote no
+/// queda ninguna.
+#[derive(Default)]
+pub(super) struct Closed(Vec<ClosedTab>);
+
+impl Closed {
+    /// Anota una más; pasado el tope, se olvida la más vieja.
+    fn push(&mut self, tab: ClosedTab) {
+        self.0.push(tab);
+        if self.0.len() > CLOSED_MEMORY {
+            self.0.remove(0);
+        }
+    }
+
+    /// Saca la última que se cerró.
+    fn pop(&mut self) -> Option<ClosedTab> {
+        self.0.pop()
+    }
+
+    /// Nombre de la última que se cerró.
+    fn last_title(&self) -> Option<&str> {
+        self.0.last().map(|c| c.title.as_str())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// Una pestaña que se cierra puede volver a abrirse. Una **conexión
+/// temporal** no: no se guarda en ningún sitio (véase
+/// [`crate::temporary`]), así que no habría de dónde sacarla. Tampoco el
+/// editor de un fichero remoto, que no mantiene conexión propia.
+pub(super) fn can_be_reopened(tab: &Tab) -> bool {
+    !tab.is_temporary()
+        && matches!(
+            tab.kind,
+            TabKind::Terminal(_) | TabKind::Sftp(_) | TabKind::Desktop(_)
+        )
+}
+
+impl App {
+    /// Anota una pestaña que se está cerrando, para poder reabrirla. Las
+    /// que no se pueden reabrir (una conexión temporal o rápida, cuyo
+    /// equipo no está en el árbol, el editor de un fichero remoto o la
+    /// shell de un contenedor) no se anotan: no habría nada que abrir.
+    pub(super) fn remember_closed(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index).filter(|tab| can_be_reopened(tab)) else {
+            return;
+        };
+        let Some(saved) = self.saved_tab(tab) else {
+            return;
+        };
+        let title = tab.title.clone();
+        self.closed.push(ClosedTab {
+            saved,
+            index,
+            title,
+        });
+    }
+
+    /// Nombre de la última pestaña cerrada, para enseñarlo en la paleta.
+    pub(super) fn last_closed_title(&self) -> Option<&str> {
+        self.closed.last_title()
+    }
+
+    /// Vuelve a abrir la última pestaña cerrada, en su sitio y con su
+    /// nombre y su color, y la deja activa.
+    pub(super) fn reopen_closed_tab(&mut self) {
+        let Some(closed) = self.closed.pop() else {
+            self.notify(
+                tr("No hay ninguna pestaña cerrada que reabrir").to_string(),
+                false,
+            );
+            return;
+        };
+        let Some(id) = self.reopen_tab(&closed.saved) else {
+            // Su equipo ya no está en el árbol, o abrirla ha fallado (y ya
+            // se ha avisado de por qué).
+            return;
+        };
+        if let Some(from) = self.tabs.iter().position(|tab| tab.id == id) {
+            let to = closed.index.min(self.tabs.len() - 1);
+            self.move_tab(from, to);
+        }
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+            self.active = index;
+            self.focus_active_terminal();
+        }
+        self.notify(
+            trf!("Pestaña «{nombre}» reabierta", nombre = closed.title),
+            false,
+        );
+    }
+}
 
 /// La pestaña es un terminal de un equipo SSH: su menú ofrece abrir SFTP.
 /// (Los equipos FTP se abren ya en el explorador, nunca en un terminal; los
@@ -634,6 +748,67 @@ mod tests {
         };
         let ssh_tab = tab(Some(ssh), terminal());
         assert!(offers_sftp(&ssh_tab) && offers_reconnect(&ssh_tab));
+    }
+
+    /// Una pestaña cerrada cualquiera con ese nombre y esa posición.
+    fn closed(title: &str, index: usize) -> ClosedTab {
+        ClosedTab {
+            saved: SavedTab {
+                session: None,
+                kind: "terminal".into(),
+                title: Some(title.to_string()),
+                tmux: None,
+                left: None,
+                detached: false,
+            },
+            index,
+            title: title.to_string(),
+        }
+    }
+
+    /// La pila de las últimas cerradas: la última es la primera que vuelve,
+    /// se recuerdan unas cuantas y la más vieja se olvida.
+    #[test]
+    fn the_last_closed_tabs_come_back_newest_first() {
+        let mut stack = Closed::default();
+        assert_eq!(stack.last_title(), None);
+        assert!(stack.pop().is_none());
+        for n in 0..CLOSED_MEMORY {
+            stack.push(closed(&format!("t{n}"), n));
+        }
+        assert_eq!(stack.last_title(), Some("t4"));
+        // Una más: se olvida la más vieja, no la más reciente.
+        stack.push(closed("t5", 5));
+        assert_eq!(stack.0.len(), CLOSED_MEMORY);
+        let order: Vec<String> = std::iter::from_fn(|| stack.pop())
+            .map(|c| c.title)
+            .collect();
+        assert_eq!(order, ["t5", "t4", "t3", "t2", "t1"]);
+        assert!(stack.pop().is_none());
+        // Y se vacía de golpe (al salir).
+        stack.push(closed("t6", 0));
+        stack.clear();
+        assert_eq!(stack.last_title(), None);
+    }
+
+    /// Una conexión temporal no se reabre: no hay nada guardado de ella.
+    #[test]
+    fn a_temporary_tab_is_not_remembered() {
+        let saved = crate::model::Session {
+            protocol: Protocol::Ssh,
+            ..Default::default()
+        };
+        assert!(can_be_reopened(&tab(Some(saved.clone()), terminal())));
+        // Un terminal local tampoco es temporal.
+        assert!(can_be_reopened(&tab(None, terminal())));
+        let temporary = crate::model::Session {
+            temporary: true,
+            ..saved
+        };
+        let temporary = tab(Some(temporary), terminal());
+        assert!(temporary.is_temporary() && !can_be_reopened(&temporary));
+        // Y se ve que lo es con su marca.
+        assert_eq!(temporary.mark(), "⌛ ");
     }
 
     /// Diez pestañas de 100 puntos seguidas, con 10 de separación.
