@@ -4,6 +4,7 @@
 //! ninguno y que los huecos `{nombre}` coincidan. Un mismo texto puede estar
 //! en dos tablas (lo usan dos zonas), siempre que se traduzca igual.
 
+mod activity;
 mod backend;
 mod base;
 mod bitwarden;
@@ -14,10 +15,13 @@ mod credentials;
 mod detach;
 mod diagnostics;
 mod ftp;
+mod hosts_bulk;
 mod images;
 mod inventory;
 mod launch;
 mod menu_editor;
+mod net_profiles;
+mod presentation;
 mod private_keys;
 mod rdp;
 mod rdp_cursor;
@@ -36,6 +40,7 @@ mod small_fixes;
 mod status_bar;
 mod sync;
 mod system_notices;
+mod tabs_follow;
 mod tags;
 mod terminal_extra;
 mod terminal_more;
@@ -50,6 +55,7 @@ mod ui_views;
 mod unlock;
 mod update_notice;
 mod vault_reuse;
+mod watch_file;
 mod window_look;
 mod workspaces;
 
@@ -58,6 +64,7 @@ pub(super) type Table = &'static [(&'static str, &'static str)];
 
 pub(super) fn tables() -> &'static [Table] {
     &[
+        activity::T,
         backend::T,
         base::T,
         bitwarden::T,
@@ -68,10 +75,13 @@ pub(super) fn tables() -> &'static [Table] {
         detach::T,
         diagnostics::T,
         ftp::T,
+        hosts_bulk::T,
         images::T,
         inventory::T,
         launch::T,
         menu_editor::T,
+        net_profiles::T,
+        presentation::T,
         private_keys::T,
         rdp::T,
         rdp_cursor::T,
@@ -90,6 +100,7 @@ pub(super) fn tables() -> &'static [Table] {
         status_bar::T,
         sync::T,
         system_notices::T,
+        tabs_follow::T,
         tags::T,
         terminal_extra::T,
         terminal_more::T,
@@ -104,6 +115,7 @@ pub(super) fn tables() -> &'static [Table] {
         unlock::T,
         update_notice::T,
         vault_reuse::T,
+        watch_file::T,
         window_look::T,
         workspaces::T,
     ]
