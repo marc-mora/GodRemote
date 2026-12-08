@@ -70,6 +70,9 @@ pub enum Command {
     /// Abrir el navegador tunelizado del equipo de la pestaña activa
     /// (véase `crate::browser`).
     Browser,
+    /// La ventana de las copias programadas de carpetas (véase
+    /// `crate::sftp::schedule`).
+    CopyTasks,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

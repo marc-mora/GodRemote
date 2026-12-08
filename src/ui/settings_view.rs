@@ -42,6 +42,8 @@ pub struct SettingsRequest {
     pub open_sync: bool,
     /// Abrir la ventana de carpetas compartidas con compañeros.
     pub open_shares: bool,
+    /// Abrir la ventana de las copias programadas de carpetas.
+    pub open_copy_tasks: bool,
     /// Abrir la ventana de los informes de fallo.
     pub open_crashes: bool,
     /// Abrir la ventana de temas (tema, tema automático y letra).
@@ -510,6 +512,34 @@ impl SettingsWindow {
                          se usa el que el sistema tenga asociado a cada tipo de fichero",
                     ));
                 });
+            }
+            Item::Follow => {
+                ui.strong(tr("Seguir ficheros"));
+                ui.horizontal(|ui| {
+                    ui.label(tr("Líneas que se guardan de cada fichero seguido"));
+                    ui.add(
+                        Number::new(&mut settings.follow_lines)
+                            .range(crate::sftp::follow::MIN_LINES..=crate::sftp::follow::MAX_LINES)
+                            .step(100.0),
+                    );
+                })
+                .response
+                .on_hover_text(tr(
+                    "Con «📜 Seguir» en el menú del botón derecho de un fichero del explorador se \
+                     va viendo lo que se le añade. Solo se guardan las últimas líneas: al pasar de \
+                     este tope se olvidan las más viejas (y se dice cuántas)",
+                ));
+            }
+            Item::CopyTasks => {
+                ui.strong(tr("Copias programadas de carpetas"));
+                if ui.button(tr("🕘 Copias programadas…")).clicked() {
+                    request.open_copy_tasks = true;
+                }
+                ui.weak(tr(
+                    "Copian una carpeta de un servidor a este equipo (o al revés) cada cierto \
+                     tiempo, solas, con GodRemote abierto. Son de esta máquina: no se \
+                     sincronizan con tus otros equipos.",
+                ));
             }
             Item::Log => sections::log_section(ui, settings, request),
 

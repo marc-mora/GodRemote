@@ -9,7 +9,10 @@
 pub mod bookmarks;
 pub mod compare;
 mod copy;
+pub mod filediff;
+pub mod follow;
 pub mod fs;
+pub mod schedule;
 pub mod sudo;
 
 pub use copy::RemoteTarget;

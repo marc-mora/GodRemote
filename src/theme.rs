@@ -1395,6 +1395,18 @@ pub struct Settings {
     /// sincroniza.
     #[serde(rename = "navegador")]
     pub browser: crate::browser::BrowserSettings,
+    /// Líneas que se guardan de cada fichero que se está siguiendo en la
+    /// ventana de «📜 Seguir» (véase [`crate::sftp::follow`]).
+    #[serde(rename = "lineas_seguidas")]
+    pub follow_lines: u32,
+    /// Copias programadas de carpetas (véase [`crate::sftp::schedule`]).
+    /// La mitad de cada tarea es una ruta de esta máquina: no se
+    /// sincronizan.
+    #[serde(
+        rename = "copias_programadas",
+        deserialize_with = "crate::sftp::schedule::lenient"
+    )]
+    pub copy_tasks: Vec<crate::sftp::schedule::CopyTask>,
 }
 
 /// Dónde se muestran las aplicaciones gráficas que llegan por X11.
@@ -1474,6 +1486,8 @@ impl Default for Settings {
             top_bar: Default::default(),
             settings_category: String::new(),
             browser: Default::default(),
+            follow_lines: crate::sftp::follow::DEFAULT_LINES,
+            copy_tasks: vec![],
         }
     }
 }
@@ -1493,6 +1507,11 @@ impl Settings {
         settings.reconnect_attempts = settings.reconnect_attempts.clamp(1, 50);
         settings.vault_autolock = settings.vault_autolock.min(24 * 60);
         settings.keepalive = settings.keepalive.sanitized();
+        settings.follow_lines = settings.follow_lines.clamp(
+            crate::sftp::follow::MIN_LINES,
+            crate::sftp::follow::MAX_LINES,
+        );
+        crate::sftp::schedule::sanitize(&mut settings.copy_tasks);
         settings
     }
 
@@ -1895,6 +1914,17 @@ mod tests {
                 program: "/usr/bin/chromium".into(),
                 no_address_bar: true,
             },
+            follow_lines: 1_000,
+            copy_tasks: vec![crate::sftp::schedule::CopyTask {
+                name: "copia nocturna".into(),
+                host: Some(uuid::Uuid::new_v4()),
+                remote: "/var/datos".into(),
+                local: "~/copias".into(),
+                direction: crate::sftp::schedule::Direction::Download,
+                delete: true,
+                every: 720,
+                ..crate::sftp::schedule::CopyTask::new()
+            }],
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);

@@ -64,6 +64,9 @@ pub(super) enum Action {
         label: String,
         items: Vec<SyncItem>,
     },
+    /// Ver las diferencias de un fichero que está en los dos lados, con su
+    /// ruta relativa a las dos carpetas.
+    Diff(String),
 }
 
 pub(super) struct CompareView {
@@ -774,6 +777,21 @@ impl CompareView {
             ui.label(RichText::new(reason(item)).weak());
         }
         let mut action = None;
+        // Un fichero que está en los dos lados se puede abrir para ver en
+        // qué se diferencia.
+        if let Some(item) = item
+            && !item.is_dir
+            && item.local.is_some()
+            && item.remote.is_some()
+            && ui
+                .button(tr("🔍 Ver las diferencias…"))
+                .on_hover_text(tr(
+                    "Abre los dos ficheros lado a lado, con las líneas que cambian marcadas",
+                ))
+                .clicked()
+        {
+            action = Some(Action::Diff(path.to_string()));
+        }
         ui.horizontal(|ui| {
             for upload in [true, false] {
                 let items = self.copy_items(path, is_dir, upload);
@@ -930,6 +948,14 @@ impl SftpView {
                 if let Some(compare) = &mut self.compare {
                     compare.copies.insert(id, (items, upload));
                 }
+            }
+            Action::Diff(rel) => {
+                let here = rel.split('/').fold(local, |path, part| path.join(part));
+                let there = rel
+                    .split('/')
+                    .fold(remote, |path, part| crate::sftp::join_remote(&path, part));
+                self.requests.compare =
+                    Some((super::FileRef::Local(here), super::FileRef::Tab(there)));
             }
         }
     }

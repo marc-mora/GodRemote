@@ -156,6 +156,10 @@ name = "sftp_features"
 path = "../tests/sftp_features.rs"
 
 [[test]]
+name = "sftp_follow_copies"
+path = "../tests/sftp_follow_copies.rs"
+
+[[test]]
 name = "fleet"
 path = "../tests/fleet.rs"
 

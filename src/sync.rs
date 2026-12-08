@@ -473,7 +473,7 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// máquina), la tecla Opción (solo cuenta en macOS), la categoría que se
 /// vio en la ventana de ajustes y el navegador tunelizado (es un programa
 /// de esta máquina).
-pub const LOCAL_SETTINGS: [&str; 15] = [
+pub const LOCAL_SETTINGS: [&str; 16] = [
     "registro",
     "editor",
     "shell_local",
@@ -489,6 +489,7 @@ pub const LOCAL_SETTINGS: [&str; 15] = [
     "tecla_opcion",
     "categoria_ajustes",
     "navegador",
+    "copias_programadas",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden
@@ -1537,7 +1538,7 @@ fn field_label(field: &str) -> &str {
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 29] = [
+const SETTING_LABELS: [&str; 30] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1567,6 +1568,7 @@ const SETTING_LABELS: [&str; 29] = [
     mark!("teclado"),
     mark!("keepalive"),
     mark!("barra superior"),
+    mark!("lineas seguidas"),
 ];
 
 /// Nombre de un ajuste para el usuario. Uno que esta versión no conozca se

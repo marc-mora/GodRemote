@@ -29,6 +29,8 @@ impl App {
         self.name_sftp_tabs();
         self.hand_out_sftp_bookmarks();
         self.save_ftp_choices();
+        self.serve_follow_requests();
+        self.serve_compare_requests();
     }
 
     /// Guarda los marcadores que haya cambiado alguna pestaña.
@@ -107,8 +109,9 @@ impl App {
         })
     }
 
-    /// Los equipos que se pueden abrir en el panel izquierdo.
-    fn pane_hosts(&self) -> Vec<PaneHost> {
+    /// Los equipos que se pueden abrir en el panel izquierdo (y entre los
+    /// que se elige el de una copia programada).
+    pub(super) fn pane_hosts(&self) -> Vec<PaneHost> {
         let recents = self.org.recent_hosts();
         self.tree
             .session_paths()

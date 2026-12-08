@@ -8,6 +8,7 @@ pub mod browser_view;
 pub mod cast_view;
 pub(crate) mod chrome;
 mod containers_view;
+pub mod copy_tasks_view;
 mod crash_view;
 mod credentials_view;
 pub mod dashboard_view;
@@ -15,8 +16,10 @@ pub mod desktop_view;
 mod detach;
 mod diagnostics_view;
 pub mod editor;
+pub mod file_diff_view;
 pub mod fleet_view;
 pub mod folder_editor;
+pub mod follow_view;
 mod ftp_ui;
 pub mod history_view;
 mod inventory_view;
@@ -396,6 +399,14 @@ pub struct App {
     fleet_window: Option<FleetWindow>,
     /// Panel de estado de los equipos de una carpeta.
     dashboard_window: Option<dashboard_view::DashboardWindow>,
+    /// Ficheros que se están siguiendo (véase `follow_view`).
+    follow_window: Option<follow_view::FollowWindow>,
+    /// Dos ficheros comparados lado a lado (véase `file_diff_view`).
+    diff_window: Option<file_diff_view::DiffWindow>,
+    /// Copias programadas de carpetas (véase `copy_tasks_view`): su
+    /// ventana y las pasadas en marcha.
+    copy_tasks_window: Option<copy_tasks_view::CopyTasksWindow>,
+    copy_runs: HashMap<uuid::Uuid, copy_tasks_view::CopyRun>,
     /// Visor de lo guardado en el baúl.
     vault_window: Option<vault_view::VaultWindow>,
     /// Última vez que el usuario tocó el teclado o el ratón.
@@ -693,6 +704,10 @@ impl App {
             palette: None,
             fleet_window: None,
             dashboard_window: None,
+            follow_window: None,
+            diff_window: None,
+            copy_tasks_window: None,
+            copy_runs: HashMap::new(),
             vault_window: None,
             last_activity: Instant::now(),
             painted_at: Instant::now(),
@@ -2710,6 +2725,11 @@ impl App {
             Command::Shares,
         );
         command(
+            tr("Copias programadas de carpetas"),
+            tr("copiar una carpeta de un servidor a este equipo cada cierto tiempo"),
+            Command::CopyTasks,
+        );
+        command(
             tr("Nueva carpeta de inventario"),
             tr("Ansible, AWS, Azure, Google Cloud o Proxmox"),
             Command::NewInventory,
@@ -2866,6 +2886,7 @@ impl App {
             Command::Transfer => self.transfer_window = Some(TransferWindow::default()),
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
+            Command::CopyTasks => self.open_copy_tasks(),
             Command::NewInventory => {
                 self.inventory_action(inventory_view::Action::New(self.target_folder()));
             }
@@ -5545,6 +5566,9 @@ impl eframe::App for App {
             if request.open_shares {
                 self.open_share_window();
             }
+            if request.open_copy_tasks {
+                self.open_copy_tasks();
+            }
             if request.open_crashes {
                 self.open_crashes();
             }
@@ -5604,6 +5628,9 @@ impl eframe::App for App {
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);
         self.dashboard_ui(&ctx);
+        self.follow_ui(&ctx);
+        self.file_diff_ui(&ctx);
+        self.copy_tasks_ui(&ctx);
         self.containers_ui(&ctx);
         self.diagnostics_ui(&ctx);
         self.sync_window_ui(&ctx);

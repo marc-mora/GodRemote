@@ -5,6 +5,7 @@
 mod bookmarks;
 mod compare;
 mod drop;
+mod files;
 mod ftp;
 mod issues;
 mod panes;
@@ -12,6 +13,7 @@ mod select;
 mod sudo;
 
 use drop::DropSpot;
+pub use files::FileRef;
 use issues::Issues;
 pub use panes::PaneHost;
 use panes::{HostPicker, LeftHost, PaneDrag, Place, RemotePane};
@@ -247,6 +249,12 @@ pub struct Requests {
     /// de la pestaña, o el del panel izquierdo).
     pub plain_ok: bool,
     pub left_plain_ok: bool,
+    /// Fichero que se ha pedido seguir («📜 Seguir»): la aplicación abre su
+    /// ventana (véase [`files`]).
+    pub follow: Option<FileRef>,
+    /// Dos ficheros que se han pedido comparar, el del panel izquierdo y el
+    /// del derecho.
+    pub compare: Option<(FileRef, FileRef)>,
 }
 
 /// Acción diferida al cerrar un diálogo.
@@ -402,6 +410,10 @@ fn read_local(path: &Path) -> std::io::Result<Vec<LocalEntry>> {
 enum MenuCmd {
     /// Pasar la selección al otro panel (subir, descargar o copiar).
     Transfer,
+    /// Seguir el fichero en la ventana de «📜 Seguir».
+    Follow,
+    /// Comparar el fichero con el del otro panel.
+    CompareFile,
     Edit,
     /// Abrir en el editor integrado, en una pestaña.
     EditHere,
@@ -447,6 +459,9 @@ struct ListMenu {
     edit: bool,
     /// «🔀 Copiar a otro servidor…».
     other_server: bool,
+    /// «📜 Seguir» y «🔍 Comparar con el otro panel…»: hace falta SSH (en
+    /// FTP no se puede) o ser este equipo.
+    follow: bool,
 }
 
 /// Por qué columna se ordena una lista.
@@ -740,6 +755,16 @@ fn file_list(
                     };
                     if let Some(transfer) = &menu.transfer {
                         item(ui, transfer, MenuCmd::Transfer);
+                    }
+                    // Los ficheros se pueden seguir y comparar en los dos
+                    // paneles (también en el de este equipo).
+                    if !row.is_dir && menu.follow {
+                        item(ui, tr("📜 Seguir"), MenuCmd::Follow);
+                        item(
+                            ui,
+                            tr("🔍 Comparar con el otro panel…"),
+                            MenuCmd::CompareFile,
+                        );
                     }
                     let Some(features) = menu.remote else {
                         return;
@@ -1957,6 +1982,7 @@ impl SftpView {
             remote: None,
             edit: false,
             other_server: false,
+            follow: true,
         };
         let keys = self.keys_for(Place::Local);
         let action = file_list(
@@ -1978,9 +2004,14 @@ impl SftpView {
                 self.request_transfer(true, vec![name]);
             }
         }
-        if action.menu.is_some() {
-            // El menú local solo tiene «Subir».
-            self.request_transfer(true, self.local_sel.names());
+        match action.menu {
+            Some((_, MenuCmd::Transfer)) => {
+                self.request_transfer(true, self.local_sel.names());
+            }
+            Some((name, MenuCmd::Follow)) => self.follow_file(Place::Local, &name),
+            Some((name, MenuCmd::CompareFile)) => self.compare_file(Place::Local, &name),
+            // El menú de este equipo no tiene más.
+            Some(_) | None => {}
         }
         self.drop_zone(ui, &zone, Place::Local, action.drop);
     }
@@ -2179,6 +2210,8 @@ impl SftpView {
             // Con este equipo a la izquierda, abre el selector para elegir
             // el otro servidor.
             other_server: right && other == Place::Local,
+            // Las dos leen el fichero por SFTP: en FTP no se ofrecen.
+            follow: features.ssh,
         };
         let keys = self.keys_for(place);
         let Some(pane) = self.pane_mut(place) else {
@@ -2211,6 +2244,8 @@ impl SftpView {
         }
         match action.menu {
             Some((_, MenuCmd::Transfer)) => self.transfer_from(place, selection),
+            Some((name, MenuCmd::Follow)) => self.follow_file(place, &name),
+            Some((name, MenuCmd::CompareFile)) => self.compare_file(place, &name),
             Some((name, MenuCmd::Edit)) => self.edit_remote(&name),
             Some((name, MenuCmd::EditHere)) => {
                 self.edit_here = Some(join_remote(&self.remote.path, &name));

@@ -184,6 +184,8 @@ pub enum Item {
     Rdp,
     X11,
     Editor,
+    Follow,
+    CopyTasks,
     Log,
     VaultLock,
     OsUnlock,
@@ -198,7 +200,7 @@ pub enum Item {
 
 impl Item {
     /// Todos, en el orden en que se pintan dentro de su categoría.
-    pub const ALL: [Item; 32] = [
+    pub const ALL: [Item; 34] = [
         Item::Language,
         Item::Startup,
         Item::Protections,
@@ -221,6 +223,8 @@ impl Item {
         Item::Rdp,
         Item::X11,
         Item::Editor,
+        Item::Follow,
+        Item::CopyTasks,
         Item::Log,
         Item::VaultLock,
         Item::OsUnlock,
@@ -248,7 +252,7 @@ impl Item {
             Item::Keyboard => Category::Keyboard,
             Item::Connection | Item::Proxy | Item::Browser => Category::Connections,
             Item::Rdp | Item::X11 => Category::Desktop,
-            Item::Editor | Item::Log => Category::Files,
+            Item::Editor | Item::Follow | Item::CopyTasks | Item::Log => Category::Files,
             Item::VaultLock | Item::OsUnlock | Item::Bitwarden => Category::Vault,
             Item::ServerBar => Category::ServerBar,
             Item::Menu => Category::Menu,
@@ -382,6 +386,14 @@ impl Item {
                 mark!("Aceptar también programas de este equipo"),
             ],
             Item::Editor => &[mark!("Editor de los ficheros remotos")],
+            Item::Follow => &[
+                mark!("Seguir ficheros"),
+                mark!("Líneas que se guardan de cada fichero seguido"),
+            ],
+            Item::CopyTasks => &[
+                mark!("Copias programadas de carpetas"),
+                mark!("🕘 Copias programadas…"),
+            ],
             Item::Log => &[
                 mark!("Registro de sesiones"),
                 mark!("Guardar siempre en un fichero lo que muestran los terminales"),
@@ -519,6 +531,14 @@ impl Item {
             Item::Editor => {
                 "sftp ftp editor editar fichero ficheros archivo programa notepad code vim \
                  edit file files program"
+            }
+            Item::Follow => {
+                "seguir seguimiento tail cola líneas filtro pausa bitácora follow lines \
+                 filter pause"
+            }
+            Item::CopyTasks => {
+                "copia copias programada programadas sincronizar sincronización carpeta \
+                 periódica nocturna respaldo scheduled copy backup sync folder"
             }
             Item::Log => {
                 "registro registros log logs grabar grabación grabaciones asciinema cast \

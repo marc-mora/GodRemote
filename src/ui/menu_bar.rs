@@ -75,7 +75,7 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 48] = [
+const COMMANDS: [Command; 49] = [
     Command::NewSession,
     Command::TempConnect,
     Command::NewFolder,
@@ -116,6 +116,7 @@ const COMMANDS: [Command; 48] = [
     Command::Transfer,
     Command::Sync,
     Command::Shares,
+    Command::CopyTasks,
     Command::VaultLock,
     Command::VaultUnlock,
     Command::VaultContents,
@@ -235,6 +236,11 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             "carpetas_compartidas",
             "👥",
             mark!("Carpetas compartidas con compañeros"),
+        ),
+        Command::CopyTasks => (
+            "copias_programadas",
+            "🕘",
+            mark!("Copias programadas de carpetas"),
         ),
         Command::VaultLock => ("bloquear_baul", "🔒", mark!("Bloquear el baúl")),
         Command::VaultUnlock => ("desbloquear_baul", "🔓", mark!("Desbloquear el baúl…")),
