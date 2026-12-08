@@ -68,6 +68,7 @@ mod update_view;
 pub mod util;
 mod vault_lock_view;
 pub mod vault_view;
+pub mod watch_view;
 mod wol_view;
 mod workspaces_view;
 pub mod xwindows_view;
@@ -421,6 +422,11 @@ pub struct App {
     /// ventana y las pasadas en marcha.
     copy_tasks_window: Option<copy_tasks_view::CopyTasksWindow>,
     copy_runs: HashMap<uuid::Uuid, copy_tasks_view::CopyRun>,
+    /// Ficheros del servidor que se vigilan (véase `watch_view`): la lista,
+    /// su ventana y las miradas en marcha.
+    watched: crate::sftp::watch::Watchlist,
+    watch_window: Option<watch_view::WatchWindow>,
+    watch_runs: HashMap<uuid::Uuid, watch_view::WatchRun>,
     /// Visor de lo guardado en el baúl.
     vault_window: Option<vault_view::VaultWindow>,
     /// Última vez que el usuario tocó el teclado o el ratón.
@@ -731,6 +737,9 @@ impl App {
             dashboard_window: None,
             copy_tasks_window: None,
             copy_runs: HashMap::new(),
+            watched: crate::sftp::watch::Watchlist::load(&crate::paths::watched_file()),
+            watch_window: None,
+            watch_runs: HashMap::new(),
             vault_window: None,
             last_activity: Instant::now(),
             painted_at: Instant::now(),
@@ -2802,6 +2811,11 @@ impl App {
             Command::CopyTasks,
         );
         command(
+            tr("Ficheros vigilados"),
+            tr("avisar si cambia un fichero del servidor"),
+            Command::WatchedFiles,
+        );
+        command(
             tr("Nueva carpeta de inventario"),
             tr("Ansible, AWS, Azure, Google Cloud o Proxmox"),
             Command::NewInventory,
@@ -2959,6 +2973,7 @@ impl App {
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
             Command::CopyTasks => self.open_copy_tasks(),
+            Command::WatchedFiles => self.open_watched(),
             Command::NewInventory => {
                 self.inventory_action(inventory_view::Action::New(self.target_folder()));
             }
@@ -5730,6 +5745,7 @@ impl eframe::App for App {
         self.dashboard_ui(&ctx);
         self.copy_tasks_ui(&ctx);
         self.net_profiles_ui(&ctx);
+        self.watch_ui(&ctx);
         self.containers_ui(&ctx);
         self.diagnostics_ui(&ctx);
         self.sync_window_ui(&ctx);

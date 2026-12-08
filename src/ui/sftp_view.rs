@@ -252,6 +252,9 @@ pub struct Requests {
     /// Fichero que se ha pedido seguir («📜 Seguir»): la aplicación abre su
     /// ventana (véase [`files`]).
     pub follow: Option<FileRef>,
+    /// Fichero que se ha pedido vigilar («👁 Vigilar los cambios»): la
+    /// aplicación lo añade a los vigilados (véase [`files`]).
+    pub watch: Option<FileRef>,
     /// Dos ficheros que se han pedido comparar, el del panel izquierdo y el
     /// del derecho.
     pub compare: Option<(FileRef, FileRef)>,
@@ -412,6 +415,8 @@ enum MenuCmd {
     Transfer,
     /// Seguir el fichero en la ventana de «📜 Seguir».
     Follow,
+    /// Vigilar los cambios del fichero (véase `crate::sftp::watch`).
+    Watch,
     /// Comparar el fichero con el del otro panel.
     CompareFile,
     Edit,
@@ -765,6 +770,11 @@ fn file_list(
                             tr("🔍 Comparar con el otro panel…"),
                             MenuCmd::CompareFile,
                         );
+                        // Vigilar los cambios es de los ficheros de un
+                        // servidor por SFTP, no de los de este equipo.
+                        if menu.remote.is_some_and(|features| features.ssh) {
+                            item(ui, tr("👁 Vigilar los cambios…"), MenuCmd::Watch);
+                        }
                     }
                     let Some(features) = menu.remote else {
                         return;
@@ -2246,6 +2256,7 @@ impl SftpView {
             Some((_, MenuCmd::Transfer)) => self.transfer_from(place, selection),
             Some((name, MenuCmd::Follow)) => self.follow_file(place, &name),
             Some((name, MenuCmd::CompareFile)) => self.compare_file(place, &name),
+            Some((name, MenuCmd::Watch)) => self.watch_file(place, &name),
             Some((name, MenuCmd::Edit)) => self.edit_remote(&name),
             Some((name, MenuCmd::EditHere)) => {
                 self.edit_here = Some(join_remote(&self.remote.path, &name));

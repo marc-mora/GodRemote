@@ -14,6 +14,7 @@ pub mod follow;
 pub mod fs;
 pub mod schedule;
 pub mod sudo;
+pub mod watch;
 
 pub use copy::RemoteTarget;
 

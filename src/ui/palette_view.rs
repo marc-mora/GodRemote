@@ -73,6 +73,9 @@ pub enum Command {
     /// La ventana de las copias programadas de carpetas (véase
     /// `crate::sftp::schedule`).
     CopyTasks,
+    /// La ventana de los ficheros del servidor que se vigilan (véase
+    /// `crate::sftp::watch`).
+    WatchedFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

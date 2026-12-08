@@ -70,6 +70,16 @@ pub fn tunnels_file() -> PathBuf {
     data_dir().join("tunnels.json")
 }
 
+/// Ficheros del servidor que se vigilan (véase `crate::sftp::watch`).
+pub fn watched_file() -> PathBuf {
+    data_dir().join("vigilados.json")
+}
+
+/// Copias de los ficheros vigilados, para enseñar qué ha cambiado.
+pub fn watched_dir() -> PathBuf {
+    data_dir().join("vigilados")
+}
+
 pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }

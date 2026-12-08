@@ -699,6 +699,7 @@ impl App {
             Play(PathBuf),
             Folder,
             Containers,
+            Watched,
         }
         let rules = self
             .settings
@@ -747,6 +748,22 @@ impl App {
                 .clicked()
             {
                 chosen = Some(Chosen::Containers);
+            }
+            // Los ficheros vigilados no son cosa de un terminal, pero aquí
+            // es donde la gente busca las tareas que corren en segundo plano.
+            let vigilados = match self.watched.files.len() {
+                0 => tr("👁 Ficheros vigilados…").to_string(),
+                1 => tr("👁 Ficheros vigilados… (1)").to_string(),
+                n => trf!("👁 Ficheros vigilados… ({n})", n),
+            };
+            if ui
+                .button(vigilados)
+                .on_hover_text(tr(
+                    "Mirar cada cierto tiempo un fichero del servidor y avisar si cambia",
+                ))
+                .clicked()
+            {
+                chosen = Some(Chosen::Watched);
             }
             ui.separator();
             let label = if recording == Some(true) {
@@ -817,6 +834,7 @@ impl App {
             Some(Chosen::PickCast) => self.pick_cast(),
             Some(Chosen::Play(path)) => self.open_cast(&path),
             Some(Chosen::Containers) => self.open_containers_for_active_tab(),
+            Some(Chosen::Watched) => self.open_watched(),
             Some(Chosen::Folder) => {
                 let dir = self.settings.log.dir();
                 let _ = std::fs::create_dir_all(&dir);

@@ -99,6 +99,14 @@ impl SftpView {
         }
     }
 
+    /// «👁 Vigilar los cambios…»: la aplicación lo añade a los ficheros
+    /// vigilados de su equipo.
+    pub(super) fn watch_file(&mut self, place: Place, name: &str) {
+        if let Some(file) = self.file_ref(place, name) {
+            self.requests.watch = Some(file);
+        }
+    }
+
     /// «🔍 Comparar con el otro panel…»: se compara con el fichero marcado
     /// en el otro panel o, si no hay ninguno, con el del mismo nombre.
     pub(super) fn compare_file(&mut self, place: Place, name: &str) {
