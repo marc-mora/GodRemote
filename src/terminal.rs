@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::num::NonZeroU16;
 
 use anyhow::Result;
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, Event, EventFilter, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
 use tokio::sync::mpsc;
 
@@ -206,6 +207,29 @@ pub enum ConnState {
 const SCROLLBACK: usize = 10_000;
 /// Historial de un terminal que reproduce una grabación.
 const VIEWER_SCROLLBACK: usize = 2_000;
+
+/// Una medida de la rejilla (ancho o alto de celda) llevada a un número
+/// entero de píxeles de la pantalla, al menos uno.
+///
+/// Hace falta para que el texto no se mueva. egui coloca cada letra de un
+/// trozo de texto en un píxel entero contado desde donde empieza ese trozo,
+/// y el trozo entero se redondea también al píxel. Con una celda de ancho
+/// decimal, dos trozos que empiezan en columnas distintas redondean distinto
+/// y las mismas letras caen hasta un píxel más allá o más acá; como el
+/// pintado junta en un trozo las celdas seguidas del mismo color, al
+/// seleccionar (o al resaltar una palabra) los trozos se parten en otros y
+/// las letras de alrededor bailan. Con la celda en píxeles enteros, la
+/// columna `c` cae siempre en el mismo píxel, empiece donde empiece el trozo.
+fn whole_pixels(size: f32, pixels_per_point: f32) -> f32 {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    // `max` con un NaN se queda con el otro: una medida absurda da una celda
+    // de un píxel en vez de propagar el NaN a toda la rejilla.
+    (size * ppp).round().max(1.0) / ppp
+}
 
 fn indexed_color(i: u8, palette: &TermPalette) -> Color32 {
     match i {
@@ -1873,13 +1897,14 @@ impl TerminalView {
     /// en el hueco disponible (nunca mayor que el del tema).
     fn fitting_font_size(&self, ui: &egui::Ui, palette: &TermPalette, size: f32) -> f32 {
         let avail = ui.available_size();
+        let ppp = ui.ctx().pixels_per_point();
         let needed = |size: f32| -> Vec2 {
             let font = FontId::monospace(size);
             let (glyph_w, row_h) =
                 ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
             Vec2::new(
-                self.cols as f32 * (glyph_w + palette.letter_spacing).max(1.0),
-                self.rows as f32 * (row_h * palette.line_height).round().max(1.0),
+                self.cols as f32 * whole_pixels(glyph_w + palette.letter_spacing, ppp),
+                self.rows as f32 * whole_pixels(row_h * palette.line_height, ppp),
             ) + Vec2::splat(2.0 * palette.padding)
         };
         const SMALLEST: f32 = 4.0;
@@ -1920,13 +1945,19 @@ impl TerminalView {
         // su celda; si no, las columnas no cuadrarían.
         let per_cell = palette.letter_spacing != 0.0 || (glyph_w - narrow_w).abs() > 0.01;
         // El interlineado y la separación entre letras del tema agrandan la
-        // celda; el texto se centra verticalmente en ella.
-        let letter_spacing = palette.letter_spacing;
-        let cell_w = (glyph_w + letter_spacing).max(1.0);
-        let cell_h = (row_h * palette.line_height).round().max(1.0);
-        let text_dy = ((cell_h - row_h) / 2.0).round();
-        // Las imágenes se miden en píxeles de la pantalla.
+        // celda; el texto se centra verticalmente en ella. La celda cae en un
+        // número entero de píxeles de la pantalla (véase `whole_pixels`).
         let ppp = ui.ctx().pixels_per_point();
+        let letter_spacing = palette.letter_spacing;
+        let cell_w = whole_pixels(glyph_w + letter_spacing, ppp);
+        let cell_h = whole_pixels(row_h * palette.line_height, ppp);
+        let text_dy = ((cell_h - row_h) / 2.0).round_to_pixels(ppp);
+        // Lo que hay que sumar a cada letra de un trozo de texto para que
+        // avance exactamente una celda, ahora que la celda no es el avance
+        // de la fuente; sin esto el texto de un trozo largo se iría yendo de
+        // su columna.
+        let run_spacing = cell_w - glyph_w;
+        // Las imágenes se miden en píxeles de la pantalla.
         self.images_frame(ui.ctx(), cell_w * ppp, cell_h * ppp);
 
         let avail = ui.available_size();
@@ -1948,7 +1979,10 @@ impl TerminalView {
             (rect, response, cols, rows)
         };
 
-        let origin = rect.min + Vec2::splat(pad);
+        // El origen, también en un píxel entero: así la rejilla entera (los
+        // fondos, la selección, el cursor y las imágenes) cae donde la
+        // pantalla la puede pintar sin medios píxeles.
+        let origin = (rect.min + Vec2::splat(pad)).round_to_pixels(ppp);
         let cells = selection::Grid {
             origin,
             cell: Vec2::new(cell_w, cell_h),
@@ -2443,11 +2477,20 @@ impl TerminalView {
                 if let Some((start, color, text)) = run.take()
                     && !text.trim_end().is_empty()
                 {
-                    painter.text(
-                        Pos2::new(origin.x + start as f32 * cell_w, y + text_dy),
-                        Align2::LEFT_TOP,
+                    // Con el avance exacto de la celda, cada letra del trozo
+                    // cae en su columna y no en la que diga la fuente.
+                    let job = egui::text::LayoutJob::single_section(
                         text,
-                        font.clone(),
+                        egui::TextFormat {
+                            font_id: font.clone(),
+                            color,
+                            extra_letter_spacing: run_spacing,
+                            ..Default::default()
+                        },
+                    );
+                    painter.galley(
+                        Pos2::new(origin.x + start as f32 * cell_w, y + text_dy),
+                        painter.layout_job(job),
                         color,
                     );
                 }
@@ -2724,6 +2767,92 @@ impl Drop for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tamaños de letra de monoespaciadas de verdad (el avance de la «M»
+    /// casi nunca es un número redondo) y un par de casos límite.
+    const GLYPH_WIDTHS: &[f32] = &[4.8, 6.0, 7.37, 8.2651, 9.5, 11.1234, 14.0, 19.203];
+    const SCALES: &[f32] = &[1.0, 1.25, 1.5, 2.0];
+
+    /// Dónde cae en la pantalla la letra de la columna `col` cuando el trozo
+    /// de texto que la contiene empieza en la columna `start`, con el mismo
+    /// redondeo que hace egui: el trozo entero al píxel y, dentro del trozo,
+    /// cada letra al píxel contando desde donde empieza el trozo.
+    fn glyph_pixel(origin: f32, cell_w: f32, ppp: f32, start: u16, col: u16) -> f32 {
+        let run = ((origin + start as f32 * cell_w) * ppp).round();
+        let inside = ((col - start) as f32 * cell_w * ppp).round();
+        run + inside
+    }
+
+    #[test]
+    fn the_grid_falls_on_whole_pixels() {
+        for &ppp in SCALES {
+            for &glyph_w in GLYPH_WIDTHS {
+                // Con y sin la separación entre letras del tema.
+                for spacing in [0.0, 0.5, 1.0, 2.0, -0.5] {
+                    let cell_w = whole_pixels(glyph_w + spacing, ppp);
+                    let px = cell_w * ppp;
+                    assert!(
+                        (px - px.round()).abs() < 1e-3,
+                        "celda de {px} píxeles con avance {glyph_w}+{spacing} y escala {ppp}"
+                    );
+                    assert!(px >= 1.0, "celda de menos de un píxel: {px}");
+                    // El ajuste de cada letra no pasa de medio píxel.
+                    let extra = cell_w - (glyph_w + spacing);
+                    assert!(
+                        extra.abs() <= 0.5 / ppp + 1e-4,
+                        "ajuste de {extra} con avance {glyph_w}+{spacing} y escala {ppp}"
+                    );
+                }
+            }
+        }
+        // Casos absurdos: nunca una celda de cero o de NaN.
+        assert_eq!(whole_pixels(0.0, 1.0), 1.0);
+        assert_eq!(whole_pixels(-3.0, 2.0), 0.5);
+        assert_eq!(whole_pixels(f32::NAN, 2.0), 0.5);
+        assert_eq!(whole_pixels(10.0, 0.0), 10.0);
+        assert_eq!(whole_pixels(10.0, f32::NAN), 10.0);
+    }
+
+    #[test]
+    fn glyphs_do_not_move_when_runs_are_split() {
+        for &ppp in SCALES {
+            for &glyph_w in GLYPH_WIDTHS {
+                let cell_w = whole_pixels(glyph_w, ppp);
+                for raw in [0.0, 7.0, 12.3, 100.7] {
+                    let origin = raw.round_to_pixels(ppp);
+                    for col in 0..64u16 {
+                        // La columna pintada sola marca el sitio bueno.
+                        let alone = glyph_pixel(origin, cell_w, ppp, col, col);
+                        for start in 0..=col {
+                            assert_eq!(
+                                glyph_pixel(origin, cell_w, ppp, start, col),
+                                alone,
+                                "columna {col} en un trozo que empieza en {start} \
+                                 (avance {glyph_w}, escala {ppp}, origen {origin})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lo que pasaba antes: con la celda en un ancho decimal, la misma letra
+    /// se movía según dónde empezara su trozo. La prueba deja constancia de
+    /// que el redondeo de egui lo provoca de verdad.
+    #[test]
+    fn a_fractional_cell_does_move_them() {
+        let (cell_w, ppp, origin) = (8.2651_f32, 1.0, 0.0);
+        let moved = (0..64u16)
+            .filter(|&col| {
+                (0..=col).any(|start| {
+                    glyph_pixel(origin, cell_w, ppp, start, col)
+                        != glyph_pixel(origin, cell_w, ppp, col, col)
+                })
+            })
+            .count();
+        assert!(moved > 32, "solo se movían {moved} columnas de 64");
+    }
 
     #[test]
     fn key_sequences() {
