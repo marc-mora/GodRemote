@@ -579,7 +579,9 @@ impl App {
                     true,
                 );
             }
-            TreeAction::NewSession(Some(parent)) | TreeAction::NewFolder(Some(parent))
+            TreeAction::NewSession(Some(parent))
+            | TreeAction::NewFromList(Some(parent))
+            | TreeAction::NewFolder(Some(parent))
                 if inventory::is_closed(&self.tree, parent) =>
             {
                 self.notify(

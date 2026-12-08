@@ -22,6 +22,7 @@ pub mod folder_editor;
 pub mod follow_view;
 mod ftp_ui;
 pub mod history_view;
+mod hosts_bulk;
 mod inventory_view;
 mod keepalive_view;
 pub mod keepass_view;
@@ -309,6 +310,10 @@ enum TreeAction {
     Duplicate(Uuid),
     Delete(Uuid),
     NewSession(Option<Uuid>),
+    /// Crear varios equipos pegando una lista (véase `hosts_bulk`).
+    NewFromList(Option<Uuid>),
+    /// Copiar un equipo al portapapeles como orden `ssh`.
+    CopyAsSsh(Uuid),
     NewFolder(Option<Uuid>),
     RenameFolder(Uuid),
     /// Ejecutar una orden en los equipos de una carpeta.
@@ -358,6 +363,8 @@ pub struct App {
     editor: Option<SessionEditor>,
     /// Ficha de una conexión temporal (véase `temp_connect`).
     temp_connect: Option<temp_connect::TempConnect>,
+    /// Ventana de «Crear varios de una lista…» (véase `hosts_bulk`).
+    hosts_bulk: Option<hosts_bulk::BulkHosts>,
     folder_editor: Option<FolderEditor>,
     confirm_delete: Option<Uuid>,
     rdp_prompt: Option<RdpPrompt>,
@@ -676,6 +683,7 @@ impl App {
             filter: String::new(),
             editor: None,
             temp_connect: None,
+            hosts_bulk: None,
             folder_editor: None,
             confirm_delete: None,
             rdp_prompt: None,
@@ -1760,7 +1768,7 @@ impl App {
         }
     }
 
-    fn apply_tree_actions(&mut self, actions: Vec<TreeAction>) {
+    fn apply_tree_actions(&mut self, ctx: &egui::Context, actions: Vec<TreeAction>) {
         for action in actions {
             // Las carpetas compartidas son de solo lectura.
             let Some(action) = self.share_guard(action) else {
@@ -1824,6 +1832,10 @@ impl App {
                 }
                 TreeAction::Delete(id) => self.confirm_delete = Some(id),
                 TreeAction::NewSession(parent) => self.editor = Some(self.new_session(parent)),
+                TreeAction::NewFromList(parent) => {
+                    self.hosts_bulk = Some(hosts_bulk::BulkHosts::new(parent));
+                }
+                TreeAction::CopyAsSsh(id) => self.copy_as_ssh(ctx, id),
                 TreeAction::NewFolder(parent) => {
                     self.folder_editor = Some(FolderEditor::new(parent));
                 }
@@ -2115,6 +2127,7 @@ impl App {
                         actions.push(TreeAction::NewSession(None));
                         ui.close();
                     }
+                    hosts_bulk::menu_entry(ui, None, &mut actions);
                     if ui.button(tr("📁 Nueva carpeta")).clicked() {
                         actions.push(TreeAction::NewFolder(None));
                         ui.close();
@@ -2123,7 +2136,8 @@ impl App {
                     tags_view::new_view_entry(ui, &mut actions);
                 });
             });
-        self.apply_tree_actions(actions);
+        let ctx = ui.ctx().clone();
+        self.apply_tree_actions(&ctx, actions);
     }
 
     /// Pestañas (por índice) que forman el mosaico de la vista dividida.
@@ -5142,6 +5156,7 @@ fn session_row_in(
             actions.push(TreeAction::Duplicate(s.id));
             ui.close();
         }
+        hosts_bulk::copy_entry(ui, s, actions);
         tags_view::favorite_entry(ui, s, actions);
         tree_look_view::color_menu(ui, s.id, s.color, actions);
         move_menu(ui, s.id, folders, actions);
@@ -5192,6 +5207,7 @@ fn tree_ui(
                         actions.push(TreeAction::NewSession(Some(f.id)));
                         ui.close();
                     }
+                    hosts_bulk::menu_entry(ui, Some(f.id), actions);
                     if ui.button(tr("📁 Nueva subcarpeta")).clicked() {
                         actions.push(TreeAction::NewFolder(Some(f.id)));
                         ui.close();
@@ -5520,6 +5536,7 @@ impl eframe::App for App {
             }
         }
         self.temp_connect_ui(&ctx);
+        self.hosts_bulk_ui(&ctx);
         if let Some(win) = &mut self.keys_window
             && !win.show(&ctx)
         {

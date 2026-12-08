@@ -1,7 +1,7 @@
 //! Utilidades de presentación.
 
 use crate::i18n::tr;
-use crate::model::{AuthMethod, Protocol, Session};
+use crate::model::{AuthMethod, Protocol, Session, TunnelKind};
 use crate::{mark, trf};
 
 /// Colores listos para marcar pestañas (el primero, para producción). El
@@ -267,9 +267,22 @@ fn session_for(
     })
 }
 
+/// El mismo destino con el usuario indicado, para las líneas de una lista
+/// pegada que no lo traen (véase [`super::hosts_bulk`]). Solo tiene sentido
+/// con un destino al que le falta el usuario.
+pub(super) fn with_user(target: &str, user: &str) -> String {
+    let target = target.trim();
+    if is_ssh_command(target) {
+        // Una opción más al final de la orden, como `ssh host -l ana`.
+        format!("{target} -l {}", quote(user))
+    } else {
+        format!("{user}@{target}")
+    }
+}
+
 /// Lo que se ha pegado es una orden `ssh` (empieza por el programa `ssh` y
 /// lleva algo más detrás).
-fn is_ssh_command(input: &str) -> bool {
+pub(super) fn is_ssh_command(input: &str) -> bool {
     let Some(first) = input.split_whitespace().next() else {
         return false;
     };
@@ -634,6 +647,183 @@ fn build(out: Parsed, protocol: Protocol) -> Result<Quick, String> {
         session,
         jump,
         warnings,
+    })
+}
+
+// ----------------------------------------------------------------------
+// Lo contrario: un equipo del árbol escrito como orden `ssh`
+// ----------------------------------------------------------------------
+
+/// Un equipo del árbol escrito como orden `ssh`, para dejarla en el
+/// portapapeles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshCommand {
+    /// La orden, lista para copiar (`ssh -p 2222 -i ~/.ssh/clave ana@host`).
+    pub text: String,
+    /// Lo que la orden no lleva y hay que decir (la contraseña, las órdenes
+    /// al conectar, el proxy de salida…).
+    pub notes: Vec<String>,
+}
+
+/// Una palabra de la orden: entre comillas simples si lleva algo que una
+/// shell interpretaría. Los caracteres de control se quitan: la orden es
+/// una sola línea que se enseña y se copia (GodRemote no ejecuta nada).
+fn quote(word: &str) -> String {
+    let word: String = word.chars().filter(|c| !c.is_control()).collect();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@=,+~[]".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Cómo se escribe un salto en `-J`: `[usuario@]host[:puerto]` (igual que
+/// lo lee [`parse_target`], para que al pegarlo se encuentre el mismo
+/// equipo del árbol).
+fn hop_target(hop: &Session) -> String {
+    let user = if hop.username.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}@", hop.username.trim())
+    };
+    let host = bracket(hop.host.trim());
+    if hop.port == Protocol::Ssh.default_port() {
+        format!("{user}{host}")
+    } else {
+        format!("{user}{host}:{}", hop.port)
+    }
+}
+
+/// Una dirección IPv6 va entre corchetes para que su `:` no se tome por el
+/// del puerto.
+fn bracket(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Escribe un equipo del árbol como la orden `ssh` que llevaría al mismo
+/// sitio: es lo contrario de [`parse_quick_connect`], así que lo que sale de
+/// aquí, pegado allí, vuelve a dar el mismo equipo.
+///
+/// Nunca lleva la contraseña ni nada del baúl (solo la **ruta** de la clave,
+/// que es una ruta); lo que no cabe en una orden `ssh` se dice en
+/// [`SshCommand::notes`] en vez de copiar algo que engañe.
+pub fn ssh_command(session: &Session, tree: &crate::model::Tree) -> Result<SshCommand, String> {
+    if !session.protocol.is_ssh() {
+        return Err(trf!(
+            "Un equipo de {protocolo} no se puede escribir como una orden ssh: solo los de SSH y \
+             SFTP",
+            protocolo = tr(session.protocol.label())
+        ));
+    }
+    let host = session.host.trim();
+    if host.is_empty() {
+        return Err(tr("El equipo no tiene host: no hay orden que escribir").into());
+    }
+    let mut notes = vec![];
+    let mut words = vec!["ssh".to_string()];
+    if session.port != session.protocol.default_port() {
+        words.push("-p".into());
+        words.push(session.port.to_string());
+    }
+    if session.auth == AuthMethod::Key && !session.key_path.trim().is_empty() {
+        words.push("-i".into());
+        words.push(quote(session.key_path.trim()));
+    }
+    // Los saltos, en orden y con los que cada salto necesite a su vez.
+    match tree.jump_path(session) {
+        Ok(path) if !path.is_empty() => {
+            let hops: Vec<String> = path.iter().map(hop_target).collect();
+            if hops.len() > 1 {
+                notes.push(tr(
+                    "Al volver a pegarla, de los saltos encadenados solo se recupera el primero.",
+                )
+                .into());
+            }
+            words.push("-J".into());
+            words.push(quote(&hops.join(",")));
+        }
+        Ok(_) => {}
+        Err(e) => notes.push(trf!("Los saltos no van en la orden: {motivo}", motivo = e)),
+    }
+    if session.agent_forwarding {
+        words.push("-A".into());
+    }
+    if session.x11_forwarding {
+        words.push("-X".into());
+    }
+    for t in &session.tunnels {
+        let listen = if t.listen_host.trim().is_empty() {
+            t.listen_port.to_string()
+        } else {
+            format!("{}:{}", bracket(t.listen_host.trim()), t.listen_port)
+        };
+        let (option, value) = match t.kind {
+            TunnelKind::Local => (
+                "-L",
+                format!(
+                    "{listen}:{}:{}",
+                    bracket(t.target_host.trim()),
+                    t.target_port
+                ),
+            ),
+            TunnelKind::Remote => (
+                "-R",
+                format!(
+                    "{listen}:{}:{}",
+                    bracket(t.target_host.trim()),
+                    t.target_port
+                ),
+            ),
+            TunnelKind::Dynamic => ("-D", listen),
+        };
+        words.push(option.into());
+        words.push(quote(&value));
+    }
+    let user = session.username.trim();
+    let target = if user.is_empty() {
+        bracket(host)
+    } else {
+        format!("{user}@{}", bracket(host))
+    };
+    words.push(quote(&target));
+
+    // Lo que la orden no puede llevar.
+    if session.auth == AuthMethod::Password {
+        notes.push(tr("La orden no lleva la contraseña: se pide al conectar.").into());
+    }
+    if session.credential.is_some() || session.keepass.is_some() || session.bitwarden.is_some() {
+        notes.push(tr("Nada de lo guardado (baúl, KeePass, Bitwarden) va en la orden.").into());
+    }
+    if session.auth == AuthMethod::Key && session.key_path.trim().is_empty() {
+        notes.push(
+            tr("Su clave privada está pegada en el baúl, no en un fichero: la orden no la lleva.")
+                .into(),
+        );
+    }
+    if session.auth == AuthMethod::Agent {
+        notes.push(tr("Se conectará con las claves del agente SSH, como hace la orden.").into());
+    }
+    if !session.on_connect.trim().is_empty() {
+        notes.push(tr("Las órdenes que se envían al conectar no van en la orden.").into());
+    }
+    if session.protocol == Protocol::Sftp {
+        notes
+            .push(tr("Es un equipo de SFTP: la orden abre un terminal SSH al mismo sitio.").into());
+    }
+    if crate::proxy::proxy_for(host, session.bypass_proxy).is_some() {
+        notes.push(
+            tr("Este equipo sale por el proxy de los ajustes; la orden conecta directamente.")
+                .into(),
+        );
+    }
+    Ok(SshCommand {
+        text: words.join(" "),
+        notes,
     })
 }
 
@@ -1016,5 +1206,181 @@ mod tests {
 
     fn words(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Un equipo escrito como orden `ssh` y vuelto a leer: tiene que dar el
+    /// mismo sitio, el mismo usuario, el mismo puerto, la misma clave y el
+    /// mismo salto.
+    #[test]
+    fn a_host_copied_as_a_command_pastes_back_as_the_same_host() {
+        let mut tree = crate::model::Tree::default();
+        let bastion = Session {
+            name: "bastión".into(),
+            host: "bastion.example.org".into(),
+            port: 2022,
+            username: "ana".into(),
+            ..Default::default()
+        };
+        let bastion_id = bastion.id;
+        tree.upsert_session(None, bastion);
+
+        let base = Session {
+            protocol: Protocol::Ssh,
+            host: "web-01".into(),
+            port: 22,
+            username: "ana".into(),
+            ..Default::default()
+        };
+        let cases = vec![
+            base.clone(),
+            // Otro puerto.
+            Session {
+                port: 2222,
+                ..base.clone()
+            },
+            // Con clave en un fichero, y con una ruta con espacios.
+            Session {
+                auth: AuthMethod::Key,
+                key_path: "~/.ssh/clave".into(),
+                ..base.clone()
+            },
+            Session {
+                auth: AuthMethod::Key,
+                key_path: "/tmp/mi clave".into(),
+                port: 2222,
+                ..base.clone()
+            },
+            // Con salto.
+            Session {
+                jumps: vec![bastion_id],
+                ..base.clone()
+            },
+            // IPv6 y un usuario con punto.
+            Session {
+                host: "fe80::1".into(),
+                username: "ana.perez".into(),
+                port: 22022,
+                ..base.clone()
+            },
+            // SFTP (la orden abre SSH al mismo sitio).
+            Session {
+                protocol: Protocol::Sftp,
+                port: 2222,
+                ..base.clone()
+            },
+            // Con túneles, reenvíos y órdenes al conectar: no cambian el
+            // sitio al que se vuelve.
+            Session {
+                x11_forwarding: true,
+                agent_forwarding: true,
+                on_connect: "cd /var/log".into(),
+                tunnels: vec![crate::model::Tunnel::default()],
+                ..base.clone()
+            },
+        ];
+        for session in cases {
+            let command = ssh_command(&session, &tree).unwrap_or_else(|e| panic!("{e}"));
+            let mut back = parse_quick_connect(&command.text, session.protocol)
+                .unwrap_or_else(|e| panic!("{}: {e}", command.text));
+            back.resolve_jump(&tree);
+            assert!(
+                back.warnings.is_empty(),
+                "{}: {:?}",
+                command.text,
+                back.warnings
+            );
+            let got = &back.session;
+            assert_eq!(
+                (
+                    got.protocol,
+                    got.host.as_str(),
+                    got.port,
+                    got.username.as_str()
+                ),
+                (
+                    session.protocol,
+                    session.host.as_str(),
+                    session.port,
+                    session.username.as_str()
+                ),
+                "{}",
+                command.text
+            );
+            assert_eq!(got.key_path, session.key_path, "{}", command.text);
+            if session.auth == AuthMethod::Key && !session.key_path.is_empty() {
+                assert_eq!(got.auth, AuthMethod::Key, "{}", command.text);
+            }
+            assert_eq!(got.jumps, session.jumps, "{}", command.text);
+        }
+    }
+
+    #[test]
+    fn a_command_says_what_it_cannot_carry() {
+        let tree = crate::model::Tree::default();
+        let password = Session {
+            protocol: Protocol::Ssh,
+            host: "web-01".into(),
+            port: 22,
+            username: "ana".into(),
+            auth: AuthMethod::Password,
+            ..Default::default()
+        };
+        let command = ssh_command(&password, &tree).unwrap();
+        assert_eq!(command.text, "ssh ana@web-01");
+        assert!(
+            command.notes.iter().any(|n| n.contains("contraseña")),
+            "{:?}",
+            command.notes
+        );
+        // La contraseña, la passphrase y lo del baúl no salen nunca.
+        assert!(!command.text.contains("contraseña"));
+
+        // Una clave pegada en el baúl no es una ruta: se dice.
+        let pasted = Session {
+            auth: AuthMethod::Key,
+            key_credential: Some(uuid::Uuid::new_v4()),
+            ..password.clone()
+        };
+        let command = ssh_command(&pasted, &tree).unwrap();
+        assert!(!command.text.contains("-i"), "{}", command.text);
+        assert!(command.notes.iter().any(|n| n.contains("baúl")));
+
+        // Lo que no cabe en una orden ssh no se copia: se dice.
+        for protocol in [
+            Protocol::Rdp,
+            Protocol::Vnc,
+            Protocol::Telnet,
+            Protocol::Serial,
+        ] {
+            let other = Session {
+                protocol,
+                ..password.clone()
+            };
+            assert!(ssh_command(&other, &tree).is_err(), "{protocol:?}");
+        }
+        // Sin host tampoco hay nada que copiar.
+        let empty = Session {
+            host: String::new(),
+            ..password.clone()
+        };
+        assert!(ssh_command(&empty, &tree).is_err());
+    }
+
+    #[test]
+    fn the_words_of_a_command_are_quoted_when_needed() {
+        assert_eq!(quote("ana@host"), "ana@host");
+        assert_eq!(quote("~/.ssh/id_ed25519"), "~/.ssh/id_ed25519");
+        assert_eq!(quote("/tmp/mi clave"), "'/tmp/mi clave'");
+        assert_eq!(quote("a'b"), r"'a'\''b'");
+        // Un punto y coma no puede partir la orden, y los caracteres de
+        // control (un salto de línea) se quitan.
+        assert_eq!(quote("x;id"), "'x;id'");
+        assert_eq!(quote("x\nid"), "xid");
+        // Y lo entrecomillado se vuelve a leer tal cual.
+        for word in ["/tmp/mi clave", "a'b", "x;id", "ñandú"] {
+            let (back, cut, unclosed) = tokenize(&format!("ssh {}", quote(word)));
+            assert_eq!(back, words(&["ssh", word]), "{word}");
+            assert_eq!((cut, unclosed), (None, false), "{word}");
+        }
     }
 }
