@@ -72,9 +72,10 @@ zeroize = "1"
 # OpenGL, que falta en máquinas virtuales y servidores sin tarjeta gráfica.
 eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features"] }
 wgpu = { version = "30", default-features = false, features = ["dx12", "wgsl", "std", "parking_lot"] }
-# Para leer del registro de Windows si el sistema está en modo oscuro, y
-# DPAPI para desbloquear el baúl con el sistema.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_Security_Cryptography"] }
+# Para leer del registro de Windows si el sistema está en modo oscuro,
+# DPAPI para desbloquear el baúl con el sistema y el área de notificación
+# (con su ventana oculta) para los avisos del sistema operativo.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Windows Hello para desbloquear el baúl con el sistema (WinRT). Ya los
 # traen wgpu y russh: solo se activan más partes.
 windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }

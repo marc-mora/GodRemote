@@ -165,6 +165,8 @@ pub enum Item {
     Language,
     Startup,
     Protections,
+    SystemNotices,
+    CrashReports,
     Updates,
     Links,
     Themes,
@@ -196,10 +198,12 @@ pub enum Item {
 
 impl Item {
     /// Todos, en el orden en que se pintan dentro de su categoría.
-    pub const ALL: [Item; 30] = [
+    pub const ALL: [Item; 32] = [
         Item::Language,
         Item::Startup,
         Item::Protections,
+        Item::SystemNotices,
+        Item::CrashReports,
         Item::Updates,
         Item::Links,
         Item::Themes,
@@ -231,9 +235,13 @@ impl Item {
 
     pub fn category(self) -> Category {
         match self {
-            Item::Language | Item::Startup | Item::Protections | Item::Updates | Item::Links => {
-                Category::General
-            }
+            Item::Language
+            | Item::Startup
+            | Item::Protections
+            | Item::SystemNotices
+            | Item::CrashReports
+            | Item::Updates
+            | Item::Links => Category::General,
             Item::Themes | Item::TitleBar | Item::Tabs | Item::Tree => Category::Appearance,
             Item::LocalShell | Item::Integration | Item::Images => Category::Terminal,
             Item::Highlight => Category::Highlight,
@@ -280,6 +288,13 @@ impl Item {
                 mark!("Preguntar antes de pegar varias líneas en un terminal"),
                 mark!("Preguntar antes de cerrar pestañas con sesiones conectadas"),
             ],
+            Item::SystemNotices => &[
+                mark!("Avisos del sistema operativo"),
+                mark!("Avisar también fuera de la ventana, con el escritorio"),
+                mark!("Solo cuando la ventana de GodRemote no está delante"),
+                mark!("🔔 Probar el aviso"),
+            ],
+            Item::CrashReports => &[mark!("Informes de fallo"), mark!("📂 Abrir la carpeta")],
             Item::Updates => &[
                 mark!("Actualizaciones"),
                 mark!("Avisar cuando haya una versión nueva"),
@@ -412,6 +427,10 @@ impl Item {
                 .into_iter()
                 .map(|action| action.label())
                 .collect(),
+            Item::SystemNotices => crate::system_notice::Event::ALL
+                .into_iter()
+                .map(|event| event.label())
+                .collect(),
             _ => vec![],
         }
     }
@@ -428,6 +447,15 @@ impl Item {
             Item::Protections => {
                 "confirmar confirmación pegar pegado cerrar salir aviso seguridad confirm \
                  paste close quit exit warning safety"
+            }
+            Item::SystemNotices => {
+                "aviso avisos notificación notificaciones escritorio sistema operativo foco \
+                 campana notify-send burbuja globo notice notices notification desktop system \
+                 focus toast balloon"
+            }
+            Item::CrashReports => {
+                "informe informes fallo fallos caída cierre inesperado pánico error traza \
+                 depurar crash report panic backtrace diagnose"
             }
             Item::Updates => {
                 "actualizar actualización versión nueva novedades github update new version \

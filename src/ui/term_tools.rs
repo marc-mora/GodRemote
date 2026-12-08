@@ -252,6 +252,21 @@ fn describe_fired(tab: &str, fired: &Fired) -> (String, bool) {
     (text, false)
 }
 
+/// Texto del aviso del sistema al terminar una orden larga. Lo ve el
+/// escritorio: va sin la orden y sin nada de la salida.
+fn system_done_text(done: &Finished) -> String {
+    let time = human_duration(done.duration);
+    match (done.exact, done.exit_code) {
+        (true, Some(code)) if code != 0 => trf!(
+            "La orden ha terminado con error (código {code}) tras {time}",
+            code,
+            time
+        ),
+        (true, _) => trf!("La orden ha terminado tras {time}", time),
+        (false, _) => trf!("Parece que la orden ha terminado tras {time}", time),
+    }
+}
+
 /// Texto del aviso de fin de orden larga.
 fn describe_done(tab: &str, done: &Finished) -> String {
     let time = human_duration(done.duration);
@@ -346,6 +361,14 @@ impl App {
                     });
                 }
                 attention |= fired.bell;
+                // Al escritorio solo el nombre del disparador: la línea que
+                // lo hizo saltar es salida del servidor.
+                crate::system_notice::post(
+                    crate::system_notice::Event::Trigger,
+                    &tab.title,
+                    &trf!("Ha saltado el disparador «{nombre}»", nombre = fired.name),
+                    Some(tab.id),
+                );
                 notices.push((text, is_error));
             }
             for signal in std::mem::take(&mut term.signals) {
@@ -359,6 +382,12 @@ impl App {
                             bell,
                         });
                         attention |= bell;
+                        crate::system_notice::post(
+                            crate::system_notice::Event::CommandDone,
+                            &tab.title,
+                            &system_done_text(&done),
+                            Some(tab.id),
+                        );
                         notices.push((text, false));
                     }
                     Signal::CommandDone(_) => {}

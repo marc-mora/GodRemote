@@ -42,6 +42,8 @@ pub struct SettingsRequest {
     pub open_sync: bool,
     /// Abrir la ventana de carpetas compartidas con compañeros.
     pub open_shares: bool,
+    /// Abrir la ventana de los informes de fallo.
+    pub open_crashes: bool,
     /// Abrir la ventana de temas (tema, tema automático y letra).
     pub open_themes: bool,
     /// Arrancar el servidor X integrado y mostrar su pestaña.
@@ -409,6 +411,8 @@ impl SettingsWindow {
                 ui.strong(tr("Actualizaciones"));
                 super::update_view::settings_part(ui, settings);
             }
+            Item::SystemNotices => super::system_notice_view::settings_section(ui, settings),
+            Item::CrashReports => super::crash_view::settings_section(ui, request),
             Item::Links => super::launch_view::links_section(ui, settings, &mut self.links),
 
             // --- Apariencia -----------------------------------------------

@@ -8,6 +8,7 @@ pub mod browser_view;
 pub mod cast_view;
 pub(crate) mod chrome;
 mod containers_view;
+mod crash_view;
 mod credentials_view;
 pub mod dashboard_view;
 pub mod desktop_view;
@@ -41,6 +42,7 @@ pub mod sftp_view;
 mod share_view;
 mod status_bar;
 mod sync_view;
+mod system_notice_view;
 mod tab_strip;
 pub mod tags_view;
 pub mod term_integration_view;
@@ -445,6 +447,12 @@ pub struct App {
     /// Navegadores tunelizados abiertos, por equipo (véase
     /// [`crate::browser`]).
     browsers: HashMap<Uuid, browser_view::BrowserRun>,
+    /// Avisos del sistema operativo: lo que hay que recordar entre
+    /// fotogramas (véase `system_notice_view`).
+    os_notices: system_notice_view::NoticesUi,
+    /// Informes de las veces que GodRemote se cerró solo (véase
+    /// `crash_view`).
+    crashes: crash_view::CrashUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -576,6 +584,9 @@ impl App {
             std::env::var_os(probe::ENV).is_none(),
             waker.clone(),
         );
+        // Para que un aviso del escritorio que se pulse despierte a la
+        // ventana (véase `crate::system_notice`).
+        crate::system_notice::install(waker.clone());
         let xhost = crate::xhost::XHost::new(rt.handle().clone(), waker.clone());
         xhost.configure(settings.x_server.embedded, settings.x_server.listen_local);
         crate::xhost::install(xhost.clone());
@@ -693,6 +704,8 @@ impl App {
             diagnostics: Default::default(),
             detach: Default::default(),
             browsers: HashMap::new(),
+            os_notices: Default::default(),
+            crashes: Default::default(),
         }
     }
 
@@ -1957,6 +1970,7 @@ impl App {
                     let _ = crate::paths::open_url(crate::update_check::RELEASES_URL);
                 }
             }
+            self.crash_notice(ui);
             self.sync_status(ui);
             self.dashboard_status(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -5068,8 +5082,10 @@ impl eframe::App for App {
         self.keepass_poll(ui.ctx());
         self.bitwarden_poll(ui.ctx());
         self.os_unlock_poll(ui.ctx());
+        self.os_notices_poll(ui.ctx());
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();
+        self.crash_tick();
         self.sync_sftp_views();
         self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
@@ -5270,6 +5286,9 @@ impl eframe::App for App {
             if request.open_shares {
                 self.open_share_window();
             }
+            if request.open_crashes {
+                self.open_crashes();
+            }
             if let Some(folder) = request.open_folder {
                 let _ = std::fs::create_dir_all(&folder);
                 if let Err(e) = crate::paths::open_with_system(&folder) {
@@ -5321,6 +5340,7 @@ impl eframe::App for App {
             }
         }
         self.tunnels_window_ui(&ctx);
+        self.crash_window_ui(&ctx);
         self.term_tools_windows(&ctx);
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);

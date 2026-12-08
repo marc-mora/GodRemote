@@ -1280,6 +1280,10 @@ pub struct Settings {
     /// Marcar las pestañas de terminal con salida nueva sin ver.
     #[serde(rename = "avisar_actividad")]
     pub activity_notice: bool,
+    /// Avisos del sistema operativo (fuera de la ventana): qué avisa y
+    /// cuándo (véase [`crate::system_notice`]).
+    #[serde(rename = "avisos_sistema")]
+    pub system_notices: crate::system_notice::SystemNotices,
     /// Palabras resaltadas y enlaces en los terminales.
     #[serde(rename = "resaltado")]
     pub highlight: crate::highlight::Highlight,
@@ -1440,6 +1444,7 @@ impl Default for Settings {
             startup_workspace: None,
             editor: String::new(),
             activity_notice: true,
+            system_notices: Default::default(),
             highlight: Default::default(),
             x_server: Default::default(),
             proxy: Default::default(),
@@ -1819,6 +1824,15 @@ mod tests {
                 windows: true,
             },
             activity_notice: false,
+            system_notices: crate::system_notice::SystemNotices {
+                enabled: false,
+                only_unfocused: false,
+                command_done: false,
+                trigger: true,
+                check_failed: false,
+                transfer_done: true,
+                disconnected: false,
+            },
             highlight: crate::highlight::Highlight {
                 enabled: false,
                 links: false,

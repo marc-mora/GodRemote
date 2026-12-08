@@ -8,10 +8,15 @@ use godremote::render::{self, Backend};
 const ERRORS_ENV: &str = "GODREMOTE_RENDER_ERRORES";
 
 fn main() -> ExitCode {
-    // El idioma, antes que nada: lo que se enseñe antes del primer fotograma
+    // Antes que nada, el gancho que deja un informe si GodRemote se cierra
+    // solo (véase `godremote::crash`).
+    godremote::crash::install();
+
+    // El idioma, lo siguiente: lo que se enseñe antes del primer fotograma
     // (también el aviso de que no se puede abrir la ventana) ya sale en él.
     let settings = godremote::theme::Settings::load(&godremote::paths::settings_file());
     godremote::i18n::set(godremote::i18n::resolve(settings.language));
+    godremote::crash::panic_if_asked();
 
     // La línea de órdenes (destinos, --help…) y, si GodRemote ya está
     // abierto, pasarle a esa ventana los destinos. Un proceso relanzado

@@ -1989,8 +1989,10 @@ impl super::App {
             let waited = since.elapsed();
             if waited >= NEWS_DELAY {
                 window.news_since = None;
-                if let Some((text, bad)) = summarize(&std::mem::take(&mut window.news)) {
+                let news = std::mem::take(&mut window.news);
+                if let Some((text, bad)) = summarize(&news) {
                     self.notify(text, bad);
+                    super::system_notice_view::alerts_notice(&news);
                     // (La barra de estado ya está pintada: con la ventana
                     // cerrada, nada más pediría otro fotograma para verlo.)
                     ctx.request_repaint();
