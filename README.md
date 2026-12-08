@@ -787,6 +787,65 @@ En la ficha del equipo, el apartado **Encendido (Wake-on-LAN)** tiene un campo
   **Copiar todo** y **Guardar todo…** sacan el informe agrupado. De fábrica
   la vista sigue sin agrupar.
 
+### Crear varios equipos de una lista
+
+Clic derecho en el hueco libre del árbol (para la raíz) o en una carpeta →
+**➕ Crear varios de una lista…**. Arriba se pega la lista, **un equipo por
+línea**; cada línea puede ser:
+
+- `usuario@host:puerto` (el puerto, opcional), o un host a secas;
+- una **orden `ssh` entera**, tal cual se copia de otro sitio
+  (`ssh -p 2222 -i ~/.ssh/clave ana@web-01`, con `-J` para el salto): la lee
+  el mismo analizador que la conexión rápida, y **solo la lee, nunca la
+  ejecuta**;
+- una **fila de CSV**, separada por comas, puntos y comas o tabuladores. Si la
+  primera línea es una cabecera se entienden los nombres `nombre, host,
+  usuario, puerto, etiquetas, protocolo, clave, notas` (y sus equivalentes en
+  inglés); sin cabecera se supone ese mismo orden.
+
+Las líneas vacías y las que empiezan por `#` se saltan.
+
+Debajo se elige **lo común a todos**: *Carpeta*, *Protocolo*, *Usuario* (para
+las líneas que no lo traigan), *Autenticación*, *Etiquetas*, *Repetidos*
+(saltarlos o crearlos igual) y *Color para sus pestañas*. **Lo que traiga la
+línea manda sobre eso**: un `root@` en el host gana al usuario de la columna,
+y se avisa.
+
+La **vista previa** enseña, línea a línea, qué equipo saldría (`nombre ·
+PROTOCOLO · usuario@host:puerto`), qué no se ha entendido (en rojo), qué está
+ya en el árbol o repetido dentro de la propia lista (con el camino del que ya
+existe) y los avisos sueltos. Cada fila tiene su casilla y su 🗑 para quitarla.
+**No se crea nada hasta pulsar ➕ Crear N equipo(s)**; **Cancelar** cierra sin
+tocar el árbol.
+
+La lista pegada se acota: como mucho un millón de caracteres, 5000 líneas, 500
+equipos y 1000 caracteres por línea; lo que pase de ahí se deja fuera y se
+dice.
+
+### Copiar un equipo como orden ssh
+
+Clic derecho en un equipo → **📋 Copiar como orden ssh**. Deja en el
+portapapeles la orden que lleva a ese equipo, con lo que herede de su carpeta:
+puerto (`-p`) si no es el de siempre, fichero de clave (`-i`), salto (`-J`),
+reenvío del agente (`-A`), X11 (`-X`) y los túneles (`-L`, `-R`, `-D`).
+
+```
+ssh -p 2222 -i ~/.ssh/clave_produccion ana@10.0.0.1
+ssh -J ana@bastion.example.org root@interno
+```
+
+Es la operación inversa exacta de la conexión rápida: lo copiado se puede
+volver a pegar (en la conexión rápida o en la lista de arriba) y sale el mismo
+equipo.
+
+**Nunca lleva la contraseña ni nada del baúl** (ni de KeePass ni de
+Bitwarden), y lo dice al copiar; el *camino* del fichero de clave sí va,
+porque es una ruta. También avisa de lo que no cabe en una orden `ssh`: una
+clave pegada en el baúl, el agente SSH, las órdenes al conectar, los saltos
+encadenados (al volver a pegarla solo se recupera el primero) o el proxy de
+salida. Si el equipo no es de SSH ni de SFTP (RDP, VNC, Telnet, serie, FTP) no
+copia nada engañoso: avisa de que no se puede escribir como orden `ssh`.
+
 ### Árbol: arrastrar, colores y marcas
 
 - **Arrastrar**: un equipo o una carpeta se lleva con el ratón:
@@ -1055,6 +1114,32 @@ integrado, para el primer salto de una cadena y para los túneles del gestor.
   final de dominio (`.interno`) o un comienzo de dirección (`10.`).
 - Cada equipo puede pedir conexión directa en su ficha (Avanzado).
 - El nombre del equipo lo resuelve el proxy, no este equipo.
+
+### Perfiles de red
+
+Un **perfil de red** guarda en bloque lo que cambia según dónde estés: el
+**proxy de salida**, los **saltos por defecto** y el **agente SSH**. Se crean
+en **⚙ Ajustes → Conexiones → Perfiles de red → 🌐 Perfiles de red…** y se
+cambia de uno a otro en un clic, ahí o en el trocito `🌐` de la **barra de
+estado** (que solo aparece cuando hay algún perfil).
+
+- Lo que un equipo tenga en su **ficha** manda sobre el perfil, y lo que
+  herede de su **carpeta** también: el perfil solo rellena lo que nadie dice.
+  La ficha cuenta de dónde salen sus saltos, y los ajustes avisan cuando el
+  proxy lo pone un perfil.
+- Al cambiar de perfil, **las conexiones abiertas no se tocan**: vale para las
+  siguientes, y se dice.
+- La **contraseña del proxy** de cada perfil va al baúl, nunca al fichero de
+  ajustes.
+- Cada perfil puede llevarse una **vista guardada** al buscador del árbol,
+  para ver solo los equipos que hacen falta en ese sitio.
+- **Elegir el perfil solo** (apagado de fábrica): GodRemote mira la
+  configuración de *esta* máquina —sufijos DNS, nombre de la red inalámbrica y
+  si resuelven los nombres que indique cada perfil— y activa el que cuadre.
+  **No explora la red.** Lo que elijas a mano manda hasta que pidas
+  **🔄 Reconocer la red**.
+- Los perfiles se **sincronizan**; cuál está activo y si se detecta solo son
+  de cada equipo, porque dicen dónde está esa máquina.
 
 ### Servidor X integrado
 
@@ -2530,9 +2615,18 @@ con el mismo botón.
 ### Seguir un fichero del servidor
 
 Clic derecho en un fichero del explorador SFTP (en los **dos paneles**,
-también en el de este equipo) → **📜 Seguir**. Se abre **📜 Seguir ficheros**,
-que va enseñando lo que se le añade al fichero, con los colores de las reglas
-de resaltado del terminal (⚙ Ajustes → Resaltado y enlaces).
+también en el de este equipo) → **📜 Seguir**. Se abre **una pestaña**, como la
+de un terminal, que va enseñando lo que se le añade al fichero, con los
+colores de las reglas de resaltado del terminal (⚙ Ajustes → Resaltado y
+enlaces).
+
+**Cada fichero, su pestaña.** Se llama `fichero · equipo`, se renombra
+(**✏ Renombrar…**), se mueve de sitio, se desacopla en su propia ventana
+(**Desacoplar en una ventana**) y se cierra; **Ctrl+Mayús+Z** vuelve a abrir
+la última que se cerró. Pedir otra vez el mismo fichero del mismo equipo lleva
+a la pestaña que ya está abierta, no abre otra. Al cerrarla se corta su
+conexión. El punto de color dice cómo va: verde mientras se sigue, gris si se
+ha dejado de seguir, rojo si falló.
 
 Lleva un **filtro por texto** (solo se ven las líneas que lo contienen, sin
 distinguir mayúsculas ni tildes; al quitarlo vuelven todas, porque nada se
@@ -2540,8 +2634,13 @@ tira), **⏸ Pausa** / **▶ Seguir** (en pausa deja de moverse pero lo que lleg
 se sigue guardando, y dice cuántas líneas esperan), el recuento de líneas con
 su tope, **📋 Copiar** y **💾 Guardar…** (al portapapeles o a un fichero de
 este equipo, lo que se ve con el filtro puesto), **🗑 Vaciar** e **Ir al
-final**. Varios ficheros a la vez se eligen con las pestañitas de arriba;
-**✖ Dejar de seguir** cierra su conexión.
+final**. **✖ Dejar de seguir** (también en el menú de la pestaña) corta la
+lectura y deja a la vista lo recibido; **🔄 Reconectar** la retoma desde el
+final del fichero.
+
+Un fichero seguido **entra en los espacios de trabajo** y vuelve a abrirse al
+arrancar si está puesto reabrir las pestañas de la última vez; se vuelve a
+leer desde **el final del fichero**, no lo que había en pantalla.
 
 Se lee por SFTP desde el desplazamiento al que se había llegado, **sin
 ejecutar ninguna orden en el servidor**: la ruta viaja como argumento del
@@ -2565,7 +2664,8 @@ Dos caminos:
 - En **Comparar…** (carpetas), al elegir un fichero que está en los dos lados:
   **🔍 Ver las diferencias…**.
 
-**🔍 Comparar ficheros** los pone enfrentados, con los números de línea de
+Se abre **una pestaña** (como la de seguir: se renombra, se mueve y se
+desacopla en su ventana) que los pone enfrentados, con los números de línea de
 cada lado y las líneas marcadas por color (distintas, solo a la izquierda,
 solo a la derecha), y resume cuántas hay de cada clase. Desde ahí se copia de
 un lado al otro: **➡/⬅ Copiar el fichero entero…** (deja el destino con los
@@ -2578,6 +2678,10 @@ Los dos ficheros se leen con lo del editor integrado y sus mismos límites, y
 con los finales de línea ya normalizados: un fichero con CRLF y otro con LF
 **no salen enteros como distintos**; que estén escritos de forma distinta se
 dice aparte.
+
+Una comparación **no entra en los espacios de trabajo** ni se reabre al
+arrancar: son dos ficheros, cada uno con su equipo, y es una consulta del
+momento. Al guardar un espacio se dice cuáles se quedan fuera y por qué.
 
 ### Copias programadas de carpetas
 
@@ -4246,7 +4350,11 @@ recuperar; el resto de la configuración sigue intacta.
   vuelve; si lo sustituyen por otro **exactamente del mismo tamaño**, no hay
   forma de notarlo. Las líneas se cortan a 2000 caracteres y solo se guardan
   las últimas N (ajustable); lo que se vaya no se recupera. Lo recibido vive
-  en memoria: al cerrarlo se pierde si no se ha guardado.
+  en memoria: al cerrarlo se pierde si no se ha guardado. Su pestaña se marca
+  con actividad cuando llegan líneas, pero no tiene campana ni aviso del
+  escritorio como un terminal. Al reabrirla (al arrancar, desde un espacio de
+  trabajo o con `Ctrl+Mayús+Z`) se vuelve a leer el final del fichero, no lo
+  que había en pantalla.
 - **Comparar ficheros** hereda los límites del editor integrado: hasta 4 MB,
   nada de ficheros binarios ni con líneas de más de 20 000 caracteres (se dice
   por qué en vez de pintar basura). Compara línea a línea: no marca lo que
@@ -4254,7 +4362,10 @@ recuperar; el resto de la configuración sigue intacta.
   recortan (no hay desplazamiento horizontal ni ajuste de línea). Si los dos
   ficheros son grandes y distintos de arriba abajo, no se emparejan sus
   líneas: se enseñan enteros uno frente a otro, se dice, y entonces no se
-  puede copiar «este bloque» (sí el fichero entero).
+  puede copiar «este bloque» (sí el fichero entero). Su pestaña no entra en
+  los espacios de trabajo ni se reabre al arrancar, y `Ctrl+Mayús+Z` no la
+  recupera: son dos ficheros, cada uno con su equipo, y al volver a abrirla
+  habría que leerlos otra vez, con lo que podrían ya no ser los mismos.
 - **Copias programadas**: solo se ejecutan con GodRemote abierto; si al equipo
   le tocaba mientras estaba cerrado, la copia se hace al arrancar. Cada tarea
   no se solapa consigo misma, pero varias tareas pueden coincidir y no hay un

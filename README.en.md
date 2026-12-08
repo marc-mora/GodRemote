@@ -785,6 +785,66 @@ address** field (optional) and, if needed, the **Destination address** and the
   **Save all…** produce the grouped report. By default the view is still
   ungrouped.
 
+### Creating several hosts from a list
+
+Right-click the tree's empty space (for the root) or a folder → **➕ Create
+several from a list…**. The list is pasted at the top, **one host per line**;
+each line can be:
+
+- `user@host:port` (the port is optional), or a bare host;
+- a **whole `ssh` command**, just as it is copied from somewhere else
+  (`ssh -p 2222 -i ~/.ssh/key ana@web-01`, with `-J` for the jump host): it is
+  read by the same parser as quick connect, and **it is only read, never
+  run**;
+- a **CSV row**, separated by commas, semicolons or tabs. If the first line is
+  a header, the names `name, host, user, port, tags, protocol, key, notes` are
+  understood (and their Spanish equivalents); with no header, that same order
+  is assumed.
+
+Empty lines and lines starting with `#` are skipped.
+
+Below you pick **what is common to all of them**: *Folder*, *Protocol*, *User*
+(for the lines that do not bring one), *Authentication*, *Tags*, *Repeated*
+(skip them or create them anyway) and *Color for their tabs*. **Whatever the
+line brings wins over that**: a `root@` in the host beats the column's user,
+and it says so.
+
+The **preview** shows, line by line, which host would come out (`name ·
+PROTOCOL · user@host:port`), what was not understood (in red), what is already
+in the tree or repeated inside the list itself (with the path of the one that
+exists) and the odd warnings. Each row has its tick box and its 🗑 to remove
+it. **Nothing is created until you press ➕ Create N host(s)**; **Cancel**
+closes without touching the tree.
+
+The pasted list is bounded: at most a million characters, 5000 lines, 500
+hosts and 1000 characters per line; whatever goes beyond that is left out and
+it says so.
+
+### Copying a host as an ssh command
+
+Right-click a host → **📋 Copy as an ssh command**. It leaves on the clipboard
+the command that leads to that host, with whatever it inherits from its
+folder: port (`-p`) if it is not the usual one, key file (`-i`), jump host
+(`-J`), agent forwarding (`-A`), X11 (`-X`) and the tunnels (`-L`, `-R`,
+`-D`).
+
+```
+ssh -p 2222 -i ~/.ssh/production_key ana@10.0.0.1
+ssh -J ana@bastion.example.org root@internal
+```
+
+It is the exact inverse of quick connect: what is copied can be pasted back
+(into quick connect or into the list above) and the same host comes out.
+
+**It never carries the password or anything from the vault** (nor from KeePass
+or Bitwarden), and it says so when copying; the key file's *path* does go,
+because it is a path. It also warns about what does not fit in an `ssh`
+command: a key pasted into the vault, the SSH agent, the commands sent on
+connect, chained jump hosts (pasting it back only recovers the first one) or
+the outbound proxy. If the host is not SSH or SFTP (RDP, VNC, Telnet, serial,
+FTP) it copies nothing misleading: it says it cannot be written as an `ssh`
+command.
+
 ### Tree: drag, colors and marks
 
 - **Dragging**: a host or a folder can be carried with the mouse:
@@ -1053,6 +1113,34 @@ manager's tunnels.
   suffix (`.internal`) or an address prefix (`10.`).
 - Each host can ask for a direct connection in its settings (Advanced).
 - The host's name is resolved by the proxy, not by this computer.
+
+### Network profiles
+
+A **network profile** keeps as one block whatever changes depending on where
+you are: the **outbound proxy**, the **default jump hosts** and the **SSH
+agent**. They are created under **⚙ Settings → Connections → Network profiles
+→ 🌐 Network profiles…** and you switch between them in one click, there or in
+the `🌐` chip on the **status bar** (which only shows up once there is a
+profile).
+
+- What a host has in its **form** wins over the profile, and what it inherits
+  from its **folder** too: the profile only fills in what nobody states. The
+  form says where its jump hosts come from, and the settings warn when the
+  proxy is the profile's.
+- When you switch profiles, **open connections are left alone**: it applies to
+  the next ones, and it says so.
+- Each profile's **proxy password** goes to the vault, never to the settings
+  file.
+- A profile can carry a **saved view** into the tree's search box, to see only
+  the hosts that are needed in that place.
+- **Picking the profile by itself** (off by default): GodRemote looks at
+  *this* machine's configuration — DNS suffixes, the wireless network's name
+  and whether the names each profile states resolve — and activates the one
+  that fits. **It does not scan the network.** What you pick by hand wins
+  until you ask for **🔄 Recognize the network**.
+- Profiles are **synchronized**; which one is active and whether it is
+  detected by itself belong to each computer, because they say where that
+  machine is.
 
 ### Built-in X server
 
@@ -2509,9 +2597,17 @@ turns it off.
 ### Following a file on the server
 
 Right-click a file in the SFTP browser (in **both panes**, this computer's
-too) → **📜 Follow**. **📜 Follow files** opens and keeps showing whatever is
-appended to the file, with the colors of the terminal's highlighting rules
-(⚙ Settings → Highlighting and links).
+too) → **📜 Follow**. **A tab** opens, like a terminal's, and keeps showing
+whatever is appended to the file, with the colors of the terminal's
+highlighting rules (⚙ Settings → Highlighting and links).
+
+**One file, one tab.** It is called `file · host`, and it can be renamed
+(**✏ Rename…**), moved, pulled out into its own window (**Detach into a
+window**) and closed; **Ctrl+Shift+Z** reopens the last one that was closed.
+Asking for the same file of the same host again goes to the tab that is
+already open instead of opening another. Closing it cuts its connection. The
+colored dot says how it is going: green while following, grey once stopped on
+purpose, red if it failed.
 
 It has a **text filter** (only the lines containing it are shown, ignoring
 case and accents; removing it brings them all back, because nothing is thrown
@@ -2519,8 +2615,13 @@ away), **⏸ Pause** / **▶ Follow** (while paused it stops moving but what
 arrives is still kept, and it says how many lines are waiting), the line count
 with its cap, **📋 Copy** and **💾 Save…** (to the clipboard or to a file on
 this computer, whatever is visible with the filter on), **🗑 Clear** and **Go
-to the end**. Several files at once are picked with the little tabs at the top;
-**✖ Stop following** closes that connection.
+to the end**. **✖ Stop following** (also in the tab's menu) cuts the reading
+and leaves what had arrived in sight; **🔄 Reconnect** resumes it from the end
+of the file.
+
+A followed file **is kept in workspaces** and reopens on startup if reopening
+the last session's tabs is on; it is read again from **the end of the file**,
+not from what was on screen.
 
 It is read over SFTP from the offset it had reached, **without running any
 command on the server**: the path travels as an argument of the protocol and
@@ -2544,8 +2645,9 @@ Two ways in:
 - In **Compare…** (folders), picking a file that is on both sides: **🔍 See
   the differences…**.
 
-**🔍 Compare files** puts them side by side, with each side's line numbers and
-the lines marked by color (different, only on the left, only on the right),
+**A tab** opens (like the follow one: it can be renamed, moved and pulled out
+into its own window) and puts them side by side, with each side's line numbers
+and the lines marked by color (different, only on the left, only on the right),
 and sums up how many there are of each kind. From there you can copy from one
 side to the other: **➡/⬅ Copy the whole file…** (leaves the destination with
 the same bytes as the source) or, picking a differing line from the list,
@@ -2557,6 +2659,10 @@ Both files are read with the built-in editor's code and its same limits, and
 with line endings already normalized: a file with CRLF and another with LF
 **do not come out different from top to bottom**; that they are written
 differently is said separately.
+
+A comparison is **not kept in workspaces** and does not reopen on startup:
+they are two files, each with its own host, and it is a question of the
+moment. Saving a workspace says which tabs are left out and why.
 
 ### Scheduled folder copies
 
@@ -4222,7 +4328,10 @@ recovered; the rest of the configuration remains intact.
   same size**, there is no way to notice. Lines are cut at 2000 characters and
   only the last N are kept (adjustable); what goes is not recoverable. What
   has been received lives in memory: when you close it, it is lost unless it
-  was saved.
+  was saved. Its tab is marked with activity when lines arrive, but it has no
+  bell and no desktop notification like a terminal. When it is reopened (on
+  startup, from a workspace or with `Ctrl+Shift+Z`) the end of the file is
+  read again, not what was on screen.
 - **Comparing files** inherits the built-in editor's limits: up to 4 MB, no
   binary files and no lines longer than 20,000 characters (it says why instead
   of painting rubbish). It compares line by line: it does not mark what
@@ -4230,7 +4339,10 @@ recovered; the rest of the configuration remains intact.
   is no horizontal scrolling or wrapping). If both files are large and
   different from top to bottom, their lines are not paired up: they are shown
   whole, one against the other, it says so, and then "this block" cannot be
-  copied (the whole file can).
+  copied (the whole file can). Its tab is not kept in workspaces, does not
+  reopen on startup and `Ctrl+Shift+Z` does not bring it back: they are two
+  files, each with its own host, and reopening it would mean reading them
+  again, by which time they might no longer be the same.
 - **Scheduled copies** only run with GodRemote open; if a host's turn came
   while it was closed, the copy is made on start. A task does not overlap
   itself, but several tasks can coincide and there is no cap on simultaneous
