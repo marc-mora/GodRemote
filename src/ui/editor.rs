@@ -49,6 +49,11 @@ pub struct SessionEditor {
     /// Lo último que ha contestado el navegador tunelizado (al borrar su
     /// perfil).
     browser_note: Option<String>,
+    /// La clave privada, pegada en vez de en un fichero.
+    pasted: super::pasted_key::PastedKeyField,
+    /// Es la ficha de una conexión temporal: no se guarda en el árbol
+    /// (véase [`super::temp_connect`]).
+    pub(super) temporary: bool,
 }
 
 pub enum EditorResult {
@@ -166,6 +171,12 @@ pub(super) fn key_label(key: &KeyInfo) -> String {
     }
 }
 
+/// `true` si la sesión se autentica con una clave privada (de un fichero o
+/// pegada).
+fn uses_key(s: &Session) -> bool {
+    s.protocol.is_ssh() && s.auth == AuthMethod::Key
+}
+
 fn uses_password(s: &Session) -> bool {
     match s.protocol {
         Protocol::Rdp | Protocol::Vnc => true,
@@ -209,7 +220,17 @@ impl SessionEditor {
             new_credential: None,
             reuse: Default::default(),
             browser_note: None,
+            pasted: Default::default(),
+            temporary: false,
         }
+    }
+
+    /// Ficha de una conexión temporal: igual que la de un equipo nuevo,
+    /// pero no se guarda en ningún sitio (véase [`super::temp_connect`]).
+    pub fn temporary(session: Session) -> Self {
+        let mut editor = Self::build(session, true, None);
+        editor.temporary = true;
+        editor
     }
 
     pub fn show(
@@ -236,40 +257,7 @@ impl SessionEditor {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(max_height)
-                    .show(ui, |ui| {
-                        self.form(ui, tree, vault.as_ref());
-                        if let Some(name) = self.new_credential.take() {
-                            self.create_credential(&name, vault.as_mut());
-                        }
-                        if let Some((purpose, reused)) = self.reuse.apply(tree, vault.as_mut()) {
-                            self.use_reused(purpose, reused);
-                        }
-                        if self.session.protocol.uses_network() {
-                            self.jumps_ui(ui, tree);
-                            let inherited = tree.inherited(self.parent).keepalive;
-                            super::keepalive_view::host_section(
-                                ui,
-                                &mut self.session.keepalive,
-                                inherited.as_ref(),
-                            );
-                        }
-                        if self.session.protocol == Protocol::Ssh {
-                            self.advanced_ssh(ui);
-                            self.browser_section(ui);
-                        }
-                        if self.session.protocol.has_terminal() {
-                            self.terminal_look(ui, tree);
-                            if self.session.protocol == Protocol::Ssh && self.session.server_info {
-                                let inherited = tree.inherited(self.parent).server_bar;
-                                let s = &mut self.session;
-                                let bar = &mut s.server_bar;
-                                super::server_bar::host_section(ui, s.id, bar, inherited.as_ref());
-                            }
-                        } else {
-                            let (session, parent) = (&mut self.session, self.parent);
-                            super::tree_look_view::session_color_ui(ui, tree, session, parent);
-                        }
-                    });
+                    .show(ui, |ui| self.body(ui, tree, vault));
                 ui.add_space(6.0);
                 if let Some(err) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, err);
@@ -306,6 +294,48 @@ impl SessionEditor {
             result = EditorResult::Cancelled;
         }
         result
+    }
+
+    /// El cuerpo de la ficha, sin la ventana ni los botones: lo usan también
+    /// las conexiones temporales (véase [`super::temp_connect`]).
+    pub(super) fn body(&mut self, ui: &mut egui::Ui, tree: &mut Tree, vault: &mut Option<Vault>) {
+        self.form(ui, tree, vault.as_ref());
+        if let Some(name) = self.new_credential.take() {
+            self.create_credential(&name, vault.as_mut());
+        }
+        if let Some((purpose, reused)) = self.reuse.apply(tree, vault.as_mut()) {
+            self.use_reused(purpose, reused);
+        }
+        if self.session.protocol.uses_network() {
+            self.jumps_ui(ui, tree);
+            let inherited = tree.inherited(self.parent).keepalive;
+            super::keepalive_view::host_section(
+                ui,
+                &mut self.session.keepalive,
+                inherited.as_ref(),
+            );
+            if !self.temporary {
+                // Encender un equipo que no está en el árbol no tiene
+                // sentido: la entrada del menú es la de su ficha guardada.
+                super::wol_view::host_section(ui, &mut self.session.wol, FIELD_WIDTH);
+            }
+        }
+        if self.session.protocol == Protocol::Ssh {
+            self.advanced_ssh(ui);
+            self.browser_section(ui);
+        }
+        if self.session.protocol.has_terminal() {
+            self.terminal_look(ui, tree);
+            if self.session.protocol == Protocol::Ssh && self.session.server_info {
+                let inherited = tree.inherited(self.parent).server_bar;
+                let s = &mut self.session;
+                let bar = &mut s.server_bar;
+                super::server_bar::host_section(ui, s.id, bar, inherited.as_ref());
+            }
+        } else {
+            let (session, parent) = (&mut self.session, self.parent);
+            super::tree_look_view::session_color_ui(ui, tree, session, parent);
+        }
     }
 
     fn form(&mut self, ui: &mut egui::Ui, tree: &Tree, vault: Option<&Vault>) {
@@ -467,7 +497,12 @@ impl SessionEditor {
                                 .desired_width(FIELD_WIDTH),
                         );
                         self.reuse.copied_ui(ui, &self.password, FIELD_WIDTH);
-                        if vault.is_some() {
+                        if self.temporary {
+                            // No va al baúl: vale mientras dure la pestaña.
+                            ui.weak(tr(
+                                "Vale solo para esta conexión: se olvida al cerrar la pestaña.",
+                            ));
+                        } else if vault.is_some() {
                             ui.checkbox(&mut self.save_password, tr("Guardar en el baúl cifrado"));
                             if stored {
                                 ui.checkbox(
@@ -492,6 +527,11 @@ impl SessionEditor {
                 } else if s.protocol.is_ssh() && s.auth == AuthMethod::Key {
                     ui.label(tr("Clave privada"));
                     ui.vertical(|ui| {
+                        // Pegada en el baúl: se encarga ella de la clave y
+                        // de su passphrase.
+                        if self.pasted.ui(ui, s, vault, FIELD_WIDTH) {
+                            return;
+                        }
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut s.key_path)
@@ -555,7 +595,11 @@ impl SessionEditor {
                                 .desired_width(FIELD_WIDTH),
                         );
                         self.reuse.copied_ui(ui, &self.passphrase, FIELD_WIDTH);
-                        if vault.is_some() {
+                        if self.temporary {
+                            ui.weak(tr(
+                                "Vale solo para esta conexión: se olvida al cerrar la pestaña.",
+                            ));
+                        } else if vault.is_some() {
                             if stored {
                                 ui.checkbox(
                                     &mut self.forget_passphrase,
@@ -759,23 +803,27 @@ impl SessionEditor {
                     ui.end_row();
                 }
 
-                ui.label(tr("Carpeta"));
-                let folders = tree.folder_paths();
-                let current = self
-                    .parent
-                    .and_then(|id| folders.iter().find(|(fid, _)| *fid == id))
-                    .map(|(_, path)| path.clone())
-                    .unwrap_or_else(|| tr("(raíz)").into());
-                egui::ComboBox::from_id_salt("folder_picker")
-                    .selected_text(current)
-                    .width(FIELD_WIDTH)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.parent, None, tr("(raíz)"));
-                        for (id, path) in &folders {
-                            ui.selectable_value(&mut self.parent, Some(*id), path);
-                        }
-                    });
-                ui.end_row();
+                // Una conexión temporal no está en ninguna carpeta: la
+                // elige su botón «Guardar en el árbol…».
+                if !self.temporary {
+                    ui.label(tr("Carpeta"));
+                    let folders = tree.folder_paths();
+                    let current = self
+                        .parent
+                        .and_then(|id| folders.iter().find(|(fid, _)| *fid == id))
+                        .map(|(_, path)| path.clone())
+                        .unwrap_or_else(|| tr("(raíz)").into());
+                    egui::ComboBox::from_id_salt("folder_picker")
+                        .selected_text(current)
+                        .width(FIELD_WIDTH)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.parent, None, tr("(raíz)"));
+                            for (id, path) in &folders {
+                                ui.selectable_value(&mut self.parent, Some(*id), path);
+                            }
+                        });
+                    ui.end_row();
+                }
 
                 super::tags_view::session_rows(
                     ui,
@@ -1059,7 +1107,6 @@ impl SessionEditor {
             });
     }
 
-    /// Valida y guarda la sesión (y sus secretos en el baúl).
     /// «Guardar como credencial del baúl…»: crea la credencial con la
     /// contraseña (o la passphrase) escrita o la que ya tenía en el baúl, y
     /// el equipo pasa a usarla.
@@ -1128,8 +1175,33 @@ impl SessionEditor {
         }
     }
 
-    fn commit(&mut self, tree: &mut Tree, vault: &mut Option<Vault>) -> Result<(), String> {
+    /// Los secretos que se han escrito en la ficha (para una conexión
+    /// temporal, que no los guarda en el baúl: viven en memoria mientras
+    /// está abierta).
+    pub(super) fn typed_secrets(&self) -> crate::temporary::Secrets {
+        let pasted = self.pasted.pending();
+        crate::temporary::Secrets {
+            password: self.password.clone(),
+            passphrase: match pasted {
+                Some(p) if !p.passphrase.is_empty() => p.passphrase.to_string(),
+                _ => self.passphrase.clone(),
+            },
+            private_key: pasted.map(|p| p.text.to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// La sesión de la ficha lista para usarse: con el texto recortado, lo
+    /// que no corresponde al protocolo quitado y todo comprobado tal como se
+    /// va a conectar.
+    pub(super) fn normalized(&self, tree: &Tree) -> Result<Session, String> {
         let mut s = self.session.clone();
+        // Una clave recién pegada aún no es una credencial del baúl, pero ya
+        // es la clave de esta ficha: al guardarla se crea su credencial y,
+        // en una conexión temporal, se queda en memoria.
+        if self.pasted.pending().is_some() {
+            s.key_credential = None;
+            s.secrets = self.typed_secrets().held();
+        }
         s.name = s.name.trim().to_string();
         s.host = s.host.trim().to_string();
         s.username = s.username.trim().to_string();
@@ -1147,6 +1219,11 @@ impl SessionEditor {
             s.tmux = None;
             s.server_bar = None;
             s.browser_url.clear();
+        }
+        // Una clave pegada es de la autenticación con clave privada: con
+        // otra, no se usa (y su hueco en el baúl es el de la credencial).
+        if !uses_key(&s) {
+            s.key_credential = None;
         }
         // La página de inicio del navegador: solo http y https.
         s.browser_url = crate::browser::check_url(&s.browser_url)?;
@@ -1171,11 +1248,34 @@ impl SessionEditor {
         let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
         super::keepass_view::commit(&mut s, own_auth)?;
         super::bitwarden_view::commit(&mut s, own_auth)?;
+        Ok(s)
+    }
+
+    /// Valida y guarda la sesión (y sus secretos en el baúl).
+    pub(super) fn commit(
+        &mut self,
+        tree: &mut Tree,
+        vault: &mut Option<Vault>,
+    ) -> Result<(), String> {
+        let mut s = self.normalized(tree)?;
+        // La clave recién pegada se guarda en el baúl como credencial, y el
+        // equipo pasa a usarla: un equipo del árbol no lleva secretos en
+        // memoria (eso es de las conexiones temporales).
+        if uses_key(&s) {
+            self.pasted.commit(&mut s, vault.as_mut())?;
+        }
+        s.secrets = None;
+        let resolved = tree.resolve(&s, self.parent);
+        let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
         // Lo que sale de KeePass, de Bitwarden o de una credencial guardada
-        // no se guarda (ni se conserva) en el baúl como propio del equipo.
-        // (Las claves propias: con una credencial, `password_key` es la de
-        // la credencial, que la ficha no toca nunca.)
-        let in_vault = s.keepass.is_none() && s.bitwarden.is_none() && s.credential.is_none();
+        // (contraseña o clave pegada) no se guarda (ni se conserva) en el
+        // baúl como propio del equipo. (Las claves propias: con una
+        // credencial, `password_key` es la de la credencial, que la ficha no
+        // toca nunca.)
+        let in_vault = s.keepass.is_none()
+            && s.bitwarden.is_none()
+            && s.credential.is_none()
+            && s.key_credential.is_none();
 
         if let Some(vault) = vault {
             let with_password = uses_password(&s) && own_auth && in_vault;
@@ -1185,11 +1285,10 @@ impl SessionEditor {
                 } else if self.forget_password || !with_password {
                     vault.remove(&s.own_password_key())?;
                 }
-                let uses_key =
-                    s.protocol.is_ssh() && s.auth == AuthMethod::Key && own_auth && in_vault;
-                if uses_key && !self.passphrase.is_empty() {
+                let with_passphrase = uses_key(&s) && own_auth && in_vault;
+                if with_passphrase && !self.passphrase.is_empty() {
                     vault.set(&s.own_passphrase_key(), &self.passphrase)?;
-                } else if self.forget_passphrase || !uses_key {
+                } else if self.forget_passphrase || !with_passphrase {
                     vault.remove(&s.own_passphrase_key())?;
                 }
                 Ok(())

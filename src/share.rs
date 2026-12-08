@@ -172,8 +172,10 @@ fn disarm(session: &mut Session) -> bool {
         // equipo suyo, o una de su organización) y entregaría su contraseña
         // al equipo que diga quien publica.
         || session.bitwarden.is_some()
-        // Lo mismo una credencial guardada del baúl de quien lo recibe.
+        // Lo mismo una credencial guardada del baúl de quien lo recibe (su
+        // contraseña o su clave privada pegada).
         || session.credential.is_some()
+        || session.key_credential.is_some()
         // Ejecutaría tmux al conectar.
         || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off)
         // Abriría en el navegador una dirección puesta por otro.
@@ -183,7 +185,11 @@ fn disarm(session: &mut Session) -> bool {
     session.keepass = None;
     session.bitwarden = None;
     session.credential = None;
+    session.key_credential = None;
     session.tmux = None;
+    // Una conexión temporal no se publica ni se acepta: no es del árbol.
+    session.temporary = false;
+    session.secrets = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;
     session.tunnels.clear();
@@ -281,6 +287,23 @@ fn clean_session(session: &mut Session) -> bool {
     crate::sftp::bookmarks::sanitize(&mut session.bookmarks);
     // Usar sudo en un equipo lo decide cada uno: ni se publica ni se acepta.
     session.containers_sudo = false;
+    // La dirección MAC sí viaja: es un dato del equipo, igual que su nombre,
+    // útil para todo el equipo de trabajo, y el paquete de encendido solo
+    // sale cuando quien lo recibe lo pide en el menú. Lo que no viaja es a
+    // dónde mandarlo: con una dirección puesta por otro, GodRemote mandaría
+    // un paquete a donde él diga. Queda la difusión de la red local.
+    if let Some(wol) = &mut session.wol {
+        single_line(&mut wol.mac, MAX_NAME);
+        wol.broadcast.clear();
+        wol.port = 0;
+        wol.clean();
+        if wol.validate().is_err() {
+            session.wol = None;
+        }
+    }
+    if session.wol.as_ref().is_some_and(crate::wol::Wol::is_empty) {
+        session.wol = None;
+    }
     // (La página de inicio del navegador se borra en `disarm`: haría que
     // GodRemote abriera una dirección puesta por otro.)
     // Y no avisar antes de enviar una contraseña de FTP sin cifrar, también.
@@ -2131,5 +2154,95 @@ mod tests {
                     .starts_with(crate::credentials::PREFIX)
             );
         }
+    }
+
+    #[test]
+    fn pasted_keys_neither_travel_nor_are_accepted() {
+        let credential = Some(Uuid::new_v4());
+        // Al publicar: la clave pegada es del baúl de quien la tiene.
+        let mut tree = Tree::default();
+        let team = tree.add_folder(None, "Equipo");
+        let mut web = host("web");
+        web.auth = AuthMethod::Key;
+        web.key_credential = credential;
+        tree.upsert_session(Some(team), web.clone());
+        let export = export(&tree, team).unwrap().unwrap();
+        assert_eq!(export.report.disarmed, 1);
+        assert!(find(&export.folder, "web").key_credential.is_none());
+        let text = serde_json::to_string(&export.folder).unwrap();
+        assert!(!text.contains("clave_credencial"), "{text}");
+        assert_eq!(tree.session(web.id).unwrap().key_credential, credential);
+
+        // Al recibir: apuntaría al baúl de quien se suscribe.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trampa.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut thief = host("ladron");
+        thief.auth = AuthMethod::Key;
+        thief.key_credential = credential;
+        forge(
+            &path,
+            &published(folder("Trampa", vec![Node::Session(thief)])),
+        );
+        let fetched = fetch(&path, &mut keys).unwrap();
+        assert_eq!(fetched.report.disarmed, 1);
+        let ladron = find(&fetched.published.folder, "ladron");
+        assert!(ladron.key_credential.is_none());
+        assert!(
+            !ladron
+                .passphrase_key()
+                .starts_with(crate::credentials::PREFIX)
+        );
+    }
+
+    #[test]
+    fn the_mac_travels_but_not_where_to_send_the_packet() {
+        let wol = |broadcast: &str| {
+            Some(crate::wol::Wol {
+                mac: "00-11-22-AA-BB-CC".into(),
+                broadcast: broadcast.into(),
+                port: 1234,
+            })
+        };
+        let mut tree = Tree::default();
+        let team = tree.add_folder(None, "Equipo");
+        let mut web = host("web");
+        web.wol = wol("10.0.0.255");
+        let mut db = host("db");
+        // Una MAC que no vale no viaja.
+        db.wol = Some(crate::wol::Wol {
+            mac: "no es una mac".into(),
+            ..Default::default()
+        });
+        tree.upsert_session(Some(team), web.clone());
+        tree.upsert_session(Some(team), db.clone());
+        let export = export(&tree, team).unwrap().unwrap();
+        // La MAC sí (normalizada); el destino y el puerto, no: queda la
+        // difusión de la red local de quien lo recibe.
+        let sent = find(&export.folder, "web").wol.clone().unwrap();
+        assert_eq!(sent.mac, "00:11:22:aa:bb:cc");
+        assert!(sent.broadcast.is_empty() && sent.port == 0);
+        assert_eq!(sent.target(), "255.255.255.255:9");
+        assert!(find(&export.folder, "db").wol.is_none());
+        // Y mandar un paquete no es «desarmar» nada: nadie lo manda solo.
+        assert_eq!(export.report.disarmed, 0);
+
+        // Al recibir, lo mismo: el destino que venga se descarta.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mac.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut thief = host("ladron");
+        thief.wol = wol("8.8.8.8");
+        forge(
+            &path,
+            &published(folder("Equipo", vec![Node::Session(thief)])),
+        );
+        let fetched = fetch(&path, &mut keys).unwrap();
+        let received = find(&fetched.published.folder, "ladron")
+            .wol
+            .clone()
+            .unwrap();
+        assert_eq!(received.mac, "00:11:22:aa:bb:cc");
+        assert_eq!(received.target(), "255.255.255.255:9");
     }
 }

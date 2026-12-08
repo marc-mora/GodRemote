@@ -67,8 +67,7 @@ fn prompter(answer: Option<&'static str>) -> (Prompter, Asked) {
 fn creds(vault: &Vault, session: &Session) -> Credentials {
     Credentials {
         passphrase: vault.get(&session.passphrase_key()).map(str::to_string),
-        password: None,
-        totp: None,
+        ..Default::default()
     }
 }
 

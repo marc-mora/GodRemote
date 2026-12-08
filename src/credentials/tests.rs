@@ -252,4 +252,192 @@ fn json_names_and_old_files() {
     let old: Session = serde_json::from_str(r#"{"name":"viejo","host":"h"}"#).unwrap();
     assert_eq!(old.credential, None);
     assert!(!serde_json::to_string(&old).unwrap().contains("credencial"));
+
+    // Y lo mismo con la clave privada pegada.
+    let key = Uuid::new_v4();
+    let session = Session {
+        key_credential: Some(key),
+        ..Default::default()
+    };
+    let text = serde_json::to_string(&session).unwrap();
+    assert!(
+        text.contains(&format!(r#""clave_credencial":"{key}""#)),
+        "{text}"
+    );
+    assert_eq!(old.key_credential, None);
+    assert!(
+        !serde_json::to_string(&old)
+            .unwrap()
+            .contains("clave_credencial")
+    );
+}
+
+/// El texto de una clave privada de prueba (Ed25519), con passphrase o sin
+/// ella.
+fn key_text(passphrase: Option<&str>) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let key = crate::keys::generate(
+        dir.path(),
+        "id",
+        crate::keys::KeyAlgorithm::Ed25519,
+        "yo@pc",
+        passphrase,
+    )
+    .unwrap();
+    std::fs::read_to_string(&key.path).unwrap()
+}
+
+#[test]
+fn a_pasted_private_key_is_a_credential_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = vault(&dir);
+    // Con passphrase: se guardan las dos cosas, y la passphrase se
+    // comprueba antes de guardarla.
+    let text = key_text(Some("frase"));
+    assert!(create_key(&mut v, "cifrada", &text, "mala").is_err());
+    assert!(create_key(&mut v, "cifrada", &text, "").is_err());
+    assert!(create_key(&mut v, "cifrada", "no soy una clave", "").is_err());
+    let (enc, info) = create_key(&mut v, " cifrada ", &text, "frase").unwrap();
+    assert_eq!(info.algorithm, "ssh-ed25519");
+    assert!(info.encrypted);
+    assert_eq!(private_key(&v, enc), Some(text.as_str()));
+    assert_eq!(secret(&v, enc), Some("frase"));
+    assert!(has_secret(&v, enc));
+    let credential = get(&v, enc).unwrap();
+    assert!(credential.private_key);
+    assert_eq!(credential.name, "cifrada");
+
+    // Sin passphrase: la credencial no tiene secreto y, aun así, existe.
+    let plain_text = key_text(None);
+    let (plain, _) = create_key(&mut v, "sin passphrase", &plain_text, "").unwrap();
+    assert!(get(&v, plain).unwrap().private_key);
+    assert_eq!(secret(&v, plain), None);
+    assert!(!has_secret(&v, plain));
+
+    // Las dos salen entre las claves, y ninguna entre las contraseñas.
+    let password = create(&mut v, "contraseña", "", "x").unwrap();
+    let listed = keys(&v);
+    let names: Vec<&str> = listed.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["cifrada", "sin passphrase"]);
+    assert_eq!(list(&v).len(), 3);
+    assert!(!get(&v, password).unwrap().private_key);
+
+    // Va cifrada en el baúl, como todo lo demás.
+    drop(v);
+    let raw = std::fs::read_to_string(dir.path().join("vault.json")).unwrap();
+    assert!(!raw.contains("BEGIN OPENSSH PRIVATE KEY"), "clave en claro");
+    assert!(!raw.contains("frase"));
+    let mut v = Vault::unlock(&dir.path().join("vault.json"), "maestra").unwrap();
+    assert_eq!(private_key(&v, enc), Some(text.as_str()));
+
+    // Cambiarla: la clave nueva y su passphrase se comprueban juntas.
+    let other = key_text(Some("otra frase"));
+    let change = |text: Option<&'static str>, secret: Option<&'static str>| Change {
+        private_key: text,
+        secret,
+        ..Default::default()
+    };
+    assert!(update(&mut v, enc, change(Some("basura"), None)).is_err());
+    // La clave nueva con la passphrase vieja no se abre.
+    let leaked: &'static str = Box::leak(other.clone().into_boxed_str());
+    assert!(update(&mut v, enc, change(Some(leaked), None)).is_err());
+    update(&mut v, enc, change(Some(leaked), Some("otra frase"))).unwrap();
+    assert_eq!(private_key(&v, enc), Some(other.as_str()));
+    assert_eq!(secret(&v, enc), Some("otra frase"));
+    // Y una clave sin passphrase puede quedarse sin ella.
+    let plain_leaked: &'static str = Box::leak(plain_text.clone().into_boxed_str());
+    update(
+        &mut v,
+        enc,
+        Change {
+            private_key: Some(plain_leaked),
+            secret: None,
+            forget_secret: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(secret(&v, enc), None);
+    assert!(get(&v, enc).unwrap().private_key);
+    // A una credencial de contraseña no se le puede poner una clave, ni
+    // dejarla sin secreto.
+    assert!(update(&mut v, password, change(Some(plain_leaked), None)).is_err());
+    assert!(
+        update(
+            &mut v,
+            password,
+            Change {
+                forget_secret: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // Borrarla se lo lleva todo.
+    delete(&mut v, enc).unwrap();
+    assert!(get(&v, enc).is_none() && private_key(&v, enc).is_none());
+}
+
+#[test]
+fn old_vaults_load_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.json");
+    // Un baúl como los de antes: credenciales con un solo secreto.
+    let mut v = Vault::create(&path, "maestra").unwrap();
+    let id = create(&mut v, "root producción", "root", "s3cr3to").unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    drop(v);
+
+    // Se lee igual que siempre, sin clave privada y sin tocar el fichero.
+    let v = Vault::unlock(&path, "maestra").unwrap();
+    let credential = get(&v, id).unwrap();
+    assert_eq!(credential.name, "root producción");
+    assert_eq!(credential.username, "root");
+    assert!(!credential.private_key);
+    assert_eq!(secret(&v, id), Some("s3cr3to"));
+    assert!(private_key(&v, id).is_none());
+    assert!(keys(&v).is_empty());
+    assert_eq!(list(&v).len(), 1);
+    drop(v);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn hosts_with_a_pasted_key_are_counted_and_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = vault(&dir);
+    let (id, _) = create_key(&mut v, "clave", &key_text(None), "").unwrap();
+    let mut tree = Tree::default();
+    let web = Session {
+        name: "web".into(),
+        host: "web".into(),
+        username: "ana".into(),
+        auth: AuthMethod::Key,
+        key_credential: Some(id),
+        ..Default::default()
+    };
+    let db = Session {
+        id: Uuid::new_v4(),
+        name: "bbdd".into(),
+        ..web.clone()
+    };
+    tree.insert(None, Node::Session(web.clone()));
+    tree.insert(None, Node::Session(db.clone()));
+    // La misma clave en dos equipos: los dos la usan.
+    let found = users_of(&tree, id);
+    let who: Vec<&str> = found.iter().map(|u| u.path.as_str()).collect();
+    assert_eq!(who, ["bbdd", "web"]);
+    // Su passphrase es la de la credencial (aunque no tenga).
+    assert_eq!(web.passphrase_key(), secret_key(id));
+    // Y la ficha vale sin ruta de fichero.
+    assert_eq!(web.validate(), Ok(()));
+
+    // Al borrarla, los equipos se quedan sin ella.
+    delete(&mut v, id).unwrap();
+    assert_eq!(forget_references(&mut tree, id), 2);
+    assert_eq!(tree.session(web.id).unwrap().key_credential, None);
+    assert!(users_of(&tree, id).is_empty());
+    // Y entonces la ficha pide la clave.
+    assert!(tree.session(web.id).unwrap().validate().is_err());
 }

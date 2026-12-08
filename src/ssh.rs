@@ -184,6 +184,10 @@ impl Prompter {
 pub struct Credentials {
     pub password: Option<String>,
     pub passphrase: Option<String>,
+    /// Texto de la clave privada, cuando no está en un fichero: la de una
+    /// credencial del baúl (clave pegada) o la de una conexión temporal. Se
+    /// usa en memoria: no se escribe en ningún sitio.
+    pub private_key: Option<String>,
     /// Generador de códigos TOTP con el que contestar solo cuando el
     /// servidor pida un código de verificación (segundo factor).
     pub totp: Option<Totp>,
@@ -824,7 +828,16 @@ pub async fn authenticate(
     };
     let outcome = match session.auth {
         AuthMethod::Password => auth_password(handle, &mut asker, &mut to_save).await?,
-        AuthMethod::Key => auth_key(handle, &mut asker, creds.passphrase, &mut to_save).await?,
+        AuthMethod::Key => {
+            auth_key(
+                handle,
+                &mut asker,
+                creds.passphrase,
+                creds.private_key,
+                &mut to_save,
+            )
+            .await?
+        }
         AuthMethod::Agent => auth_agent(handle, &mut asker).await?,
     };
     // El servidor dio por bueno el primer paso y exige otro más.
@@ -1010,7 +1023,7 @@ async fn auth_password(
                 };
                 // (Lo que se teclea no cambia una credencial guardada: esa
                 // se cambia en el baúl.)
-                let can_save = asker.session.credential.is_none();
+                let can_save = asker.session.can_save_secrets();
                 match asker
                     .prompter
                     .secret(tr("Autenticación SSH"), &msg, false, can_save)
@@ -1097,7 +1110,7 @@ async fn second_factor(
                     } else {
                         trf!("Contraseña incorrecta. Contraseña para {target}", target)
                     };
-                    let can_save = asker.session.credential.is_none();
+                    let can_save = asker.session.can_save_secrets();
                     match asker
                         .prompter
                         .secret(tr("Autenticación SSH"), &msg, false, can_save)
@@ -1256,16 +1269,6 @@ async fn keyboard_interactive(
     })
 }
 
-fn key_is_encrypted(text: &str) -> bool {
-    if let Ok(key) = PrivateKey::from_openssh(text) {
-        return key.is_encrypted();
-    }
-    text.contains("ENCRYPTED")
-        || text
-            .lines()
-            .any(|l| l.starts_with("Encryption:") && !l.contains("none"))
-}
-
 /// Firma con una clave privada local lo que russh pide firmar al presentar
 /// un certificado. Se usa en lugar de `authenticate_openssh_cert` porque este
 /// no deja elegir el algoritmo de firma de las claves RSA: anuncia `ssh-rsa`
@@ -1309,7 +1312,7 @@ impl russh::Signer for KeySigner {
 /// clave sin certificado: `problem` recibe el motivo para contarlo.
 fn find_certificate(
     session: &Session,
-    key_path: &std::path::Path,
+    key_path: Option<&std::path::Path>,
     key: &PrivateKey,
     problem: &mut Option<String>,
 ) -> Result<Option<(Certificate, CertInfo)>> {
@@ -1317,6 +1320,10 @@ fn find_certificate(
     let path = if explicit {
         crate::paths::expand_tilde(&session.cert_path)
     } else {
+        // Una clave pegada no tiene carpeta donde buscar su certificado.
+        let Some(key_path) = key_path else {
+            return Ok(None);
+        };
         crate::keys::cert_path_for(key_path)
     };
     if !explicit && !path.exists() {
@@ -1336,7 +1343,10 @@ fn find_certificate(
         Some(trf!(
             "El certificado {name} no corresponde a la clave {key}",
             name,
-            key = file_name(key_path)
+            key = match key_path {
+                Some(path) => file_name(path),
+                None => tr("pegada en el baúl").to_string(),
+            }
         ))
     } else if info.host {
         Some(trf!(
@@ -1395,25 +1405,37 @@ async fn auth_key(
     handle: &mut client::Handle<ClientHandler>,
     asker: &mut Asker<'_>,
     passphrase: Option<String>,
+    pasted: Option<String>,
     to_save: &mut Vec<(String, String)>,
 ) -> Result<Outcome> {
     let (session, user, prompter, status) =
         (asker.session, asker.user, asker.prompter, asker.status);
-    let path = crate::paths::expand_tilde(&session.key_path);
     let target = asker.target();
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| trf!("No se pudo leer la clave {path}", path = path.display()))?;
+    // La clave sale del baúl (pegada, en memoria) o de su fichero. En los
+    // mensajes, lo que se nombra es de dónde viene.
+    let (text, key_path, path) = match pasted {
+        Some(text) => (text, None, tr("pegada en el baúl").to_string()),
+        None => {
+            let path = crate::paths::expand_tilde(&session.key_path);
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| trf!("No se pudo leer la clave {path}", path = path.display()))?;
+            let shown = path.display().to_string();
+            (text, Some(path), shown)
+        }
+    };
+    let key_path = key_path.as_deref();
 
     // Una llave de seguridad FIDO2 no se puede usar desde su fichero (ni
     // hace falta su passphrase): firma la llave, a través del agente.
     if let Ok(reference) = PrivateKey::from_openssh(&text)
         && crate::keys::is_security_key(&reference.algorithm())
+        && let Some(key_path) = key_path
     {
-        return auth_security_key(handle, asker, &path, reference.public_key()).await;
+        return auth_security_key(handle, asker, key_path, reference.public_key()).await;
     }
 
     let mut pending_save = None;
-    let key = if key_is_encrypted(&text) {
+    let key = if crate::keys::text_is_encrypted(&text) {
         let mut stored = passphrase;
         let mut found = None;
         for attempt in 0..3 {
@@ -1423,17 +1445,17 @@ async fn auth_key(
                     let msg = if attempt == 0 {
                         trf!(
                             "Passphrase de la clave {path} (para {target})",
-                            path = path.display(),
+                            path,
                             target
                         )
                     } else {
                         trf!(
                             "Passphrase incorrecta. Passphrase de {path} (para {target})",
-                            path = path.display(),
+                            path,
                             target
                         )
                     };
-                    let can_save = session.credential.is_none();
+                    let can_save = session.can_save_secrets();
                     match prompter
                         .secret(tr("Clave privada"), &msg, false, can_save)
                         .await
@@ -1453,21 +1475,13 @@ async fn auth_key(
         }
         found.ok_or_else(|| anyhow!("{}", tr("No se pudo descifrar la clave privada")))?
     } else {
-        russh::keys::decode_secret_key(&text, None).map_err(|e| {
-            anyhow!(
-                "{}",
-                trf!(
-                    "Clave privada no válida ({path}): {e}",
-                    path = path.display(),
-                    e
-                )
-            )
-        })?
+        russh::keys::decode_secret_key(&text, None)
+            .map_err(|e| anyhow!("{}", trf!("Clave privada no válida ({path}): {e}", path, e)))?
     };
     let key = Arc::new(key);
 
     let mut cert_problem = None;
-    let cert = find_certificate(session, &path, &key, &mut cert_problem)?;
+    let cert = find_certificate(session, key_path, &key, &mut cert_problem)?;
     if let Some(problem) = &cert_problem {
         status(trf!(
             "{problem}: se prueba la clave sin certificado",
@@ -1503,14 +1517,11 @@ async fn auth_key(
                 "{}",
                 trf!(
                     "El servidor rechazó la clave {path}. {problem}",
-                    path = path.display(),
+                    path,
                     problem
                 )
             ),
-            None => bail!(
-                "{}",
-                trf!("El servidor rechazó la clave {path}", path = path.display())
-            ),
+            None => bail!("{}", trf!("El servidor rechazó la clave {path}", path)),
         }
     }
     to_save.extend(pending_save);

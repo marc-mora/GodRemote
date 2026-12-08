@@ -172,6 +172,10 @@ name = "totp_autofill"
 path = "../tests/totp_autofill.rs"
 
 [[test]]
+name = "pasted_key"
+path = "../tests/pasted_key.rs"
+
+[[test]]
 name = "security_keys"
 path = "../tests/security_keys.rs"
 

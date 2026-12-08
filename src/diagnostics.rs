@@ -525,6 +525,8 @@ impl Recorder {
         for creds in plan.hops.iter().map(|(_, c)| c).chain([&plan.creds]) {
             secrets.extend(creds.password.clone());
             secrets.extend(creds.passphrase.clone());
+            // El texto de una clave privada pegada no sale nunca.
+            secrets.extend(creds.private_key.clone());
         }
         // El identificador de la entrada de KeePass o de Bitwarden no dice
         // nada a quien lee el informe: no sale nunca.
@@ -804,10 +806,21 @@ fn configuration(plan: &Plan, rec: &Recorder) {
         });
         match session.auth {
             AuthMethod::Key => {
-                done = done.line(trf!(
-                    "Clave privada: {path}",
-                    path = v(session.key_path.trim())
-                ));
+                // Una clave pegada no tiene ruta: se dice de qué credencial
+                // del baúl sale (su texto no sale nunca en el informe).
+                done = done.line(if session.key_credential.is_some() {
+                    match &plan.credential {
+                        Some(name) => trf!(
+                            "Clave privada: pegada en el baúl, en la credencial «{name}»",
+                            name = v(name)
+                        ),
+                        None => tr("Clave privada: pegada en el baúl").to_string(),
+                    }
+                } else if plan.creds.private_key.is_some() {
+                    tr("Clave privada: pegada en la ficha (conexión temporal)").to_string()
+                } else {
+                    trf!("Clave privada: {path}", path = v(session.key_path.trim()))
+                });
                 if !session.cert_path.trim().is_empty() {
                     done = done.line(trf!(
                         "Certificado: {path}",
@@ -817,7 +830,9 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                 done = done.line(match manager {
                     Some(Manager::KeePass) => tr("Passphrase: de KeePass").to_string(),
                     Some(Manager::Bitwarden) => tr("Passphrase: de Bitwarden").to_string(),
-                    None if session.credential.is_some() => credential_line(plan, true),
+                    None if session.key_credential.is_some() || session.credential.is_some() => {
+                        credential_line(plan, true)
+                    }
                     None if plan.creds.passphrase.is_some() => {
                         tr("Passphrase: guardada en el baúl").to_string()
                     }

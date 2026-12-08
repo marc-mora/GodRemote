@@ -52,8 +52,16 @@ impl Tab {
             _ if self.rang => "🔔 ",
             Some(alert) if alert.bell => "🔔 ",
             Some(_) => "❗ ",
+            // Una conexión temporal se ve que lo es.
+            None if self.is_temporary() => "⌛ ",
             None => "",
         }
+    }
+
+    /// `true` si la pestaña es de una conexión temporal (véase
+    /// [`crate::temporary`]).
+    pub(super) fn is_temporary(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.temporary)
     }
 }
 

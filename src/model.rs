@@ -373,8 +373,15 @@ pub struct Session {
     pub port: u16,
     pub username: String,
     pub auth: AuthMethod,
-    /// Ruta a la clave privada (si `auth == Key`).
+    /// Ruta a la clave privada (si `auth == Key`), cuando está en un
+    /// fichero. Con `key_credential`, no se usa.
     pub key_path: String,
+    /// La clave privada es la que guarda esta credencial del baúl, pegada
+    /// como texto (véase [`crate::credentials`]): solo se guarda su
+    /// identificador. Con ella, `key_path` no se usa y la passphrase es
+    /// también la de la credencial. No viaja en las carpetas compartidas.
+    #[serde(rename = "clave_credencial", skip_serializing_if = "Option::is_none")]
+    pub key_credential: Option<Uuid>,
     /// Certificado OpenSSH de la clave. Vacío: el que haya junto a ella
     /// (`<clave>-cert.pub`), como hace OpenSSH.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -485,6 +492,17 @@ pub struct Session {
         skip_serializing_if = "String::is_empty"
     )]
     pub browser_url: String,
+    /// Wake-on-LAN: con qué dirección MAC se enciende este equipo (véase
+    /// [`crate::wol`]). Sin ella, no se puede encender.
+    #[serde(rename = "wol", skip_serializing_if = "Option::is_none")]
+    pub wol: Option<crate::wol::Wol>,
+    /// Conexión temporal: no está en el árbol y no deja rastro (véase
+    /// [`crate::temporary`]). Nunca se guarda ni se lee de ningún fichero.
+    #[serde(skip)]
+    pub temporary: bool,
+    /// Secretos de una conexión temporal: solo en memoria.
+    #[serde(skip)]
+    pub secrets: crate::temporary::Held,
     pub notes: String,
 }
 
@@ -499,6 +517,7 @@ impl Default for Session {
             username: String::new(),
             auth: AuthMethod::Password,
             key_path: String::new(),
+            key_credential: None,
             cert_path: String::new(),
             totp_autofill: false,
             jumps: vec![],
@@ -528,6 +547,9 @@ impl Default for Session {
             keepalive: None,
             credential: None,
             browser_url: String::new(),
+            wol: None,
+            temporary: false,
+            secrets: None,
             notes: String::new(),
         }
     }
@@ -558,10 +580,10 @@ impl Session {
         }
     }
 
-    /// Clave del baúl para la passphrase de la clave privada (con una
-    /// credencial guardada, su secreto).
+    /// Clave del baúl para la passphrase de la clave privada: con una clave
+    /// pegada, la de su credencial; con una credencial guardada, su secreto.
     pub fn passphrase_key(&self) -> String {
-        match self.credential {
+        match self.key_credential.or(self.credential) {
             Some(id) => crate::credentials::secret_key(id),
             None => self.own_passphrase_key(),
         }
@@ -576,6 +598,14 @@ impl Session {
     /// La passphrase propia del equipo (o de su carpeta) en el baúl.
     pub fn own_passphrase_key(&self) -> String {
         format!("{}/passphrase", self.secret_owner.unwrap_or(self.id))
+    }
+
+    /// `true` si al conectar se le puede ofrecer guardar en el baúl lo que
+    /// teclee. Una credencial guardada (o una clave pegada) se cambia en el
+    /// baúl, no al conectar; y una conexión temporal no deja rastro: su
+    /// contraseña vive solo mientras está abierta.
+    pub fn can_save_secrets(&self) -> bool {
+        self.credential.is_none() && self.key_credential.is_none() && !self.temporary
     }
 
     /// Clave del baúl para el secreto TOTP del segundo factor. Es siempre
@@ -635,8 +665,18 @@ impl Session {
             {
                 return Err(tr("El usuario no puede estar vacío").into());
             }
-            if self.auth == AuthMethod::Key && self.key_path.trim().is_empty() {
-                return Err(tr("Indica la ruta de la clave privada").into());
+            // Con una clave pegada (en el baúl o, si la conexión es
+            // temporal, en memoria) no hay ruta que indicar.
+            let pasted = self.key_credential.is_some()
+                || self
+                    .secrets
+                    .as_ref()
+                    .is_some_and(|s| !s.private_key.is_empty());
+            if self.auth == AuthMethod::Key && self.key_path.trim().is_empty() && !pasted {
+                return Err(tr("Indica la ruta de la clave privada o pega la clave").into());
+            }
+            if self.key_credential.is_some_and(|id| id.is_nil()) {
+                return Err(tr("Elige la clave pegada del baúl").into());
             }
             for t in &self.tunnels {
                 t.validate()?;
@@ -650,6 +690,9 @@ impl Session {
             && self.credential.is_none()
         {
             return Err(tr("Indica el usuario o marca «Anónimo»").into());
+        }
+        if let Some(wol) = &self.wol {
+            wol.validate()?;
         }
         if self.jumps.contains(&self.id) {
             return Err(tr("Un equipo no puede saltar a través de sí mismo").into());
@@ -1002,6 +1045,9 @@ impl Tree {
             if !auth_done && let Some(auth) = d.auth {
                 out.auth = auth;
                 out.key_path = d.key_path.clone();
+                // La clave pegada propia era de la autenticación propia: la
+                // carpeta define la suya con un fichero.
+                out.key_credential = None;
                 if out.protocol.is_ssh() {
                     out.keepass = d.keepass.clone();
                     out.bitwarden = d.bitwarden.clone();

@@ -272,6 +272,197 @@ fn looks_like_private_key(text: &str) -> bool {
         || t.starts_with("PuTTY-User-Key-File-")
 }
 
+/// Largo máximo del texto de una clave privada, pegada o en un fichero.
+/// Una clave normal no pasa de unos pocos kilobytes.
+pub const MAX_KEY_BYTES: usize = 64 * 1024;
+
+/// `true` si el texto de una clave privada está cifrado con passphrase (su
+/// parte secreta no se puede leer sin ella).
+pub fn text_is_encrypted(text: &str) -> bool {
+    if let Ok(key) = PrivateKey::from_openssh(text) {
+        return key.is_encrypted();
+    }
+    text.contains("ENCRYPTED")
+        || text
+            .lines()
+            .any(|l| l.starts_with("Encryption:") && !l.contains("none"))
+}
+
+/// Formato en el que viene escrita una clave privada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFormat {
+    /// `-----BEGIN OPENSSH PRIVATE KEY-----`.
+    OpenSsh,
+    /// PEM clásico (`BEGIN RSA/EC/PRIVATE KEY`, PKCS#8).
+    Pem,
+    /// PuTTY (`.ppk`).
+    Putty,
+}
+
+impl KeyFormat {
+    /// Nombre del formato para enseñarlo (son nombres propios: no se
+    /// traducen).
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyFormat::OpenSsh => "OpenSSH",
+            KeyFormat::Pem => "PEM",
+            KeyFormat::Putty => "PuTTY (.ppk)",
+        }
+    }
+
+    /// El formato que anuncian las primeras líneas del texto.
+    fn of(text: &str) -> Option<Self> {
+        let t = text.trim_start();
+        if t.starts_with("PuTTY-User-Key-File-") {
+            Some(KeyFormat::Putty)
+        } else if t.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
+            Some(KeyFormat::OpenSsh)
+        } else if t.starts_with("-----BEGIN ") && t.contains("PRIVATE KEY-----") {
+            Some(KeyFormat::Pem)
+        } else {
+            None
+        }
+    }
+}
+
+/// Lo que se sabe de una clave privada pegada como texto, sin fichero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastedKey {
+    pub format: KeyFormat,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub comment: String,
+    pub encrypted: bool,
+    /// Clave pública en formato `authorized_keys` (vacía si no se ha podido
+    /// sacar, como en una PEM o una `.ppk` cifradas).
+    pub public_openssh: String,
+    /// Es de una llave de seguridad FIDO2: el texto solo es una referencia,
+    /// y quien firma es la llave (no sirve pegada).
+    pub security_key: bool,
+}
+
+impl PastedKey {
+    /// «Ed25519, cifrada (OpenSSH)», para enseñar de qué clave se trata.
+    pub fn describe(&self) -> String {
+        let algorithm = &self.algorithm;
+        let format = self.format.label();
+        if self.encrypted {
+            trf!(
+                "{algorithm}, cifrada ({format})",
+                algorithm,
+                format = format.to_string()
+            )
+        } else {
+            trf!(
+                "{algorithm}, sin passphrase ({format})",
+                algorithm,
+                format = format.to_string()
+            )
+        }
+    }
+}
+
+/// Comprueba que un texto pegado es de verdad una clave privada y dice de
+/// qué tipo es y si lleva passphrase. Falla si no lo es (o si no se puede
+/// usar así).
+pub fn inspect_text(text: &str) -> Result<PastedKey> {
+    if text.trim().is_empty() {
+        bail!("{}", tr("Pega el texto de la clave privada"));
+    }
+    if text.len() > MAX_KEY_BYTES {
+        bail!(
+            "{}",
+            trf!(
+                "El texto es demasiado largo para una clave privada (más de {max} KiB)",
+                max = MAX_KEY_BYTES / 1024
+            )
+        );
+    }
+    let Some(format) = KeyFormat::of(text) else {
+        bail!(
+            "{}",
+            tr(
+                "Eso no es una clave privada: debe empezar por «-----BEGIN …PRIVATE KEY-----» o \
+                «PuTTY-User-Key-File-»"
+            )
+        );
+    };
+    // En OpenSSH la parte pública se lee aunque esté cifrada.
+    if let Ok(key) = PrivateKey::from_openssh(text) {
+        let public = key.public_key();
+        return finish(PastedKey {
+            format,
+            algorithm: key.algorithm().to_string(),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+            comment: key.comment().to_string(),
+            encrypted: key.is_encrypted(),
+            public_openssh: public.to_openssh().unwrap_or_default(),
+            security_key: is_security_key(&key.algorithm()),
+        });
+    }
+    // PEM antiguo y PuTTY: si no está cifrada, se lee entera.
+    if let Ok(key) = russh::keys::decode_secret_key(text, None) {
+        return finish(PastedKey {
+            format,
+            algorithm: key.algorithm().to_string(),
+            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
+            comment: key.comment().to_string(),
+            encrypted: false,
+            public_openssh: key.public_key().to_openssh().unwrap_or_default(),
+            security_key: is_security_key(&key.algorithm()),
+        });
+    }
+    // Cifrada: sin la passphrase no se sabe más que el formato. Si no lo
+    // está, es que el texto está roto.
+    if !text_is_encrypted(text) {
+        bail!(
+            "{}",
+            trf!(
+                "El texto parece una clave {format} pero no se puede leer: ¿está completo?",
+                format = format.label().to_string()
+            )
+        );
+    }
+    finish(PastedKey {
+        format,
+        algorithm: tr("desconocido").into(),
+        fingerprint: String::new(),
+        comment: String::new(),
+        encrypted: true,
+        public_openssh: String::new(),
+        security_key: false,
+    })
+}
+
+/// Rechaza las claves que no sirven pegadas (una llave de seguridad firma
+/// ella misma, a través del agente).
+fn finish(key: PastedKey) -> Result<PastedKey> {
+    if key.security_key {
+        bail!(
+            "{}",
+            tr(
+                "Es la referencia a una llave de seguridad FIDO2: no se puede pegar, se usa con el \
+                agente SSH"
+            )
+        );
+    }
+    Ok(key)
+}
+
+/// Comprueba que la passphrase abre de verdad una clave pegada cifrada.
+/// `Ok(())` también si la clave no está cifrada (no hace falta).
+pub fn check_passphrase(text: &str, passphrase: &str) -> Result<()> {
+    if !text_is_encrypted(text) {
+        return Ok(());
+    }
+    if passphrase.is_empty() {
+        bail!("{}", tr("La clave está cifrada: escribe su passphrase"));
+    }
+    russh::keys::decode_secret_key(text, Some(passphrase))
+        .map(|_| ())
+        .map_err(|_| anyhow::anyhow!("{}", tr("La passphrase no abre esta clave")))
+}
+
 /// Lee la información de una clave privada sin necesidad de descifrarla.
 pub fn inspect(path: &Path) -> Option<KeyInfo> {
     let meta = std::fs::metadata(path).ok()?;
@@ -595,6 +786,146 @@ I4MWOhWKcH7VyPohMXbkwyBzxZ/Y6hsvQRF/xoBPbkrBvH66pOAnF46ltq6RArMkTTMvDO
 +0nwXe9y2PaP8AAAAAAAAAEGxsYXZlIGRlIHBydWViYXMB
 -----END OPENSSH PRIVATE KEY-----
 ";
+
+    /// La misma clave Ed25519 en formato PuTTY, sin cifrar y cifrada con la
+    /// passphrase «123» (ejemplos de prueba del propio `ssh-key`, que es
+    /// quien lee este formato; `puttygen` no está en todas las máquinas).
+    const PPK: &str = "PuTTY-User-Key-File-3: ssh-ed25519\n\
+        Encryption: none\n\
+        Comment: user@example.com\n\
+        Public-Lines: 2\n\
+        AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF\n\
+        Sqti\n\
+        Private-Lines: 1\n\
+        AAAAILYGwiLRDBba4WxwpNRRc0cuxhfgXGVpINJuVsCPtZHt\n\
+        Private-MAC: \
+         94140d0344fad6aa1bf7b71e9c93db11ccac8a232f8a51e11c024869d608c82d\n";
+    const PPK_ENC: &str = "PuTTY-User-Key-File-3: ssh-ed25519\n\
+        Encryption: aes256-cbc\n\
+        Comment: user@example.com\n\
+        Public-Lines: 2\n\
+        AAAAC3NzaC1lZDI1NTE5AAAAILM+rvN+ot98qgEN796jTiQfZfG1KaT0PtFDJ/XF\n\
+        Sqti\n\
+        Key-Derivation: Argon2id\n\
+        Argon2-Memory: 8192\n\
+        Argon2-Passes: 34\n\
+        Argon2-Parallelism: 1\n\
+        Argon2-Salt: 63d1d43f7bf7700720496646a2f5ec17\n\
+        Private-Lines: 1\n\
+        DyWtExZ3dxFutnb12tIwXBC6kWdozrvP+r6faHKBGDb4+qEar9XBiC0BmGySMHUi\n\
+        Private-MAC: \
+         52fd00d4ef47ebc506e4e709486c0c6bc0606e24fe2c6cb1b3d168f4da238a66\n";
+
+    #[test]
+    fn pasted_openssh_keys_are_recognised() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = generate(dir.path(), "id", KeyAlgorithm::Ed25519, "yo@pc", None).unwrap();
+        let text = std::fs::read_to_string(&plain.path).unwrap();
+        let info = inspect_text(&text).unwrap();
+        assert_eq!(info.format, KeyFormat::OpenSsh);
+        assert_eq!(info.algorithm, "ssh-ed25519");
+        assert_eq!(info.fingerprint, plain.fingerprint);
+        assert_eq!(info.comment, "yo@pc");
+        assert!(!info.encrypted && !info.security_key);
+        assert_eq!(info.public_openssh, plain.public_openssh);
+        assert_eq!(info.describe(), "ssh-ed25519, sin passphrase (OpenSSH)");
+        // Sin cifrar no hace falta passphrase, y la que sobre no molesta.
+        assert!(check_passphrase(&text, "").is_ok());
+        assert!(check_passphrase(&text, "la que sea").is_ok());
+
+        // Cifrada: se sabe todo menos el secreto, y la passphrase se
+        // comprueba antes de guardarla.
+        let enc = generate(
+            dir.path(),
+            "id_enc",
+            KeyAlgorithm::EcdsaP256,
+            "",
+            Some("frase"),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&enc.path).unwrap();
+        let info = inspect_text(&text).unwrap();
+        assert!(info.encrypted);
+        assert_eq!(info.fingerprint, enc.fingerprint);
+        assert_eq!(info.format, KeyFormat::OpenSsh);
+        assert!(info.describe().contains("cifrada (OpenSSH)"));
+        assert!(check_passphrase(&text, "frase").is_ok());
+        assert!(check_passphrase(&text, "mala").is_err());
+        assert!(check_passphrase(&text, "").is_err());
+    }
+
+    #[test]
+    fn pasted_pem_and_putty_keys_are_recognised() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = generate(dir.path(), "id", KeyAlgorithm::EcdsaP256, "", None).unwrap();
+        let key = russh::keys::load_secret_key(&key.path, None).unwrap();
+
+        // PEM (PKCS#8), sin cifrar y cifrada.
+        let mut pem = vec![];
+        russh::keys::encode_pkcs8_pem(&key, &mut pem).unwrap();
+        let pem = String::from_utf8(pem).unwrap();
+        let info = inspect_text(&pem).unwrap();
+        assert_eq!(info.format, KeyFormat::Pem);
+        assert_eq!(info.algorithm, "ecdsa-sha2-nistp256");
+        assert!(!info.encrypted);
+        assert_eq!(
+            info.fingerprint,
+            key.fingerprint(HashAlg::Sha256).to_string()
+        );
+
+        let mut enc = vec![];
+        russh::keys::encode_pkcs8_pem_encrypted(&key, b"frase", 1, &mut enc).unwrap();
+        let enc = String::from_utf8(enc).unwrap();
+        let info = inspect_text(&enc).unwrap();
+        assert_eq!(info.format, KeyFormat::Pem);
+        assert!(info.encrypted);
+        // Cifrada, su algoritmo no se puede saber sin la passphrase.
+        assert_eq!(info.algorithm, "desconocido");
+        assert!(info.fingerprint.is_empty());
+        assert!(check_passphrase(&enc, "frase").is_ok());
+        assert!(check_passphrase(&enc, "mala").is_err());
+
+        // PuTTY (.ppk).
+        let info = inspect_text(PPK).unwrap();
+        assert_eq!(info.format, KeyFormat::Putty);
+        assert_eq!(info.algorithm, "ssh-ed25519");
+        assert_eq!(info.comment, "user@example.com");
+        assert!(!info.encrypted);
+        let info = inspect_text(PPK_ENC).unwrap();
+        assert_eq!((info.format, info.encrypted), (KeyFormat::Putty, true));
+        assert!(check_passphrase(PPK_ENC, "123").is_ok());
+        assert!(check_passphrase(PPK_ENC, "456").is_err());
+    }
+
+    #[test]
+    fn pasted_text_that_is_not_a_key_is_rejected() {
+        for text in [
+            "",
+            "   \n\t ",
+            "hola, soy un texto",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA yo@pc",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ] {
+            assert!(inspect_text(text).is_err(), "{text:?}");
+        }
+        // Con las marcas correctas pero el contenido roto.
+        let broken =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+        assert!(inspect_text(broken).is_err());
+        // Enorme: se rechaza por tamaño, sin intentar descifrar nada.
+        let huge = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n",
+            "A".repeat(MAX_KEY_BYTES + 1)
+        );
+        let e = inspect_text(&huge).unwrap_err();
+        assert!(format!("{e:#}").contains("demasiado largo"), "{e:#}");
+    }
+
+    #[test]
+    fn a_pasted_security_key_is_refused() {
+        let e = inspect_text(SK_KEY).unwrap_err();
+        assert!(format!("{e:#}").contains("FIDO2"), "{e:#}");
+    }
 
     #[test]
     fn security_keys_are_recognised() {

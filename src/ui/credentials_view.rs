@@ -31,7 +31,9 @@ pub use reuse::{ConvertPanel, ReuseContext, ReusePicker, Reused};
 
 /// Cómo se nombra una credencial en las listas.
 fn label(credential: &Credential) -> String {
-    if credential.username.is_empty() {
+    if credential.private_key {
+        trf!("{name} (clave privada)", name = credential.name)
+    } else if credential.username.is_empty() {
         credential.name.clone()
     } else {
         trf!(
@@ -71,7 +73,9 @@ pub fn picker_ui(
         }
         return;
     };
-    let list = credentials::list(vault);
+    // Las de clave pegada se eligen en su propio desplegable, no aquí.
+    let mut list = credentials::list(vault);
+    list.retain(|c| !c.private_key);
     let selected = match chosen {
         Some(id) => match list.iter().find(|c| c.id == id) {
             Some(c) => label(c),
@@ -221,6 +225,22 @@ struct Draft {
     username: String,
     secret: Zeroizing<String>,
     repeat: Zeroizing<String>,
+    /// Es (o va a ser) una credencial con una clave privada pegada: aquí va
+    /// su texto (vacío al cambiarla: no se toca).
+    is_key: bool,
+    key: Zeroizing<String>,
+    /// Quitarle la passphrase guardada (la clave ya no la tiene).
+    forget_secret: bool,
+}
+
+impl Draft {
+    /// Borrador para pegar una clave privada nueva.
+    fn pasted_key() -> Self {
+        Self {
+            is_key: true,
+            ..Default::default()
+        }
+    }
 }
 
 /// Apartado «Credenciales guardadas» del visor del baúl.
@@ -266,18 +286,38 @@ impl CredentialsPanel {
                 self.creating = Some(Draft::default());
                 self.editing = None;
             }
+            if self.creating.is_none()
+                && ui
+                    .button(tr("🔑 Pegar una clave privada…"))
+                    .on_hover_text(tr(
+                        "Guarda en el baúl el texto de una clave privada, sin dejar ningún \
+                         fichero suelto: la eliges en la ficha de los equipos («Clave privada ➡ \
+                         Pegada en el baúl»)",
+                    ))
+                    .clicked()
+            {
+                self.creating = Some(Draft::pasted_key());
+                self.editing = None;
+            }
         });
         if list.is_empty() && self.creating.is_none() {
             ui.weak(tr(
                 "Ninguna todavía. Sirven para usar la misma contraseña en varios equipos y \
                  cambiarla en un solo sitio.",
             ));
+            ui.weak(tr(
+                "También puedes pegar aquí una clave privada y elegirla en varios equipos.",
+            ));
         }
         if let Some(draft) = &mut self.creating {
             let mut close = false;
             match draft_ui(ui, draft, true) {
                 Some(true) => {
-                    let result = if draft.secret.as_str() != draft.repeat.as_str() {
+                    let result = if draft.is_key {
+                        credentials::create_key(vault, &draft.name, &draft.key, &draft.secret)
+                            .map(|(id, _)| id)
+                            .map_err(|e| format!("{e:#}"))
+                    } else if draft.secret.as_str() != draft.repeat.as_str() {
                         Err(tr("Las contraseñas no coinciden").to_string())
                     } else {
                         credentials::create(vault, &draft.name, &draft.username, &draft.secret)
@@ -285,7 +325,12 @@ impl CredentialsPanel {
                     };
                     match result {
                         Ok(_) => {
-                            self.message = Some((tr("Credencial creada en el baúl").into(), false));
+                            let done = if draft.is_key {
+                                tr("Clave privada guardada en el baúl")
+                            } else {
+                                tr("Credencial creada en el baúl")
+                            };
+                            self.message = Some((done.into(), false));
                             close = true;
                         }
                         Err(e) => self.message = Some((e, true)),
@@ -323,8 +368,20 @@ impl CredentialsPanel {
     ) {
         let id = credential.id;
         let users = credentials::users(tree, id);
+        let key_info = credential
+            .private_key
+            .then(|| credentials::private_key(vault, id))
+            .flatten()
+            .and_then(|text| crate::keys::inspect_text(text).ok());
         ui.horizontal(|ui| {
             ui.label(format!("🔑 {}", credential.name));
+            if credential.private_key {
+                let what = match &key_info {
+                    Some(info) => trf!("clave privada: {what}", what = info.describe()),
+                    None => tr("clave privada").to_string(),
+                };
+                ui.weak(what);
+            }
             if !credential.username.is_empty() {
                 ui.weak(trf!("usuario {user}", user = credential.username));
             }
@@ -332,6 +389,10 @@ impl CredentialsPanel {
             match (shown, credentials::secret(vault, id)) {
                 (true, Some(value)) => {
                     ui.add(egui::Label::new(egui::RichText::new(value).monospace()));
+                }
+                // Una clave pegada sin passphrase no tiene nada que tapar.
+                _ if credential.private_key && !credentials::has_secret(vault, id) => {
+                    ui.weak(tr("sin passphrase"));
                 }
                 _ => {
                     ui.weak("••••••••");
@@ -355,9 +416,17 @@ impl CredentialsPanel {
                 if ui.small_button(label).clicked() && !self.revealed.remove(&id) {
                     self.revealed.insert(id);
                 }
-                if ui.small_button(tr("Copiar")).clicked()
-                    && let Some(value) = credentials::secret(vault, id)
-                {
+                let copy = if credential.private_key {
+                    ui.small_button(tr("Copiar la clave"))
+                        .on_hover_text(tr("El texto de la clave privada, tal como se pegó"))
+                        .clicked()
+                        .then(|| credentials::private_key(vault, id))
+                } else {
+                    ui.small_button(tr("Copiar"))
+                        .clicked()
+                        .then(|| credentials::secret(vault, id))
+                };
+                if let Some(Some(value)) = copy {
                     ui.ctx().copy_text(value.to_string());
                     let message = tr("Copiado al portapapeles: bórralo de él cuando termines");
                     self.message = Some((message.into(), false));
@@ -365,7 +434,11 @@ impl CredentialsPanel {
             });
             if ui
                 .small_button("✏")
-                .on_hover_text(tr("Renombrar, cambiar el usuario o la contraseña"))
+                .on_hover_text(if credential.private_key {
+                    tr("Renombrar, cambiar la clave o su passphrase")
+                } else {
+                    tr("Renombrar, cambiar el usuario o la contraseña")
+                })
                 .clicked()
             {
                 self.editing = Some((
@@ -373,6 +446,7 @@ impl CredentialsPanel {
                     Draft {
                         name: credential.name.clone(),
                         username: credential.username.clone(),
+                        is_key: credential.private_key,
                         ..Default::default()
                     },
                 ));
@@ -386,6 +460,20 @@ impl CredentialsPanel {
                 self.deleting = Some(id);
             }
         });
+        // El texto de la clave privada, a la vista: es largo, va debajo.
+        if self.revealed.contains(&id)
+            && verified
+            && let Some(text) = credentials::private_key(vault, id)
+        {
+            ui.indent(("credential_key", id), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("credential_key_text", id))
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(text).monospace()));
+                    });
+            });
+        }
         if self.showing_users.contains(&id) {
             ui.indent(("credential_users", id), |ui| {
                 if users.is_empty() {
@@ -413,6 +501,12 @@ impl CredentialsPanel {
                             name: Some(&draft.name),
                             username: Some(&draft.username),
                             secret: (!draft.secret.is_empty()).then_some(draft.secret.as_str()),
+                            private_key: (!draft.key.trim().is_empty())
+                                .then_some(draft.key.as_str()),
+                            // Una clave pegada puede quedarse sin passphrase.
+                            forget_secret: credential.private_key
+                                && draft.secret.is_empty()
+                                && draft.forget_secret,
                         };
                         credentials::update(vault, id, change).map_err(|e| format!("{e:#}"))
                     };
@@ -488,6 +582,66 @@ impl CredentialsPanel {
     }
 }
 
+/// Las filas de una credencial con clave privada pegada: el texto de la
+/// clave, qué clave es y su passphrase.
+fn key_draft_rows(ui: &mut egui::Ui, draft: &mut Draft, new: bool) {
+    ui.label(tr("Clave privada"));
+    ui.vertical(|ui| {
+        ui.add(
+            egui::TextEdit::multiline(&mut *draft.key)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(5)
+                .desired_width(380.0)
+                .hint_text(if new {
+                    tr("pega aquí el texto de la clave (-----BEGIN …)")
+                } else {
+                    tr("vacío: se queda la clave que ya tiene")
+                }),
+        );
+        if draft.key.trim().is_empty() {
+            if new {
+                ui.weak(tr(
+                    "OpenSSH, PEM o PuTTY (.ppk). Se guarda cifrada en el baúl: no se deja \
+                     ningún fichero.",
+                ));
+            }
+        } else {
+            // Qué clave es, mientras se escribe.
+            match crate::keys::inspect_text(&draft.key) {
+                Ok(info) => {
+                    ui.colored_label(ok_color(), info.describe());
+                    if !info.fingerprint.is_empty() {
+                        super::pasted_key::weak_wrapped(ui, &info.fingerprint, 380.0);
+                    }
+                    if !info.comment.is_empty() {
+                        super::pasted_key::weak_wrapped(ui, &info.comment, 380.0);
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(error_color(), format!("{e:#}"));
+                }
+            }
+        }
+    });
+    ui.end_row();
+    ui.label(tr("Passphrase"));
+    ui.vertical(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut *draft.secret)
+                .password(true)
+                .hint_text(tr("si la clave está cifrada"))
+                .desired_width(260.0),
+        );
+        if !new {
+            ui.checkbox(
+                &mut draft.forget_secret,
+                tr("La clave ya no tiene passphrase: olvidar la guardada"),
+            );
+        }
+    });
+    ui.end_row();
+}
+
 /// Formulario de una credencial. `new`: es nueva (la contraseña es
 /// obligatoria). Devuelve `Some(true)` al guardar y `Some(false)` al
 /// cancelar.
@@ -501,10 +655,18 @@ fn draft_ui(ui: &mut egui::Ui, draft: &mut Draft, new: bool) -> Option<bool> {
                 ui.label(tr("Nombre"));
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.name)
-                        .hint_text(tr("p. ej. Administrador del dominio"))
+                        .hint_text(if draft.is_key {
+                            tr("p. ej. clave de producción")
+                        } else {
+                            tr("p. ej. Administrador del dominio")
+                        })
                         .desired_width(260.0),
                 );
                 ui.end_row();
+                if draft.is_key {
+                    key_draft_rows(ui, draft, new);
+                    return;
+                }
                 ui.label(tr("Usuario"));
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.username)
@@ -566,11 +728,12 @@ pub(super) enum AfterUnlock {
 impl App {
     /// El equipo, o alguno de sus saltos, usa una credencial guardada.
     fn uses_credential(&self, session: &Session) -> bool {
-        session.credential.is_some()
+        let needs = |s: &Session| s.credential.is_some() || s.key_credential.is_some();
+        needs(session)
             || self
                 .tree
                 .jump_path(session)
-                .is_ok_and(|hops| hops.iter().any(|hop| hop.credential.is_some()))
+                .is_ok_and(|hops| hops.iter().any(needs))
     }
 
     /// Si para conectar `session` hace falta el baúl (usa una credencial) y
@@ -694,6 +857,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: "root producción".into(),
             username: String::new(),
+            private_key: false,
         };
         assert_eq!(label(&c), "root producción");
         let c = Credential {
@@ -701,5 +865,11 @@ mod tests {
             ..c
         };
         assert_eq!(label(&c), "root producción (usuario root)");
+        // Una clave pegada se distingue de una contraseña.
+        let c = Credential {
+            private_key: true,
+            ..c
+        };
+        assert_eq!(label(&c), "root producción (clave privada)");
     }
 }

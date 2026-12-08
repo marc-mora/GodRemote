@@ -10,6 +10,8 @@ use crate::i18n::tr;
 pub enum Command {
     LocalTerminal,
     NewSession,
+    /// Conexión temporal: conecta sin guardar nada (véase `temp_connect`).
+    TempConnect,
     NewFolder,
     Keys,
     Snippets,

@@ -2,11 +2,23 @@
 //! nombre («Administrador del dominio», «root producción») y, si se quiere,
 //! su usuario, que varios equipos y carpetas usan a la vez.
 //!
-//! Todo va cifrado en el baúl, como tres secretos más:
+//! Todo va cifrado en el baúl, como cuatro secretos más:
 //!
 //! - `credencial/<id>/nombre`
 //! - `credencial/<id>/usuario` (si lo tiene)
 //! - `credencial/<id>/secreto`
+//! - `credencial/<id>/clave`
+//!
+//! Hay dos clases de credencial, según lo que guarde:
+//!
+//! - una **contraseña** (o passphrase): solo `secreto`, como siempre;
+//! - una **clave privada pegada**: el texto de la clave en `clave` y, si la
+//!   lleva, su passphrase en `secreto`. El equipo la elige en
+//!   [`crate::model::Session::key_credential`] y al conectar la clave sale
+//!   del baúl en memoria, sin pasar nunca por el disco.
+//!
+//! Un baúl de antes solo tiene credenciales de la primera clase y se lee sin
+//! tocarlo: lo que distingue a una de otra es tener o no `clave`.
 //!
 //! El equipo (o la carpeta que define la autenticación) guarda solo el
 //! identificador ([`crate::model::Session::credential`]); al conectar, su
@@ -35,26 +47,36 @@ pub const PREFIX: &str = "credencial/";
 const NAME: &str = "nombre";
 const USER: &str = "usuario";
 const SECRET: &str = "secreto";
+const KEY: &str = "clave";
 
 /// Largo máximo del nombre y del usuario.
 pub const MAX_NAME: usize = 100;
 
-/// Una credencial guardada (sin su secreto, que se pide aparte).
+/// Una credencial guardada (sin sus secretos, que se piden aparte).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
     pub id: Uuid,
     pub name: String,
     /// Vacío si no tiene.
     pub username: String,
+    /// Guarda el texto de una clave privada pegada (y en `secreto`, si la
+    /// lleva, su passphrase).
+    pub private_key: bool,
 }
 
 fn key(id: Uuid, field: &str) -> String {
     format!("{PREFIX}{id}/{field}")
 }
 
-/// Nombre en el baúl del secreto de una credencial.
+/// Nombre en el baúl del secreto de una credencial (la contraseña o, en una
+/// de clave pegada, su passphrase).
 pub fn secret_key(id: Uuid) -> String {
     key(id, SECRET)
+}
+
+/// Nombre en el baúl del texto de la clave privada de una credencial.
+pub fn private_key_key(id: Uuid) -> String {
+    key(id, KEY)
 }
 
 /// La credencial y el dato de un nombre de secreto del baúl, si es de una.
@@ -76,9 +98,20 @@ pub fn list(vault: &Vault) -> Vec<Credential> {
     out
 }
 
-/// Una credencial, si existe (tiene secreto).
+/// Las credenciales que guardan una clave privada pegada.
+pub fn keys(vault: &Vault) -> Vec<Credential> {
+    let mut out = list(vault);
+    out.retain(|c| c.private_key);
+    out
+}
+
+/// Una credencial, si existe: tiene secreto (una contraseña) o clave (una
+/// clave privada pegada, que puede no llevar passphrase).
 pub fn get(vault: &Vault, id: Uuid) -> Option<Credential> {
-    vault.get(&secret_key(id))?;
+    let private_key = vault.contains(&private_key_key(id));
+    if !private_key && vault.get(&secret_key(id)).is_none() {
+        return None;
+    }
     Some(Credential {
         id,
         name: vault
@@ -88,12 +121,24 @@ pub fn get(vault: &Vault, id: Uuid) -> Option<Credential> {
             // (Sin nombre, que no debería pasar: algo que se pueda elegir.)
             .unwrap_or_else(|| id.to_string()),
         username: vault.get(&key(id, USER)).unwrap_or_default().to_string(),
+        private_key,
     })
 }
 
 /// El secreto de una credencial.
 pub fn secret(vault: &Vault, id: Uuid) -> Option<&str> {
     vault.get(&secret_key(id))
+}
+
+/// El texto de la clave privada de una credencial, si guarda una.
+pub fn private_key(vault: &Vault, id: Uuid) -> Option<&str> {
+    vault.get(&private_key_key(id))
+}
+
+/// `true` si la credencial tiene contraseña (o passphrase) guardada: una
+/// clave pegada puede no llevarla.
+pub fn has_secret(vault: &Vault, id: Uuid) -> bool {
+    vault.contains(&secret_key(id))
 }
 
 /// Nombre limpio (una línea, acotado) o error si no vale.
@@ -152,19 +197,51 @@ pub fn create(vault: &mut Vault, name: &str, username: &str, secret: &str) -> Re
     Ok(id)
 }
 
+/// Crea una credencial con una clave privada pegada. Comprueba que el texto
+/// es de verdad una clave privada y, si está cifrada, que la passphrase la
+/// abre; la passphrase se guarda con ella (vacía: no lleva).
+pub fn create_key(
+    vault: &mut Vault,
+    name: &str,
+    key_text: &str,
+    passphrase: &str,
+) -> Result<(Uuid, crate::keys::PastedKey)> {
+    let name = clean_name(vault, name, None)?;
+    let info = crate::keys::inspect_text(key_text)?;
+    crate::keys::check_passphrase(key_text, passphrase)?;
+    let id = Uuid::new_v4();
+    let mut set = BTreeMap::new();
+    set.insert(key(id, NAME), name);
+    set.insert(key(id, KEY), key_text.to_string());
+    if !passphrase.is_empty() {
+        set.insert(key(id, SECRET), passphrase.to_string());
+    }
+    let result = vault.apply(&set, &[]);
+    for value in set.values_mut() {
+        zeroize::Zeroize::zeroize(value);
+    }
+    result?;
+    Ok((id, info))
+}
+
 /// Cambios de una credencial: lo que sea `Some` se cambia.
 #[derive(Default)]
 pub struct Change<'a> {
     pub name: Option<&'a str>,
     pub username: Option<&'a str>,
     pub secret: Option<&'a str>,
+    /// Texto de la clave privada pegada (solo en las credenciales que ya
+    /// guardan una).
+    pub private_key: Option<&'a str>,
+    /// Quitar la passphrase guardada (una clave pegada puede no tenerla).
+    pub forget_secret: bool,
 }
 
-/// Cambia el nombre, el usuario o el secreto de una credencial.
+/// Cambia el nombre, el usuario, el secreto o la clave de una credencial.
 pub fn update(vault: &mut Vault, id: Uuid, change: Change<'_>) -> Result<()> {
-    if get(vault, id).is_none() {
+    let Some(current) = get(vault, id) else {
         bail!("{}", tr("La credencial ya no está en el baúl"));
-    }
+    };
     let mut set = BTreeMap::new();
     let mut remove = vec![];
     if let Some(name) = change.name {
@@ -178,6 +255,14 @@ pub fn update(vault: &mut Vault, id: Uuid, change: Change<'_>) -> Result<()> {
             set.insert(key(id, USER), username);
         }
     }
+    if let Some(text) = change.private_key {
+        if !current.private_key {
+            bail!("{}", tr("Esta credencial no guarda una clave privada"));
+        }
+        crate::keys::inspect_text(text)?;
+        set.insert(key(id, KEY), text.to_string());
+    }
+    // La passphrase ha de abrir la clave que queda (la nueva o la que había).
     if let Some(secret) = change.secret {
         if secret.is_empty() {
             bail!(
@@ -185,7 +270,35 @@ pub fn update(vault: &mut Vault, id: Uuid, change: Change<'_>) -> Result<()> {
                 tr("La contraseña de la credencial no puede estar vacía")
             );
         }
+        if current.private_key {
+            let text = change
+                .private_key
+                .map(str::to_string)
+                .or_else(|| private_key(vault, id).map(str::to_string))
+                .unwrap_or_default();
+            crate::keys::check_passphrase(&text, secret)?;
+        }
         set.insert(key(id, SECRET), secret.to_string());
+    } else if let Some(text) = change.private_key {
+        // Clave nueva sin tocar la passphrase: la que hay tiene que abrirla.
+        let stored = secret(vault, id).unwrap_or_default().to_string();
+        crate::keys::check_passphrase(text, &stored)?;
+    }
+    if change.forget_secret {
+        if !current.private_key {
+            bail!(
+                "{}",
+                tr("La contraseña de la credencial no puede estar vacía")
+            );
+        }
+        let text = change
+            .private_key
+            .map(str::to_string)
+            .or_else(|| private_key(vault, id).map(str::to_string))
+            .unwrap_or_default();
+        crate::keys::check_passphrase(&text, "")?;
+        set.remove(&key(id, SECRET));
+        remove.push(key(id, SECRET));
     }
     let result = vault.apply(&set, &remove);
     for value in set.values_mut() {
@@ -210,7 +323,8 @@ pub struct User {
     pub folder: bool,
 }
 
-/// Los equipos y las carpetas que usan una credencial.
+/// Los equipos y las carpetas que usan una credencial (como contraseña o
+/// como clave privada pegada).
 pub fn users(tree: &Tree, id: Uuid) -> Vec<User> {
     let sessions = tree.session_paths();
     let folders = tree.folder_paths();
@@ -218,7 +332,9 @@ pub fn users(tree: &Tree, id: Uuid) -> Vec<User> {
     fn walk(nodes: &[Node], id: Uuid, found: &mut Vec<(Uuid, bool)>) {
         for node in nodes {
             match node {
-                Node::Session(s) if s.credential == Some(id) => found.push((s.id, false)),
+                Node::Session(s) if s.credential == Some(id) || s.key_credential == Some(id) => {
+                    found.push((s.id, false))
+                }
                 Node::Session(_) => {}
                 Node::Folder(f) => {
                     if f.defaults.credential == Some(id) {
@@ -255,8 +371,13 @@ pub fn forget_references(tree: &mut Tree, id: Uuid) -> usize {
         let mut n = 0;
         for node in nodes {
             match node {
-                Node::Session(s) if s.credential == Some(id) => {
-                    s.credential = None;
+                Node::Session(s) if s.credential == Some(id) || s.key_credential == Some(id) => {
+                    if s.credential == Some(id) {
+                        s.credential = None;
+                    }
+                    if s.key_credential == Some(id) {
+                        s.key_credential = None;
+                    }
                     n += 1;
                 }
                 Node::Session(_) => {}
@@ -314,6 +435,12 @@ pub async fn ask_username(
 /// Copia del secreto que se borra de la memoria al soltarla.
 pub fn secret_copy(vault: &Vault, id: Uuid) -> Option<Zeroizing<String>> {
     secret(vault, id).map(|s| Zeroizing::new(s.to_string()))
+}
+
+/// Copia del texto de la clave privada, que se borra de la memoria al
+/// soltarla. Así sale del baúl al conectar: nunca a un fichero.
+pub fn private_key_copy(vault: &Vault, id: Uuid) -> Option<Zeroizing<String>> {
+    private_key(vault, id).map(|s| Zeroizing::new(s.to_string()))
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub mod number;
 mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
+pub mod pasted_key;
 pub mod probe;
 pub mod server_bar;
 pub mod settings_view;
@@ -45,6 +46,7 @@ mod sync_view;
 mod system_notice_view;
 mod tab_strip;
 pub mod tags_view;
+mod temp_connect;
 pub mod term_integration_view;
 mod term_tools;
 pub mod text_editor;
@@ -60,6 +62,7 @@ mod update_view;
 pub mod util;
 mod vault_lock_view;
 pub mod vault_view;
+mod wol_view;
 mod workspaces_view;
 pub mod xwindows_view;
 
@@ -302,6 +305,8 @@ enum TreeAction {
     Containers(Uuid),
     /// Diagnóstico de conexión de un equipo.
     Diagnose(Uuid),
+    /// Encender un equipo apagado (Wake-on-LAN).
+    WakeOnLan(Uuid),
     /// Abrir el navegador tunelizado de un equipo SSH.
     Browser(Uuid),
     Move(Uuid, Option<Uuid>),
@@ -337,6 +342,8 @@ pub struct App {
     selected: Option<Uuid>,
     filter: String,
     editor: Option<SessionEditor>,
+    /// Ficha de una conexión temporal (véase `temp_connect`).
+    temp_connect: Option<temp_connect::TempConnect>,
     folder_editor: Option<FolderEditor>,
     confirm_delete: Option<Uuid>,
     rdp_prompt: Option<RdpPrompt>,
@@ -644,6 +651,7 @@ impl App {
             selected: None,
             filter: String::new(),
             editor: None,
+            temp_connect: None,
             folder_editor: None,
             confirm_delete: None,
             rdp_prompt: None,
@@ -726,11 +734,12 @@ impl App {
     }
 
     fn creds_for(&self, session: &Session) -> Credentials {
-        match &self.vault {
+        let mut creds = match &self.vault {
             Some(v) => {
                 let mut creds = Credentials {
                     password: v.get(&session.password_key()).map(str::to_string),
                     passphrase: v.get(&session.passphrase_key()).map(str::to_string),
+                    private_key: None,
                     totp: crate::totp::stored(session, v),
                 };
                 // El único secreto de una credencial guardada es la
@@ -742,10 +751,28 @@ impl App {
                         creds.passphrase = None;
                     }
                 }
+                // La clave privada pegada sale del baúl en memoria: no se
+                // escribe en disco ni pasa por la línea de órdenes.
+                if let Some(id) = session.key_credential {
+                    creds.private_key = crate::credentials::private_key(v, id).map(str::to_string);
+                }
                 creds
             }
             None => Credentials::default(),
+        };
+        // Una conexión temporal lleva sus secretos consigo, solo en memoria.
+        if let Some(secrets) = &session.secrets {
+            for (field, value) in [
+                (&mut creds.password, &secrets.password),
+                (&mut creds.passphrase, &secrets.passphrase),
+                (&mut creds.private_key, &secrets.private_key),
+            ] {
+                if !value.is_empty() {
+                    *field = Some(value.clone());
+                }
+            }
         }
+        creds
     }
 
     fn store_secrets(&mut self, secrets: Vec<(String, String)>) {
@@ -1755,6 +1782,7 @@ impl App {
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
                 TreeAction::Containers(id) => self.open_containers(id),
                 TreeAction::Diagnose(id) => self.diagnose_tree_session(id),
+                TreeAction::WakeOnLan(id) => self.wake_on_lan(id),
                 TreeAction::Browser(id) => self.open_browser_for_session(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
@@ -2283,6 +2311,8 @@ impl App {
                                 tr("Hay salida nueva sin ver")
                             } else if let Some(hint) = &sftp_hint {
                                 hint.as_str()
+                            } else if tab.is_temporary() {
+                                temp_connect::tab_hover()
                             } else {
                                 tr("Arrastra para cambiarla de sitio; doble clic para renombrarla")
                             };
@@ -2584,6 +2614,11 @@ impl App {
             );
         }
         command(tr("Nuevo equipo…"), "", Command::NewSession);
+        command(
+            tr("Conexión temporal (no se guarda)…"),
+            tr("conecta sin añadir nada al árbol"),
+            Command::TempConnect,
+        );
         command(tr("Nueva carpeta…"), "", Command::NewFolder);
         command(
             tr("Ejecutar una orden en los equipos de una carpeta…"),
@@ -2780,6 +2815,7 @@ impl App {
             Command::LocalTerminal => self.open_local_terminal(),
             Command::EditRemoteFile => self.ask_remote_file(),
             Command::NewSession => self.editor = Some(self.new_session(self.target_folder())),
+            Command::TempConnect => self.temp_connect = Some(temp_connect::TempConnect::new()),
             Command::NewFolder => {
                 self.folder_editor = Some(FolderEditor::new(self.target_folder()));
             }
@@ -3682,6 +3718,21 @@ impl App {
                     Ok(session) => self.connect(session, None),
                     Err(e) => self.notify(e, true),
                 }
+            }
+            ui.add_space(8.0);
+            // La ficha completa de una conexión que no se guarda: empieza
+            // con lo que haya escrito aquí, si vale.
+            if ui
+                .button(tr("⌛ Conexión temporal (no se guarda)…"))
+                .on_hover_text(tr(
+                    "Una ficha con todo lo de un equipo (autenticación, saltos, túneles…) que \
+                     conecta sin añadir nada al árbol",
+                ))
+                .clicked()
+            {
+                let start = util::parse_quick_connect(&self.quick_connect, Protocol::Ssh)
+                    .unwrap_or_default();
+                self.temp_connect = Some(temp_connect::TempConnect::with(start));
             }
             ui.add_space(24.0);
             ui.weak(tr("Doble clic en un equipo del árbol para conectar."));
@@ -4820,6 +4871,7 @@ fn session_row_in(
             Protocol::Vnc | Protocol::Telnet | Protocol::Serial | Protocol::Ftp => {}
         }
         diagnostics_view::menu_entry(ui, s, actions);
+        wol_view::menu_entry(ui, s, actions);
         ui.separator();
         if ui.button(tr("✏ Editar…")).clicked() {
             actions.push(TreeAction::Edit(s.id));
@@ -5187,6 +5239,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.temp_connect_ui(&ctx);
         if let Some(win) = &mut self.keys_window
             && !win.show(&ctx)
         {

@@ -74,8 +74,9 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 46] = [
+const COMMANDS: [Command; 47] = [
     Command::NewSession,
+    Command::TempConnect,
     Command::NewFolder,
     Command::NewInventory,
     Command::RefreshInventories,
@@ -140,6 +141,11 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             mark!("Volver a la ventana principal"),
         ),
         Command::NewSession => ("nuevo_equipo", "➕", mark!("Nuevo equipo…")),
+        Command::TempConnect => (
+            "conexion_temporal",
+            "⌛",
+            mark!("Conexión temporal (no se guarda)…"),
+        ),
         Command::NewFolder => ("nueva_carpeta", "📁", mark!("Nueva carpeta…")),
         Command::NewInventory => (
             "nueva_carpeta_inventario",

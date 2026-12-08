@@ -403,8 +403,11 @@ impl App {
     fn diagnosis_plan(&self, window: &DiagnosticsWindow) -> Plan {
         let mut session = self.tree.resolve(&window.raw, window.parent);
         crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        // La credencial de la que sale el secreto: la contraseña (o la
+        // passphrase) o, con una clave pegada, la de la clave.
         let credential = session
-            .credential
+            .key_credential
+            .or(session.credential)
             .zip(self.vault.as_ref())
             .and_then(|(id, vault)| crate::credentials::get(vault, id))
             .map(|c| c.name);

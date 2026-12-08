@@ -1528,6 +1528,8 @@ fn field_label(field: &str) -> &str {
         "paneles" => tr("paneles de estado"),
         "keepalive" => "keepalive",
         "credencial" => tr("credencial del baúl"),
+        "clave_credencial" => tr("clave privada pegada en el baúl"),
+        "wol" => tr("encendido (Wake-on-LAN)"),
         "barra" => tr("barra del servidor"),
         other => other,
     }
