@@ -32,6 +32,7 @@ pub mod macros;
 pub mod menu_layout;
 pub mod model;
 pub mod monitor;
+pub mod net_profile;
 pub mod os_unlock;
 pub mod palette;
 pub mod paths;

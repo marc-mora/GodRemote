@@ -8,19 +8,21 @@ use crate::theme::{Rgb, Settings};
 use crate::trf;
 use crate::ui::number::Number;
 
-/// Proxy por el que salen las conexiones.
-pub(super) fn proxy_section(
+/// Los campos de un proxy de salida: tipo, servidor, puerto, usuario,
+/// contraseña (que va al baúl) y excepciones. Los usan el proxy general de
+/// los ajustes y el de cada perfil de red (`ui::net_profile_view`).
+/// `save`: la contraseña que se pide guardar en el baúl (vacía: borrarla).
+pub(in crate::ui) fn proxy_fields(
     ui: &mut egui::Ui,
-    settings: &mut Settings,
+    proxy: &mut crate::proxy::ProxySettings,
     vault: ProxyVault,
     password: &mut String,
-    request: &mut SettingsRequest,
+    save: &mut Option<String>,
+    salt: &str,
 ) {
     use crate::proxy::ProxyKind;
-    ui.strong(tr("Proxy de salida"));
-    let proxy = &mut settings.proxy;
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("proxy_kind")
+        egui::ComboBox::from_id_salt((salt, "proxy_kind"))
             .selected_text(tr(proxy.kind.label()))
             .width(130.0)
             .show_ui(ui, |ui| {
@@ -31,6 +33,7 @@ pub(super) fn proxy_section(
         ui.add_enabled_ui(proxy.kind != ProxyKind::None, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut proxy.host)
+                    .id_salt((salt, "proxy_host"))
                     .desired_width(200.0)
                     .hint_text(tr("servidor del proxy")),
             );
@@ -42,6 +45,7 @@ pub(super) fn proxy_section(
             ui.label(tr("Usuario"));
             ui.add(
                 egui::TextEdit::singleline(&mut proxy.username)
+                    .id_salt((salt, "proxy_user"))
                     .desired_width(120.0)
                     .hint_text(tr("opcional")),
             );
@@ -49,6 +53,7 @@ pub(super) fn proxy_section(
             ui.add_enabled(
                 vault.open,
                 egui::TextEdit::singleline(password)
+                    .id_salt((salt, "proxy_password"))
                     .password(true)
                     .desired_width(120.0)
                     .hint_text(if vault.stored {
@@ -65,16 +70,17 @@ pub(super) fn proxy_section(
                 )
                 .clicked()
             {
-                request.proxy_password = Some(std::mem::take(password));
+                *save = Some(std::mem::take(password));
             }
             if vault.open && vault.stored && ui.button(tr("Quitar")).clicked() {
-                request.proxy_password = Some(String::new());
+                *save = Some(String::new());
             }
         });
         ui.horizontal(|ui| {
             ui.label(tr("Sin proxy para"));
             ui.add(
                 egui::TextEdit::singleline(&mut proxy.exceptions)
+                    .id_salt((salt, "proxy_exceptions"))
                     .desired_width(330.0)
                     .hint_text(tr("por ejemplo: .interno, 10., 192.168.")),
             )
@@ -90,6 +96,37 @@ pub(super) fn proxy_section(
             );
         }
     }
+}
+
+/// Proxy por el que salen las conexiones.
+pub(super) fn proxy_section(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    vault: ProxyVault,
+    password: &mut String,
+    request: &mut SettingsRequest,
+) {
+    ui.strong(tr("Proxy de salida"));
+    // Con un perfil de red activo manda el suyo: aquí se dice, para que no
+    // se cambie esto en balde.
+    if let Some(profile) = crate::net_profile::active_of(settings) {
+        ui.colored_label(
+            crate::theme::warn_color(),
+            trf!(
+                "Ahora manda el proxy del perfil de red «{perfil}»: esto es el proxy de cuando \
+                 no hay ningún perfil activo.",
+                perfil = profile.title()
+            ),
+        );
+    }
+    proxy_fields(
+        ui,
+        &mut settings.proxy,
+        vault,
+        password,
+        &mut request.proxy_password,
+        "general",
+    );
     ui.weak(if crate::HAS_FTP {
         tr(
             "Por él pasa la primera conexión hacia cada equipo (SSH, SFTP, FTP, Telnet, VNC y \
@@ -105,6 +142,37 @@ pub(super) fn proxy_section(
              directa en su ficha.",
         )
     });
+}
+
+/// Perfiles de red: el activo, la detección y la puerta a su ventana.
+pub(super) fn net_profiles_section(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    request: &mut SettingsRequest,
+) {
+    ui.strong(tr("Perfiles de red"));
+    ui.weak(tr(
+        "Un perfil guarda el proxy de salida, los saltos por defecto y el agente SSH de un \
+         sitio (la oficina, casa, una VPN) y se cambia de uno a otro en un clic, aquí o en la \
+         barra de estado. Lo que un equipo tenga en su ficha manda sobre el perfil.",
+    ));
+    crate::ui::net_profile_view::chooser_ui(ui, settings, "ajustes");
+    ui.checkbox(
+        &mut settings.net_detect,
+        tr("Elegir el perfil solo, según lo que se vea de este equipo"),
+    )
+    .on_hover_text(tr(
+        "Se miran los sufijos DNS y el nombre de la red inalámbrica de esta máquina, y si \
+         resuelven los nombres que indique cada perfil. No se explora la red. Lo que elijas a \
+         mano manda hasta que vuelvas a pedir la detección",
+    ));
+    if ui
+        .button(tr("🌐 Perfiles de red…"))
+        .on_hover_text(tr("Crear, cambiar o borrar perfiles"))
+        .clicked()
+    {
+        request.open_net_profiles = true;
+    }
 }
 
 /// Shell que abren los terminales locales.

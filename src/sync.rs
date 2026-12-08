@@ -471,9 +471,11 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// barra de título integrada (lo de fábrica depende del sistema), la
 /// distribución de teclado del RDP integrado (depende del teclado de cada
 /// máquina), la tecla Opción (solo cuenta en macOS), la categoría que se
-/// vio en la ventana de ajustes y el navegador tunelizado (es un programa
-/// de esta máquina).
-pub const LOCAL_SETTINGS: [&str; 16] = [
+/// vio en la ventana de ajustes, el navegador tunelizado (es un programa
+/// de esta máquina) y, de los perfiles de red, cuál está activo y si se
+/// detecta solo (dependen de dónde esté cada máquina; los perfiles en sí
+/// viajan).
+pub const LOCAL_SETTINGS: [&str; 18] = [
     "registro",
     "editor",
     "shell_local",
@@ -490,6 +492,8 @@ pub const LOCAL_SETTINGS: [&str; 16] = [
     "categoria_ajustes",
     "navegador",
     "copias_programadas",
+    "perfil_red",
+    "detectar_red",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden
@@ -1538,7 +1542,7 @@ fn field_label(field: &str) -> &str {
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 30] = [
+const SETTING_LABELS: [&str; 31] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1569,6 +1573,7 @@ const SETTING_LABELS: [&str; 30] = [
     mark!("keepalive"),
     mark!("barra superior"),
     mark!("lineas seguidas"),
+    mark!("perfiles red"),
 ];
 
 /// Nombre de un ajuste para el usuario. Uno que esta versión no conozca se

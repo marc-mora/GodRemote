@@ -70,7 +70,6 @@ const BAUD_RATES: [u32; 9] = [
     1200, 2400, 4800, 9600, 19_200, 38_400, 57_600, 115_200, 230_400,
 ];
 
-/// `true` si la sesión se autentica con una contraseña que puede ir al baúl.
 /// Lista ordenable de saltos: filas con su posición y botones para subir,
 /// bajar o quitar, y un desplegable para añadir. `own` es la sesión que se
 /// está editando (no puede saltar a través de sí misma).
@@ -849,7 +848,13 @@ impl SessionEditor {
         let inherited = tree.inherited(self.parent);
         let parent = self.parent;
         let s = &mut self.session;
-        let effective = tree.resolve(s, parent).jumps.len();
+        // Si ni el equipo ni su carpeta dicen nada, los saltos los pone el
+        // perfil de red activo (véase `crate::net_profile`).
+        let effective = {
+            let mut resolved = tree.resolve(s, parent);
+            crate::net_profile::fill(&mut resolved);
+            resolved.jumps.len()
+        };
         let header = if effective == 0 {
             tr("Saltos (bastiones SSH): conexión directa").to_string()
         } else {
@@ -883,7 +888,15 @@ impl SessionEditor {
 
                 // Camino resultante (incluye los saltos que cada salto
                 // necesite a su vez) o el motivo por el que no es válido.
-                let resolved = tree.resolve(s, parent);
+                let mut resolved = tree.resolve(s, parent);
+                // De dónde salen, si no es de aquí: el perfil de red.
+                if let Some(profile) = crate::net_profile::fill(&mut resolved) {
+                    ui.weak(trf!(
+                        "Ni el equipo ni su carpeta indican saltos: usa los del perfil de red \
+                         «{perfil}». Lo que pongas aquí manda sobre el perfil.",
+                        perfil = profile
+                    ));
+                }
                 if !resolved.jumps.is_empty() {
                     match tree.jump_path(&resolved) {
                         Ok(path) => {
@@ -947,7 +960,16 @@ impl SessionEditor {
                 ui.checkbox(
                     &mut s.bypass_proxy,
                     tr("Conectar directamente, sin el proxy de salida de los ajustes"),
-                );
+                )
+                .on_hover_text(match crate::net_profile::current() {
+                    // De dónde sale el proxy que se saltaría.
+                    Some(active) => trf!(
+                        "Ahora el proxy lo pone el perfil de red «{perfil}»; esta casilla lo \
+                         salta para este equipo",
+                        perfil = active.name.clone()
+                    ),
+                    None => tr("Vale para el proxy de ⚙ Ajustes → Conexiones").to_string(),
+                });
                 ui.checkbox(
                     &mut s.containers_sudo,
                     tr("Usar sudo para docker/podman (en «🐳 Contenedores…»)"),

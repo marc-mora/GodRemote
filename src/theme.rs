@@ -1288,8 +1288,22 @@ pub struct Settings {
     #[serde(rename = "resaltado")]
     pub highlight: crate::highlight::Highlight,
     /// Proxy por el que salen las conexiones (su contraseña va al baúl).
+    /// Con un perfil de red activo manda el suyo (véase
+    /// [`crate::net_profile`]).
     #[serde(rename = "proxy")]
     pub proxy: crate::proxy::ProxySettings,
+    /// Perfiles de red (la oficina, casa, una VPN…): cambian en bloque el
+    /// proxy de salida, los saltos por defecto y el agente SSH.
+    #[serde(rename = "perfiles_red")]
+    pub net_profiles: Vec<crate::net_profile::NetProfile>,
+    /// Perfil de red activo; sin él, los ajustes generales. Es de cada
+    /// máquina (depende de dónde esté): no se sincroniza.
+    #[serde(rename = "perfil_red")]
+    pub net_profile: Option<uuid::Uuid>,
+    /// Elegir solo el perfil de red según lo que se vea de esta máquina
+    /// (véase [`crate::net_profile`]). Es de cada máquina: no se sincroniza.
+    #[serde(rename = "detectar_red")]
+    pub net_detect: bool,
     /// Shell de los terminales locales (programa y argumentos); vacía, la
     /// habitual del sistema.
     #[serde(rename = "shell_local")]
@@ -1460,6 +1474,9 @@ impl Default for Settings {
             highlight: Default::default(),
             x_server: Default::default(),
             proxy: Default::default(),
+            net_profiles: vec![],
+            net_profile: None,
+            net_detect: false,
             local_shell: String::new(),
             vault_autolock: 15,
             vault_os_unlock: false,
@@ -1512,6 +1529,7 @@ impl Settings {
             crate::sftp::follow::MAX_LINES,
         );
         crate::sftp::schedule::sanitize(&mut settings.copy_tasks);
+        crate::net_profile::sanitize(&mut settings.net_profiles);
         settings
     }
 
@@ -1790,6 +1808,30 @@ mod tests {
                 username: "ana".into(),
                 exceptions: ".interno, 10.".into(),
             },
+            net_profiles: vec![crate::net_profile::NetProfile {
+                name: "Oficina".into(),
+                proxy: crate::proxy::ProxySettings {
+                    kind: crate::proxy::ProxyKind::Http,
+                    host: "netskope.empresa".into(),
+                    port: 8080,
+                    username: "ana".into(),
+                    exceptions: ".interno".into(),
+                },
+                jumps: vec![uuid::Uuid::new_v4()],
+                agent: Some(crate::net_profile::AgentSetup {
+                    choice: crate::agent::AgentChoice::OpenSsh,
+                    path: "~/.1password/agent.sock".into(),
+                }),
+                view: Some(uuid::Uuid::new_v4()),
+                detect: crate::net_profile::Detect {
+                    domains: "corp.empresa.com".into(),
+                    wifi: "Empresa-WiFi".into(),
+                    resolves: "intranet.empresa.com".into(),
+                },
+                ..crate::net_profile::NetProfile::default()
+            }],
+            net_profile: Some(uuid::Uuid::new_v4()),
+            net_detect: true,
             local_shell: "pwsh.exe -NoLogo".into(),
             vault_autolock: 0,
             vault_os_unlock: true,

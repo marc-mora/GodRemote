@@ -8,7 +8,8 @@
 //! («categoria_ajustes», que no se sincroniza).
 
 mod catalog;
-mod sections;
+// (`proxy_fields` lo usan también los perfiles de red.)
+pub(in crate::ui) mod sections;
 #[cfg(test)]
 mod tests;
 
@@ -52,6 +53,8 @@ pub struct SettingsRequest {
     pub open_x_server: bool,
     /// Guardar en el baúl esta contraseña del proxy (vacía: borrarla).
     pub proxy_password: Option<String>,
+    /// Abrir la ventana de los perfiles de red.
+    pub open_net_profiles: bool,
     /// Activar u olvidar el desbloqueo del baúl con el sistema.
     pub os_unlock: Option<super::os_unlock_view::Order>,
 }
@@ -490,6 +493,7 @@ impl SettingsWindow {
             Item::Proxy => {
                 sections::proxy_section(ui, settings, vault, &mut self.proxy_password, request);
             }
+            Item::NetProfiles => sections::net_profiles_section(ui, settings, request),
             Item::Browser => self.browser.ui(ui, settings, hosts),
 
             // --- Escritorio remoto y X11 ----------------------------------

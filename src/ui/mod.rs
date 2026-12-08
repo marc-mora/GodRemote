@@ -32,6 +32,7 @@ mod launch_view;
 pub mod macros_view;
 mod menu_bar;
 mod menu_editor;
+mod net_profile_view;
 /// Campos numéricos con flechas para subir y bajar (en vez del
 /// `DragValue` de egui a secas).
 pub mod number;
@@ -431,6 +432,16 @@ pub struct App {
     after_unlock: Vec<credentials_view::AfterUnlock>,
     /// Proxy de salida que está en vigor ahora mismo.
     applied_proxy: Option<crate::proxy::ProxyConfig>,
+    /// Perfiles de red (véase `net_profile_view`): su ventana, el perfil que
+    /// está en vigor (`None`: aún no se ha puesto ninguno), quien mira la red
+    /// y lo último que se vio de ella.
+    net_profiles_window: Option<net_profile_view::ProfilesWindow>,
+    applied_net_profile: Option<Option<uuid::Uuid>>,
+    net_detector: crate::net_profile::Detector,
+    net_signals: Option<crate::net_profile::Signals>,
+    /// Lo que un perfil de red puso en el buscador del árbol, para poder
+    /// quitarlo al cambiar de perfil (nunca lo que escriba el usuario).
+    net_filter: Option<String>,
     pending_close: Option<PendingClose>,
     /// Pestaña que se ha pedido reconectar desde su menú y tiene la sesión
     /// viva: se pregunta antes (véase `tab_strip::PendingReconnect`).
@@ -725,6 +736,11 @@ impl App {
             painted_at: Instant::now(),
             after_unlock: vec![],
             applied_proxy: None,
+            net_profiles_window: None,
+            applied_net_profile: None,
+            net_detector: Default::default(),
+            net_signals: None,
+            net_filter: None,
             pending_close: None,
             pending_reconnect: None,
             closed: Default::default(),
@@ -1414,7 +1430,13 @@ impl App {
     fn reopen_tab(&mut self, tab: &SavedTab) -> Option<u64> {
         let before = self.tabs.len();
         match (
-            tab.session.and_then(|id| self.tree.resolved_session(id)),
+            tab.session
+                .and_then(|id| self.tree.resolved_session(id))
+                .map(|mut session| {
+                    // Como al conectar: los saltos del perfil de red.
+                    crate::net_profile::fill(&mut session);
+                    session
+                }),
             tab.kind.as_str(),
         ) {
             (None, "terminal") if tab.session.is_none() => self.open_local_terminal(),
@@ -1755,6 +1777,9 @@ impl App {
     /// Abre la sesión ya, con el baúl como esté (sin él, se pregunta).
     fn connect_now(&mut self, mut session: Session, protocol: Option<Protocol>) {
         crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        // Lo que el perfil de red pone por defecto, si su ficha y su
+        // carpeta no lo dicen (véase `crate::net_profile`).
+        crate::net_profile::fill(&mut session);
         self.note_recent(&session);
         match protocol.unwrap_or(session.protocol) {
             Protocol::Ssh | Protocol::Telnet | Protocol::Serial => self.open_terminal(session),
@@ -2069,6 +2094,7 @@ impl App {
             self.crash_notice(ui);
             self.sync_status(ui);
             self.dashboard_status(ui);
+            self.net_profile_status(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 self.status_left(ui);
             });
@@ -3037,22 +3063,21 @@ impl App {
         }
     }
 
-    /// Pone en vigor el proxy de salida de los ajustes, con la contraseña
-    /// que haya en el baúl. Se llama en cada fotograma: solo actúa si algo
-    /// ha cambiado (los ajustes, o el baúl al abrirse o bloquearse).
+    /// Pone en vigor el proxy de salida, con la contraseña que haya en el
+    /// baúl: el del perfil de red activo o, sin perfil, el de los ajustes
+    /// (véase `crate::net_profile`). Se llama en cada fotograma: solo actúa
+    /// si algo ha cambiado (los ajustes, el perfil, o el baúl al abrirse o
+    /// bloquearse).
     fn sync_proxy(&mut self) {
-        let wanted = self
-            .settings
-            .proxy
-            .is_active()
-            .then(|| crate::proxy::ProxyConfig {
-                settings: self.settings.proxy.clone(),
-                password: self
-                    .vault
-                    .as_ref()
-                    .and_then(|v| v.get(crate::proxy::PASSWORD_KEY))
-                    .map(str::to_string),
-            });
+        let (proxy, key) = crate::net_profile::proxy_of(&self.settings);
+        let wanted = proxy.is_active().then(|| crate::proxy::ProxyConfig {
+            settings: proxy.clone(),
+            password: self
+                .vault
+                .as_ref()
+                .and_then(|v| v.get(&key))
+                .map(str::to_string),
+        });
         if wanted != self.applied_proxy {
             crate::proxy::set(wanted.clone());
             self.applied_proxy = wanted;
@@ -5274,9 +5299,11 @@ impl eframe::App for App {
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
         self.dispatch_shortcuts(ui.ctx());
         // Antes de abrir ninguna conexión en este fotograma.
+        self.sync_net_profile();
         self.sync_proxy();
-        crate::agent::set_choice(self.settings.agent);
-        crate::agent::set_path(&self.settings.ssh_agent_path);
+        let (agent, agent_path) = crate::net_profile::agent_of(&self.settings);
+        crate::agent::set_choice(agent);
+        crate::agent::set_path(agent_path);
         self.sync_theme(ui.ctx());
         // El idioma de los ajustes (solo cuesta una comparación).
         crate::i18n::set(crate::i18n::resolve(self.settings.language));
@@ -5639,6 +5666,9 @@ impl eframe::App for App {
             if request.open_copy_tasks {
                 self.open_copy_tasks();
             }
+            if request.open_net_profiles {
+                self.open_net_profiles();
+            }
             if request.open_crashes {
                 self.open_crashes();
             }
@@ -5699,6 +5729,7 @@ impl eframe::App for App {
         self.fleet_window_ui(&ctx);
         self.dashboard_ui(&ctx);
         self.copy_tasks_ui(&ctx);
+        self.net_profiles_ui(&ctx);
         self.containers_ui(&ctx);
         self.diagnostics_ui(&ctx);
         self.sync_window_ui(&ctx);

@@ -180,6 +180,7 @@ pub enum Item {
     Keyboard,
     Connection,
     Proxy,
+    NetProfiles,
     Browser,
     Rdp,
     X11,
@@ -200,7 +201,7 @@ pub enum Item {
 
 impl Item {
     /// Todos, en el orden en que se pintan dentro de su categoría.
-    pub const ALL: [Item; 34] = [
+    pub const ALL: [Item; 35] = [
         Item::Language,
         Item::Startup,
         Item::Protections,
@@ -219,6 +220,7 @@ impl Item {
         Item::Keyboard,
         Item::Connection,
         Item::Proxy,
+        Item::NetProfiles,
         Item::Browser,
         Item::Rdp,
         Item::X11,
@@ -250,7 +252,9 @@ impl Item {
             Item::LocalShell | Item::Integration | Item::Images => Category::Terminal,
             Item::Highlight => Category::Highlight,
             Item::Keyboard => Category::Keyboard,
-            Item::Connection | Item::Proxy | Item::Browser => Category::Connections,
+            Item::Connection | Item::Proxy | Item::NetProfiles | Item::Browser => {
+                Category::Connections
+            }
             Item::Rdp | Item::X11 => Category::Desktop,
             Item::Editor | Item::Follow | Item::CopyTasks | Item::Log => Category::Files,
             Item::VaultLock | Item::OsUnlock | Item::Bitwarden => Category::Vault,
@@ -363,6 +367,12 @@ impl Item {
                 mark!("Sin proxy para"),
                 mark!("Usuario"),
                 mark!("Contraseña"),
+            ],
+            Item::NetProfiles => &[
+                mark!("Perfiles de red"),
+                mark!("Perfil activo"),
+                mark!("Elegir el perfil solo, según lo que se vea de este equipo"),
+                mark!("🌐 Perfiles de red…"),
             ],
             Item::Browser => &[
                 mark!("Navegador tunelizado"),
@@ -514,6 +524,11 @@ impl Item {
             Item::Proxy => {
                 "proxy socks socks5 http salida red contraseña excepciones network password \
                  exceptions bypass"
+            }
+            Item::NetProfiles => {
+                "perfil perfiles red redes oficina casa vpn sitio lugar netskope proxy salto \
+                 saltos agente deteccion detectar wifi inalambrica dominio dns network profile \
+                 profiles office home location detect jump agent domain wireless"
             }
             Item::Browser => {
                 "navegador chromium chrome edge brave web proxmox cockpit socks socks5 túnel \
