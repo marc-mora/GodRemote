@@ -243,6 +243,10 @@ name = "sftp_sudo"
 path = "../tests/sftp_sudo.rs"
 
 [[test]]
+name = "sftp_drop"
+path = "../tests/sftp_drop.rs"
+
+[[test]]
 name = "tmux"
 path = "../tests/tmux.rs"
 

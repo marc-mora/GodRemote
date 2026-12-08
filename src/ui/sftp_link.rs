@@ -227,6 +227,9 @@ impl App {
                     view.host = name;
                     view.host_detail = session.target();
                 }
+                // Para que el explorador sepa si el panel izquierdo enseña
+                // el mismo servidor que el de la pestaña.
+                view.right_session = Some(session.id);
             }
             if !std::mem::take(&mut view.requests.title_changed) || tab.renamed {
                 continue;

@@ -4,12 +4,14 @@
 
 mod bookmarks;
 mod compare;
+mod drop;
 mod ftp;
 mod issues;
 mod panes;
 mod select;
 mod sudo;
 
+use drop::DropSpot;
 use issues::Issues;
 pub use panes::PaneHost;
 use panes::{HostPicker, LeftHost, PaneDrag, Place, RemotePane};
@@ -283,6 +285,10 @@ pub struct SftpView {
     /// aplicación).
     pub host: String,
     pub host_detail: String,
+    /// Equipo guardado de la pestaña (lo pone la aplicación). Sirve para
+    /// saber si el panel izquierdo enseña el mismo servidor, y entonces no
+    /// dejar copiar una carpeta dentro de sí misma.
+    pub right_session: Option<uuid::Uuid>,
     local_path: PathBuf,
     local_edit: String,
     local_entries: Vec<LocalEntry>,
@@ -332,6 +338,11 @@ pub struct SftpView {
     focus: Place,
     /// Teclas de este fotograma para la lista con el foco.
     keys: Keys,
+    /// Carpeta a la que iría lo que se está arrastrando de un panel al
+    /// otro: el nombre de la carpeta que hay bajo el puntero o, si no hay
+    /// ninguna, la ruta que ve el panel. Se calcula cada fotograma y se
+    /// enseña junto al puntero.
+    drop_dest: Option<String>,
 }
 
 /// Un fichero remoto que se está editando en local: se descarga a una
@@ -412,6 +423,9 @@ struct ListAction {
     /// Se ha pulsado o arrastrado en la lista: es la que manda ahora para
     /// `Ctrl+A` y Escape.
     touched: bool,
+    /// Entrada de la lista sobre la que se está arrastrando algo del otro
+    /// panel, si es una carpeta: lo que se suelte irá dentro de ella.
+    drop: DropSpot,
 }
 
 /// Teclas que llegan a la lista del panel en el que se está trabajando.
@@ -555,6 +569,10 @@ fn file_list(
     let mut action = ListAction::default();
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
     let list_id = ui.scope_id().with(id);
+    // Se está arrastrando algo del otro panel: la carpeta que quede bajo el
+    // puntero se resalta, porque lo que se suelte irá dentro de ella.
+    let dropping =
+        egui::DragAndDrop::payload::<PaneDrag>(ui.ctx()).is_some_and(|drag| drag.from != place);
     let shown: Vec<&str> = rows.iter().map(|row| row.name).collect();
     if keys.all {
         selection.all(&shown);
@@ -596,11 +614,6 @@ fn file_list(
         .show_rows(ui, row_height, rows.len(), |ui, range| {
             for row in &rows[range] {
                 let selected = selection.contains(row.name);
-                let icon = match (row.is_dir, row.is_link) {
-                    (true, _) => "📁",
-                    (false, true) => "🔗",
-                    (false, false) => "📄",
-                };
                 let width = ui.available_width();
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover());
@@ -611,14 +624,40 @@ fn file_list(
                 if band.is_some_and(|band| band.intersects(rect)) {
                     touched.push(row.name);
                 }
-                if selected {
+                // La carpeta bajo el puntero mientras se arrastra: será el
+                // destino. (`hovered` no sirve: con algo arrastrándose es
+                // siempre falso.)
+                let spot = (dropping && response.contains_pointer())
+                    .then(|| DropSpot::at(row.name, row.is_dir))
+                    .filter(DropSpot::is_entry);
+                let into = spot.is_some();
+                if let Some(spot) = spot {
+                    action.drop = spot;
+                    // Recuadro bien visible: se suelta DENTRO de esta
+                    // carpeta, no en la que ve el panel.
+                    ui.painter()
+                        .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+                    ui.painter().rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(2.0, ui.visuals().strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if selected {
                     ui.painter()
                         .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
                 } else if response.hovered() {
                     ui.painter()
                         .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
                 }
-                let text_color = if selected {
+                let icon = match (into, row.is_dir, row.is_link) {
+                    // Abierta: lo que se suelte entra aquí.
+                    (true, _, _) => "📂",
+                    (false, true, _) => "📁",
+                    (false, false, true) => "🔗",
+                    (false, false, false) => "📄",
+                };
+                let text_color = if selected || into {
                     ui.visuals().strong_text_color()
                 } else {
                     ui.visuals().text_color()
@@ -753,6 +792,7 @@ impl SftpView {
             hosts: None,
             host: String::new(),
             host_detail: String::new(),
+            right_session: None,
             local_edit: local_path.display().to_string(),
             local_path,
             local_entries: vec![],
@@ -782,6 +822,7 @@ impl SftpView {
             views: Default::default(),
             focus: Place::Right,
             keys: Keys::default(),
+            drop_dest: None,
         };
         view.refresh_local();
         view
@@ -1297,11 +1338,25 @@ impl SftpView {
 
     /// Transfiere entradas de las carpetas que se están viendo.
     fn request_transfer(&mut self, upload: bool, names: Vec<String>) {
+        let (local_dir, remote_dir) = (self.local_path.clone(), self.remote.path.clone());
+        self.request_transfer_in(upload, names, local_dir, remote_dir);
+    }
+
+    /// Lo mismo, con las carpetas dichas a mano: la de origen es siempre la
+    /// que se ve, pero la de destino cambia al soltar algo dentro de una
+    /// carpeta de la lista del otro panel.
+    fn request_transfer_in(
+        &mut self,
+        upload: bool,
+        names: Vec<String>,
+        local_dir: PathBuf,
+        remote_dir: String,
+    ) {
         let items = names
             .into_iter()
             .map(|name| {
-                let local = self.local_path.join(&name);
-                (local, join_remote(&self.remote.path, &name), name)
+                let local = local_dir.join(&name);
+                (local, join_remote(&remote_dir, &name), name)
             })
             .collect();
         self.start_transfers(upload, items);
@@ -1648,6 +1703,8 @@ impl SftpView {
         }
 
         // --- Paneles ------------------------------------------------------
+        // Lo calculan los paneles mientras se arrastra por encima de ellos.
+        self.drop_dest = None;
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if self.compare.is_some() {
                 self.compare_ui(ui);
@@ -1714,27 +1771,50 @@ impl SftpView {
     }
 
     /// Recibe lo que se suelta en un panel desde el otro y lo indica
-    /// mientras se arrastra por encima. `zone` cubre el panel.
-    fn drop_zone(&mut self, ui: &egui::Ui, zone: &egui::Response, place: Place) {
+    /// mientras se arrastra por encima. `zone` cubre el panel; `spot` dice
+    /// si hay una carpeta de la lista bajo el puntero (la ha mirado
+    /// [`file_list`], que es la que conoce las filas).
+    fn drop_zone(&mut self, ui: &egui::Ui, zone: &egui::Response, place: Place, spot: DropSpot) {
         let from_other = |drag: &PaneDrag| drag.from != place;
         if let Some(drag) = zone.dnd_release_payload::<PaneDrag>()
             && from_other(&drag)
         {
-            self.transfer_from(drag.from, drag.names.clone());
+            self.transfer_into(drag.from, &spot, drag.names.clone());
         } else if zone
             .dnd_hover_payload::<PaneDrag>()
             .is_some_and(|drag| from_other(&drag))
         {
-            ui.painter().rect_stroke(
-                zone.rect.shrink(2.0),
-                4.0,
-                egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
-                egui::StrokeKind::Inside,
-            );
+            // Adónde iría, para enseñarlo junto al puntero.
+            self.drop_dest = Some(self.dest_label(place, &spot));
+            // Sobre una carpeta, el resaltado es el de su fila; si no, se
+            // resalta el panel entero: va a la carpeta que está viendo.
+            if !spot.is_entry() {
+                ui.painter().rect_stroke(
+                    zone.rect.shrink(2.0),
+                    4.0,
+                    egui::Stroke::new(2.0, ui.visuals().selection.bg_fill),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
     }
 
-    /// Lo que se arrastra de un panel a otro, junto al puntero.
+    /// Cómo se llama la carpeta a la que iría lo que se suelta: el nombre
+    /// de la entrada si es una carpeta de la lista, y si no, la ruta que ve
+    /// el panel.
+    fn dest_label(&self, place: Place, spot: &DropSpot) -> String {
+        match spot {
+            DropSpot::Into(name) => name.clone(),
+            _ if place == Place::Local => spot.local(&self.local_path).display().to_string(),
+            _ => self
+                .pane(place)
+                .map(|pane| spot.remote(&pane.path))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Lo que se arrastra de un panel a otro, junto al puntero, y adónde
+    /// iría si se soltase ahí.
     fn drag_ghost(&self, ui: &egui::Ui) {
         let Some(drag) = egui::DragAndDrop::payload::<PaneDrag>(ui.ctx()) else {
             return;
@@ -1746,17 +1826,28 @@ impl SftpView {
             [one] => one.clone(),
             many => trf!("{n} elementos", n = many.len()),
         };
+        let text = match &self.drop_dest {
+            Some(dest) => format!("📄 {text} ➡ 📂 {dest}"),
+            None => format!("📄 {text}"),
+        };
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
             egui::Order::Tooltip,
             egui::Id::unique("sftp_drag_ghost"),
         ));
         let galley = painter.layout_no_wrap(
-            format!("📄 {text}"),
+            text,
             egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().strong_text_color(),
         );
         let rect =
             egui::Rect::from_min_size(pos + egui::vec2(14.0, 10.0), galley.size()).expand(4.0);
+        // Con una ruta larga y el puntero cerca del borde, el cartel se
+        // saldría de la ventana: se mete dentro.
+        let screen = ui.ctx().content_rect();
+        let rect = rect.translate(egui::vec2(
+            (screen.right() - 4.0 - rect.right()).min(0.0),
+            (screen.bottom() - 4.0 - rect.bottom()).min(0.0),
+        ));
         painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
         painter.galley(
             rect.min + egui::vec2(4.0, 4.0),
@@ -1891,7 +1982,7 @@ impl SftpView {
             // El menú local solo tiene «Subir».
             self.request_transfer(true, self.local_sel.names());
         }
-        self.drop_zone(ui, &zone, Place::Local);
+        self.drop_zone(ui, &zone, Place::Local, action.drop);
     }
 
     /// Un panel con un servidor: el de la pestaña (a la derecha) o el que
@@ -2108,7 +2199,8 @@ impl SftpView {
             .collect();
         arrange(&mut rows, &view, &mut pane.sel);
         let list_id = if right { "remote_list" } else { "left_list" };
-        let action = file_list(ui, list_id, &rows, &mut pane.sel, &menu, place, keys);
+        let mut action = file_list(ui, list_id, &rows, &mut pane.sel, &menu, place, keys);
+        let drop = std::mem::take(&mut action.drop);
         let selection: Vec<String> = pane.sel.names();
         if let Some((name, is_dir)) = action.activated {
             if is_dir {
@@ -2145,7 +2237,7 @@ impl SftpView {
         if action.touched {
             self.focus = place;
         }
-        self.drop_zone(ui, &zone, place);
+        self.drop_zone(ui, &zone, place, drop);
     }
 
     /// Ficheros remotos abiertos en el editor local, con su estado.
@@ -3906,6 +3998,20 @@ mod tests {
         }
     }
 
+    /// Un equipo guardado propio de una prueba. La carpeta que recuerda el
+    /// panel izquierdo de cada equipo (`LAST_FOLDERS`) es de todo el
+    /// proceso: con un identificador propio, las pruebas no se cruzan.
+    fn own_host(n: u128, name: &str) -> PaneHost {
+        PaneHost {
+            id: uuid::Uuid::from_u128(n),
+            name: name.into(),
+            detail: "Oficina · backup@copias:22".into(),
+            protocol: "SFTP",
+            favorite: false,
+            recent: None,
+        }
+    }
+
     fn hosts() -> Vec<PaneHost> {
         vec![
             PaneHost {
@@ -4005,6 +4111,40 @@ mod tests {
             step_to(self, press(to, false));
             let none = egui::Modifiers::NONE;
             step_to(self, egui::Event::ModifiersChanged(none));
+            self.settle();
+        }
+
+        /// Arrastra de `from` a `to` y se queda ahí sin soltar: así se ve
+        /// lo que se indica mientras se arrastra por encima.
+        fn hold(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.time += 1.0;
+            let press = move |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame_with(|i| i.events.push(egui::Event::PointerMoved(from)));
+            self.frame_with(|i| i.events.push(press(from, true)));
+            for step in 1..=10 {
+                let pos = from + (to - from) * (step as f32 / 10.0);
+                self.frame_with(|i| i.events.push(egui::Event::PointerMoved(pos)));
+            }
+            // Un fotograma más con el puntero quieto: lo que se pinta ya es
+            // lo que se va a indicar.
+            self.frame();
+        }
+
+        /// Suelta en `at` lo que se estaba arrastrando.
+        fn drop_at(&mut self, at: egui::Pos2) {
+            self.frame_with(|i| {
+                i.events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            });
             self.settle();
         }
     }
@@ -4201,6 +4341,310 @@ mod tests {
             ),
             "No se ha copiado nada, 1 con error: Permiso denegado"
         );
+    }
+
+    /// Soltar encima de una carpeta de la lista del otro panel lleva lo
+    /// arrastrado DENTRO de ella, no a la carpeta que el panel está
+    /// mirando; encima de un fichero o del hueco, a la que mira.
+    #[test]
+    fn dropping_on_a_folder_copies_inside_that_folder() {
+        let mut h = Harness::new();
+        h.view.host = "datos".into();
+        h.event(SftpEvent::Listing {
+            path: "/srv/datos".into(),
+            entries: vec![
+                entry("informes", true, false, 0o40755),
+                entry("archivo", true, false, 0o40755),
+                entry("enlace-a-carpeta", true, true, 0o120777),
+                entry("script-remoto.sh", false, false, 0o100644),
+            ],
+        });
+        h.settle();
+        let mut left = h.attach_left(own_host(101, "copias"));
+        left.sent();
+        h.sent();
+        assert!(h.sees("📁 informes") && h.sees("📄 vieja copia.tar"));
+
+        // Adónde ha ido lo último que se ha copiado de la izquierda a la
+        // derecha (la copia la hace la conexión del origen).
+        let copied_right = |h: &mut Harness, left: &mut LeftFake| {
+            assert!(matches!(&h.sent()[..], [SftpCmd::ShareFs(_)]));
+            match &left.sent()[..] {
+                [
+                    SftpCmd::CopyRemote {
+                        sources, dest_dir, ..
+                    },
+                ] => (sources.clone(), dest_dir.clone()),
+                other => panic!("se esperaba una copia, no {} órdenes", other.len()),
+            }
+        };
+        let drag_onto = |h: &mut Harness, what: &str, onto: &str| {
+            let from = h.rect_of(what).center();
+            let to = h.rect_of(onto).center();
+            h.hold(from, to);
+            h.drop_at(to);
+        };
+
+        // Mientras se arrastra por encima de una carpeta, se resalta (su
+        // icono se abre) y junto al puntero se dice adónde va.
+        let from = h.rect_of("📄 vieja copia.tar").center();
+        let to = h.rect_of("📁 informes").center();
+        h.hold(from, to);
+        assert!(h.sees("📂 informes"), "{:?}", h.all_texts());
+        assert!(
+            h.sees("vieja copia.tar ➡ 📂 informes"),
+            "{:?}",
+            h.all_texts()
+        );
+        h.drop_at(to);
+        assert_eq!(
+            copied_right(&mut h, &mut left),
+            (
+                vec!["/copias/vieja copia.tar".to_string()],
+                "/srv/datos/informes".to_string()
+            )
+        );
+
+        // Un enlace que apunta a una carpeta se ve como carpeta y también
+        // vale: lo que hay al otro lado lo resuelve el servidor.
+        drag_onto(&mut h, "📄 vieja copia.tar", "📁 enlace-a-carpeta");
+        assert_eq!(
+            copied_right(&mut h, &mut left).1,
+            "/srv/datos/enlace-a-carpeta"
+        );
+
+        // Encima de un fichero: a la carpeta que ve el panel, como siempre.
+        drag_onto(&mut h, "📄 vieja copia.tar", "📄 script-remoto.sh");
+        assert_eq!(copied_right(&mut h, &mut left).1, "/srv/datos");
+
+        // En el hueco de debajo de la lista: lo mismo, y se dice la ruta.
+        let from = h.rect_of("📄 vieja copia.tar").center();
+        let last = h.rect_of("📄 script-remoto.sh");
+        let gap = egui::pos2(last.center().x, last.max.y + 24.0);
+        h.hold(from, gap);
+        assert!(
+            h.sees("vieja copia.tar ➡ 📂 /srv/datos"),
+            "{:?}",
+            h.all_texts()
+        );
+        h.drop_at(gap);
+        assert_eq!(copied_right(&mut h, &mut left).1, "/srv/datos");
+
+        // Varios elementos marcados van todos a la misma carpeta.
+        h.click("📁 diarias");
+        let pos = h.rect_of("📄 vieja copia.tar").center();
+        h.click_at_with(pos, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+        h.sent();
+        left.sent();
+        drag_onto(&mut h, "📄 vieja copia.tar", "📁 informes");
+        assert_eq!(
+            copied_right(&mut h, &mut left),
+            (
+                vec![
+                    "/copias/diarias".to_string(),
+                    "/copias/vieja copia.tar".to_string()
+                ],
+                "/srv/datos/informes".to_string()
+            )
+        );
+
+        // Con la lista al revés y filtrada, manda lo que hay bajo el
+        // puntero: la fila, no el sitio que ocupaba antes.
+        h.click_in_pane("Nombre ⬆", true);
+        let order = |h: &Harness| {
+            let mut shown: Vec<(f32, &str)> = ["📁 informes", "📁 archivo"]
+                .iter()
+                .map(|name| (h.rect_of(name).min.y, &name[5..]))
+                .collect();
+            shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+            shown.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&h), ["informes", "archivo"]);
+        drag_onto(&mut h, "📄 vieja copia.tar", "📁 archivo");
+        assert_eq!(copied_right(&mut h, &mut left).1, "/srv/datos/archivo");
+        h.click_in_pane("Filtrar por nombre…", true);
+        h.typed("enlace");
+        assert!(!h.sees("📁 informes") && h.sees("📁 enlace-a-carpeta"));
+        drag_onto(&mut h, "📄 vieja copia.tar", "📁 enlace-a-carpeta");
+        assert_eq!(
+            copied_right(&mut h, &mut left).1,
+            "/srv/datos/enlace-a-carpeta"
+        );
+
+        // Y al revés, de la derecha a una carpeta de la izquierda.
+        h.view.views[Place::Right as usize].filter.clear();
+        h.settle();
+        h.sent();
+        left.sent();
+        drag_onto(&mut h, "📄 script-remoto.sh", "📁 diarias");
+        assert!(matches!(&left.sent()[..], [SftpCmd::ShareFs(_)]));
+        match &h.sent()[..] {
+            [
+                SftpCmd::CopyRemote {
+                    sources, dest_dir, ..
+                },
+            ] => {
+                assert_eq!(sources, &["/srv/datos/script-remoto.sh"]);
+                assert_eq!(dest_dir, "/copias/diarias");
+            }
+            other => panic!("se esperaba una copia, no {} órdenes", other.len()),
+        }
+    }
+
+    /// Entre este equipo y el servidor pasa lo mismo: subir y descargar
+    /// dentro de la carpeta sobre la que se suelta.
+    #[test]
+    fn dropping_on_a_folder_uploads_and_downloads_inside_it() {
+        let mut h = Harness::new();
+        h.event(SftpEvent::Listing {
+            path: "/srv/datos".into(),
+            entries: vec![
+                entry("informes", true, false, 0o40755),
+                entry("script-remoto.sh", false, false, 0o100644),
+            ],
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("destino")).unwrap();
+        std::fs::write(dir.path().join("suelto.txt"), "hola").unwrap();
+        h.view.go_local(dir.path().to_path_buf());
+        h.settle();
+        h.sent();
+        let local = h.view.local_path.clone();
+        assert!(h.sees("📁 destino") && h.sees("📄 suelto.txt"));
+
+        // De este equipo al servidor, dentro de la carpeta remota.
+        let from = h.rect_of("📄 suelto.txt").center();
+        let to = h.rect_of("📁 informes").center();
+        h.hold(from, to);
+        assert!(h.sees("suelto.txt ➡ 📂 informes"), "{:?}", h.all_texts());
+        h.drop_at(to);
+        match &h.sent()[..] {
+            [SftpCmd::Upload { local, remote, .. }] => {
+                assert_eq!(local, &dir.path().join("suelto.txt"));
+                assert_eq!(remote, "/srv/datos/informes/suelto.txt");
+            }
+            other => panic!("se esperaba una subida, no {} órdenes", other.len()),
+        }
+
+        // Y del servidor a una carpeta de este equipo.
+        let from = h.rect_of("📄 script-remoto.sh").center();
+        let to = h.rect_of("📁 destino").center();
+        h.hold(from, to);
+        assert!(
+            h.sees("script-remoto.sh ➡ 📂 destino"),
+            "{:?}",
+            h.all_texts()
+        );
+        h.drop_at(to);
+        match &h.sent()[..] {
+            [
+                SftpCmd::Download {
+                    remote, local: to, ..
+                },
+            ] => {
+                assert_eq!(remote, "/srv/datos/script-remoto.sh");
+                assert_eq!(to, &local.join("destino").join("script-remoto.sh"));
+            }
+            other => panic!("se esperaba una descarga, no {} órdenes", other.len()),
+        }
+
+        // En el hueco del panel de este equipo: a la carpeta que ve.
+        let from = h.rect_of("📄 script-remoto.sh").center();
+        let last = h.rect_of("📄 suelto.txt");
+        let gap = egui::pos2(last.center().x, last.max.y + 24.0);
+        h.hold(from, gap);
+        let shown = format!("script-remoto.sh ➡ 📂 {}", local.display());
+        assert!(h.sees(&shown), "{:?}", h.all_texts());
+        h.drop_at(gap);
+        match &h.sent()[..] {
+            [SftpCmd::Download { local: to, .. }] => {
+                assert_eq!(to, &local.join("script-remoto.sh"));
+            }
+            other => panic!("se esperaba una descarga, no {} órdenes", other.len()),
+        }
+    }
+
+    /// Con el mismo servidor en los dos paneles, no se deja copiar una
+    /// carpeta dentro de sí misma: se avisa y no se empieza nada.
+    #[test]
+    fn nothing_is_copied_into_itself_on_the_same_host() {
+        let mut h = Harness::new();
+        h.view.host = "copias".into();
+        // El panel izquierdo enseña el mismo equipo guardado que la
+        // pestaña: son dos conexiones al mismo servidor.
+        h.view.right_session = Some(uuid::Uuid::from_u128(102));
+        let mut left = h.attach_left(own_host(102, "copias"));
+        // La derecha, dentro de «copias»; la izquierda, en la raíz.
+        h.event(SftpEvent::Listing {
+            path: "/copias".into(),
+            entries: vec![entry("diarias", true, false, 0o40755)],
+        });
+        left.events
+            .send(SftpEvent::Listing {
+                path: "/".into(),
+                entries: vec![entry("copias", true, false, 0o40755)],
+            })
+            .unwrap();
+        h.settle();
+        h.sent();
+        left.sent();
+
+        let drag_onto = |h: &mut Harness, what: &str, onto: &str| {
+            let from = h.rect_of(what).center();
+            let to = h.rect_of(onto).center();
+            h.hold(from, to);
+            h.drop_at(to);
+        };
+        // «copias» dentro de «copias/diarias»: una copia sin fin.
+        drag_onto(&mut h, "📁 copias", "📁 diarias");
+        assert!(
+            h.sees("No se puede copiar «copias» dentro de sí misma"),
+            "{:?}",
+            h.all_texts()
+        );
+        assert!(h.sent().is_empty() && left.sent().is_empty());
+
+        // Y a la carpeta de la que sale no hay nada que copiar.
+        h.view.right_session = Some(uuid::Uuid::from_u128(102));
+        left.events
+            .send(SftpEvent::Listing {
+                path: "/copias".into(),
+                entries: vec![entry("diarias", true, false, 0o40755)],
+            })
+            .unwrap();
+        h.settle();
+        h.sent();
+        left.sent();
+        let from = h.rects_of("📁 diarias")[0].center();
+        let to = h.rects_of("📁 diarias")[1];
+        let gap = egui::pos2(to.center().x, to.max.y + 24.0);
+        h.hold(from, gap);
+        h.drop_at(gap);
+        assert!(h.sees("no hay nada que copiar"), "{:?}", h.all_texts());
+        assert!(h.sent().is_empty() && left.sent().is_empty());
+
+        // Con dos servidores distintos, la misma ruta son sitios distintos:
+        // se copia sin más.
+        h.view.right_session = Some(uuid::Uuid::from_u128(1));
+        h.settle();
+        h.sent();
+        left.sent();
+        let from = h.rects_of("📁 diarias")[0].center();
+        let to = h.rects_of("📁 diarias")[1].center();
+        h.hold(from, to);
+        h.drop_at(to);
+        assert!(matches!(&h.sent()[..], [SftpCmd::ShareFs(_)]));
+        match &left.sent()[..] {
+            [
+                SftpCmd::CopyRemote {
+                    sources, dest_dir, ..
+                },
+            ] => {
+                assert_eq!(sources, &["/copias/diarias"]);
+                assert_eq!(dest_dir, "/copias/diarias");
+            }
+            other => panic!("se esperaba una copia, no {} órdenes", other.len()),
+        }
     }
 
     #[test]

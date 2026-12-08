@@ -18,6 +18,7 @@ use egui::RichText;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use super::drop::{self, DropSpot};
 use super::select::Selection;
 use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
@@ -266,6 +267,15 @@ impl SftpView {
         self.left.as_ref().map(|left| left.host.id)
     }
 
+    /// Los dos paneles enseñan el mismo equipo guardado: son dos conexiones
+    /// al mismo servidor, así que una misma ruta es el mismo sitio.
+    pub(super) fn same_host(&self) -> bool {
+        match (self.left_session(), self.right_session) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+    }
+
     /// Nombre del equipo del panel izquierdo, si enseña uno.
     pub fn left_name(&self) -> Option<&str> {
         self.left.as_ref().map(|left| left.host.name.as_str())
@@ -385,23 +395,45 @@ impl SftpView {
     }
 
     /// Lleva lo seleccionado (`names`) de un panel al otro: subir, descargar
-    /// o, entre dos servidores, copiar de uno a otro.
+    /// o, entre dos servidores, copiar de uno a otro. Va a la carpeta que se
+    /// ve en el panel de destino.
     pub(super) fn transfer_from(&mut self, from: Place, names: Vec<String>) {
+        self.transfer_into(from, &DropSpot::Pane, names);
+    }
+
+    /// Lo mismo, pero dentro de la carpeta sobre la que se ha soltado
+    /// (`spot`), si se ha soltado encima de una.
+    pub(super) fn transfer_into(&mut self, from: Place, spot: &DropSpot, names: Vec<String>) {
         if names.is_empty() {
             return;
         }
         match (from, self.left_place()) {
-            (Place::Local, _) => self.request_transfer(true, names),
-            (Place::Right, Place::Local) => self.request_transfer(false, names),
-            (Place::Right, _) => self.copy_between(Place::Right, Place::Left, names),
-            (Place::Left, _) => self.copy_between(Place::Left, Place::Right, names),
+            (Place::Local, _) => {
+                let (local_dir, remote_dir) =
+                    (self.local_path.clone(), spot.remote(&self.remote.path));
+                self.request_transfer_in(true, names, local_dir, remote_dir);
+            }
+            (Place::Right, Place::Local) => {
+                let (local_dir, remote_dir) =
+                    (spot.local(&self.local_path), self.remote.path.clone());
+                self.request_transfer_in(false, names, local_dir, remote_dir);
+            }
+            (Place::Right, _) => self.copy_between(Place::Right, Place::Left, spot, names),
+            (Place::Left, _) => self.copy_between(Place::Left, Place::Right, spot, names),
         }
     }
 
-    /// Copia de un servidor al otro, a la carpeta que se ve en el destino.
-    /// La hace la tarea del origen, sobre el sistema de ficheros que le
-    /// presta la del destino.
-    pub(super) fn copy_between(&mut self, from: Place, to: Place, names: Vec<String>) {
+    /// Copia de un servidor al otro, a la carpeta que se ve en el destino o,
+    /// si se ha soltado encima de una de su lista, dentro de ella. La hace
+    /// la tarea del origen, sobre el sistema de ficheros que le presta la
+    /// del destino.
+    pub(super) fn copy_between(
+        &mut self,
+        from: Place,
+        to: Place,
+        spot: &DropSpot,
+        names: Vec<String>,
+    ) {
         if !self.place_ready(from) || !self.place_ready(to) {
             self.message = Some(super::Notice::new(
                 tr("Los dos servidores tienen que estar conectados para copiar").to_string(),
@@ -412,10 +444,21 @@ impl SftpView {
         let (Some(source), Some(dest)) = (self.pane(from), self.pane(to)) else {
             return;
         };
-        let sources: Vec<String> = names.iter().map(|n| join_remote(&source.path, n)).collect();
-        let dest_dir = dest.path.clone();
+        let source_dir = source.path.clone();
+        let sources: Vec<String> = names.iter().map(|n| join_remote(&source_dir, n)).collect();
+        let dest_dir = spot.remote(&dest.path);
+        // Los dos paneles enseñan el mismo servidor: copiar una carpeta
+        // dentro de sí misma (o de una subcarpeta suya) no terminaría nunca.
+        if self.same_host()
+            && let Some(no) = drop::self_copy(&source_dir, &names, &dest_dir)
+        {
+            self.message = Some(super::Notice::new(no.text(), true));
+            return;
+        }
         let (reply, fs) = oneshot::channel();
-        let _ = dest.client.cmd.send(SftpCmd::ShareFs(reply));
+        if let Some(dest) = self.pane(to) {
+            let _ = dest.client.cmd.send(SftpCmd::ShareFs(reply));
+        }
         let host = self.place_name(to);
         let id = self.new_id();
         let label = match &names[..] {
