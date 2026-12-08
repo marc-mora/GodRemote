@@ -5,6 +5,7 @@
 //! en dos tablas (lo usan dos zonas), siempre que se traduzca igual.
 
 mod activity;
+mod activity_panel;
 mod backend;
 mod base;
 mod bitwarden;
@@ -65,6 +66,7 @@ pub(super) type Table = &'static [(&'static str, &'static str)];
 pub(super) fn tables() -> &'static [Table] {
     &[
         activity::T,
+        activity_panel::T,
         backend::T,
         base::T,
         bitwarden::T,
