@@ -700,6 +700,7 @@ impl App {
             Folder,
             Containers,
             Watched,
+            Activity,
         }
         let rules = self
             .settings
@@ -711,8 +712,28 @@ impl App {
         let recording = self.active_cast();
         let containers = self.active_tab_has_containers();
         let mut chosen = None;
+        let running = self.activity.running();
         let menu = ui.menu_button(tr("🛠 Herramientas"), |ui| {
             ui.set_min_width(300.0);
+            // Lo primero: lo que está pasando ahora mismo, que es lo que
+            // se viene a buscar aquí (véase `activity_view`).
+            let actividad = match running {
+                0 => tr("⏱ Actividad…").to_string(),
+                1 => tr("⏱ Actividad… (1 en marcha)").to_string(),
+                n => trf!("⏱ Actividad… ({n} en marcha)", n),
+            };
+            if ui
+                .button(actividad)
+                .on_hover_text(tr(
+                    "Todo lo que GodRemote tiene en marcha en segundo plano, en una sola lista: \
+                     transferencias, túneles, ficheros seguidos y vigilados, copias programadas, \
+                     comprobaciones y navegadores",
+                ))
+                .clicked()
+            {
+                chosen = Some(Chosen::Activity);
+            }
+            ui.separator();
             let triggers = match rules {
                 0 => tr("🔔 Disparadores…").to_string(),
                 1 => tr("🔔 Disparadores… (1 activo)").to_string(),
@@ -835,6 +856,7 @@ impl App {
             Some(Chosen::Play(path)) => self.open_cast(&path),
             Some(Chosen::Containers) => self.open_containers_for_active_tab(),
             Some(Chosen::Watched) => self.open_watched(),
+            Some(Chosen::Activity) => self.open_activity(),
             Some(Chosen::Folder) => {
                 let dir = self.settings.log.dir();
                 let _ = std::fs::create_dir_all(&dir);

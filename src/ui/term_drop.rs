@@ -197,6 +197,19 @@ impl Upload {
     }
 }
 
+/// Lo que se está subiendo en una pestaña, para el panel de actividad.
+pub struct Dropping {
+    pub tab: u64,
+    /// Cuántos ficheros van en marcha.
+    pub files: usize,
+    /// Nombre del primero.
+    pub name: String,
+    /// Carpeta del servidor a la que va.
+    pub dir: String,
+    pub done: u64,
+    pub total: u64,
+}
+
 /// Las subidas de todas las pestañas de terminal.
 #[derive(Default)]
 pub struct Uploads {
@@ -275,6 +288,40 @@ impl Uploads {
     /// transferencias que quedaran).
     pub fn forget(&mut self, tab: u64) {
         self.by_tab.remove(&tab);
+    }
+
+    /// Lo que se está subiendo en cada pestaña, para el panel de actividad
+    /// (véase [`crate::activity`]): todas las de una pestaña van en una
+    /// sola fila.
+    pub fn activity(&self) -> Vec<Dropping> {
+        let mut rows = vec![];
+        for (tab, upload) in &self.by_tab {
+            let running: Vec<&Row> = upload.rows.iter().filter(|row| row.running).collect();
+            let Some(first) = running.first() else {
+                continue;
+            };
+            rows.push(Dropping {
+                tab: *tab,
+                files: running.len(),
+                name: first.name.clone(),
+                dir: first.dir.clone(),
+                done: running.iter().map(|row| row.done).sum(),
+                total: running.iter().map(|row| row.total).sum(),
+            });
+        }
+        rows.sort_by_key(|row| row.tab);
+        rows
+    }
+
+    /// Cancela lo que se esté subiendo en esa pestaña (lo que ya se haya
+    /// subido queda como lo deja la cancelación de siempre).
+    pub fn cancel(&self, tab: u64) {
+        let Some(upload) = self.by_tab.get(&tab) else {
+            return;
+        };
+        for row in upload.rows.iter().filter(|row| row.running) {
+            let _ = upload.client.cmd.send(SftpCmd::Cancel(row.id));
+        }
     }
 
     /// Atiende lo que digan las sesiones SFTP. Devuelve los avisos para la

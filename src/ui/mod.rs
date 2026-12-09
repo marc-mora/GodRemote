@@ -1,6 +1,7 @@
 //! Interfaz gráfica: árbol de equipos, pestañas y diálogos.
 
 mod about_view;
+pub mod activity_view;
 pub mod auth_extras;
 pub mod backdrop_view;
 pub mod bitwarden_view;
@@ -509,6 +510,10 @@ pub struct App {
     /// Informes de las veces que GodRemote se cerró solo (véase
     /// `crash_view`).
     crashes: crash_view::CrashUi,
+    /// Lo que está pasando ahora mismo, todo junto, y su panel (véase
+    /// `activity_view`).
+    activity: crate::activity::Registry,
+    activity_window: Option<activity_view::ActivityWindow>,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -776,6 +781,8 @@ impl App {
             browsers: HashMap::new(),
             os_notices: Default::default(),
             crashes: Default::default(),
+            activity: Default::default(),
+            activity_window: None,
         }
     }
 
@@ -2108,6 +2115,7 @@ impl App {
             self.sync_status(ui);
             self.dashboard_status(ui);
             self.net_profile_status(ui);
+            self.activity_status(ui);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 self.status_left(ui);
             });
@@ -2828,6 +2836,11 @@ impl App {
             Command::WatchedFiles,
         );
         command(
+            tr("Panel de actividad"),
+            tr("lo que está pasando ahora mismo, todo junto"),
+            Command::Activity,
+        );
+        command(
             tr("Nueva carpeta de inventario"),
             tr("Ansible, AWS, Azure, Google Cloud o Proxmox"),
             Command::NewInventory,
@@ -2986,6 +2999,7 @@ impl App {
             Command::Shares => self.open_share_window(),
             Command::CopyTasks => self.open_copy_tasks(),
             Command::WatchedFiles => self.open_watched(),
+            Command::Activity => self.open_activity(),
             Command::NewInventory => {
                 self.inventory_action(inventory_view::Action::New(self.target_folder()));
             }
@@ -3861,6 +3875,7 @@ impl App {
                 Action::ReopenTab => Command::ReopenTab,
                 Action::Browser => Command::Browser,
                 Action::Presentation => Command::Presentation,
+                Action::Activity => Command::Activity,
                 // (Las del terminal las atiende él.)
                 _ => return,
             });
@@ -5551,6 +5566,9 @@ impl eframe::App for App {
         self.os_notices_poll(ui.ctx());
         self.term_tools_poll(ui.ctx());
         self.note_background_activity();
+        // Lo que está pasando ahora mismo, para el panel y para el
+        // contador de la barra de estado (véase `activity_view`).
+        self.activity_tick(ui.ctx());
         self.crash_tick();
         self.sync_sftp_views();
         self.serve_sftp_tabs();
@@ -5822,6 +5840,7 @@ impl eframe::App for App {
         self.copy_tasks_ui(&ctx);
         self.net_profiles_ui(&ctx);
         self.watch_ui(&ctx);
+        self.activity_ui(&ctx);
         self.containers_ui(&ctx);
         self.diagnostics_ui(&ctx);
         self.sync_window_ui(&ctx);

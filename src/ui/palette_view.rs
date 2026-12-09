@@ -78,6 +78,9 @@ pub enum Command {
     WatchedFiles,
     /// Poner o quitar el modo presentación (véase `crate::mask`).
     Presentation,
+    /// El panel de actividad: lo que está pasando ahora mismo (véase
+    /// `crate::activity`).
+    Activity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

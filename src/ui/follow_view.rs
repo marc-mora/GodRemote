@@ -78,6 +78,12 @@ impl FollowView {
         self.closed.is_none()
     }
 
+    /// Por qué se dejó de seguir, si fue un fallo (si sigue, o lo paró el
+    /// usuario, `None`).
+    pub fn trouble(&self) -> Option<&str> {
+        self.closed.as_deref().filter(|error| !error.is_empty())
+    }
+
     /// Corta la conexión; lo recibido se queda a la vista. (La tarea se para
     /// al soltar su `FollowClient`.)
     pub fn stop(&mut self) {

@@ -66,6 +66,22 @@ pub(super) struct CopyRun {
 }
 
 impl CopyRun {
+    /// La tarea de la que es esta pasada.
+    pub(super) fn task(&self) -> Uuid {
+        self.task
+    }
+
+    /// Lo que lleva hecho esta pasada y en qué va, para el panel de
+    /// actividad (véase [`crate::activity`]).
+    pub(super) fn activity(&self) -> (u64, u64, String) {
+        let what = if self.cancelled {
+            tr("Cancelando…").to_string()
+        } else {
+            self.what()
+        };
+        (self.done, self.total, what)
+    }
+
     /// Lo que se está haciendo, para enseñarlo.
     fn what(&self) -> String {
         match self.stage {
@@ -570,7 +586,7 @@ impl App {
     }
 
     /// Cancela la pasada de una tarea, si la hay.
-    fn cancel_copy(&mut self, task: Uuid) {
+    pub(super) fn cancel_copy(&mut self, task: Uuid) {
         for run in self.copy_runs.values_mut().filter(|run| run.task == task) {
             run.cancelled = true;
             let id = run.sync_id.unwrap_or(run.scan_id);

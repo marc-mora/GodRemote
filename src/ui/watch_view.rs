@@ -47,6 +47,13 @@ pub(super) struct WatchRun {
     declined: Arc<Declined>,
 }
 
+impl WatchRun {
+    /// Fichero vigilado que se está mirando (para el panel de actividad).
+    pub(super) fn file(&self) -> Uuid {
+        self.file
+    }
+}
+
 /// Un `Prompter` que contesta que no a todo y lo anota.
 fn quiet_prompter(declined: Arc<Declined>, waker: crate::ssh::Waker) -> Prompter {
     let (tx, rx) = std::sync::mpsc::channel();

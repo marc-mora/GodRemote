@@ -55,18 +55,21 @@ pub enum Action {
     Browser,
     /// Poner o quitar el modo presentación (véase [`crate::mask`]).
     Presentation,
+    /// Abrir el panel de actividad (véase `crate::activity`).
+    Activity,
 }
 
 impl Action {
     /// En el orden en que se enseñan. Si dos acciones tienen la misma
     /// combinación (un fichero editado a mano), se la queda la primera.
-    pub const ALL: [Action; 13] = [
+    pub const ALL: [Action; 14] = [
         Action::Palette,
         Action::NextTab,
         Action::PreviousTab,
         Action::NewTerminal,
         Action::CloseTab,
         Action::ReopenTab,
+        Action::Activity,
         Action::Browser,
         Action::Presentation,
         Action::Search,
@@ -92,6 +95,7 @@ impl Action {
             Action::Paste => "pegar",
             Action::Browser => "navegador",
             Action::Presentation => "modo_presentacion",
+            Action::Activity => "actividad",
         }
     }
 
@@ -115,6 +119,7 @@ impl Action {
             Action::Paste => mark!("Pegar"),
             Action::Browser => mark!("🌐 Navegador del equipo"),
             Action::Presentation => mark!("🕶 Modo presentación"),
+            Action::Activity => mark!("⏱ Panel de actividad"),
         }
     }
 
@@ -159,6 +164,7 @@ impl Action {
             Action::ReopenTab => mark!("reabrir la pestaña cerrada"),
             Action::Browser => mark!("abrir el navegador del equipo"),
             Action::Presentation => mark!("poner o quitar el modo presentación"),
+            Action::Activity => mark!("abrir el panel de actividad"),
         };
         trf!(
             "{shortcut} está reservado para {purpose}",
@@ -189,6 +195,9 @@ impl Action {
             // El modo presentación se pone y se quita con la pantalla ya
             // compartida: tiene que estar a mano.
             Action::Presentation => vec![ctrl_shift(Key::M)],
+            // Ctrl+Mayús+A no la usaba nadie (en el terminal, «todo» es
+            // Ctrl+A a secas).
+            Action::Activity => vec![ctrl_shift(Key::A)],
             Action::NextTab => vec![ctrl(Key::Tab), ctrl(Key::PageDown)],
             Action::PreviousTab => vec![ctrl_shift(Key::Tab), ctrl(Key::PageUp)],
             // Ctrl+Mayús+T sigue abriendo un terminal local, como siempre;

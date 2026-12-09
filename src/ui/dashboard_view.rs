@@ -1856,6 +1856,23 @@ impl super::App {
         window.applied_checks = checks.clone();
     }
 
+    /// Lo que el panel de estado está vigilando, para el panel de actividad
+    /// (véase [`crate::activity`]): equipos, comprobaciones en fallo y
+    /// equipos con alertas. `None` si no hay nada en marcha.
+    pub(super) fn dashboard_activity(&self) -> Option<(usize, usize, usize)> {
+        let run = self.dashboard_window.as_ref()?.run.as_ref()?;
+        let state = run.state();
+        Some((state.hosts.len(), state.failing_checks(), state.alerting()))
+    }
+
+    /// Vuelve a enseñar la ventana del panel si estaba vigilando con ella
+    /// cerrada (lo mismo que su indicador de la barra de estado).
+    pub(super) fn show_dashboard(&mut self) {
+        if let Some(window) = &mut self.dashboard_window {
+            window.hidden = false;
+        }
+    }
+
     /// Indicador de la barra de estado mientras el panel vigila con la
     /// ventana cerrada: dice si algo va mal y vuelve a abrirla.
     pub(super) fn dashboard_status(&mut self, ui: &mut egui::Ui) {

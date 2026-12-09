@@ -111,6 +111,44 @@ impl TransferRow {
     }
 }
 
+/// Lotes que se le cuentan al panel de actividad, como mucho (véase
+/// [`SftpView::transfer_groups`]).
+const MAX_ACTIVITY_GROUPS: usize = 60;
+
+/// El emoji de la dirección de una transferencia (el mismo de su cola).
+fn kind_icon(kind: TransferKind) -> &'static str {
+    match kind {
+        TransferKind::Upload => "⬆",
+        TransferKind::Download => "⬇",
+        TransferKind::Sync => "⟳",
+        TransferKind::ToLeft => "⬅",
+        TransferKind::ToRight => "➡",
+    }
+}
+
+/// Las transferencias de un lote, juntas: lo que el panel de actividad
+/// enseña en una fila (véase [`SftpView::transfer_groups`]).
+pub struct TransferGroup {
+    /// El lote: identifica la fila de un fotograma al siguiente.
+    pub batch: u64,
+    /// Emoji de la dirección.
+    pub icon: &'static str,
+    /// Nombre de la primera (si el lote es de una sola, es el suyo).
+    pub label: String,
+    /// Cuántas transferencias agrupa.
+    pub files: usize,
+    pub done: u64,
+    pub total: u64,
+    /// Fichero por el que va la primera que sigue en marcha.
+    pub current: String,
+    /// Las que siguen en marcha, para poder pararlas.
+    pub running: Vec<u64>,
+    /// Si alguna falló del todo, su motivo.
+    pub error: Option<String>,
+    /// Ficheros sueltos que no se pudieron copiar (la copia siguió).
+    pub failed_files: u32,
+}
+
 /// Transferencias lanzadas de una vez (una selección, varios ficheros
 /// soltados…): para el usuario son una sola, así que comparten las
 /// respuestas «aplicar a todos».
@@ -1045,6 +1083,70 @@ impl SftpView {
         self.transfers
             .iter()
             .any(|t| matches!(t.state, TransferState::Running))
+    }
+
+    /// Lo que esta vista está transfiriendo (o ha transferido), agrupado por
+    /// lote, para el panel de actividad (véase [`crate::activity`]). Las que
+    /// se lanzaron de una vez —una selección, cien ficheros de una
+    /// sincronización— son una sola fila con su contador.
+    pub fn transfer_groups(&self) -> Vec<TransferGroup> {
+        // (Por el lote, no buscando en la lista: esto se pregunta en cada
+        // fotograma y la cola puede tener miles de transferencias.)
+        let mut by_batch: HashMap<u64, usize> = HashMap::new();
+        let mut groups: Vec<TransferGroup> = vec![];
+        for t in &self.transfers {
+            let index = *by_batch.entry(t.batch).or_insert_with(|| {
+                groups.push(TransferGroup {
+                    batch: t.batch,
+                    icon: kind_icon(t.kind),
+                    label: t.label.clone(),
+                    files: 0,
+                    done: 0,
+                    total: 0,
+                    current: String::new(),
+                    running: vec![],
+                    error: None,
+                    failed_files: 0,
+                });
+                groups.len() - 1
+            });
+            let group = &mut groups[index];
+            group.files += 1;
+            group.done += t.done;
+            group.total += t.total;
+            match &t.state {
+                TransferState::Running => {
+                    group.running.push(t.id);
+                    if group.current.is_empty() {
+                        group.current = t.current.clone();
+                    }
+                }
+                TransferState::Done(stats) => group.failed_files += stats.failed,
+                TransferState::Failed(error) => {
+                    if group.error.is_none() {
+                        group.error = Some(error.clone());
+                    }
+                }
+            }
+        }
+        // El panel no necesita la cola entera: con muchos lotes terminados
+        // se quedan los últimos (lo que está en marcha nunca se descarta).
+        let extra = groups.len().saturating_sub(MAX_ACTIVITY_GROUPS);
+        if extra > 0 {
+            let mut dropped = 0;
+            groups.retain(|group| {
+                let drop = dropped < extra && group.running.is_empty();
+                dropped += usize::from(drop);
+                !drop
+            });
+        }
+        groups
+    }
+
+    /// Pide cancelar una transferencia desde fuera de la vista (el panel de
+    /// actividad), por el mismo camino que su botón «Cancelar».
+    pub fn cancel_transfer(&self, id: u64) {
+        self.cancel(id);
     }
 
     /// Al conectar, ir a esta carpeta remota (`~/…`: en la personal).
@@ -2349,13 +2451,7 @@ impl SftpView {
             .show(ui, |ui| {
                 for t in self.transfers.iter().rev() {
                     ui.horizontal(|ui| {
-                        ui.label(match t.kind {
-                            TransferKind::Upload => "⬆",
-                            TransferKind::Download => "⬇",
-                            TransferKind::Sync => "⟳",
-                            TransferKind::ToLeft => "⬅",
-                            TransferKind::ToRight => "➡",
-                        });
+                        ui.label(kind_icon(t.kind));
                         ui.allocate_ui_with_layout(
                             egui::vec2(200.0, 18.0),
                             egui::Layout::left_to_right(egui::Align::Center),
