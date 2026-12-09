@@ -84,6 +84,8 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Connection diagnostics** | When a host does not connect, it goes through the connection step by step (DNS, TCP, proxy, jump hosts, greeting, algorithms, server key and, if asked, authentication) and says where it fails and what to try. The report carries no secrets and can hide names and addresses. |
 | **Automation** | Commands that are sent automatically when connecting to a host, and running a command on all the hosts in a folder, collecting the output and the exit code of each one, with identical outputs grouped and the differences shown. |
 | **Split view** | Several terminals at once, tiled; can be combined with broadcast. |
+| **Activity panel** | A single list with everything running in the background — transfers, tunnels, followed and watched files, scheduled copies, the status dashboard, browsers and a command across several hosts — what failed, and a way to stop it and go where it is, with a counter in the status bar. |
+| **Presentation mode** | A switch that hides host names, user names and addresses everywhere in the interface, showing them as "host-1", for sharing your screen or recording a video. Connecting still uses the real data. |
 | **Workspaces** | Named sets of tabs, with their split view and, if you like, the tunnel manager's tunnels and the status dashboard, that open all at once from the menu, the palette or the command line. |
 | **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Selecting several by dragging the mouse or with Shift+click, elevation with sudo, the detail of every error, drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Another server in the left pane to copy from one to the other (with buttons, with the menu or by dragging), sorting and filtering the lists, comparing folders (also by contents) and bookmarks. Dropping something on top of a folder in the other pane leaves it inside that folder. Following a file on the server (like `tail -F`, but without losing your place on reconnect), comparing two files line by line and copying from one to the other, and scheduled folder copies every so many minutes. It can be opened over a terminal's SSH connection, follow its folder and edit remote files with the local editor or in a tab of its own. Dates in local time. |
 | **FTP and FTPS** | Full edition only. The same two-pane browser as SFTP, with explicit or implicit FTPS (or unencrypted, with a warning), a checked certificate, resuming, permissions, syncing and comparing folders, and copying between servers, also through SSH jump hosts and the outbound proxy. |
@@ -468,6 +470,8 @@ Enter opens it.
 | `Ctrl+Shift+W` | Close the tab |
 | `Ctrl+Shift+Z` | Reopen the last closed tab |
 | `Ctrl+Shift+F` | Search in the terminal |
+| `Ctrl+Shift+A` | Activity panel |
+| `Ctrl+Shift+M` | Presentation mode (hide names, users and addresses) |
 | `Ctrl+Shift+⬆` / `Ctrl+Shift+⬇` | Go to the terminal's previous / next prompt (see "Moving between commands") |
 | `Ctrl+C` · `Ctrl+Shift+C` · `Ctrl+Insert` | Copy the selection in the terminal (macOS: `Cmd+C`) |
 | `Ctrl+V` · `Ctrl+Shift+V` · `Shift+Insert` | Paste in the terminal (macOS: `Cmd+V`) |
@@ -654,6 +658,79 @@ godremote --help                         # (or --ayuda) the help; --version, the
   3:1 contrast).
 
 Both questions can be turned off in **⚙ Settings → General → Safeguards**.
+
+### Presentation mode
+
+A switch that **hides host names, user names and IP addresses everywhere in
+the interface**, showing them as `host-1`, `user-1` and `10.0.0.1`. For
+sharing your screen in a meeting, recording a video, or sending a
+screenshot when asking for help.
+
+The mapping **is stable** for as long as GodRemote is open: the same host
+always shows up as the same `host-3`, even if you turn the mode off and on
+again, so you can keep talking about "host-3" for the whole meeting. A host
+and its address get **the same number**: `host-3` connects to `10.0.0.3`. A
+hidden address still looks like an address (`10.0.0.3`, `fd00::3`) so
+nothing shifts around, and `localhost`, `127.0.0.1` and `::1` are left
+alone — they don't say who anyone is.
+
+**Four ways to turn it on and off**, because you almost always have to do
+it with the screen already shared:
+
+- **Ctrl+Shift+M** (rebindable in ⚙ Settings → Keyboard and mouse).
+- The command palette (Ctrl+Shift+P) → **"Presentation mode"**; it can also
+  go in the top bar as a button (⚙ Settings → Menu).
+- **⚙ Settings → General → Presentation mode**.
+- Clicking the **🕶 Presentation mode** notice that, while it is on, shows
+  up in yellow at the far right of the status bar. That notice is always
+  visible on purpose: nobody should work for an hour believing the names
+  they see are the real ones.
+
+**What gets hidden**: the tree (hosts, folders, the tooltip with
+`user@host:port`, recents, favourites and saved views), the tab names and
+tooltips and the "All tabs" list, the split-view and broadcast menus, the
+close-tabs question, the status bar and its notices, the server info bar
+(including the name and addresses the server itself reports), the header of
+terminal and desktop tabs, the title of detached windows, the tunnel
+manager, the activity panel, a folder's status dashboard, the SFTP browser,
+followed, compared and watched files, the command history, workspaces, the
+preview in "Create several from a list…", desktop notifications and the
+diagnostics window. The command palette shows hidden rows but **still
+searches by the real names**: you type the real name and the hidden row
+comes up.
+
+**What is not hidden, and worth knowing:**
+
+- **What the terminal writes.** If the server puts its name in the
+  `prompt`, the server wrote that; hiding it would mean rewriting the
+  terminal screen. The messages GodRemote writes *inside* the terminal
+  ("Connecting to…") are not hidden either, because that screen is what
+  goes into the `.cast` recording and the session log.
+- **Files and paths** in the browser, in followed files and in the remote
+  editor: they are content, not a host's identity (the name of the server
+  serving them *is* hidden).
+- **What gets copied to the clipboard**: "Copy as ssh command", copying a
+  panel of the server bar, copying the diagnostics report. There you want
+  the real data.
+- **What gets written to a file**: the session log, `.cast` recordings, the
+  command history, the exported diagnostics report and the settings. The
+  report has its own "Hide names and addresses" checkbox for when you send
+  it to someone else.
+- **The fields you type in**: a host's form, the list you paste into
+  "Create several from a list…", quick connect, the tree's search box and
+  renaming a tab. They are for editing real data.
+- **The network profile name** in the 🌐 piece of the status bar: that is
+  where you are connecting *from* (office, home), not a server, and during
+  a demo it is useful to know which way out you are using.
+
+**Connecting always uses the real data**: presentation mode is about the
+screen, not about the data. The tree, the settings and the vault don't
+change, and an automated test pins that down.
+
+The setting **is saved** on exit, so a recording doesn't end up exposed if
+you have to restart mid-meeting (leaving it on by accident is noticeable,
+because the status-bar notice stays). It is **not synchronised** between
+machines: it depends on which screen is being shared.
 
 ### Connection diagnostics
 
@@ -1342,6 +1419,68 @@ appear. Each notice takes the tunnel's place for a few seconds and then the
 tunnel comes back: 6 seconds for normal ones and 15 for errors, or 3 each
 while others are waiting their turn, so that a burst does not keep the bar
 busy for a minute. None is lost and none gets stuck.
+
+### Activity panel
+
+GodRemote does things on its own in many places at once, and each one had
+its own window. **⏱ Activity** gathers them all into a single list: what is
+running, what has just finished and what has failed, with a way to stop it
+and to go where it is.
+
+It opens from **🛠 Tools → ⏱ Activity…** (which also says how many things
+are running), from the command palette, with **Ctrl+Shift+A**, or by
+clicking the counter in the status bar.
+
+**What it counts.** Everything it already did, with nothing about it
+changed:
+
+- **Browser transfers** (SFTP and FTP), including server-to-server ones and
+  folder synchronisations, with their progress. Ones launched together —a
+  selection, a hundred files from a synchronisation— go in **a single row**
+  with their count ("⬆ 12 files") and the sum of their progress, so a burst
+  doesn't fill the list.
+- **What you drop on a terminal tab** and is being uploaded.
+- **Tunnels** from the manager (local, remote and dynamic): starting,
+  running, reconnecting or failed.
+- **Tunnelled browsers** that are open.
+- **Followed files** (📜) and **looks at watched files** (👁), with the
+  latest trouble for each.
+- **Scheduled folder copies**: the pass that is running, with how much it
+  has copied, and the last pass's failure until you have seen it.
+- **The status dashboard** while it is watching, with how many hosts it
+  watches and how many checks are failing.
+- The **command across a folder's hosts** (how many have finished and how
+  many failed) and the terminal **broadcast**, while it is on.
+
+**Each row** says what it is, which host it belongs to, since when and how
+it is going, and offers:
+
+- **⏹ Stop**, only when it really can be stopped: cancel a transfer, stop a
+  tunnel, close a browser, stop following a file, cancel a copy pass, stop
+  the status dashboard from watching, interrupt what is left of a command
+  across several hosts, or turn the broadcast off. It goes through the same
+  path as that thing's own window: a transfer cancelled halfway ends up
+  exactly as it would cancelling it in the browser.
+- **➡ Go** to where it is: its tab, its window or its settings.
+- **🗙** to drop something that has already finished from the list.
+
+**What stays and what doesn't.** Whatever finishes well goes away on its
+own after a minute; whatever fails stays until you drop it (with 🗙 or with
+**🗑 Clear what has finished**), so a failure at 3 a.m. is still there in
+the morning. The **Only what is running** checkbox leaves just what is in
+flight. None of this is saved to disk: once GodRemote closes there is
+nothing running left to count.
+
+**In the status bar**, on the right, a counter: **⏱ 3 running** in green,
+**⏱ 2 failed** in red, or both. Clicking it opens the panel. With nothing
+to count, it takes no space.
+
+**The list shows no secrets**: the host name, the file and the state, and
+nothing else. The command being run across several hosts is not shown (it
+could carry a password), nor is anything the terminal shows, and paths and
+messages coming from the server are cleaned and trimmed before being
+displayed. With presentation mode on, the panel is hidden like the rest of
+the interface.
 
 ### Browser tunnelled through the server
 
@@ -4420,6 +4559,34 @@ recovered; the rest of the configuration remains intact.
   does carry them all in `-J`). RDP, VNC, Telnet, serial and FTP cannot be
   written as an `ssh` command: it says so instead of copying something that
   would not work.
+- **Activity panel**: it only counts what happens **in this GodRemote
+  session**: nothing is saved to disk and, once the application closes, there
+  is nothing running and no failure on record. A look at a watched file takes
+  a moment and cannot be cut short: its row offers no "⏹ Stop" (stopping a
+  particular file is still done in "👁 Watched files"). If a tunnelled browser
+  closes because of a failure, its row ends up as finished rather than failed;
+  the reason is reported in the status bar, where it was before. Transfer rows
+  come from the browser's queue: once you close its tab they stop being
+  counted, and from a tab with a great many of them only the 60 most recent
+  batches are counted (ones in flight are never dropped). The broadcast shows
+  as "running" while it is on, even when nothing is being typed. Up to 200
+  rows.
+- **Presentation mode**: it only changes what gets painted, so what the
+  terminal has already written (including the connection messages GodRemote
+  writes) does not change when you turn it on or off, and goes into the log
+  and the recording as it is. The tables in the server bar's panels
+  (processes, logged-in users, interfaces) show what the server reports and
+  are not hidden; their identity rows are. Some less-travelled windows still
+  show the real name: the tunnelled browser, Wake-on-LAN, shared folders,
+  inventories, and a host's or folder's form (those two on purpose: they are
+  forms for editing real data). The host → "host-3" mapping lasts while
+  GodRemote is open; on close it is handed out again by walking the tree, so
+  a tree that hasn't changed gives the same numbers, and changing language
+  with the mode on hands them out afresh (the placeholders carry the word of
+  the language in use). Names and loose addresses are numbered separately:
+  `host-2` and `10.0.0.2` may be different hosts. In the diagnostics window,
+  the numbers on screen and those in the report copied with "Hide names and
+  addresses" may not match.
 - **English**: the translation has been reviewed by eye, window by window,
   on Linux; it has not been reviewed by a native speaker. Error messages
   that come from the operating system or from the libraries (almost always
@@ -4898,8 +5065,12 @@ src/
   fleet.rs        one command on several hosts at once
   fleet_groups.rs identical outputs grouped and their differences
   workspaces.rs   workspaces: named sets of tabs
+  activity.rs     registry of what is running in the background, for the
+                  activity panel (the window is in ui/activity_view.rs)
   diagnostics.rs  step-by-step connection diagnostics and its report
   diagnostics/    network, per-protocol probes and hiding in the report
+  mask.rs         hiding names, users and addresses: the interface's
+                  presentation mode and the report's hiding
   shells.rs       available local shells
   proxy.rs        outbound HTTP and SOCKS5 proxy
   net_profile.rs  network profiles: each place's proxy, jump hosts and agent,

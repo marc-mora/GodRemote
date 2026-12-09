@@ -82,6 +82,8 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Diagnóstico de conexión** | Cuando un equipo no conecta, recorre la conexión paso a paso (DNS, TCP, proxy, saltos, saludo, algoritmos, clave del servidor y, si se pide, la autenticación) y dice dónde falla y qué probar. El informe no lleva secretos y puede ocultar nombres y direcciones. |
 | **Automatización** | Órdenes que se envían solas al conectar a un equipo, y ejecutar una orden en todos los equipos de una carpeta recogiendo la salida y el código de cada uno, con las salidas iguales agrupadas y las diferencias a la vista. |
 | **Vista dividida** | Varios terminales a la vez en mosaico, combinable con la difusión. |
+| **Panel de actividad** | Una sola lista con todo lo que corre de fondo —transferencias, túneles, ficheros seguidos y vigilados, copias programadas, el panel de estado, los navegadores y la orden en varios equipos—, lo que falló y poder pararlo e ir a donde está, con un contador en la barra de estado. |
+| **Modo presentación** | Un interruptor que tapa en toda la interfaz los nombres de los equipos, los usuarios y las direcciones, dejándolos como «equipo-1», para compartir la pantalla o grabar un vídeo. Conectar sigue usando los datos de verdad. |
 | **Espacios de trabajo** | Conjuntos de pestañas con nombre, con su vista dividida y, si se quiere, los túneles del gestor y el panel de estado, que se abren de golpe desde el menú, la paleta o la línea de órdenes. |
 | **SFTP** | Dos paneles (local / remoto), subida y descarga recursivas con progreso y cancelación, crear carpeta, renombrar y eliminar. Seleccionar varios arrastrando el ratón o con Mayús+clic, elevación con sudo, el detalle de cada error, arrastrar y soltar desde el sistema, permisos (`chmod`), reanudar transferencias a medias y sincronizar carpetas con un plan previo. Otro servidor en el panel izquierdo para copiar de uno a otro (con botones, con el menú o arrastrando), ordenar y filtrar las listas, comparar carpetas (también por contenido) y marcadores. Soltar algo encima de una carpeta del otro panel lo deja dentro de ella. Seguir un fichero del servidor (como `tail -F`, pero sin perder el sitio al reconectar), comparar dos ficheros línea a línea y copiar de uno al otro, y copias programadas de carpetas cada tantos minutos. Se puede abrir sobre la conexión SSH de un terminal, seguir su carpeta y editar ficheros remotos con el editor local o en una pestaña propia. Fechas en hora local. |
 | **FTP y FTPS** | Solo en la edición completa. El mismo explorador de dos paneles que SFTP, con FTPS explícito o implícito (o sin cifrar, con aviso), certificado comprobado, reanudar, permisos, sincronizar y comparar carpetas y copiar entre servidores, también a través de saltos SSH y del proxy de salida. |
@@ -472,6 +474,8 @@ nombre —varias palabras, sin acentos, o algunas de sus letras, salteadas:
 | `Ctrl+Mayús+W` | Cerrar la pestaña |
 | `Ctrl+Mayús+Z` | Reabrir la última pestaña cerrada |
 | `Ctrl+Mayús+F` | Buscar en el terminal |
+| `Ctrl+Mayús+A` | Panel de actividad |
+| `Ctrl+Mayús+M` | Modo presentación (tapar nombres, usuarios y direcciones) |
 | `Ctrl+Mayús+⬆` / `Ctrl+Mayús+⬇` | Ir al indicador anterior / siguiente del terminal (véase «Navegar por las órdenes») |
 | `Ctrl+C` · `Ctrl+Mayús+C` · `Ctrl+Insert` | Copiar lo seleccionado en el terminal (macOS: `Cmd+C`) |
 | `Ctrl+V` · `Ctrl+Mayús+V` · `Mayús+Insert` | Pegar en el terminal (macOS: `Cmd+V`) |
@@ -659,6 +663,82 @@ godremote --help                         # (o --ayuda) la ayuda; --version, la v
 
 Las dos preguntas se pueden quitar en **⚙ Ajustes → General →
 Protecciones**.
+
+### Modo presentación
+
+Un interruptor que **tapa en toda la interfaz los nombres de los equipos,
+los usuarios y las direcciones IP**, dejándolos como `equipo-1`,
+`usuario-1` y `10.0.0.1`. Para compartir la pantalla en una reunión, grabar
+un vídeo o mandar una captura pidiendo ayuda.
+
+La correspondencia **es estable** mientras GodRemote esté abierto: el mismo
+equipo sale siempre como el mismo `equipo-3`, aunque se quite y se vuelva a
+poner el modo, así que se puede seguir hablando de «el equipo-3» toda la
+reunión. Un equipo y su dirección llevan **el mismo número**: `equipo-3`
+conecta a `10.0.0.3`. Una dirección tapada sigue pareciendo una dirección
+(`10.0.0.3`, `fd00::3`) para que no se descuadre nada, y `localhost`,
+`127.0.0.1` y `::1` se dejan como están, que no dicen quién es nadie.
+
+**Se pone y se quita de cuatro maneras**, porque casi siempre hay que
+hacerlo con la pantalla ya compartida:
+
+- **Ctrl+Mayús+M** (cambiable en ⚙ Ajustes → Teclado y ratón).
+- La paleta de órdenes (Ctrl+Mayús+P) → **«Modo presentación»**; también se
+  puede poner como botón de la barra de arriba (⚙ Ajustes → Menú).
+- **⚙ Ajustes → General → Modo presentación**.
+- Pulsando el aviso **🕶 Modo presentación** que, mientras está puesto, sale
+  en amarillo en el extremo derecho de la barra de estado. Ese aviso está
+  siempre a la vista a propósito: nadie debería trabajar una hora creyendo
+  que los nombres que ve son los de verdad.
+
+**Qué se tapa**: el árbol (equipos, carpetas, el texto emergente con
+`usuario@host:puerto`, recientes, favoritos y vistas guardadas), el nombre
+y el texto flotante de las pestañas y la lista de «Todas las pestañas», el
+menú de la vista dividida y el de la difusión, la pregunta de cerrar
+pestañas, la barra de estado y sus avisos, la barra de información del
+servidor (incluidos el nombre y las direcciones que da el propio servidor),
+la cabecera de las pestañas de terminal y de escritorio, el título de las
+ventanas sueltas, el gestor de túneles, el panel de actividad, el panel de
+estado de una carpeta, el explorador SFTP, los ficheros seguidos,
+comparados y vigilados, el historial de órdenes, los espacios de trabajo,
+la vista previa de «Crear varios de una lista…», los avisos del escritorio
+y la ventana del diagnóstico. La paleta de órdenes sale tapada pero **sigue
+buscando por los nombres de verdad**: se teclea el nombre real y sale la
+fila tapada.
+
+**Qué no se tapa, y conviene saberlo:**
+
+- **Lo que escribe el terminal.** Si el servidor pone su nombre en el
+  `prompt`, eso lo escribe él; taparlo sería reescribir la pantalla del
+  terminal. Tampoco se tapan los mensajes que GodRemote escribe *dentro*
+  del terminal («Conectando a…»), porque esa pantalla es la que va a la
+  grabación `.cast` y al registro de la sesión.
+- **Los ficheros y las rutas** del explorador, de los ficheros seguidos y
+  del editor remoto: son contenido, no la identidad de un equipo (el nombre
+  del servidor que los sirve sí se tapa).
+- **Lo que se copia al portapapeles**: «Copiar como orden ssh», copiar un
+  panel de la barra del servidor o el informe de diagnóstico. Ahí se piden
+  los datos de verdad.
+- **Lo que se escribe en un fichero**: el registro de las sesiones, las
+  grabaciones `.cast`, el historial de órdenes, el informe de diagnóstico
+  exportado y los ajustes. El informe tiene su propia casilla «Ocultar
+  nombres y direcciones» para cuando se manda a un tercero.
+- **Los campos donde se escribe**: la ficha de un equipo, la lista que se
+  pega en «Crear varios de una lista…», la conexión rápida, el buscador del
+  árbol y el cambio de nombre de una pestaña. Son para editar datos de
+  verdad.
+- **El nombre del perfil de red** del trocito 🌐 de la barra de estado: es
+  el sitio desde el que te conectas (oficina, casa), no un servidor, y
+  durante una demostración interesa saber por dónde sales.
+
+**Conectar usa siempre los datos de verdad**: el modo presentación es de la
+pantalla, no de los datos. Ni el árbol, ni los ajustes, ni el baúl cambian,
+y hay una prueba automática que lo fija.
+
+El ajuste **se guarda** al salir, para que una grabación no se quede al
+descubierto si hay que reiniciar a media reunión (dejarlo puesto sin querer
+se nota, porque el aviso de la barra no se va). **No se sincroniza** entre
+equipos: depende de qué pantalla se esté compartiendo.
 
 ### Diagnóstico de conexión
 
@@ -1341,6 +1421,69 @@ la aplicación. Cada aviso ocupa el sitio del túnel unos segundos y luego el
 túnel vuelve: 6 segundos los normales y 15 los errores, o 3 cada uno
 mientras haya otros esperando turno, para que una ráfaga no deje la barra
 ocupada un minuto. No se pierde ninguno ni se queda pegado.
+
+### Panel de actividad
+
+GodRemote hace cosas por su cuenta en muchos sitios a la vez, y cada una
+tenía su propia ventana. **⏱ Actividad** las reúne todas en una sola lista:
+lo que está en marcha, lo que acaba de terminar y lo que ha fallado, con
+poder pararlo e ir a donde está.
+
+Se abre desde **🛠 Herramientas → ⏱ Actividad…** (que de paso dice cuántas
+cosas hay en marcha), desde la paleta de órdenes, con **Ctrl+Mayús+A** o
+pulsando el contador de la barra de estado.
+
+**Qué cuenta.** Todo lo que ya hacía, sin cambiar nada de ello:
+
+- **Transferencias del explorador** (SFTP y FTP), incluidas las de servidor
+  a servidor y las sincronizaciones de carpetas, con su progreso. Las que
+  se lanzan de una vez —una selección, cien ficheros de una
+  sincronización— van en **una sola fila** con su contador («⬆ 12
+  ficheros») y la suma de su progreso, para que una ráfaga no llene la
+  lista.
+- **Lo que se suelta sobre la pestaña de un terminal** y se está subiendo.
+- **Túneles** del gestor (locales, remotos y dinámicos): iniciando, en
+  marcha, reconectando o fallidos.
+- **Navegadores tunelizados** abiertos.
+- **Ficheros seguidos** (📜) y las **miradas a los ficheros vigilados**
+  (👁), con el último problema de cada uno.
+- **Copias programadas de carpetas**: la pasada que esté en marcha, con lo
+  que lleva copiado, y el fallo de la última pasada hasta que se vea.
+- **El panel de estado** mientras vigila, con cuántos equipos vigila y
+  cuántas comprobaciones están en fallo.
+- La **orden en los equipos de una carpeta** (cuántos han terminado y
+  cuántos dieron error) y la **difusión** del terminal, mientras está
+  encendida.
+
+**Cada fila** dice qué es, de qué equipo, desde cuándo y cómo va, y ofrece:
+
+- **⏹ Parar**, solo si de verdad se puede parar: cancelar una
+  transferencia, detener un túnel, cerrar un navegador, dejar de seguir un
+  fichero, cancelar una pasada de copia, dejar de vigilar con el panel de
+  estado, interrumpir lo que quede de una orden en varios equipos o apagar
+  la difusión. Lo hace por el mismo camino que su propia ventana: una
+  transferencia cancelada a medias queda igual que cancelándola en el
+  explorador.
+- **➡ Ir** a donde está: su pestaña, su ventana o sus ajustes.
+- **🗙** para quitar de la lista algo que ya terminó.
+
+**Qué se queda y qué no.** Lo que acaba bien se va solo al minuto; lo que
+falla se queda hasta que lo quites (con 🗙 o con **🗑 Limpiar lo
+terminado**), para que un fallo de madrugada siga ahí por la mañana. La
+casilla **Solo lo que corre** deja a la vista nada más lo que está en
+marcha. Nada de esto se guarda en disco: al cerrar GodRemote no queda nada
+en marcha que contar.
+
+**En la barra de estado**, a la derecha, un contador: **⏱ 3 en marcha** en
+verde, **⏱ 2 con fallo** en rojo, o los dos. Al pulsarlo se abre el panel.
+Si no hay nada que contar, no ocupa sitio.
+
+**La lista no enseña secretos**: el nombre del equipo, el fichero y el
+estado, y nada más. La orden que se está ejecutando en varios equipos no
+sale (podría llevar una contraseña) ni lo que muestra el terminal, y las
+rutas y los mensajes que vienen del servidor se limpian y se recortan antes
+de enseñarlos. Con el modo presentación puesto, el panel sale tapado como
+el resto de la interfaz.
 
 ### Navegador tunelizado por el servidor
 
@@ -4445,6 +4588,36 @@ recuperar; el resto de la configuración sigue intacta.
   encadenados, al volver a pegarla solo se recupera el primero (la orden sí los
   lleva todos en `-J`). RDP, VNC, Telnet, serie y FTP no se pueden escribir
   como una orden `ssh`: se avisa en vez de copiar algo que no serviría.
+- **Panel de actividad**: solo cuenta lo que pasa **en esta sesión** de
+  GodRemote: no se guarda en disco y, al cerrar la aplicación, no queda nada
+  en marcha ni ningún fallo anotado. Una mirada a un fichero vigilado dura un
+  momento y no se puede cortar: su fila no ofrece «⏹ Parar» (dejar de vigilar
+  un fichero concreto se sigue haciendo en «👁 Ficheros vigilados»). Si un
+  navegador tunelizado se cierra por un fallo, su fila queda como terminada,
+  no como fallida; el motivo se avisa en la barra de estado, donde estaba
+  antes. Las filas de las transferencias salen de la cola del explorador: al
+  cerrar su pestaña dejan de contarse, y de una pestaña con muchísimas solo se
+  cuentan los 60 lotes más recientes (los que están en marcha nunca se
+  descartan). La difusión sale como «en marcha» mientras esté encendida,
+  aunque no se esté escribiendo. Hasta 200 filas.
+- **Modo presentación**: solo cambia lo que se pinta, así que lo que el
+  terminal ya tiene escrito (incluidos los mensajes de conexión que escribe
+  GodRemote) no cambia al ponerlo ni al quitarlo, y sale tal cual en el
+  registro y en la grabación. Las tablas de los paneles de la barra del
+  servidor (procesos, usuarios conectados, interfaces) enseñan lo que cuenta
+  el servidor y no se tapan; sí se tapan sus filas de identidad. Algunas
+  ventanas de menos tránsito siguen enseñando el nombre de verdad: el
+  navegador tunelizado, Wake-on-LAN, las carpetas compartidas, los
+  inventarios y la ficha de un equipo o de una carpeta (estas dos, a
+  propósito: son formularios para editar datos reales). La correspondencia
+  equipo → «equipo-3» vale mientras GodRemote está abierto; al cerrarlo se
+  reparte otra vez recorriendo el árbol, así que un árbol que no cambia da
+  los mismos números, y cambiar de idioma con el modo puesto los reparte de
+  nuevo (los marcadores llevan la palabra del idioma en uso). Los nombres y
+  las direcciones sueltas se numeran por separado: `equipo-2` y `10.0.0.2`
+  pueden ser equipos distintos. En la ventana del diagnóstico, los números de
+  la pantalla y los del informe que se copia con «Ocultar nombres y
+  direcciones» pueden no coincidir.
 - **Inglés**: la traducción se ha revisado a ojo ventana por ventana en
   Linux, no la ha revisado un hablante nativo. Los mensajes de error que
   vienen del sistema operativo o de las librerías (casi siempre en inglés)
@@ -4931,8 +5104,12 @@ src/
   fleet.rs        una orden en varios equipos a la vez
   fleet_groups.rs salidas iguales agrupadas y sus diferencias
   workspaces.rs   espacios de trabajo: conjuntos de pestañas con nombre
+  activity.rs     registro de lo que corre de fondo, para el panel de
+                  actividad (la ventana, en ui/activity_view.rs)
   diagnostics.rs  diagnóstico de conexión paso a paso y su informe
   diagnostics/    red, sondas de cada protocolo y ocultado del informe
+  mask.rs         tapar nombres, usuarios y direcciones: el modo
+                  presentación de la interfaz y el ocultado del informe
   shells.rs       shells locales disponibles
   proxy.rs        proxy de salida HTTP y SOCKS5
   net_profile.rs  perfiles de red: proxy, saltos y agente de cada sitio, y
