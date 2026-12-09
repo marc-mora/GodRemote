@@ -57,7 +57,7 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 
 | Área | Funcionalidad |
 |------|---------------|
-| **Equipos** | Árbol de carpetas y subcarpetas, búsqueda (también por `#etiqueta`), mover (también arrastrando), duplicar, renombrar y eliminar. Colores en carpetas y equipos, y marcas del protocolo y de los equipos que conectan por salto. Etiquetas, favoritos, últimas conexiones y vistas guardadas: carpetas virtuales que se rellenan solas con los equipos que cumplen una búsqueda. Conexión rápida `usuario@host[:puerto]`, que acepta también una orden `ssh` pegada entera, y conexiones temporales que conectan sin guardar nada. Wake-on-LAN para encender un equipo apagado. |
+| **Equipos** | Árbol de carpetas y subcarpetas, búsqueda (también por `#etiqueta`), mover (también arrastrando), duplicar, renombrar y eliminar. Colores en carpetas y equipos, y marcas del protocolo y de los equipos que conectan por salto. Etiquetas, favoritos, últimas conexiones y vistas guardadas: carpetas virtuales que se rellenan solas con los equipos que cumplen una búsqueda. Conexión rápida `usuario@host[:puerto]`, que acepta también una orden `ssh` pegada entera, y conexiones temporales que conectan sin guardar nada. Wake-on-LAN para encender un equipo apagado. Crear muchos equipos de golpe pegando una lista o un CSV, con vista previa antes de crear nada, y copiar un equipo como orden `ssh` (sin contraseñas) para pasársela a alguien. |
 | **Carpetas con valores** | Una carpeta puede dar a sus equipos el usuario, la autenticación, los saltos, las etiquetas, tmux, el keepalive, el color, el fondo del terminal y la barra de información. |
 | **Carpetas de inventario** | Carpetas cuyos equipos salen de un inventario de Ansible, de AWS, Azure o Google Cloud (con su herramienta oficial) o de un nodo Proxmox, y se actualizan solas. No ejecutan nada del inventario. |
 | **Importar y copiar** | Importa equipos de `~/.ssh/config`, PuTTY y MobaXterm. Copia de seguridad de toda la configuración en un solo fichero. |
@@ -99,6 +99,8 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Credenciales** | Baúl cifrado con contraseña maestra (Argon2id + XChaCha20-Poly1305). Las contraseñas solo se guardan tras una autenticación correcta. Credenciales con nombre que usan a la vez varios equipos y carpetas, y que se pueden crear a partir de la contraseña ya guardada de otro equipo. Se bloquea solo tras un rato sin actividad (o solo al cerrar GodRemote) y tiene un visor para revisar y borrar lo guardado. Se puede desbloquear con Windows Hello (huella, cara o PIN), con el llavero del escritorio en Linux o, de forma experimental, con Touch ID. Una credencial puede guardar el texto de una **clave privada** pegada, en vez de un fichero en el disco, y usarla varios equipos. |
 | **KeePass** | La contraseña, el usuario y el TOTP de un equipo pueden salir de una entrada de una base KeePass (`.kdbx`). GodRemote solo la lee. |
 | **Bitwarden** | Lo mismo desde una entrada de Bitwarden (o de un servidor propio, como Vaultwarden), con su herramienta oficial `bw`. La contraseña maestra se pide al conectar y no se guarda. |
+| **Perfiles de red** | Perfiles con nombre (oficina, casa, VPN) que guardan en bloque el proxy de salida, los saltos por defecto y el agente SSH, y se cambian en un clic desde la barra de estado. La ficha del equipo manda siempre sobre el perfil. Opcionalmente eligen el suyo mirando la configuración de la máquina (sufijos DNS, red inalámbrica), sin explorar la red. |
+| **Ficheros vigilados** | Mira cada cierto tiempo un fichero de un servidor y avisa si cambia (fecha, tamaño y suma SHA-256), con la comparación contra la última copia conocida. Solo por SFTP, sin ejecutar nada en el servidor. |
 | **Avisos del escritorio** | El escritorio enseña una notificación cuando termina una orden larga, salta un disparador, falla una comprobación, acaba una transferencia o se pierde una conexión, aunque GodRemote esté minimizado. Al pulsarla se abre la pestaña que la provocó. Se elige de qué avisar, o se apagan. |
 | **Informes de fallo** | Si GodRemote se cierra solo deja un informe en tu equipo (fecha, versión, sistema y traza), que no se envía a ninguna parte, y al volver a abrir lo dice. |
 | **Idioma** | Español o inglés: el del sistema operativo, o el que elijas en los ajustes. |
@@ -2683,6 +2685,44 @@ Una comparación **no entra en los espacios de trabajo** ni se reabre al
 arrancar: son dos ficheros, cada uno con su equipo, y es una consulta del
 momento. Al guardar un espacio se dice cuáles se quedan fuera y por qué.
 
+### Avisar si cambia un fichero del servidor
+
+GodRemote puede mirar cada cierto tiempo un fichero de un servidor y avisar si
+alguien lo toca. Se llega de tres maneras:
+
+- en el explorador SFTP, clic derecho en el fichero → **👁 Vigilar los
+  cambios…** (solo en equipos guardados con SSH);
+- menú **🛠 Herramientas → 👁 Ficheros vigilados…** (entre paréntesis, cuántos
+  hay);
+- la paleta de órdenes → **Ficheros vigilados**, que además tiene su atajo
+  configurable.
+
+En la ventana **👁 Ficheros vigilados** se añaden con **+ Vigilar otro
+fichero…**, y de cada uno se elige *Equipo*, *Fichero del servidor*, *Mirarlo
+cada* (de 1 minuto a 24 horas) y *Avisar* (en la barra de estado, con un aviso
+del sistema, o las dos cosas). Cada fila tiene **▶ Mirar ahora**, el lápiz
+para editarlo, la papelera para quitarlo y una casilla para dejarlo en pausa
+sin borrarlo.
+
+Se comparan **la fecha, el tamaño y la suma SHA-256 del contenido**, así que
+también se nota un cambio que deje el fichero exactamente igual de grande. De
+los ficheros de más de 4 MB solo se miran la fecha y el tamaño, y la ventana lo
+dice. El aviso cuenta qué fichero, de qué equipo y qué ha cambiado («de 20 B a
+42 B», «ha cambiado el contenido»); también avisa si el fichero desaparece o
+deja de poder leerse, y cuando vuelve.
+
+**🔍 Ver qué cambió** abre la pestaña de comparar con la copia anterior a la
+izquierda y el fichero del servidor a la derecha. Para eso GodRemote guarda una
+copia del fichero (hasta 4 MB) en su carpeta de datos, solo para tu usuario; si
+todavía no hay copia, lo dice en vez de fallar.
+
+Se mira **solo por SFTP, sin ejecutar ninguna orden en el servidor**. Las
+miradas corren con GodRemote abierto, y si un equipo pide una contraseña que no
+está en el baúl la mirada **no se queda esperando**: se anota el motivo y se
+sigue. La lista vive en `vigilados.json`, en la carpeta de datos y solo para tu
+usuario: **no se sincroniza ni viaja en las carpetas compartidas**, así que una
+carpeta que te comparta otra persona nunca puede colar una ruta vigilada.
+
 ### Copias programadas de carpetas
 
 **🕘 Copias programadas** se abre desde la paleta de órdenes («Copias
@@ -3116,6 +3156,8 @@ Linux, `%APPDATA%\godremote` en Windows; se puede cambiar con la variable
 | `shares.json` | Carpetas que publico y que sigo, con la última copia de estas. |
 | `tls_known_hosts.json` | Huellas de los certificados RDP y FTPS aceptados. |
 | `rdp/` | Registros de la última ejecución del cliente RDP externo. |
+| `vigilados.json` | Ficheros del servidor que se vigilan: equipo, ruta, cada cuánto se mira, cómo avisar y lo último que se vio de cada uno (fecha, tamaño y suma). Se guarda solo para tu usuario. No se sincroniza ni viaja en las carpetas compartidas, porque es de este equipo. |
+| `vigilados/` | La última copia conocida de cada fichero vigilado (hasta 4 MB), para poder enseñar qué cambió. Solo para tu usuario; no se sincroniza ni entra en la copia de seguridad. |
 | `informes/` | Informes de las veces que GodRemote se cerró solo (fecha, versión, sistema y traza del fallo; las rutas personales se sustituyen). Los 10 últimos. No se sincroniza ni entra en la copia de seguridad, y no se envía a ninguna parte. `vistos.json` guarda cuál fue el último que viste. |
 
 Si se olvida la contraseña maestra, los secretos del baúl no se pueden
@@ -4375,6 +4417,34 @@ recuperar; el resto de la configuración sigue intacta.
   queda en el idioma en que se escribió. No se sincronizan con los demás
   equipos del usuario (sus rutas son de esta máquina) ni viajan en las
   carpetas compartidas.
+- **Vigilar ficheros del servidor**: las miradas solo corren con GodRemote
+  abierto (al arrancar se mira lo que estuviera vencido). De los ficheros de
+  más de 4 MB solo se comparan la fecha y el tamaño, y no se guarda copia, así
+  que de esos no se puede enseñar qué cambió. Solo se pueden vigilar ficheros
+  de equipos **guardados** con SSH: no de una conexión rápida ni temporal.
+  Hasta 50 ficheros vigilados, con rutas de hasta 1024 caracteres. Un cambio
+  que deje el fichero con el mismo contenido, el mismo tamaño y la misma fecha
+  es indistinguible de no haber cambiado. No dice **quién** lo cambió: eso lo
+  sabe el servidor, no GodRemote.
+- **Perfiles de red**: la detección mira solo la configuración de esta máquina
+  (sufijos DNS, red inalámbrica y si resuelven unos nombres), nunca la red, así
+  que no distingue dos sitios que se vean igual desde el sistema; en Windows
+  solo conoce el dominio del equipo (`USERDNSDOMAIN`), no la lista de búsqueda
+  completa. Un perfil acota el árbol rellenando el buscador con una vista
+  guardada, no con un filtro propio. Los saltos del perfil no se aplican a los
+  escritorios remotos que se abren con el cliente del sistema, que no sabe de
+  saltos. Hasta 20 perfiles.
+- **Crear equipos de una lista**: de una orden `ssh` pegada se entiende lo
+  mismo que en la conexión rápida; las opciones raras (`-o …`) se pasan por
+  alto y se avisa. El **salto** de una orden pegada tiene que existir ya en el
+  árbol para quedar enganchado; si no, se avisa y el equipo se crea sin salto.
+  El color y la autenticación se eligen para toda la lista, no por línea.
+- **Copiar como orden ssh**: no lleva secretos a propósito (ni contraseña, ni
+  claves pegadas en el baúl, ni nada de KeePass o Bitwarden), ni el método de
+  autenticación: al volver a pegarla se usa el que elijas. De los saltos
+  encadenados, al volver a pegarla solo se recupera el primero (la orden sí los
+  lleva todos en `-J`). RDP, VNC, Telnet, serie y FTP no se pueden escribir
+  como una orden `ssh`: se avisa en vez de copiar algo que no serviría.
 - **Inglés**: la traducción se ha revisado a ojo ventana por ventana en
   Linux, no la ha revisado un hablante nativo. Los mensajes de error que
   vienen del sistema operativo o de las librerías (casi siempre en inglés)
@@ -4812,7 +4882,8 @@ src/
   xhost.rs        arranque del servidor X integrado bajo demanda
   sftp.rs         cliente SFTP y transferencias
   sftp/           copiar entre servidores (también FTP), comparar carpetas,
-                  marcadores y el rasgo común a SFTP y FTP (RemoteFs)
+                  marcadores, ficheros vigilados (watch.rs) y el rasgo común a
+                  SFTP y FTP (RemoteFs)
   ftp.rs          cliente FTP y FTPS (solo en la edición completa)
   ftp/            conexión, TLS, modo pasivo, listados y respuestas de FTP
   remote_edit.rs  editor de ficheros remotos: cargar y guardar por SFTP (la
@@ -4864,6 +4935,9 @@ src/
   diagnostics/    red, sondas de cada protocolo y ocultado del informe
   shells.rs       shells locales disponibles
   proxy.rs        proxy de salida HTTP y SOCKS5
+  net_profile.rs  perfiles de red: proxy, saltos y agente de cada sitio, y
+                  reconocer dónde está la máquina (la ventana, en
+                  ui/net_profile_view.rs)
   import.rs       importación de OpenSSH, PuTTY y MobaXterm
   backup.rs       copia de seguridad de la configuración
   sync.rs         sincronización cifrada de la configuración entre equipos
@@ -4914,6 +4988,12 @@ lo borres, y la ventana que lo enseña lo dice. Lleva lo justo para entender el
 fallo —el mensaje se recorta y las rutas personales se sustituyen por `~`—,
 pero el mensaje de un fallo puede traer datos tuyos: míralo antes de copiarlo
 para pedir ayuda. Se guardan los 10 últimos.
+
+De cada **fichero vigilado** se guarda en `vigilados/` una copia de lo último
+que se leyó (hasta 4 MB), para poder enseñar qué cambió. Es el contenido de un
+fichero de tu servidor, así que se escribe solo para tu usuario, no se
+sincroniza, no viaja en las carpetas compartidas y no entra en la copia de
+seguridad; al dejar de vigilar el fichero se borra.
 
 Los **avisos del sistema operativo** se los das al escritorio, que suele
 guardarlos en su historial: por eso llevan solo el nombre de la pestaña y qué

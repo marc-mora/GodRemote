@@ -59,7 +59,7 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 
 | Area | Feature |
 |------|---------|
-| **Hosts** | Tree of folders and subfolders, search (also by `#tag`), move (also by dragging), duplicate, rename and delete. Colors on folders and hosts, and marks for the protocol and for the hosts that connect via a jump host. Tags, favorites, recent connections and saved views: virtual folders that fill themselves with the hosts that match a search. Quick connect `user@host[:port]`, which also accepts a whole pasted `ssh` command, and temporary connections that connect without saving anything. Wake-on-LAN to power on a host that is off. |
+| **Hosts** | Tree of folders and subfolders, search (also by `#tag`), move (also by dragging), duplicate, rename and delete. Colors on folders and hosts, and marks for the protocol and for the hosts that connect via a jump host. Tags, favorites, recent connections and saved views: virtual folders that fill themselves with the hosts that match a search. Quick connect `user@host[:port]`, which also accepts a whole pasted `ssh` command, and temporary connections that connect without saving anything. Wake-on-LAN to power on a host that is off. Creating many hosts at once by pasting a list or a CSV, with a preview before anything is created, and copying a host as an `ssh` command (with no passwords) to hand to someone else. |
 | **Folders with values** | A folder can give its hosts the user, the authentication, the jump hosts, the tags, tmux, the keepalive, the color, the terminal background and the info bar. |
 | **Inventory folders** | Folders whose hosts come from an Ansible inventory, from AWS, Azure or Google Cloud (through their official tool) or from a Proxmox node, and update themselves. Nothing from the inventory is run. |
 | **Import and backup** | Imports hosts from `~/.ssh/config`, PuTTY and MobaXterm. Backup of the whole configuration in a single file. |
@@ -101,6 +101,8 @@ GodRemote is free software, under the [GPL version 3 or later](#license).
 | **Credentials** | Encrypted vault with a master password (Argon2id + XChaCha20-Poly1305). Passwords are only saved after a successful authentication. Named credentials used at the same time by several hosts and folders, which can be created from the password already saved for another host. It locks itself after a while without activity (or only when GodRemote closes) and has a viewer to review and delete what is stored. It can be unlocked with Windows Hello (fingerprint, face or PIN), with the desktop keyring on Linux or, experimentally, with Touch ID. A credential can hold the text of a pasted **private key**, instead of a file on disk, and several hosts can use it. |
 | **KeePass** | A host's password, user and TOTP can come from an entry in a KeePass database (`.kdbx`). GodRemote only reads it. |
 | **Bitwarden** | The same from a Bitwarden entry (or from your own server, such as Vaultwarden), with its official `bw` tool. The master password is asked for when connecting and is not saved. |
+| **Network profiles** | Named profiles (office, home, VPN) that keep as one block the outbound proxy, the default jump hosts and the SSH agent, and are switched in one click from the status bar. A host's own form always wins over the profile. Optionally they pick themselves by looking at the machine's configuration (DNS suffixes, wireless network), without scanning the network. |
+| **Watched files** | Looks at a file on a server every so often and tells you if it changes (date, size and SHA-256 sum), with the comparison against the last known copy. Over SFTP only, without running anything on the server. |
 | **Desktop notifications** | The desktop shows a notification when a long command finishes, a trigger fires, a check fails, a transfer ends or a connection is lost, even if GodRemote is minimized. Clicking it opens the tab that caused it. You choose what to be notified about, or switch them off. |
 | **Crash reports** | If GodRemote closes by itself it leaves a report on your computer (date, version, system and backtrace), which is not sent anywhere, and says so when you open it again. |
 | **Language** | Spanish or English: the operating system's, or the one you choose in the settings. |
@@ -2664,6 +2666,43 @@ A comparison is **not kept in workspaces** and does not reopen on startup:
 they are two files, each with its own host, and it is a question of the
 moment. Saving a workspace says which tabs are left out and why.
 
+### Telling you when a file on the server changes
+
+GodRemote can look at a file on a server every so often and tell you if
+someone touches it. There are three ways in:
+
+- in the SFTP browser, right-click the file → **👁 Watch for changes…** (only
+  on saved SSH hosts);
+- the **🛠 Tools → 👁 Watched files…** menu (with how many there are in
+  brackets);
+- the command palette → **Watched files**, which also has its own
+  configurable shortcut.
+
+In the **👁 Watched files** window they are added with **+ Watch another
+file…**, and for each one you pick the *Host*, the *File on the server*, *Look
+at it every* (from 1 minute to 24 hours) and *Tell me* (on the status bar, with
+a system notification, or both). Each row has **▶ Look now**, the pencil to
+edit it, the bin to remove it and a tick box to pause it without deleting it.
+
+**The date, the size and the content's SHA-256 sum** are compared, so a change
+that leaves the file exactly the same size is noticed too. For files over 4 MB
+only the date and the size are looked at, and the window says so. The notice
+says which file, of which host, and what changed ("from 20 B to 42 B", "the
+content changed"); it also tells you if the file disappears or stops being
+readable, and when it comes back.
+
+**🔍 See what changed** opens the compare tab with the previous copy on the
+left and the file on the server on the right. For that, GodRemote keeps a copy
+of the file (up to 4 MB) in its data folder, readable only by your user; if
+there is no copy yet, it says so instead of failing.
+
+It looks **over SFTP only, without running any command on the server**. The
+looks run with GodRemote open, and if a host asks for a password that is not in
+the vault the look **does not wait for anyone**: the reason is noted and it
+carries on. The list lives in `vigilados.json`, in the data folder and only for
+your user: it is **not synchronized and does not travel in shared folders**, so
+a folder someone else shares with you can never slip in a watched path.
+
 ### Scheduled folder copies
 
 **🕘 Scheduled copies** opens from the command palette ("Scheduled folder
@@ -3102,6 +3141,8 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `shares.json` | Folders I publish and folders I follow, with the last copy of the latter. |
 | `tls_known_hosts.json` | Fingerprints of the accepted RDP and FTPS certificates. |
 | `rdp/` | Logs of the last run of the external RDP client. |
+| `vigilados.json` | Files on servers that are being watched: host, path, how often it is looked at, how to tell you, and the last thing seen of each one (date, size and sum). Saved for your user only. It is not synced and does not travel in shared folders, because it belongs to this computer. |
+| `vigilados/` | The last known copy of each watched file (up to 4 MB), so what changed can be shown. For your user only; not synced and not in the backup. |
 | `informes/` | Reports of the times GodRemote closed by itself (date, version, system and the crash's backtrace; personal paths are replaced). The last 10. It is not synced, does not go into the backup, and is not sent anywhere. `vistos.json` records which one you saw last. |
 
 If the master password is forgotten, the secrets in the vault cannot be
@@ -4351,6 +4392,34 @@ recovered; the rest of the configuration remains intact.
   The stored reason for the last pass stays in the language it was written in.
   They are not synced with the user's other computers (their paths belong to
   this machine) and do not travel in shared folders.
+- **Watching files on the server**: the looks only run with GodRemote open (on
+  start, whatever was due is looked at). For files over 4 MB only the date and
+  the size are compared and no copy is kept, so for those it cannot show what
+  changed. Only files on **saved** SSH hosts can be watched: not on a quick or
+  temporary connection. Up to 50 watched files, with paths of up to 1024
+  characters. A change that leaves the file with the same content, the same
+  size and the same date is indistinguishable from no change. It does not say
+  **who** changed it: the server knows that, GodRemote does not.
+- **Network profiles**: detection looks only at this machine's configuration
+  (DNS suffixes, the wireless network and whether some names resolve), never at
+  the network, so it cannot tell apart two places that look the same from the
+  system; on Windows it only knows the computer's domain (`USERDNSDOMAIN`), not
+  the full search list. A profile narrows the tree by filling the search box
+  with a saved view, not with a filter of its own. A profile's jump hosts do
+  not apply to remote desktops opened with the system's own client, which knows
+  nothing about jump hosts. Up to 20 profiles.
+- **Creating hosts from a list**: a pasted `ssh` command is understood just as
+  in quick connect; odd options (`-o …`) are skipped and it says so. A pasted
+  command's **jump host** must already be in the tree to be hooked up; if it is
+  not, it says so and the host is created without a jump host. The color and
+  the authentication are picked for the whole list, not per line.
+- **Copying as an ssh command**: it carries no secrets on purpose (no password,
+  no keys pasted into the vault, nothing from KeePass or Bitwarden), and not
+  the authentication method either: pasting it back uses whichever you pick. Of
+  chained jump hosts, pasting it back only recovers the first one (the command
+  does carry them all in `-J`). RDP, VNC, Telnet, serial and FTP cannot be
+  written as an `ssh` command: it says so instead of copying something that
+  would not work.
 - **English**: the translation has been reviewed by eye, window by window,
   on Linux; it has not been reviewed by a native speaker. Error messages
   that come from the operating system or from the libraries (almost always
@@ -4780,7 +4849,8 @@ src/
   xhost.rs        on-demand startup of the built-in X server
   sftp.rs         SFTP client and transfers
   sftp/           copying between servers (also FTP), comparing folders,
-                  bookmarks and the trait shared by SFTP and FTP (RemoteFs)
+                  bookmarks, watched files (watch.rs) and the trait shared by
+                  SFTP and FTP (RemoteFs)
   ftp.rs          FTP and FTPS client (full edition only)
   ftp/            FTP connection, TLS, passive mode, listings and replies
   remote_edit.rs  remote file editor: loading and saving over SFTP (the tab
@@ -4832,6 +4902,9 @@ src/
   diagnostics/    network, per-protocol probes and hiding in the report
   shells.rs       available local shells
   proxy.rs        outbound HTTP and SOCKS5 proxy
+  net_profile.rs  network profiles: each place's proxy, jump hosts and agent,
+                  and recognizing where the machine is (the window is in
+                  ui/net_profile_view.rs)
   import.rs       import from OpenSSH, PuTTY and MobaXterm
   backup.rs       configuration backup
   sync.rs         encrypted sync of the configuration between computers
@@ -4881,6 +4954,12 @@ until you delete it, and the window that shows it says so. It carries only
 what is needed to understand the crash —the message is trimmed and personal
 paths are replaced with `~`— but a crash message can carry data of yours:
 look at it before copying it to ask for help. The last 10 are kept.
+
+For each **watched file**, a copy of what was last read is kept in
+`vigilados/` (up to 4 MB), so what changed can be shown. It is the content of
+a file on your server, so it is written for your user only, it is not synced,
+it does not travel in shared folders and it does not go into the backup; when
+you stop watching the file it is deleted.
 
 **Desktop notifications** are handed to the desktop, which usually keeps them
 in its history: that is why they carry only the tab's name and what happened,
