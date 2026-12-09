@@ -4664,8 +4664,17 @@ mod tests {
         assert!(h.sees("suelto.txt ➡ 📂 informes"), "{:?}", h.all_texts());
         h.drop_at(to);
         match &h.sent()[..] {
-            [SftpCmd::Upload { local, remote, .. }] => {
-                assert_eq!(local, &dir.path().join("suelto.txt"));
+            // (Contra la ruta que el panel resolvió, `local`, y no contra
+            // la del directorio temporal: en macOS `/var` es un enlace a
+            // `/private/var` y en Windows la ruta canónica lleva prefijo.)
+            [
+                SftpCmd::Upload {
+                    local: sent,
+                    remote,
+                    ..
+                },
+            ] => {
+                assert_eq!(sent, &local.join("suelto.txt"));
                 assert_eq!(remote, "/srv/datos/informes/suelto.txt");
             }
             other => panic!("se esperaba una subida, no {} órdenes", other.len()),
