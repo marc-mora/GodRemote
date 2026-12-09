@@ -842,4 +842,42 @@ mod tests {
         h.click("Solo lo que corre");
         assert!(h.sees("No hay nada que contar."));
     }
+
+    /// La costura con el modo presentación (véase [`crate::mask`]): esta
+    /// ventana también se ve en la pantalla que se está compartiendo, así
+    /// que el equipo, el nombre y el motivo del fallo salen tapados.
+    #[test]
+    fn with_presentation_mode_the_panel_hides_the_names() {
+        // Sin el modo, los nombres de verdad.
+        crate::mask::plain_mode(|| {
+            let h = Harness::new(registry());
+            assert!(h.sees("web-01"), "{:?}", h.all_texts());
+        });
+        crate::mask::presenting(|| {
+            // Lo que la aplicación apunta una vez por fotograma antes de
+            // pintar: aquí, el equipo al que va el túnel que falló.
+            crate::mask::learn(&[(crate::mask::Kind::Host, "web-01".into())]);
+            let mut registry = Registry::default();
+            registry.update(
+                vec![
+                    Item::new(tunnel(1), "web-01")
+                        .host("web-01")
+                        .failed("No se pudo conectar con 10.44.7.12"),
+                ],
+                Instant::now(),
+            );
+            let h = Harness::new(registry);
+            let texts = h.all_texts().join(" | ");
+            // Ni el nombre del equipo, ni su dirección, en ninguna parte:
+            // ni en la fila, ni en «de qué es», ni en el motivo del fallo.
+            assert!(!texts.contains("web-01"), "{texts}");
+            assert!(!texts.contains("10.44.7.12"), "{texts}");
+            // Y en su sitio, su marcador (el reparto es de toda la
+            // ejecución, así que se pregunta en vez de darlo por hecho).
+            let marker = crate::mask::host("web-01").into_owned();
+            assert!(h.sees(&marker), "{marker} · {texts}");
+            // Una dirección tapada sigue pareciendo una dirección.
+            assert!(h.sees("10.0.0."), "{texts}");
+        });
+    }
 }

@@ -37,6 +37,34 @@ use crate::trf;
 #[cfg(test)]
 mod tests;
 
+/// El modo presentación es global (se consulta al pintar, desde cualquier
+/// sitio), así que las pruebas que lo tocan van de una en una. Lo usan
+/// también las pruebas de las ventanas que tapan nombres (véase
+/// [`crate::ui::activity_view`]).
+#[cfg(test)]
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// Con el modo puesto.
+#[cfg(test)]
+pub(crate) fn presenting<T>(test: impl FnOnce() -> T) -> T {
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set(true);
+    let out = test();
+    set(false);
+    drop(guard);
+    out
+}
+
+/// Y sin él (que es como está mientras nadie lo ponga).
+#[cfg(test)]
+pub(crate) fn plain_mode<T>(test: impl FnOnce() -> T) -> T {
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set(false);
+    let out = test();
+    drop(guard);
+    out
+}
+
 /// Marcas (invisibles) de un dato variable dentro de un texto: los nombres
 /// que podrían confundirse con una palabra solo se tapan dentro de ellas
 /// (véase [`crate::diagnostics::v`]).

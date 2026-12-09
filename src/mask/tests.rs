@@ -1,29 +1,6 @@
 use super::*;
 use crate::model::{Folder, Node, Protocol, Session};
 
-/// El modo presentación es global (se consulta al pintar, desde cualquier
-/// sitio), así que las pruebas que lo tocan van de una en una.
-static LOCK: Mutex<()> = Mutex::new(());
-
-/// Con el modo puesto.
-fn presenting<T>(test: impl FnOnce() -> T) -> T {
-    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    set(true);
-    let out = test();
-    set(false);
-    drop(guard);
-    out
-}
-
-/// Y sin él (que es como está mientras nadie lo ponga).
-fn plain_mode<T>(test: impl FnOnce() -> T) -> T {
-    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    set(false);
-    let out = test();
-    drop(guard);
-    out
-}
-
 fn host(name: &str, address: &str, user: &str) -> Session {
     Session {
         name: name.into(),
