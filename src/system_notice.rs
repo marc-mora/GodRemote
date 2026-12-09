@@ -275,8 +275,10 @@ pub fn available() -> bool {
 ///
 /// No bloquea: el sistema se atiende en otro hilo.
 pub fn post(event: Event, title: &str, body: &str, tab: Option<u64>) {
-    let title = clean(title, MAX_TITLE);
-    let body = clean(body, MAX_BODY);
+    // El aviso sale en la pantalla (y lleva el nombre de la pestaña): con
+    // el modo presentación va tapado (véase [`crate::mask`]).
+    let title = clean(&crate::mask::names(title), MAX_TITLE);
+    let body = clean(&crate::mask::names(body), MAX_BODY);
     {
         // (Sin el candado puesto al lanzar el hilo: él también lo pide.)
         let mut shared = shared();

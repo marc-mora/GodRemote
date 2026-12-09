@@ -238,12 +238,34 @@ impl App {
             } else {
                 ok_color()
             };
-            let text = notice.text.clone();
+            // Los avisos llevan nombres de equipos, usuarios y direcciones:
+            // con el modo presentación se tapan todos (`crate::mask`).
+            let text = crate::mask::names(&notice.text).into_owned();
             ui.add(egui::Label::new(RichText::new(&text).color(color)).truncate())
                 .on_hover_text(&text);
             return;
         }
         self.tunnel_status(ui);
+    }
+
+    /// El aviso de que el modo presentación está puesto: a la derecha de la
+    /// barra, bien visible, para que nadie trabaje una hora creyendo que
+    /// los nombres que ve son los de verdad. Al pulsarlo se quita (véase
+    /// [`crate::mask`]).
+    pub(super) fn presentation_status(&mut self, ui: &mut egui::Ui) {
+        if !self.settings.presentation {
+            return;
+        }
+        let text = RichText::new(tr("🕶 Modo presentación")).color(warn_color());
+        let hover = tr(
+            "Los nombres de los equipos, los usuarios y las direcciones salen tapados en toda la \
+             aplicación. No cambia lo que se conecta, ni lo que se copia, ni lo que se guarda en \
+             un fichero.\n\nPulsa para quitarlo",
+        );
+        if clickable(ui, text, hover).clicked() {
+            self.toggle_presentation();
+        }
+        ui.separator();
     }
 
     /// El túnel de la barra de estado.
@@ -291,8 +313,8 @@ impl App {
         let run = self.tunnel_runs.get(&id);
         let running = run.is_some_and(|run| run.running.is_running() || run.retry.is_some());
         let (state, color) = state_label(run);
-        let name = tunnel.display_name();
-        let describe = tunnel.tunnel.describe();
+        let name = crate::mask::names(&tunnel.display_name()).into_owned();
+        let describe = crate::mask::names(&tunnel.tunnel.describe()).into_owned();
         // El nombre se recorta antes que empujar lo que hay a la derecha.
         let (head, tail) = ("🔀 ", format!(" · {state}"));
         let short = fit_name(ui, head, &name, &tail, ui.available_width());

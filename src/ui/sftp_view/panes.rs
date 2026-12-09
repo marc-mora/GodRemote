@@ -289,11 +289,13 @@ impl SftpView {
             (false, true) => self.host.clone(),
             (false, false) => format!("{} ({})", self.host, self.host_detail),
         };
+        // (Con el modo presentación, tapados: véase `crate::mask`.)
+        let right = crate::mask::names(&right).into_owned();
         Some(trf!(
             "Izquierda: {left} ({detail}, {protocol})\nDerecha: {right}\nArrastra para \
              cambiarla de sitio; doble clic para renombrarla",
-            left = left.host.name,
-            detail = left.host.detail,
+            left = crate::mask::names(&left.host.name),
+            detail = crate::mask::target(&left.host.detail),
             protocol = left.host.protocol,
             right
         ))
@@ -489,13 +491,13 @@ impl SftpView {
     /// pulsarlo, el selector.
     pub(super) fn left_selector(&mut self, ui: &mut egui::Ui) {
         let text = match &self.left {
-            Some(left) => format!("🖧 {}", left.host.name),
+            Some(left) => format!("🖧 {}", crate::mask::names(&left.host.name)),
             None => format!("🖥 {}", tr("Este equipo")),
         };
         let hint = match &self.left {
             Some(left) => trf!(
                 "{detail} · {protocol}. Pulsa para volver a este equipo o elegir otro servidor",
-                detail = left.host.detail,
+                detail = crate::mask::target(&left.host.detail),
                 protocol = left.host.protocol
             ),
             None => tr(
@@ -650,14 +652,20 @@ impl SftpView {
                 let mut row = |ui: &mut egui::Ui, host: &PaneHost| {
                     let resp = ui
                         .horizontal(|ui| {
+                            // (Se busca por los nombres de verdad y se
+                            // enseñan tapados: véase `crate::mask`.)
                             let resp = ui.selectable_label(
                                 current == Some(host.id),
-                                format!("🖧 {}", host.name),
+                                format!("🖧 {}", crate::mask::names(&host.name)),
                             );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!("{} · {}", host.detail, host.protocol))
-                                        .weak(),
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        crate::mask::target(&host.detail),
+                                        host.protocol
+                                    ))
+                                    .weak(),
                                 )
                                 .truncate(),
                             );

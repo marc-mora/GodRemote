@@ -68,6 +68,7 @@ impl ActionInfo {
             Command::PreviousPrompt => keymap::Action::PreviousPrompt,
             Command::NextPrompt => keymap::Action::NextPrompt,
             Command::Browser => keymap::Action::Browser,
+            Command::Presentation => keymap::Action::Presentation,
             _ => return None,
         })
     }
@@ -75,7 +76,7 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 50] = [
+const COMMANDS: [Command; 51] = [
     Command::NewSession,
     Command::TempConnect,
     Command::NewFolder,
@@ -118,6 +119,7 @@ const COMMANDS: [Command; 50] = [
     Command::Shares,
     Command::CopyTasks,
     Command::WatchedFiles,
+    Command::Presentation,
     Command::VaultLock,
     Command::VaultUnlock,
     Command::VaultContents,
@@ -247,6 +249,11 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             "ficheros_vigilados",
             "👁",
             mark!("Ficheros del servidor que se vigilan"),
+        ),
+        Command::Presentation => (
+            keymap::Action::Presentation.id(),
+            "🕶",
+            mark!("Modo presentación: tapar nombres, usuarios y direcciones"),
         ),
         Command::VaultLock => ("bloquear_baul", "🔒", mark!("Bloquear el baúl")),
         Command::VaultUnlock => ("desbloquear_baul", "🔓", mark!("Desbloquear el baúl…")),

@@ -71,10 +71,18 @@ fn decimal(value: f32) -> String {
 fn chips(item: BarItem, session: &Session, stats: Option<&Stats>) -> Vec<Chip> {
     // Lo que no depende del servidor se muestra desde el primer momento.
     match item {
-        BarItem::Name => return vec![Chip::new("", session.display_name()).hover(tr("Sesión"))],
+        // (Con el modo presentación, el nombre y el destino salen tapados:
+        // véase `crate::mask`.)
+        BarItem::Name => {
+            return vec![
+                Chip::new("", crate::mask::names(&session.display_name()).into_owned())
+                    .hover(tr("Sesión")),
+            ];
+        }
         BarItem::Target => {
             return vec![
-                Chip::new("", session.target()).hover(tr("Usuario y dirección de conexión")),
+                Chip::new("", crate::mask::target(&session.target()).into_owned())
+                    .hover(tr("Usuario y dirección de conexión")),
             ];
         }
         _ => {}
@@ -85,11 +93,22 @@ fn chips(item: BarItem, session: &Session, stats: Option<&Stats>) -> Vec<Chip> {
     let one = |chip: Chip| vec![chip];
     match item {
         BarItem::Name | BarItem::Target => vec![],
+        // (El nombre y las direcciones que da el servidor también se tapan:
+        // los escribe GodRemote en su barra, no el terminal.)
         BarItem::Host if !s.host.is_empty() => {
-            one(Chip::new("", s.host.clone()).hover(tr("Nombre del servidor")))
+            one(Chip::new("", crate::mask::host(&s.host).into_owned())
+                .hover(tr("Nombre del servidor")))
         }
         BarItem::Ip if !s.ips.is_empty() => {
-            one(Chip::new("IP", s.ips[0].clone()).hover(s.ips.join("\n")))
+            one(
+                Chip::new("IP", crate::mask::host(&s.ips[0]).into_owned()).hover(
+                    s.ips
+                        .iter()
+                        .map(|ip| crate::mask::host(ip).into_owned())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            )
         }
         BarItem::Os if !s.os.is_empty() || !s.kernel.is_empty() => {
             let name = if s.os.is_empty() { &s.kernel } else { &s.os };

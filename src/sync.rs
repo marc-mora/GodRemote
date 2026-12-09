@@ -474,8 +474,9 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// vio en la ventana de ajustes, el navegador tunelizado (es un programa
 /// de esta máquina) y, de los perfiles de red, cuál está activo y si se
 /// detecta solo (dependen de dónde esté cada máquina; los perfiles en sí
-/// viajan).
-pub const LOCAL_SETTINGS: [&str; 18] = [
+/// viajan) y el modo presentación (depende de qué pantalla se comparte).
+pub const LOCAL_SETTINGS: [&str; 19] = [
+    "modo_presentacion",
     "registro",
     "editor",
     "shell_local",

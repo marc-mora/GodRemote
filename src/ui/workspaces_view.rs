@@ -920,6 +920,8 @@ impl App {
                         if gone {
                             missing += 1;
                         }
+                        // (Con el modo presentación, tapado: `crate::mask`.)
+                        let name = crate::mask::names(&name).into_owned();
                         tab_line(&tab.tab.kind, name, gone)
                     })
                     .collect();

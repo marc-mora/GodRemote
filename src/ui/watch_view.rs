@@ -208,7 +208,8 @@ impl WatchWindow {
         let host = hosts
             .iter()
             .find(|host| Some(host.id) == file.host)
-            .map(|host| host.name.clone())
+            // (Con el modo presentación, tapado: véase `crate::mask`.)
+            .map(|host| crate::mask::names(&host.name).into_owned())
             .unwrap_or_else(|| tr("equipo que ya no está en el árbol").to_string());
         ui.weak(trf!(
             "{equipo}:{ruta} · {aviso}",
@@ -289,7 +290,7 @@ impl WatchWindow {
                 egui::ComboBox::from_id_salt("watched_file_host")
                     .width(300.0)
                     .selected_text(match chosen {
-                        Some(host) => host.name.clone(),
+                        Some(host) => crate::mask::names(&host.name).into_owned(),
                         None => tr("Elige un equipo…").to_string(),
                     })
                     .show_ui(ui, |ui| {
@@ -297,7 +298,11 @@ impl WatchWindow {
                             ui.selectable_value(
                                 &mut file.host,
                                 Some(host.id),
-                                format!("{} · {}", host.name, host.detail),
+                                format!(
+                                    "{} · {}",
+                                    crate::mask::names(&host.name),
+                                    crate::mask::target(&host.detail)
+                                ),
                             );
                         }
                     });
@@ -568,7 +573,9 @@ impl App {
             .get(id)
             .and_then(|file| file.host)
             .and_then(|host| self.tree.resolved_session(host))
-            .map(|session| session.display_name())
+            // (Tapado con el modo presentación: el aviso sale en la barra
+            // de estado y en el escritorio; véase `crate::mask`.)
+            .map(|session| crate::mask::names(&session.display_name()).into_owned())
             .unwrap_or_else(|| tr("un equipo desconocido").to_string());
         let Some(file) = self.watched.get_mut(id) else {
             return;

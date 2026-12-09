@@ -412,6 +412,11 @@ impl SettingsWindow {
                     "También al salir de GodRemote con sesiones conectadas o túneles en marcha",
                 ));
             }
+            Item::Presentation => {
+                if super::presentation_view::settings_section(ui, settings) {
+                    crate::mask::set(settings.presentation);
+                }
+            }
             Item::Updates => {
                 ui.strong(tr("Actualizaciones"));
                 super::update_view::settings_part(ui, settings);

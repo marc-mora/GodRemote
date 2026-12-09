@@ -26,12 +26,14 @@ mod redact;
 #[cfg(test)]
 mod tests;
 
+pub use crate::mask::Kind;
 pub use network::Probe;
-pub use redact::{Kind, Redactor};
+pub use redact::Redactor;
 
-/// Marcas (invisibles) de un dato variable dentro de un texto del informe.
-const OPEN: char = '\u{2068}';
-const CLOSE: char = '\u{2069}';
+/// Marcas (invisibles) de un dato variable dentro de un texto del informe
+/// (las mismas que entiende [`crate::mask`]).
+const OPEN: char = crate::mask::OPEN;
+const CLOSE: char = crate::mask::CLOSE;
 
 /// Marca un dato variable (un nombre, una dirección, un usuario, una ruta,
 /// un mensaje de error…) dentro de un texto del informe. Al ocultar nombres,

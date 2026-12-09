@@ -100,12 +100,15 @@ impl HistoryWindow {
                 .find(|(key, _)| *key == self.host)
                 .map_or(tr("(sin historial)"), |(_, name)| name.as_str());
             let mut chosen = None;
+            // (Con el modo presentación, los nombres salen tapados: véase
+            // `crate::mask`.)
             egui::ComboBox::from_id_salt("history_host")
-                .selected_text(current)
+                .selected_text(crate::mask::names(current).into_owned())
                 .width(300.0)
                 .show_ui(ui, |ui| {
                     for (key, name) in hosts {
-                        if ui.selectable_label(*key == self.host, name).clicked() {
+                        let shown = crate::mask::names(name).into_owned();
+                        if ui.selectable_label(*key == self.host, shown).clicked() {
                             chosen = Some(key.clone());
                         }
                     }

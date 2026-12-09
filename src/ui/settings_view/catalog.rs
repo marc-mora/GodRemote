@@ -165,6 +165,7 @@ pub enum Item {
     Language,
     Startup,
     Protections,
+    Presentation,
     SystemNotices,
     CrashReports,
     Updates,
@@ -201,10 +202,11 @@ pub enum Item {
 
 impl Item {
     /// Todos, en el orden en que se pintan dentro de su categoría.
-    pub const ALL: [Item; 35] = [
+    pub const ALL: [Item; 36] = [
         Item::Language,
         Item::Startup,
         Item::Protections,
+        Item::Presentation,
         Item::SystemNotices,
         Item::CrashReports,
         Item::Updates,
@@ -244,6 +246,7 @@ impl Item {
             Item::Language
             | Item::Startup
             | Item::Protections
+            | Item::Presentation
             | Item::SystemNotices
             | Item::CrashReports
             | Item::Updates
@@ -295,6 +298,10 @@ impl Item {
                 mark!("Protecciones"),
                 mark!("Preguntar antes de pegar varias líneas en un terminal"),
                 mark!("Preguntar antes de cerrar pestañas con sesiones conectadas"),
+            ],
+            Item::Presentation => &[
+                mark!("Modo presentación"),
+                mark!("Tapar los nombres de los equipos, los usuarios y las direcciones"),
             ],
             Item::SystemNotices => &[
                 mark!("Avisos del sistema operativo"),
@@ -469,6 +476,12 @@ impl Item {
             Item::Protections => {
                 "confirmar confirmación pegar pegado cerrar salir aviso seguridad confirm \
                  paste close quit exit warning safety"
+            }
+            Item::Presentation => {
+                "presentación presentar reunión compartir pantalla grabar vídeo captura tapar \
+                 ocultar anonimizar nombres usuarios direcciones ip privacidad demo \
+                 presentation meeting screen share record video screenshot hide mask anonymize \
+                 names users addresses privacy demo"
             }
             Item::SystemNotices => {
                 "aviso avisos notificación notificaciones escritorio sistema operativo foco \

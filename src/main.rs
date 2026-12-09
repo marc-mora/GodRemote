@@ -16,6 +16,9 @@ fn main() -> ExitCode {
     // (también el aviso de que no se puede abrir la ventana) ya sale en él.
     let settings = godremote::theme::Settings::load(&godremote::paths::settings_file());
     godremote::i18n::set(godremote::i18n::resolve(settings.language));
+    // Y el modo presentación, para que nada salga sin tapar antes del
+    // primer fotograma (véase `godremote::mask`).
+    godremote::mask::set(settings.presentation);
     godremote::crash::panic_if_asked();
 
     // La línea de órdenes (destinos, --help…) y, si GodRemote ya está

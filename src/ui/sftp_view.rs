@@ -2081,8 +2081,11 @@ impl SftpView {
                 if self.host.is_empty() {
                     ui.strong(tr("Servidor remoto"));
                 } else {
-                    ui.strong(format!("🖧 {}", self.host))
-                        .on_hover_text(&self.host_detail);
+                    // (El nombre del servidor y su destino, tapados con el
+                    // modo presentación; los ficheros, no: véase
+                    // `crate::mask`.)
+                    ui.strong(format!("🖧 {}", crate::mask::names(&self.host)))
+                        .on_hover_text(crate::mask::target(&self.host_detail).into_owned());
                 }
             } else {
                 self.left_selector(ui);

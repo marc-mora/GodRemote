@@ -103,11 +103,20 @@ impl Row {
         let Some(s) = &self.session else {
             return tr("No se crea nada").into();
         };
-        // (Solo signos: cada trozo ya va traducido.)
+        // (Solo signos: cada trozo ya va traducido.) Con el modo
+        // presentación, el nombre y el destino salen tapados; la lista que
+        // se ha pegado, no: es lo que acaba de escribir el usuario (véase
+        // `crate::mask`).
+        let target = crate::mask::target(&s.target()).into_owned();
         if s.name.trim().is_empty() {
-            format!("{} · {}", tr(s.protocol.label()), s.target())
+            format!("{} · {}", tr(s.protocol.label()), target)
         } else {
-            format!("{} · {} · {}", s.name, tr(s.protocol.label()), s.target())
+            format!(
+                "{} · {} · {}",
+                crate::mask::host(&s.name),
+                tr(s.protocol.label()),
+                target
+            )
         }
     }
 }

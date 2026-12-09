@@ -76,6 +76,8 @@ pub enum Command {
     /// La ventana de los ficheros del servidor que se vigilan (véase
     /// `crate::sftp::watch`).
     WatchedFiles,
+    /// Poner o quitar el modo presentación (véase `crate::mask`).
+    Presentation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,14 +191,25 @@ impl Palette {
                                         egui::RichText::new(tr(item.kind)).weak().small(),
                                     ),
                                 );
+                                // Con el modo presentación, los nombres de
+                                // los equipos salen tapados; se sigue
+                                // buscando por los de verdad, que es lo que
+                                // teclea quien está delante (`crate::mask`).
                                 let label = ui.selectable_label(
                                     row == self.selected,
-                                    egui::RichText::new(&item.label),
+                                    egui::RichText::new(
+                                        crate::mask::names(&item.label).into_owned(),
+                                    ),
                                 );
                                 if !item.detail.is_empty() {
                                     ui.add(
-                                        egui::Label::new(egui::RichText::new(&item.detail).weak())
-                                            .truncate(),
+                                        egui::Label::new(
+                                            egui::RichText::new(
+                                                crate::mask::names(&item.detail).into_owned(),
+                                            )
+                                            .weak(),
+                                        )
+                                        .truncate(),
                                     );
                                 }
                                 label

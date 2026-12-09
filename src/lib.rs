@@ -29,6 +29,7 @@ pub mod keymap;
 pub mod keys;
 pub mod launch;
 pub mod macros;
+pub mod mask;
 pub mod menu_layout;
 pub mod model;
 pub mod monitor;

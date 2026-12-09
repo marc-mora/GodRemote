@@ -303,6 +303,10 @@ fn detail<'a>(ui: &mut Ui, view: &View<'a>, kind: DetailKind) -> Option<&'a Deta
 
 /// Pares «dato: valor» en dos columnas; los valores se pueden seleccionar
 /// para copiarlos. Devuelve el texto para copiar.
+///
+/// Con el modo presentación los valores se **pintan** tapados (véase
+/// `crate::mask`), pero el texto que se devuelve para copiar lleva los de
+/// verdad: quien copia quiere los datos buenos.
 fn facts(ui: &mut Ui, id: Id, rows: &[(&str, String)]) -> String {
     egui::Grid::new(id)
         .num_columns(2)
@@ -310,7 +314,8 @@ fn facts(ui: &mut Ui, id: Id, rows: &[(&str, String)]) -> String {
         .show(ui, |ui| {
             for (label, value) in rows {
                 ui.weak(*label);
-                ui.add(egui::Label::new(value).selectable(true).truncate());
+                let shown = crate::mask::names(value).into_owned();
+                ui.add(egui::Label::new(shown).selectable(true).truncate());
                 ui.end_row();
             }
         });

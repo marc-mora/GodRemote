@@ -196,13 +196,14 @@ pub(super) fn host_row(
         .rect(name_id)
         .is_some_and(|r| r.width() + 0.5 < natural_width(ui, name));
     let mut text = if cut {
-        format!("{}\n{hover}", s.display_name())
+        format!("{}\n{hover}", crate::mask::names(&s.display_name()))
     } else {
         hover
     };
     if let Some(route) = route {
         text.push('\n');
-        text.push_str(&route.describe());
+        // (Los saltos llevan nombres de equipos.)
+        text.push_str(&crate::mask::names(&route.describe()));
     }
     let response = row.response.on_hover_text(text);
     if let Some(dnd) = dnd {
@@ -259,7 +260,7 @@ pub(super) fn folder(
         .rect(name_id)
         .is_some_and(|r| r.width() + 0.5 < natural_width(ui, title))
     {
-        label = label.on_hover_text(&f.name);
+        label = label.on_hover_text(crate::mask::folder(&f.name).into_owned());
     }
     if label.clicked() {
         state.toggle(ui);

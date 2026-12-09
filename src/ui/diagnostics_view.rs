@@ -6,7 +6,7 @@ use egui::{Color32, RichText};
 use uuid::Uuid;
 
 use super::{App, TabKind, TreeAction};
-use crate::diagnostics::{self, Diagnosis, Origins, Plan, Report, Status, plain};
+use crate::diagnostics::{self, Diagnosis, Origins, Plan, Report, Status};
 use crate::i18n::tr;
 use crate::model::{Protocol, Session};
 use crate::theme::{error_color, ok_color, warn_color};
@@ -48,7 +48,7 @@ impl DiagnosticsWindow {
         let running = report.as_ref().is_some_and(|r| !r.finished);
         egui::Window::new(trf!(
             "Diagnóstico de conexión: {name}",
-            name = self.raw.display_name()
+            name = crate::mask::names(&self.raw.display_name())
         ))
         .id(egui::Id::unique(("diagnostics_window", self.id)))
         .open(&mut open)
@@ -60,12 +60,16 @@ impl DiagnosticsWindow {
             if let Some(error) = &self.error {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(trf!("La pestaña dice: {error}", error)).color(error_color()),
+                        RichText::new(trf!(
+                            "La pestaña dice: {error}",
+                            error = crate::mask::message(error)
+                        ))
+                        .color(error_color()),
                     )
                     .wrap(),
                 );
             }
-            ui.weak(&self.target);
+            ui.weak(plain(&self.target));
             let can_test_auth = diagnostics::tests_auth(self.raw.protocol) || self.has_jumps;
             ui.horizontal_wrapped(|ui| {
                 if can_test_auth {
@@ -103,6 +107,11 @@ impl DiagnosticsWindow {
                 ));
             }
             ui.separator();
+            // Lo que el informe sabe que es privado, para taparlo también
+            // en la pantalla si el modo presentación está puesto.
+            if let Some(report) = &report {
+                crate::mask::learn(&report.private);
+            }
             let Some(report) = &report else {
                 ui.weak(tr(
                     "Se prueba la conexión con este equipo paso a paso, como al conectar, sin \
@@ -163,6 +172,15 @@ impl DiagnosticsWindow {
         self.open = open;
         start
     }
+}
+
+/// Un texto del informe como se lee (sin las marcas de los datos
+/// variables) y, con el modo presentación, con los nombres y las
+/// direcciones tapados: la ventana es pantalla (véase [`crate::mask`]). Lo
+/// que se copia y lo que se exporta no pasa por aquí: eso lo decide la
+/// casilla «Ocultar nombres y direcciones».
+fn plain(text: &str) -> String {
+    crate::mask::message(text).into_owned()
 }
 
 fn status_color(ui: &egui::Ui, status: Status) -> Color32 {

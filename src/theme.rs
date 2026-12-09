@@ -1413,6 +1413,13 @@ pub struct Settings {
     /// ventana de «📜 Seguir» (véase [`crate::sftp::follow`]).
     #[serde(rename = "lineas_seguidas")]
     pub follow_lines: u32,
+    /// Modo presentación: tapa en toda la interfaz los nombres de los
+    /// equipos, los usuarios y las direcciones IP (véase [`crate::mask`]).
+    /// Se guarda, para que una grabación no se quede al descubierto si hay
+    /// que reiniciar a media reunión. Es de cada máquina (depende de qué
+    /// pantalla se esté compartiendo): no se sincroniza.
+    #[serde(rename = "modo_presentacion")]
+    pub presentation: bool,
     /// Copias programadas de carpetas (véase [`crate::sftp::schedule`]).
     /// La mitad de cada tarea es una ruta de esta máquina: no se
     /// sincronizan.
@@ -1504,6 +1511,7 @@ impl Default for Settings {
             settings_category: String::new(),
             browser: Default::default(),
             follow_lines: crate::sftp::follow::DEFAULT_LINES,
+            presentation: false,
             copy_tasks: vec![],
         }
     }
@@ -1957,6 +1965,7 @@ mod tests {
                 no_address_bar: true,
             },
             follow_lines: 1_000,
+            presentation: true,
             copy_tasks: vec![crate::sftp::schedule::CopyTask {
                 name: "copia nocturna".into(),
                 host: Some(uuid::Uuid::new_v4()),

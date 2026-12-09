@@ -40,6 +40,7 @@ mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
 pub mod pasted_key;
+mod presentation_view;
 pub mod probe;
 pub mod server_bar;
 pub mod settings_view;
@@ -2079,7 +2080,10 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Primero el estado del baúl (derecha); el túnel y los avisos
+            // Lo primero de todo (en el extremo derecho), el aviso del modo
+            // presentación: no debe pasar desapercibido.
+            self.presentation_status(ui);
+            // Después el estado del baúl (derecha); el túnel y los avisos
             // ocupan el resto (véase `status_bar`).
             match &self.vault {
                 Some(v) => ui.colored_label(
@@ -2199,7 +2203,10 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, tab)| matches!(tab.kind, TabKind::Terminal(_)) && !self.detach.has(tab.id))
-            .map(|(i, tab)| (tab.id, format!("{}. {}", i + 1, tab.title)))
+            .map(|(i, tab)| {
+                let title = crate::mask::names(&tab.title);
+                (tab.id, format!("{}. {title}", i + 1))
+            })
             .collect();
         let label = if self.split.enabled {
             RichText::new(tr("⊞ Dividida")).strong()
@@ -2266,7 +2273,7 @@ impl App {
                     .filter_map(|(i, tab)| match &tab.kind {
                         TabKind::Terminal(t) => Some((
                             tab.id,
-                            format!("{}. {}", i + 1, tab.title),
+                            format!("{}. {}", i + 1, crate::mask::names(&tab.title)),
                             t.is_connected(),
                         )),
                         _ => None,
@@ -2297,7 +2304,7 @@ impl App {
             .map(|tab| {
                 let (icon, status) = tab_badge(tab, ui.visuals());
                 let mark = tab.mark();
-                let title = tab.title.clone();
+                let title = crate::mask::names(&tab.title).into_owned();
                 tab_strip::Entry {
                     title,
                     icon,
@@ -2391,7 +2398,10 @@ impl App {
                             let in_group = matches!(tab.kind, TabKind::Terminal(_))
                                 && self.broadcast.includes(tab.id);
                             let bell = tab.mark();
-                            let mut label = RichText::new(format!("{bell}{icon} {}", tab.title));
+                            // (Con el modo presentación, el nombre del
+                            // equipo sale tapado: véase `crate::mask`.)
+                            let shown = crate::mask::names(&tab.title);
+                            let mut label = RichText::new(format!("{bell}{icon} {shown}"));
                             if in_group {
                                 label = label.color(warn_color());
                             } else if tab.unseen || tab.rang || tab.alert.is_some() {
@@ -2410,6 +2420,8 @@ impl App {
                                 TabKind::Diff(view) => Some(view.hint()),
                                 _ => None,
                             };
+                            let sftp_hint =
+                                sftp_hint.map(|hint| crate::mask::names(&hint).into_owned());
                             let hover = if in_group {
                                 tr("Recibe lo que se escriba con la difusión activa")
                             } else if let Some(alert) = &tab.alert {
@@ -3036,7 +3048,37 @@ impl App {
                 }
             }
             Command::DetachTab | Command::AttachTab => self.detach_command(command),
+            Command::Presentation => self.toggle_presentation(),
         }
+    }
+
+    /// Pone o quita el modo presentación y lo avisa en la barra de estado
+    /// (véase [`crate::mask`]). El ajuste se guarda: una grabación no se
+    /// queda al descubierto si hay que reiniciar a media reunión.
+    fn toggle_presentation(&mut self) {
+        self.settings.presentation = !self.settings.presentation;
+        crate::mask::set(self.settings.presentation);
+        if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
+            self.notify(
+                trf!(
+                    "No se pudieron guardar las preferencias: {error}",
+                    error = format!("{e:#}")
+                ),
+                true,
+            );
+        }
+        self.notify(
+            if self.settings.presentation {
+                tr(
+                    "🕶 Modo presentación puesto: los nombres de los equipos, los usuarios y las \
+                    direcciones salen tapados",
+                )
+            } else {
+                tr("Modo presentación quitado: se vuelven a ver los nombres de verdad")
+            }
+            .to_string(),
+            false,
+        );
     }
 
     /// Modo del sistema (`Some(true)`: oscuro) si el tema lo sigue y se ha
@@ -3274,6 +3316,7 @@ impl App {
             ui.set_width(400.0);
             match (pending.ids.len(), pending.live.as_slice()) {
                 (1, [title]) => {
+                    let title = crate::mask::names(title);
                     ui.heading(trf!("¿Cerrar «{title}»?", title));
                     ui.label(tr(
                         "Tiene una sesión conectada o transferencias a medias: lo que esté en \
@@ -3288,7 +3331,7 @@ impl App {
                         n = live.len()
                     ));
                     for title in live.iter().take(8) {
-                        ui.label(format!("  • {title}"));
+                        ui.label(format!("  • {}", crate::mask::names(title)));
                     }
                     if live.len() > 8 {
                         ui.weak(trf!("  … y {n} más", n = live.len() - 8));
@@ -3527,7 +3570,8 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    let mut title = RichText::new(&tab.title);
+                                    let mut title =
+                                        RichText::new(crate::mask::names(&tab.title).into_owned());
                                     if is_active {
                                         title = title.strong();
                                     }
@@ -3816,6 +3860,7 @@ impl App {
                 Action::CloseTab => Command::CloseTab,
                 Action::ReopenTab => Command::ReopenTab,
                 Action::Browser => Command::Browser,
+                Action::Presentation => Command::Presentation,
                 // (Las del terminal las atiende él.)
                 _ => return,
             });
@@ -3866,7 +3911,7 @@ impl App {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let (tab, title) = (tab.id, tab.title.clone());
+        let (tab, title) = (tab.id, crate::mask::names(&tab.title).into_owned());
         self.uploads.conflict_ui(ctx, tab);
         let Some((home, count)) = self.uploads.asking_home(tab) else {
             return;
@@ -4005,7 +4050,7 @@ impl App {
                 // Con el número de pestaña, para distinguir títulos iguales.
                 TabKind::Terminal(t) => Some((
                     tab.id,
-                    format!("{}. {}", i + 1, tab.title),
+                    format!("{}. {}", i + 1, crate::mask::names(&tab.title)),
                     t.is_connected(),
                 )),
                 _ => None,
@@ -4075,7 +4120,8 @@ impl App {
                         }
                     }
                     if let Some(s) = &tab.session {
-                        ui.weak(s.target());
+                        // (Con el modo presentación, tapado: `crate::mask`.)
+                        ui.weak(crate::mask::target(&s.target()).into_owned());
                         detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
@@ -4424,7 +4470,11 @@ impl App {
                         }
                     }
                     if let Some(s) = &tab.session {
-                        ui.weak(format!("{} · {}", s.protocol.label(), s.target()));
+                        ui.weak(format!(
+                            "{} · {}",
+                            s.protocol.label(),
+                            crate::mask::target(&s.target())
+                        ));
                     }
                     if let Some((w, h)) = view.remote_size() {
                         ui.weak(format!("{w}×{h}"));
@@ -5047,7 +5097,7 @@ fn move_menu(
             ui.close();
         }
         for (fid, path) in folders {
-            if *fid != id && ui.button(path).clicked() {
+            if *fid != id && ui.button(crate::mask::names(path).into_owned()).clicked() {
                 actions.push(TreeAction::Move(id, Some(*fid)));
                 ui.close();
             }
@@ -5101,7 +5151,13 @@ fn session_row_in(
     dnd: Option<&mut tree_look_view::Dnd>,
 ) {
     // (El icono, el color y las marcas los pone la fila.)
-    let label = format!("{}{}", s.display_name(), tags_view::star(s));
+    // Con el modo presentación, el nombre, el usuario y la dirección salen
+    // tapados (véase `crate::mask`).
+    let label = format!(
+        "{}{}",
+        crate::mask::names(&s.display_name()),
+        tags_view::star(s)
+    );
     // (Tenue si es de una máquina parada, según su inventario.)
     let label = inventory_view::row_label(ui, s.id, label);
     let hover = format!(
@@ -5110,9 +5166,9 @@ fn session_row_in(
         if s.username.is_empty() {
             String::new()
         } else {
-            format!("{}@", s.username)
+            format!("{}@", crate::mask::user(&s.username))
         },
-        s.host,
+        crate::mask::host(&s.host),
         s.port,
         if s.protocol.is_ssh() && s.auth != AuthMethod::Password {
             format!(" · {}", s.auth.label())
@@ -5219,10 +5275,12 @@ fn tree_ui(
     for node in nodes {
         match node {
             Node::Folder(f) => {
+                // (Con el modo presentación, el nombre sale tapado.)
+                let label = crate::mask::names(&inventory_view::folder_label(ui, f)).into_owned();
                 let title = if selected == Some(f.id) {
-                    RichText::new(inventory_view::folder_label(ui, f)).strong()
+                    RichText::new(label).strong()
                 } else {
-                    RichText::new(inventory_view::folder_label(ui, f))
+                    RichText::new(label)
                 };
                 // (Plegable, con su color; se arrastra y recibe lo que se suelta.)
                 let header = tree_look_view::folder(ui, f, title, dnd, |ui, dnd| {
@@ -5322,6 +5380,24 @@ impl eframe::App for App {
         self.sync_theme(ui.ctx());
         // El idioma de los ajustes (solo cuesta una comparación).
         crate::i18n::set(crate::i18n::resolve(self.settings.language));
+        // El modo presentación, igual; con él puesto se apuntan los nombres
+        // que hay que tapar (véase `crate::mask`), una vez cada uno.
+        crate::mask::set(self.settings.presentation);
+        crate::mask::learn_tree(&self.tree);
+        for session in self.tabs.iter().filter_map(|tab| tab.session.as_ref()) {
+            crate::mask::learn_session(session);
+        }
+        if crate::mask::on() {
+            // Los destinos de los túneles no están en el árbol.
+            let hosts: Vec<(crate::mask::Kind, String)> = self
+                .tunnel_store
+                .tunnels
+                .iter()
+                .flat_map(|t| [&t.tunnel.listen_host, &t.tunnel.target_host])
+                .map(|host| (crate::mask::Kind::Host, host.clone()))
+                .collect();
+            crate::mask::learn(&hosts);
+        }
         if let Some(probe) = &mut self.probe {
             probe.tick(ui.ctx());
         }

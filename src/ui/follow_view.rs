@@ -190,7 +190,10 @@ impl FollowView {
     pub fn ui(&mut self, ui: &mut egui::Ui, palette: &TermPalette) {
         let mut stop = false;
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(&self.detail).monospace().strong()).truncate());
+            // (El equipo, tapado con el modo presentación; la ruta del
+            // fichero, no: véase `crate::mask`.)
+            let detail = crate::mask::names(&self.detail).into_owned();
+            ui.add(egui::Label::new(RichText::new(detail).monospace().strong()).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(

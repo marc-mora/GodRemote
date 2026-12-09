@@ -170,11 +170,13 @@ fn general_ui(ui: &mut egui::Ui, config: &mut ServerBar, tree: &Tree) -> Option<
 
 /// La de un equipo: se edita una copia y se guarda con los botones.
 fn host_ui(ui: &mut egui::Ui, host: &HostTarget, draft: &mut ServerBar) -> Option<Outcome> {
-    ui.strong(&host.name);
+    // (Con el modo presentación, tapados: véase `crate::mask`.)
+    ui.strong(crate::mask::names(&host.name).into_owned());
     ui.label(match &host.source {
         Source::General => tr("Ahora usa la configuración general.").to_string(),
         Source::Host => tr("Ahora usa su configuración propia.").to_string(),
         Source::Folder { name, .. } => {
+            let name = crate::mask::folder(name);
             trf!("Ahora usa la de la carpeta «{carpeta}».", carpeta = name)
         }
     });

@@ -200,13 +200,14 @@ impl DashboardWindow {
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     egui::ComboBox::from_id_salt("dashboard_folder")
-                        .selected_text(&folder_name)
+                        .selected_text(crate::mask::names(&folder_name).into_owned())
                         .width(180.0)
                         .show_ui(ui, |ui| {
                             // Elegir una carpeta deja la vista.
                             let mut picked = saved_view.is_none().then_some(*folder);
                             ui.selectable_value(&mut picked, Some(None), tr("todas las carpetas"));
                             for (id, path) in &folders {
+                                let path = crate::mask::names(path).into_owned();
                                 ui.selectable_value(&mut picked, Some(Some(*id)), path);
                             }
                             if let Some(chosen) = picked
@@ -989,7 +990,8 @@ fn latency_text(latency: Option<Duration>) -> String {
 fn cell_text(host: &HostRow, cell: Cell) -> String {
     let stats = host.stats.as_ref();
     match cell {
-        Cell::Name => host.name.clone(),
+        // (Con el modo presentación, tapado: véase `crate::mask`.)
+        Cell::Name => crate::mask::names(&host.name).into_owned(),
         Cell::State => tr(host.state_label()).to_string(),
         Cell::Latency => latency_text(host.latency),
         Cell::Cpu => percent_text(stats.and_then(|s| s.cpu)),
@@ -1801,9 +1803,12 @@ fn history(ui: &mut egui::Ui, state: &State, shown: &mut bool) -> bool {
                         (ok_color(), tr("resuelto"))
                     };
                     super::status_dot(ui, color);
-                    ui.label(RichText::new(&event.name).strong());
+                    ui.label(RichText::new(crate::mask::names(&event.name).into_owned()).strong());
                     ui.colored_label(color, verb);
-                    ui.add(egui::Label::new(&event.detail).truncate());
+                    ui.add(
+                        egui::Label::new(crate::mask::message(&event.detail).into_owned())
+                            .truncate(),
+                    );
                 });
             }
         });

@@ -383,7 +383,9 @@ fn window_title(tab: &Tab) -> String {
         "" if tab.unseen => "• ",
         mark => mark,
     };
-    format!("{mark}{}", tab.title)
+    // El título lo lee el sistema (la barra de tareas, un vídeo): con el
+    // modo presentación va tapado (véase `crate::mask`).
+    format!("{mark}{}", crate::mask::names(&tab.title))
 }
 
 /// Icono de las ventanas sueltas (el de la aplicación), leído una sola vez:

@@ -299,7 +299,10 @@ impl DiffView {
                     (tr("Derecha:"), &self.right),
                 ] {
                     ui.label(label);
-                    ui.add(egui::Label::new(RichText::new(&side.title).monospace()).truncate());
+                    // (El equipo, tapado con el modo presentación; la ruta
+                    // del fichero, no: véase `crate::mask`.)
+                    let title = crate::mask::names(&side.title).into_owned();
+                    ui.add(egui::Label::new(RichText::new(title).monospace()).truncate());
                     ui.end_row();
                 }
             });

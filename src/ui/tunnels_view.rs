@@ -96,7 +96,7 @@ impl TunnelsWindow {
             self.message = Some((
                 trf!(
                     "«{nombre}» ya escucha en {host}:{puerto}",
-                    nombre = other.display_name(),
+                    nombre = crate::mask::names(&other.display_name()),
                     host = other.tunnel.listen_host.trim(),
                     puerto = other.tunnel.listen_port
                 ),
@@ -200,12 +200,15 @@ impl TunnelsWindow {
                                 TunnelRequest::Start(tunnel.id)
                             });
                         }
+                        // (Con el modo presentación, tapados: `crate::mask`.)
                         let label = ui
                             .selectable_label(
                                 self.selected == Some(tunnel.id),
-                                tunnel.display_name(),
+                                crate::mask::names(&tunnel.display_name()).into_owned(),
                             )
-                            .on_hover_text(tunnel.tunnel.describe());
+                            .on_hover_text(
+                                crate::mask::names(&tunnel.tunnel.describe()).into_owned(),
+                            );
                         if label.clicked() {
                             pick = Some(tunnel.clone());
                         }
@@ -255,6 +258,7 @@ impl TunnelsWindow {
                     (None, Some(_)) => tr("(el equipo ya no existe)"),
                     (None, None) => tr("Elige un equipo…"),
                 };
+                let text = crate::mask::names(text).into_owned();
                 egui::ComboBox::from_id_salt("tunnel_session")
                     .selected_text(text)
                     .width(288.0)
@@ -263,6 +267,7 @@ impl TunnelsWindow {
                             ui.weak(tr("No hay equipos SSH guardados"));
                         }
                         for (id, label) in sessions {
+                            let label = crate::mask::names(label).into_owned();
                             ui.selectable_value(&mut draft.session, Some(*id), label);
                         }
                     });
