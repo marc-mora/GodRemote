@@ -551,6 +551,10 @@ pub(super) const T: super::Table = &[
     ),
     ("Confiar y conectar", "Trust and connect"),
     (
+        "La contraseña no se ha guardado: el baúl está bloqueado",
+        "The password was not saved: the vault is locked",
+    ),
+    (
         "Baúl bloqueado: no se guardará.",
         "Vault locked: it will not be saved.",
     ),

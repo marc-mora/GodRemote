@@ -26,21 +26,22 @@ pub(super) struct NoticesUi {
 impl App {
     /// En cada fotograma: pasarle al avisador los ajustes y el foco, mirar
     /// lo que solo se ve desde aquí y recoger el aviso que se haya pulsado.
-    pub(super) fn os_notices_poll(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.focused);
+    /// Con la ventana sin pintar (`shown` es falso) el foco que se sabe es el
+    /// del último fotograma, y ya no vale.
+    pub(super) fn os_notices_poll(&mut self, ctx: &egui::Context, shown: bool) {
+        let focused = shown && ctx.input(|i| i.focused);
         system_notice::configure(&self.settings.system_notices, focused);
         self.watch_tabs();
         let Some(activation) = system_notice::take_activation() else {
             return;
         };
         // Se ha pulsado un aviso: GodRemote al frente y, si se sabe de qué
-        // pestaña era, a esa pestaña.
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // pestaña era, a esa pestaña (en su ventana, si va suelta).
+        super::bring_to_front(ctx);
         if let Some(id) = activation.tab
             && let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
         {
-            self.active = index;
-            self.focus_active_terminal();
+            self.show_tab(index);
         }
     }
 

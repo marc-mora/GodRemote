@@ -23,6 +23,14 @@ impl App {
             && !self.workspaces_busy()
     }
 
+    /// Lo que va con su reloj (las copias programadas y los ficheros vigilados)
+    /// espera a eso, pero solo al abrir. Si el baúl se pide más tarde, sigue:
+    /// puede que no haya nadie delante para contestar.
+    pub(super) fn clocks_started(&mut self) -> bool {
+        self.clocks_started |= self.startup_opened();
+        self.clocks_started
+    }
+
     /// Y el 3: no queda nada por abrir y nadie espera una respuesta. A
     /// partir de aquí puede salir lo que solo informa. En la prueba de
     /// arranque (`GODREMOTE_CAPTURA`), nunca: su captura enseña la ventana

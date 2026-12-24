@@ -331,8 +331,9 @@ impl App {
     /// Lo que hay que mirar en cada fotograma, una vez procesados los
     /// eventos de las pestañas: qué disparadores saltan, qué órdenes largas
     /// han terminado, las grabaciones automáticas y las órdenes que hay que
-    /// anotar en el historial.
-    pub(super) fn term_tools_poll(&mut self, ctx: &egui::Context) {
+    /// anotar en el historial. Con la ventana sin pintar (`shown` es falso)
+    /// no se está mirando ninguna.
+    pub(super) fn term_tools_poll(&mut self, ctx: &egui::Context, shown: bool) {
         let tools = &mut self.term_tools;
         if tools.applied != self.settings.triggers {
             tools.applied = self.settings.triggers.clone();
@@ -346,7 +347,7 @@ impl App {
         let history = &self.settings.history;
         let store = &mut self.term_tools.history;
         let split_visible = tiles.len() >= 2 && tiles.contains(&self.active);
-        let focused = ctx.input(|i| i.focused);
+        let focused = shown && ctx.input(|i| i.focused);
         let tree = &self.tree;
         let mut notices: Vec<(String, bool)> = vec![];
         let mut attention = false;
@@ -356,7 +357,7 @@ impl App {
             // (la suya, si va suelta).
             let watched = (focused
                 && (index == self.active || (split_visible && tiles.contains(&index))))
-                || self.detach.is_focused(tab.id);
+                || (shown && self.detach.is_focused(tab.id));
             if watched {
                 tab.alert = None;
             }

@@ -2034,7 +2034,10 @@ impl super::App {
         self.apply_checks(window);
     }
 
-    pub(super) fn dashboard_ui(&mut self, ctx: &egui::Context) {
+    /// Lo que el panel ha hecho por su cuenta desde la última vez: secretos
+    /// que guardar y alertas que contar. Con la ventana de GodRemote
+    /// minimizada también se mira.
+    pub(super) fn dashboard_tick(&mut self, ctx: &egui::Context) {
         let Some(mut window) = self.dashboard_window.take() else {
             return;
         };
@@ -2094,6 +2097,14 @@ impl super::App {
                 ctx.request_repaint_after(NEWS_DELAY - waited);
             }
         }
+        self.dashboard_window = Some(window);
+    }
+
+    pub(super) fn dashboard_ui(&mut self, ctx: &egui::Context) {
+        self.dashboard_tick(ctx);
+        let Some(mut window) = self.dashboard_window.take() else {
+            return;
+        };
         let checks_before = self.settings.dashboard.checks.clone();
         let (open, changed, request) = if window.hidden {
             // Sin ventana: sigue vigilando, y solo despierta a la

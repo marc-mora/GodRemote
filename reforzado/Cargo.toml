@@ -150,6 +150,10 @@ name = "ssh_features"
 path = "../tests/ssh_features.rs"
 
 [[test]]
+name = "minimized"
+path = "../tests/minimized.rs"
+
+[[test]]
 name = "monitor_integration"
 path = "../tests/monitor_integration.rs"
 

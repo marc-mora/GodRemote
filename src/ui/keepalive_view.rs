@@ -1,7 +1,8 @@
 //! Keepalive en la interfaz: su fila de ⚙ Ajustes → Conexión, la sección de
 //! la ficha del equipo y de la carpeta, y lo que hace la aplicación con la
 //! ventana oculta (minimizada, o sin pintar) para que las conexiones que se
-//! caen se vuelvan a abrir igual.
+//! caen se vuelvan a abrir igual y para que lo que va con su reloj, los avisos
+//! y el bloqueo del baúl no esperen a que se vuelva a ver.
 
 use std::time::{Duration, Instant};
 
@@ -132,6 +133,8 @@ pub fn folder_ui(ui: &mut egui::Ui, value: &mut Option<Keepalive>) {
 
 /// Sin pintar durante más de esto, la ventana se da por oculta.
 const HIDDEN_AFTER: Duration = Duration::from_millis(1500);
+/// Y entonces, aunque no pase nada, se mira todo cada tanto.
+const HIDDEN_EVERY: Duration = Duration::from_secs(30);
 
 impl App {
     /// Se llama en cada `logic` (también con la ventana oculta): pone en
@@ -144,15 +147,44 @@ impl App {
         crate::keepalive::set(self.settings.keepalive);
         // Lo que esperaba al baúl (que se cierra desde la ventana).
         self.after_unlock_tick();
-        if self.painted_at.elapsed() < HIDDEN_AFTER {
+        let hidden = self.unpainted(ctx);
+        let quiet = self.painted_at.elapsed();
+        if hidden {
+            // Cada vuelta sin pintar olvida los despertares pedidos antes: sin
+            // pedir otro, no habría más hasta que llegara algo de fuera.
+            let next = HIDDEN_AFTER.checked_sub(quiet).unwrap_or(HIDDEN_EVERY);
+            ctx.request_repaint_after(next);
+        }
+        if quiet < HIDDEN_AFTER {
             return;
         }
+        // (Al volver a pintar tras un rato quieta también se pasa por aquí, y
+        // de lo demás se encarga `ui` en ese mismo fotograma.)
+        if hidden {
+            // (Primero, en qué red se está: decide por dónde se sale.)
+            self.net_detect_tick(ctx);
+            self.sync_connecting();
+        }
+        let mut secrets = vec![];
         for tab in &mut self.tabs {
             match &mut tab.kind {
-                TabKind::Terminal(term) => term.poll(),
-                TabKind::Sftp(view) => view.poll(),
+                TabKind::Terminal(term) => {
+                    term.poll();
+                    secrets.append(&mut term.secrets_to_save);
+                }
+                TabKind::Sftp(view) => {
+                    view.poll();
+                    secrets.append(&mut view.secrets_to_save);
+                }
                 _ => {}
             }
+        }
+        if hidden {
+            self.poll_tunnels(ctx, &mut secrets);
+        }
+        self.store_secrets(secrets);
+        if hidden {
+            self.unseen_tick(ctx);
         }
         self.auto_reconnect(ctx);
         self.keep_explorers_awake(ctx);
@@ -164,8 +196,33 @@ impl App {
         }
     }
 
+    /// Lo que `ui` hace en cada fotograma y no puede esperar a que se vuelva
+    /// a ver la ventana: bloquear el baúl (y, con él, KeePass y Bitwarden),
+    /// avisar por el escritorio, y las copias programadas y los ficheros
+    /// vigilados a los que les llega su hora. No pinta nada.
+    fn unseen_tick(&mut self, ctx: &egui::Context) {
+        // (Un equipo que acaba de traer la sincronización, para el modo
+        // presentación: su nombre puede salir en un aviso.)
+        crate::mask::learn_tree(&self.tree);
+        self.vault_autolock(ctx);
+        self.keepass_poll(ctx);
+        self.bitwarden_poll(ctx);
+        self.os_notices_poll(ctx, false);
+        self.term_tools_poll(ctx, false);
+        self.dashboard_tick(ctx);
+        self.copies_tick(ctx);
+        self.watch_tick(ctx);
+    }
+
+    /// Se da una vuelta sin pintar la ventana (minimizada, tapada del todo…): la
+    /// hora de egui es todavía la del último fotograma.
+    pub(super) fn unpainted(&self, ctx: &egui::Context) -> bool {
+        self.painted_time == Some(ctx.input(|i| i.time))
+    }
+
     /// `ui` acaba de pintar la ventana.
-    pub(super) fn painted(&mut self) {
+    pub(super) fn painted(&mut self, ctx: &egui::Context) {
         self.painted_at = Instant::now();
+        self.painted_time = Some(ctx.input(|i| i.time));
     }
 }

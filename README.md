@@ -2303,11 +2303,11 @@ mosaico, el panel de estado de una carpeta y un túnel del gestor.
 - **Reconexión**: si un terminal o un explorador SFTP pierde la conexión, se
   vuelve a conectar solo, con esperas crecientes, conservando lo que había en
   pantalla (véase «SFTP: si se corta la conexión»). No se reintenta si lo que
-  falla es la contraseña o la clave, si el servidor ha cambiado de clave
-  (pulsa **Reconectar** para comparar las huellas), si uno de sus saltos ya no
-  está en el árbol, ni si cierras tú la sesión. Un servidor que acepta la
-  conexión y no contesta al saludo SSH en 30 s se da por caído, en vez de
-  quedarse en «Conectando…». Con GodRemote minimizado, las conexiones caídas
+  falla es la contraseña o la clave, si el servidor ha cambiado de clave (pulsa
+  **Reconectar** para comparar las huellas), si uno de sus saltos ya no está en
+  el árbol, ni si cierras tú la sesión. Un servidor que acepta la conexión y no
+  contesta al saludo SSH en 30 s se da por caído, en vez de quedarse en
+  «Conectando…». Con GodRemote minimizado, las conexiones y los túneles caídos
   se reintentan igual. Se ajusta (o se desactiva) en **⚙ Ajustes →
   Conexiones**; en **General** se puede pedir que al arrancar se reabran las
   pestañas de la última vez.
@@ -2812,7 +2812,7 @@ bloquear y cambiar la contraseña:
 - **Bloqueo**: en **⚙ Ajustes → Baúl y seguridad → Bloqueo del baúl** hay dos
   opciones:
   - **Bloquear el baúl tras [N] min sin actividad** (de fábrica, 15 minutos
-    sin teclado ni ratón en GodRemote);
+    sin teclado ni ratón en GodRemote, también minimizado);
   - **Bloquear el baúl solo al cerrar GodRemote**: entonces nada más lo
     bloquea solo (GodRemote no mira la suspensión ni el bloqueo de
     pantalla).
@@ -3481,17 +3481,18 @@ copia del fichero (hasta 4 MB) en su carpeta de datos, solo para tu usuario; si
 todavía no hay copia, lo dice en vez de fallar.
 
 Se mira **solo por SFTP, sin ejecutar ninguna orden en el servidor**. Las
-miradas corren con GodRemote abierto, y si un equipo pide una contraseña que no
-está en el baúl la mirada **no se queda esperando**: se anota el motivo y se
-sigue. Si el servidor rechaza la contraseña guardada, no se vuelve a enviar en
-cada mirada, porque podría bloquear la cuenta: se prueba otra vez cuando la
-cambias o con **▶ Mirar ahora** (la de KeePass o de Bitwarden, solo así: desde
-fuera no se nota que la has corregido). Si iba con un código de un solo uso, que
-puede haberse gastado en otro sitio, se prueba una vez más antes de parar. Al
-abrir GodRemote, las que estén pendientes esperan a que contestes al baúl. La
-lista vive en `vigilados.json`, en la carpeta de datos y solo para tu usuario:
-**no se sincroniza ni viaja en las carpetas compartidas**, así que una carpeta
-que te comparta otra persona nunca puede colar una ruta vigilada.
+miradas corren con GodRemote abierto, aunque esté minimizado, y si un equipo
+pide una contraseña que no está en el baúl la mirada **no se queda esperando**:
+se anota el motivo y se sigue. Si el servidor rechaza la contraseña guardada,
+no se vuelve a enviar en cada mirada, porque podría bloquear la cuenta: se
+prueba otra vez cuando la cambias o con **▶ Mirar ahora** (la de KeePass o de
+Bitwarden, solo así: desde fuera no se nota que la has corregido). Si iba con
+un código de un solo uso, que puede haberse gastado en otro sitio, se prueba
+una vez más antes de parar. Al abrir GodRemote, las que estén pendientes
+esperan a que contestes al baúl. La lista vive en `vigilados.json`, en la
+carpeta de datos y solo para tu usuario: **no se sincroniza ni viaja en las
+carpetas compartidas**, así que una carpeta que te comparta otra persona nunca
+puede colar una ruta vigilada.
 
 ### Copias programadas de carpetas
 
@@ -3508,19 +3509,20 @@ Cada tarea se activa y desactiva con su casilla, se edita (✏), se elimina
 (🗑), se lanza a mano con **▶ Ejecutar ahora** y se para con **⏹ Cancelar**;
 debajo se ve cuándo fue la última pasada y cómo fue.
 
-Cada pasada abre su propia conexión, compara las dos carpetas y copia lo que
-haga falta con el plan de sincronización de siempre. En cuanto sabe lo que va
-a copiar lo dice en la barra de estado («copiando N ficheros (X MB)…»), así
-que una copia grande no arranca sola sin que se vea; mientras corre se ve su
-progreso. **Dos pasadas de la misma tarea nunca se solapan.** Si falla, se
-avisa por donde avisan las comprobaciones programadas del panel de estado.
-Las preguntas de la conexión (una contraseña que no está en el baúl, la clave
-de un servidor desconocido) se contestan que no y se cuentan en el resultado
-(«falta una contraseña (¿está bloqueado el baúl?)»): **nunca se queda
-esperando a nadie**. Si el servidor rechaza la contraseña guardada, tampoco se
-vuelve a enviar en cada pasada: como en los ficheros vigilados, se prueba otra
-vez cuando la cambias o con **▶ Ejecutar ahora**. Al abrir GodRemote, las que
-estén pendientes esperan a que contestes al baúl (abrirlo o «Ahora no»).
+Las pasadas se hacen con GodRemote abierto, aunque esté minimizado. Cada una
+abre su propia conexión, compara las dos carpetas y copia lo que haga falta con
+el plan de sincronización de siempre. En cuanto sabe lo que va a copiar lo dice
+en la barra de estado («copiando N ficheros (X MB)…»), así que una copia grande
+no arranca sola sin que se vea; mientras corre se ve su progreso. **Dos pasadas
+de la misma tarea nunca se solapan.** Si falla, se avisa por donde avisan las
+comprobaciones programadas del panel de estado. Las preguntas de la conexión
+(una contraseña que no está en el baúl, la clave de un servidor desconocido) se
+contestan que no y se cuentan en el resultado («falta una contraseña (¿está
+bloqueado el baúl?)»): **nunca se queda esperando a nadie**. Si el servidor
+rechaza la contraseña guardada, tampoco se vuelve a enviar en cada pasada: como
+en los ficheros vigilados, se prueba otra vez cuando la cambias o con **▶
+Ejecutar ahora**. Al abrir GodRemote, las que estén pendientes esperan a que
+contestes al baúl (abrirlo o «Ahora no»).
 
 Las rutas locales son de cada máquina, así que las tareas se guardan con los
 ajustes de este equipo y **no se sincronizan** con los demás.
@@ -4505,9 +4507,12 @@ recuperar; el resto de la configuración sigue intacta.
   minutos): tras una suspensión con una VPN lenta puede rendirse; se puede
   subir hasta 50 en **⚙ Ajustes → Conexiones**. Mientras una reconexión espera
   a que se desbloquee el baúl, la cabecera de la pestaña sigue diciendo
-  «Reconectando en 1 s (intento N de M)». La reconexión con GodRemote
-  minimizado no se ha probado con una minimización real (ni en Windows, macOS
-  o Wayland).
+  «Reconectando en 1 s (intento N de M)».
+- **Con GodRemote minimizado** siguen la reconexión, los túneles, las copias
+  programadas, los ficheros vigilados, los avisos del escritorio y el bloqueo
+  del baúl. Una vez bloqueado, lo que necesite una contraseña guardada no
+  puede continuar hasta que se abra. Se ha probado minimizando la ventana en
+  Linux con X11; en Windows, macOS y Wayland, no.
 - **Keepalive**:
   - Con «0 sin respuesta», una conexión muerta solo se nota al escribir o
     cuando TCP se rinde, que puede tardar minutos.

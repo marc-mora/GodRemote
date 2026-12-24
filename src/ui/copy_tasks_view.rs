@@ -407,10 +407,16 @@ impl CopyTasksWindow {
 }
 
 impl App {
-    /// La ventana de las copias programadas, en cada fotograma.
-    pub(super) fn copy_tasks_ui(&mut self, ctx: &egui::Context) {
+    /// Las copias siguen su reloj aunque su ventana esté cerrada, o la de
+    /// GodRemote minimizada.
+    pub(super) fn copies_tick(&mut self, ctx: &egui::Context) {
         self.poll_copy_runs();
         self.start_due_copies(ctx);
+    }
+
+    /// La ventana de las copias programadas, en cada fotograma.
+    pub(super) fn copy_tasks_ui(&mut self, ctx: &egui::Context) {
+        self.copies_tick(ctx);
         let Some(mut window) = self.copy_tasks_window.take() else {
             return;
         };
@@ -485,7 +491,7 @@ impl App {
         }
         // Sin actividad no habría otro fotograma en el que mirarlo.
         ctx.request_repaint_after(Duration::from_secs(30));
-        if !self.startup_opened() {
+        if !self.clocks_started() {
             return;
         }
         let running: BTreeSet<Uuid> = self.copy_runs.values().map(|run| run.task).collect();

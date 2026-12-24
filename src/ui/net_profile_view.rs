@@ -557,7 +557,7 @@ impl App {
 
     /// Mira la red cada cierto tiempo (con la detección puesta) o cuando se
     /// pide, y activa el perfil que la reconozca.
-    fn net_detect_tick(&mut self, ctx: &egui::Context) {
+    pub(super) fn net_detect_tick(&mut self, ctx: &egui::Context) {
         let names = crate::net_profile::watched_hosts(&self.settings.net_profiles);
         let wanted = self.settings.net_detect && !self.settings.net_profiles.is_empty();
         let ctx = ctx.clone();

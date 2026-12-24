@@ -246,6 +246,14 @@ fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_secs(RECONNECT_DELAYS[(attempt as usize).min(RECONNECT_DELAYS.len() - 1)])
 }
 
+/// Trae la ventana al frente. (A una minimizada, el foco solo no la trae.)
+fn bring_to_front(ctx: &egui::Context) {
+    if ctx.input(|i| i.viewport().minimized) == Some(true) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
 /// Un corte de red merece reintentar. Un fallo de autenticación o de
 /// confianza en el servidor no: repetirlo no lo arregla y varios intentos
 /// fallidos seguidos pueden bloquear la cuenta.
@@ -606,8 +614,12 @@ pub struct App {
     vault_window: Option<vault_view::VaultWindow>,
     /// Última vez que el usuario tocó el teclado o el ratón.
     last_activity: Instant,
-    /// Última vez que se pintó la ventana (véase `keepalive_view`).
+    /// Última vez que se pintó la ventana (véase `keepalive_view`), y la hora
+    /// de egui en ese fotograma: mientras sea la misma no ha empezado otro.
     painted_at: Instant,
+    painted_time: Option<f64>,
+    /// Lo que va con su reloj ya ha empezado (véase `startup`).
+    clocks_started: bool,
     /// Conexiones que esperan a que se desbloquee el baúl (usan una
     /// credencial guardada: véase `credentials_view`).
     after_unlock: Vec<credentials_view::AfterUnlock>,
@@ -950,6 +962,8 @@ impl App {
             vault_window: None,
             last_activity: Instant::now(),
             painted_at: Instant::now(),
+            painted_time: None,
+            clocks_started: false,
             after_unlock: vec![],
             applied_proxy: None,
             net_profiles_window: None,
@@ -1062,12 +1076,21 @@ impl App {
         creds
     }
 
-    fn store_secrets(&mut self, secrets: Vec<(String, String)>) {
+    fn store_secrets(&mut self, mut secrets: Vec<(String, String)>) {
+        // Solo los de lo que existe en el árbol.
+        secrets.retain(|(key, _)| {
+            key.split('/')
+                .next()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .is_some_and(|id| self.tree.find(id).is_some())
+        });
         if secrets.is_empty() {
             return;
         }
         let Some(vault) = &mut self.vault else {
-            return;
+            // (Se ha bloqueado mientras se conectaba.)
+            let locked = tr("La contraseña no se ha guardado: el baúl está bloqueado");
+            return self.notify(locked, true);
         };
         let mut error = None;
         for (key, value) in secrets {
@@ -3527,6 +3550,16 @@ impl App {
         }
     }
 
+    /// Pone en vigor con qué se conecta: el perfil de red, el proxy y el
+    /// agente. Va antes de abrir ninguna conexión en un fotograma.
+    fn sync_connecting(&mut self) {
+        self.sync_net_profile();
+        self.sync_proxy();
+        let (agent, agent_path) = crate::net_profile::agent_of(&self.settings);
+        crate::agent::set_choice(agent);
+        crate::agent::set_path(agent_path);
+    }
+
     /// Bloquea el baúl tras un rato sin actividad y muestra su visor.
     fn vault_guard(&mut self, ctx: &egui::Context) {
         self.sync_proxy();
@@ -3536,22 +3569,7 @@ impl App {
         if active {
             self.last_activity = Instant::now();
         }
-        let minutes = self.settings.vault_autolock;
-        if minutes > 0 && self.vault.is_some() {
-            let limit = Duration::from_secs(u64::from(minutes) * 60);
-            let idle = self.last_activity.elapsed();
-            if idle >= limit {
-                self.vault = None;
-                self.vault_window = None;
-                self.notify(tr("Baúl bloqueado por inactividad"), false);
-                // El estado ya se ha pintado en este fotograma: hace falta
-                // otro para que se vea el cambio.
-                ctx.request_repaint();
-            } else {
-                // Sin actividad no habría otro fotograma en el que mirarlo.
-                ctx.request_repaint_after((limit - idle).min(Duration::from_secs(30)));
-            }
-        }
+        self.vault_autolock(ctx);
         if let Some(window) = &mut self.vault_window {
             let open = match &mut self.vault {
                 Some(vault) => window.show(ctx, vault, &mut self.tree),
@@ -3563,6 +3581,27 @@ impl App {
                 self.vault_window = None;
                 self.focus_active_terminal();
             }
+        }
+    }
+
+    /// Bloquea el baúl si ya lleva su rato sin actividad.
+    fn vault_autolock(&mut self, ctx: &egui::Context) {
+        let minutes = self.settings.vault_autolock;
+        if minutes == 0 || self.vault.is_none() {
+            return;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        let idle = self.last_activity.elapsed();
+        if idle >= limit {
+            self.vault = None;
+            self.vault_window = None;
+            self.notify(tr("Baúl bloqueado por inactividad"), false);
+            // El estado ya se ha pintado en este fotograma: hace falta otro
+            // para que se vea el cambio.
+            ctx.request_repaint();
+        } else {
+            // Sin actividad no habría otro fotograma en el que mirarlo.
+            ctx.request_repaint_after((limit - idle).min(Duration::from_secs(30)));
         }
     }
 
@@ -3779,28 +3818,35 @@ impl App {
     }
 
     /// Al pedir el cierre de la ventana con sesiones vivas, o con ficheros
-    /// editados sin subir, pregunta antes.
-    fn quit_guard(&mut self, ctx: &egui::Context) {
+    /// editados sin guardar o sin subir, no se cierra: queda puesta la
+    /// pregunta, y devuelve `true`.
+    fn hold_quit(&mut self, ctx: &egui::Context) -> bool {
         if self.unsaved_quit_guard(ctx) {
-            return;
+            return true;
         }
-        let mut leaving = ctx.input(|i| i.viewport().close_requested());
-        if leaving && !self.quit_confirmed {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return false;
+        }
+        if !self.quit_confirmed {
             let (sessions, tunnels) = self.live_counts();
             let live = self.settings.confirm_close && sessions + tunnels > 0;
             if live || !Self::unsent_edits(&self.tabs, true).is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending_quit.get_or_insert(false);
-                leaving = false;
+                return true;
             }
         }
         // Al salir de verdad, los navegadores tunelizados se cierran con su
         // túnel. (No se deja a lo que haga la librería de ventanas al
         // terminar: la ventana del navegador es un programa aparte.)
-        if leaving {
-            self.discard_temporary_browsers();
-            self.browsers.clear();
-        }
+        self.discard_temporary_browsers();
+        self.browsers.clear();
+        false
+    }
+
+    /// Eso mismo, con su pregunta.
+    fn quit_guard(&mut self, ctx: &egui::Context) {
+        self.hold_quit(ctx);
         if self.pending_quit.is_none() {
             return;
         }
@@ -5916,6 +5962,10 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // También con la ventana minimizada u oculta, que no se pinta.
         self.main_window_tick(ctx, frame);
+        // (A la vista, de cerrarla se encarga `ui`.)
+        if self.unpainted(ctx) && self.hold_quit(ctx) {
+            bring_to_front(ctx);
+        }
         self.connections_tick(ctx);
         self.sync_tick(ctx);
         self.share_tick(ctx);
@@ -5937,7 +5987,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.painted();
+        self.painted(ui.ctx());
         // Las pestañas sueltas (véase `detach`).
         self.detach_begin(ui.ctx());
         // Los atajos de los snippets se miran antes de que el terminal vea
@@ -5946,12 +5996,7 @@ impl eframe::App for App {
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
         self.typing_tick(ui.ctx());
         self.dispatch_shortcuts(ui.ctx());
-        // Antes de abrir ninguna conexión en este fotograma.
-        self.sync_net_profile();
-        self.sync_proxy();
-        let (agent, agent_path) = crate::net_profile::agent_of(&self.settings);
-        crate::agent::set_choice(agent);
-        crate::agent::set_path(agent_path);
+        self.sync_connecting();
         self.sync_theme(ui.ctx());
         self.sync_language();
         // El modo presentación, igual; con él puesto se apuntan los nombres
@@ -6126,19 +6171,12 @@ impl eframe::App for App {
             }
         }
         self.sync_x_server(ui.ctx());
-        // Solo se guardan secretos de sesiones que existen en el árbol.
-        secrets.retain(|(key, _)| {
-            key.split('/')
-                .next()
-                .and_then(|id| Uuid::parse_str(id).ok())
-                .is_some_and(|id| self.tree.find(id).is_some())
-        });
         self.store_secrets(secrets);
         self.keepass_poll(ui.ctx());
         self.bitwarden_poll(ui.ctx());
         self.os_unlock_poll(ui.ctx());
-        self.os_notices_poll(ui.ctx());
-        self.term_tools_poll(ui.ctx());
+        self.os_notices_poll(ui.ctx(), true);
+        self.term_tools_poll(ui.ctx(), true);
         self.note_background_activity();
         // Lo que está pasando ahora mismo, para el panel y para el
         // contador de la barra de estado (véase `activity_view`).

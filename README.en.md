@@ -2300,17 +2300,17 @@ dashboard of a folder and a tunnel from the tunnel manager.
   always on, with the time on each line, and choose the folder. To save the
   session with its timing and watch it again, see "Recording and replaying
   sessions".
-- **Reconnection**: if a terminal or an SFTP browser loses its connection,
-  it reconnects by itself, with increasingly long waits, keeping what was on
-  screen (see "SFTP: when the connection drops"). There is no retry when
-  what fails is the password or the key, when the server's key has changed
-  (press **Reconnect** to compare the fingerprints), when one of its jump
-  hosts is no longer in the tree, or when you close the session yourself. A
-  server that accepts the connection and does not answer the SSH greeting
-  within 30 s is given up on, instead of staying at "Connecting…". With
-  GodRemote minimized, dropped connections are retried all the same. It is
-  adjusted (or turned off) in **⚙ Settings → Connections**; in **General** you
-  can also ask for the tabs from last time to be reopened on startup.
+- **Reconnection**: if a terminal or an SFTP browser loses its connection, it
+  reconnects by itself, with increasingly long waits, keeping what was on
+  screen (see "SFTP: when the connection drops"). There is no retry when what
+  fails is the password or the key, when the server's key has changed (press
+  **Reconnect** to compare the fingerprints), when one of its jump hosts is no
+  longer in the tree, or when you close the session yourself. A server that
+  accepts the connection and does not answer the SSH greeting within 30 s is
+  given up on, instead of staying at "Connecting…". With GodRemote minimized,
+  dropped connections and tunnels are retried all the same. It is adjusted (or
+  turned off) in **⚙ Settings → Connections**; in **General** you can also ask
+  for the tabs from last time to be reopened on startup.
 
 ### Keeping the connection alive (keepalive)
 
@@ -2816,7 +2816,7 @@ unlocking, locking and changing the password:
 - **Locking**: **⚙ Settings → Vault and security → Vault locking** has two
   options:
   - **Lock the vault after [N] min of inactivity** (by default, 15 minutes
-    with no keyboard or mouse activity in GodRemote);
+    with no keyboard or mouse activity in GodRemote, minimized or not);
   - **Lock the vault only when GodRemote closes**: then nothing else locks
     it by itself (GodRemote does not watch for sleep or the screen lock).
 
@@ -3482,18 +3482,18 @@ of the file (up to 4 MB) in its data folder, readable only by your user; if
 there is no copy yet, it says so instead of failing.
 
 It looks **over SFTP only, without running any command on the server**. The
-looks run with GodRemote open, and if a host asks for a password that is not in
-the vault the look **does not wait for anyone**: the reason is noted and it
-carries on. If the server rejects the saved password, it is not sent again on
-every look, as that could lock the account: it is tried again when you change
-it or with **▶ Look now** (the one from KeePass or Bitwarden, only that way:
-nothing shows from outside that you have corrected it). If it went with a
-one-time code, which may have been used up somewhere else, it is tried once
-more before stopping. When GodRemote opens, the ones that are due wait until
-you answer the vault. The list lives in `vigilados.json`, in the data folder
-and only for your user: it is **not synchronized and does not travel in shared
-folders**, so a folder someone else shares with you can never slip in a watched
-path.
+looks run with GodRemote open, even if it is minimized, and if a host asks for
+a password that is not in the vault the look **does not wait for anyone**: the
+reason is noted and it carries on. If the server rejects the saved password, it
+is not sent again on every look, as that could lock the account: it is tried
+again when you change it or with **▶ Look now** (the one from KeePass or
+Bitwarden, only that way: nothing shows from outside that you have corrected
+it). If it went with a one-time code, which may have been used up somewhere
+else, it is tried once more before stopping. When GodRemote opens, the ones
+that are due wait until you answer the vault. The list lives in
+`vigilados.json`, in the data folder and only for your user: it is **not
+synchronized and does not travel in shared folders**, so a folder someone else
+shares with you can never slip in a watched path.
 
 ### Scheduled folder copies
 
@@ -3510,18 +3510,19 @@ its checkbox, edited (✏), removed (🗑), run by hand with **▶ Run now** and
 stopped with **⏹ Cancel**; below you can see when the last pass was and how
 it went.
 
-Each pass opens its own connection, compares the two folders and copies
-whatever is needed with the usual sync plan. As soon as it knows what it is
-going to copy it says so in the status bar ("copying N files (X MB)…"), so a
-big copy does not start unnoticed; while it runs you see its progress. **Two
-passes of the same task never overlap.** If it fails, you are told the same way
-the status dashboard's scheduled checks tell you. The connection's questions
-(a password that is not in the vault, an unknown server's key) are answered no
-and counted in the result ("a password is missing (is the vault locked?)"):
-**it never waits for anybody**. If the server rejects the saved password, it
-is not sent again on every pass either: as with watched files, it is tried
-again when you change it or with **▶ Run now**. When GodRemote opens, the ones
-that are due wait until you answer the vault (open it or "Not now").
+Passes run with GodRemote open, even if it is minimized. Each one opens its own
+connection, compares the two folders and copies whatever is needed with the
+usual sync plan. As soon as it knows what it is going to copy it says so in the
+status bar ("copying N files (X MB)…"), so a big copy does not start unnoticed;
+while it runs you see its progress. **Two passes of the same task never
+overlap.** If it fails, you are told the same way the status dashboard's
+scheduled checks tell you. The connection's questions (a password that is not
+in the vault, an unknown server's key) are answered no and counted in the
+result ("a password is missing (is the vault locked?)"): **it never waits for
+anybody**. If the server rejects the saved password, it is not sent again on
+every pass either: as with watched files, it is tried again when you change it
+or with **▶ Run now**. When GodRemote opens, the ones that are due wait until
+you answer the vault (open it or "Not now").
 
 Local paths belong to each machine, so the tasks are stored with this
 computer's settings and are **not synced** with the others.
@@ -4526,8 +4527,11 @@ recovered; the rest of the configuration remains intact.
   VPN it may give up; it can be raised to 50 in **⚙ Settings →
   Connections**. While a reconnection waits for the vault to be unlocked,
   the tab header keeps saying "Reconnecting in 1 s (attempt N of M)".
-  Reconnection with GodRemote minimized has not been tried with a real
-  minimize (nor on Windows, macOS or Wayland).
+- **With GodRemote minimized**, reconnection, tunnels, scheduled copies, watched
+  files, desktop notifications and the vault's lock carry on. Once it is
+  locked, whatever needs a saved password cannot continue until it is opened.
+  This has been tried by minimizing the window on Linux with X11; not on
+  Windows, macOS or Wayland.
 - **Keepalive**:
   - With "0 unanswered", a dead connection is only noticed when typing or
     when TCP gives up, which can take minutes.

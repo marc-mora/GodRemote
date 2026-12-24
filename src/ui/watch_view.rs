@@ -16,6 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -61,6 +62,10 @@ pub(super) struct WatchRuns {
 /// de lo que tardan en volver a tocarles a sus ficheros.
 const FINE_FOR: Duration = Duration::from_secs(20);
 
+/// Lo que se espera a la que está probando lo guardado: una que no acaba no
+/// deja sin mirar los demás ficheros del equipo.
+const TRYING_FOR: Duration = Duration::from_secs(60);
+
 impl WatchRuns {
     /// Los ficheros que se están mirando.
     pub(super) fn files(&self) -> impl Iterator<Item = Uuid> {
@@ -74,7 +79,9 @@ impl WatchRuns {
             .fine
             .get(&host)
             .is_some_and(|at| at.elapsed() < FINE_FOR);
-        let trying = |run: &WatchRun| run.host == host && run.sent.is_some();
+        let trying = |run: &WatchRun| {
+            run.host == host && run.sent.is_some() && run.started.elapsed() < TRYING_FOR
+        };
         !fine && self.runs.values().any(trying)
     }
 }
@@ -83,6 +90,7 @@ impl WatchRuns {
 struct WatchRun {
     file: Uuid,
     host: Uuid,
+    started: Instant,
     done: std::sync::mpsc::Receiver<Done>,
     declined: Arc<Declined>,
     /// Lo guardado con lo que se conecta, y con qué se sabe si ha valido.
@@ -402,11 +410,16 @@ impl WatchWindow {
 }
 
 impl App {
-    /// La ventana de los ficheros vigilados, en cada fotograma. Las miradas
-    /// siguen su reloj aunque la ventana esté cerrada.
-    pub(super) fn watch_ui(&mut self, ctx: &egui::Context) {
+    /// Las miradas siguen su reloj aunque su ventana esté cerrada, o la de
+    /// GodRemote minimizada.
+    pub(super) fn watch_tick(&mut self, ctx: &egui::Context) {
         self.poll_watch_runs();
         self.start_due_looks(ctx);
+    }
+
+    /// La ventana de los ficheros vigilados, en cada fotograma.
+    pub(super) fn watch_ui(&mut self, ctx: &egui::Context) {
+        self.watch_tick(ctx);
         let Some(mut window) = self.watch_window.take() else {
             return;
         };
@@ -496,7 +509,7 @@ impl App {
         }
         // Sin actividad no habría otro fotograma en el que mirarlo.
         ctx.request_repaint_after(Duration::from_secs(30));
-        if !self.startup_opened() {
+        if !self.clocks_started() {
             return;
         }
         let running: BTreeSet<Uuid> = self.watch_runs.files().collect();
@@ -575,6 +588,7 @@ impl App {
             WatchRun {
                 file: id,
                 host: session.id,
+                started: Instant::now(),
                 done,
                 declined,
                 sent,
@@ -590,8 +604,15 @@ impl App {
             let Some(run) = self.watch_runs.runs.get(&key) else {
                 continue;
             };
-            let Ok(done) = run.done.try_recv() else {
-                continue;
+            let done = match run.done.try_recv() {
+                Ok(done) => done,
+                Err(TryRecvError::Empty) => continue,
+                // (Se ha parado sin decir nada: no se queda en marcha.)
+                Err(TryRecvError::Disconnected) => Done {
+                    look: Look::Failed(tr("la conexión se ha cerrado").to_string()),
+                    copy_failed: None,
+                    entered: false,
+                },
             };
             let Some(run) = self.watch_runs.runs.remove(&key) else {
                 continue;
@@ -776,6 +797,7 @@ mod tests {
         let run = |sent| WatchRun {
             file: Uuid::new_v4(),
             host,
+            started: Instant::now(),
             done: std::sync::mpsc::channel().1,
             declined: Arc::default(),
             sent,
@@ -792,6 +814,14 @@ mod tests {
         if let Some(before) = Instant::now().checked_sub(FINE_FOR) {
             looks.fine.insert(host, before);
             assert!(looks.trying(host));
+        }
+        // Una que no acaba no deja esperando a los demás.
+        looks.fine.clear();
+        if let Some(before) = Instant::now().checked_sub(TRYING_FOR) {
+            for run in looks.runs.values_mut() {
+                run.started = before;
+            }
+            assert!(!looks.trying(host));
         }
     }
 
