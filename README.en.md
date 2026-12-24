@@ -477,7 +477,10 @@ host.
   start". The password, the passphrase, the pasted key and the second factor
   you type **are only good for that connection and are forgotten when the
   tab closes**, whatever the protocol: saving them in the vault is never
-  offered. The profile of its tunnelled browser is deleted with it.
+  offered. The profile of its tunnelled browser is deleted with it. If the
+  password in the form was wrong and you correct it when asked, the corrected
+  one is used from then on: reconnecting or duplicating the tab does not send
+  the wrong one again.
 - What you accept or ask for separately does stay: the server key (or
   certificate) you accepted and, if you have them turned on, the automatic
   log and recording of the session.
@@ -5646,7 +5649,8 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   760×480 to 4K in both languages, and that the same moment always looks the
   same).
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
-  in-process SSH server.
+  in-process SSH server, and that a temporary connection does not send again
+  the password that was corrected.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
   and SFTP against a real `sshd`.
 - `tests/changed_key.rs`: a real `sshd` that changes its key: cancelling

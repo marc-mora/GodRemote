@@ -468,7 +468,9 @@ equipo.
   clave pegada y el segundo factor que se escriban **valen solo para esa
   conexión y se olvidan al cerrar la pestaña**, con cualquier protocolo: nunca
   se ofrece guardarlos en el baúl. Con ella se borra también el perfil de su
-  navegador tunelizado.
+  navegador tunelizado. Si la contraseña de la ficha estaba mal y la corriges
+  cuando se pregunta, desde entonces se usa la corregida: al reconectar o
+  duplicar la pestaña no se vuelve a enviar la mala.
 - Sí queda lo que aceptas o pides aparte: la clave (o el certificado) del
   servidor que diste por buena y, si los tienes activados, el registro y la
   grabación automáticos de la sesión.
@@ -5644,7 +5646,8 @@ con la edición «SSH reforzada», es decir, contra russh 0.65.4.
   detrás, que nada se sale ni se pisa de 760×480 a 4K en los dos idiomas, y
   que el mismo instante se pinta siempre igual.
 - `tests/auth_methods.rs`: contraseña y keyboard-interactive contra un
-  servidor SSH en el propio proceso.
+  servidor SSH en el propio proceso, y que una conexión temporal no vuelve a
+  enviar la contraseña que se corrigió.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
   shell y SFTP contra un `sshd` real.
 - `tests/changed_key.rs`: un `sshd` real que cambia de clave: cancelar lo deja
