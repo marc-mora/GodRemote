@@ -52,6 +52,8 @@ struct Clash {
     there: Option<Stamp>,
     /// La pregunta está a la vista (si no, se ha dejado para luego).
     asking: bool,
+    /// Se ha copiado algo desde «Comparar»: puede que ya sean iguales.
+    look_again: bool,
 }
 
 /// Un fichero del servidor que se está editando aquí.
@@ -246,15 +248,18 @@ impl SftpView {
                 return true;
             }
             Ok(Saved::Changed(there)) => {
+                // (Lo que se dejó para luego no se vuelve a preguntar.)
+                let asking = edited.clash.as_ref().is_none_or(|clash| clash.asking);
                 edited.clash = Some(Clash {
                     there,
-                    asking: true,
+                    asking,
+                    look_again: false,
                 });
                 edited.say(
                     tr("Sin subir: ha cambiado también en el servidor").into(),
                     true,
                 );
-                self.activity = true;
+                self.activity |= asking;
             }
             Err(failure) => {
                 // Se ha podido quedar a la mitad.
@@ -301,8 +306,15 @@ impl SftpView {
             let Some(now) = edited.unsent() else {
                 continue;
             };
-            if edited.clash.is_some() || edited.refused == Some(now) {
-                // Espera a que se decida, o a que se guarde otra vez.
+            if let Some(clash) = &mut edited.clash {
+                // Espera a que se decida. Si desde «Comparar» se han dejado
+                // iguales, ya está decidido: lo dice quien sube.
+                if clash.look_again && ready && (sudo || !edited.root) {
+                    clash.look_again = false;
+                    self.save_edited(index, now, Some(there));
+                }
+            } else if edited.refused == Some(now) {
+                // Espera a que se guarde otra vez.
             } else if !ready {
                 edited.say(
                     tr("Guardado en este equipo: se subirá al volver a conectar").into(),
@@ -317,6 +329,14 @@ impl SftpView {
             } else {
                 self.save_edited(index, now, Some(there));
             }
+        }
+    }
+
+    /// Se ha copiado algo en una pestaña «Comparar»: los que se dejaron para
+    /// luego pueden tener ya lo mismo en los dos lados.
+    pub(in crate::ui) fn copied_while_comparing(&mut self) {
+        for clash in self.edited.iter_mut().filter_map(|e| e.clash.as_mut()) {
+            clash.look_again |= !clash.asking;
         }
     }
 

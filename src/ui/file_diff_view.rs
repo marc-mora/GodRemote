@@ -43,6 +43,8 @@ struct Side {
     error: Option<String>,
     /// Guardado en marcha.
     saving: Option<u64>,
+    /// Se acaba de copiar algo en él.
+    copied: bool,
     /// Estado de la conexión mientras carga.
     status: String,
     /// Lo que se ha pedido guardar en el baúl al conectar.
@@ -60,6 +62,7 @@ impl Side {
             loaded: None,
             error: None,
             saving: None,
+            copied: false,
             status: tr("Conectando…").to_string(),
             secrets_to_save: vec![],
         }
@@ -160,6 +163,7 @@ impl Side {
                 }
                 EditEvent::Saved { .. } => {
                     self.saving = None;
+                    self.copied = true;
                     *notice = Some(match self.told.take() {
                         Some(told) => (told, true),
                         None => (tr("Copiado.").to_string(), false),
@@ -579,8 +583,15 @@ impl DiffView {
         }
     }
 
+    /// Se ha copiado algo de un lado a otro desde la última vez que se miró.
+    pub(super) fn take_copied(&mut self) -> bool {
+        std::mem::take(&mut self.left.copied) | std::mem::take(&mut self.right.copied)
+    }
+
     /// Ha terminado el guardado de un fichero de este equipo.
     pub(super) fn local_saved(&mut self, result: Result<(), String>) {
+        // (Cuál de los dos era da igual: se pregunta por ambos.)
+        self.left.copied |= result.is_ok();
         self.notice = Some(match result {
             Ok(()) => (tr("Copiado.").to_string(), false),
             Err(e) => (trf!("No se pudo copiar: {error}", error = e), true),
@@ -771,14 +782,28 @@ impl App {
         Ok(side)
     }
 
-    /// Comparaciones que han pedido las pestañas del explorador.
+    /// Comparaciones que han pedido las pestañas del explorador, y lo que se
+    /// ha copiado en ellas: puede haber resuelto un fichero de «Editar» que
+    /// había cambiado en los dos lados.
     pub(super) fn serve_compare_requests(&mut self) {
         let mut asked = None;
+        let mut copied = false;
         for tab in &mut self.tabs {
-            if let TabKind::Sftp(view) = &mut tab.kind
-                && let Some((left, right)) = view.requests.compare.take()
-            {
-                asked = Some((tab.id, left, right));
+            match &mut tab.kind {
+                TabKind::Sftp(view) => {
+                    if let Some((left, right)) = view.requests.compare.take() {
+                        asked = Some((tab.id, left, right));
+                    }
+                }
+                TabKind::Diff(view) => copied |= view.take_copied(),
+                _ => {}
+            }
+        }
+        if copied {
+            for tab in &mut self.tabs {
+                if let TabKind::Sftp(view) = &mut tab.kind {
+                    view.copied_while_comparing();
+                }
             }
         }
         if let Some((tab, left, right)) = asked {
@@ -894,8 +919,21 @@ mod tests {
             view.poll();
             let expected = (told.unwrap_or("Copiado.").to_string(), told.is_some());
             assert_eq!(view.notice, Some(expected));
+            assert!(view.take_copied() && !view.take_copied());
             assert!(matches!(cmds.try_recv(), Ok(EditCmd::Load)));
         }
+    }
+
+    /// De lo que se copia en un fichero de este equipo también se entera el
+    /// explorador; si falla, no hay nada que contar.
+    #[test]
+    fn what_is_copied_here_is_told_once() {
+        let mut view = view("/etc/hosts", "/tmp/hosts");
+        assert!(!view.take_copied());
+        view.local_saved(Err("sin sitio".into()));
+        assert!(!view.take_copied());
+        view.local_saved(Ok(()));
+        assert!(view.take_copied() && !view.take_copied());
     }
 
     /// El punto de estado: leyendo, listo o con un fallo.

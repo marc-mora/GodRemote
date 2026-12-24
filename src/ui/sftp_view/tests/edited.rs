@@ -262,6 +262,49 @@ fn a_file_changed_on_both_sides_is_asked_about() {
     assert!(e.unsent().is_empty());
 }
 
+/// Si desde «Comparar» los dos se quedan iguales, no queda nada que decidir;
+/// si no, sigue pendiente, sin volver a preguntar.
+#[test]
+fn copying_while_comparing_can_settle_it() {
+    let mut e = Editing::new();
+    let id = e.save("uno y dos\n");
+    e.saved(id, Ok(Saved::Changed(Some(CHANGED))));
+    // Con la pregunta delante no se toca nada.
+    e.h.view.copied_while_comparing();
+    assert_eq!(e.look(), []);
+    e.h.click("Comparar");
+    e.h.view.take_activity();
+    assert_eq!(e.look(), [], "aún no se ha copiado nada");
+
+    // Se trae un trozo: todavía no son iguales.
+    e.write("uno y nueve\n");
+    e.h.view.copied_while_comparing();
+    let [Save { id, expected, .. }] = e.look()[..] else {
+        panic!("se esperaba mirar si ya son iguales");
+    };
+    assert_eq!(expected, Some(THERE), "lo de otro no se pisa");
+    e.saved(id, Ok(Saved::Changed(Some(CHANGED))));
+    assert!(e.h.sees("Sin subir: ha cambiado también en el servidor"));
+    assert!(!e.h.sees("Tu copia") && !e.h.view.take_activity());
+    assert_eq!(e.look(), [], "se mira una vez por copia");
+
+    // Con la conexión caída se deja para la vuelta.
+    e.h.lose();
+    e.h.view.copied_while_comparing();
+    assert_eq!(e.look(), []);
+    e.h.come_back();
+    let [Save { id, .. }] = e.look()[..] else {
+        panic!("se esperaba mirarlo al volver");
+    };
+    e.saved(id, Ok(Saved::Done(CHANGED)));
+    assert!(e.h.sees("Subido a las") && !e.h.sees("Decidir…"));
+    assert!(e.unsent().is_empty());
+    // Se vuelve a leer la carpeta, y lo siguiente que se guarde se sube como
+    // siempre.
+    assert!(matches!(e.h.sent()[..], [SftpCmd::List(_)]));
+    e.save("uno, dos y tres\n");
+}
+
 /// Si lo han borrado, solo se puede volver a subir (o dejarlo).
 #[test]
 fn a_file_that_is_gone_can_only_be_uploaded_again() {
