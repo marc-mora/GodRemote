@@ -3,13 +3,14 @@
 //! la cabecera de su terminal y en el gestor de túneles), su cierre y su
 //! apartado de ⚙ Ajustes → Conexiones.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use egui::Ui;
 use uuid::Uuid;
 
-use super::{App, TabKind};
+use super::{App, Tab, TabKind};
 use crate::browser::{self, BrowserState, RunningBrowser};
 use crate::i18n::tr;
 use crate::model::Session;
@@ -193,6 +194,44 @@ impl App {
     /// Los navegadores que salieron de una pestaña se van con ella.
     pub(super) fn close_browsers_of_tab(&mut self, tab: u64) {
         self.browsers.retain(|_, run| run.tab != Some(tab));
+    }
+
+    /// Al cerrar la última pestaña de una conexión temporal se borra el
+    /// perfil de su navegador (véase [`browser::discard`]). Mientras quede
+    /// otra suya (duplicada, o su explorador de ficheros) se conserva: desde
+    /// ella se puede volver a abrir.
+    pub(super) fn discard_browser_of(&mut self, closed: &Tab) {
+        let Some(session) = closed.session.as_ref().filter(|s| s.temporary) else {
+            return;
+        };
+        let same = |tab: &Tab| tab.session.as_ref().is_some_and(|s| s.id == session.id);
+        if !self.tabs.iter().any(same) {
+            self.discard_browser(session.id);
+        }
+    }
+
+    /// Al salir, lo mismo con las conexiones temporales que sigan abiertas.
+    /// Se espera a que termine (suele ser un momento): si no, el proceso se
+    /// iría antes de haber borrado nada.
+    pub(super) fn discard_temporary_browsers(&mut self) {
+        let temporary = self.tabs.iter().filter(|tab| tab.is_temporary());
+        let sessions: BTreeSet<Uuid> = temporary
+            .filter_map(|tab| tab.session.as_ref().map(|s| s.id))
+            .collect();
+        for session in sessions {
+            self.discard_browser(session);
+        }
+        for task in self.discarding.drain(..) {
+            let _ = task.join();
+        }
+    }
+
+    fn discard_browser(&mut self, session: Uuid) {
+        self.discarding.retain(|task| !task.is_finished());
+        let running = self.browsers.remove(&session).map(|run| run.running);
+        if running.is_some() || browser::has_profile(session) {
+            self.discarding.push(browser::discard(session, running));
+        }
     }
 
     /// Atiende a los navegadores abiertos: su estado y los secretos que

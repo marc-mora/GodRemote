@@ -1,5 +1,4 @@
-//! Conexiones temporales: equipos que no están en el árbol y no dejan
-//! rastro.
+//! Conexiones temporales: equipos que se usan sin guardarlos.
 //!
 //! Una conexión temporal es una [`crate::model::Session`] con
 //! `temporary = true` que nunca se guarda: no entra en el árbol, ni en los
@@ -7,13 +6,21 @@
 //! que se reabren al arrancar o en un espacio de trabajo (que solo guardan
 //! equipos del árbol).
 //!
-//! Sus secretos (la contraseña, la passphrase o la clave privada pegada) no
-//! van al baúl: viven aquí, en memoria, mientras la pestaña está abierta, y
-//! se borran de la memoria al cerrarla.
+//! Sus secretos (la contraseña, la passphrase, la clave privada pegada o el
+//! secreto del segundo factor) no van al baúl: viven aquí, en memoria,
+//! mientras la pestaña está abierta, y se borran de la memoria al cerrarla.
+//! Con ella se borra también el perfil de su navegador tunelizado (véase
+//! [`crate::browser::discard`]).
+//!
+//! Lo que sí queda es lo que el usuario acepta o pide aparte: la clave (o el
+//! certificado) del servidor que se dio por buena y, si están activados, el
+//! registro y la grabación automáticos de las sesiones.
 
 use std::sync::Arc;
 
 use zeroize::Zeroize;
+
+use crate::totp::Totp;
 
 /// Secretos de una conexión temporal. Solo en memoria: no se serializan
 /// nunca (el campo de la sesión es `#[serde(skip)]`), no se enseñan (su
@@ -24,6 +31,9 @@ pub struct Secrets {
     pub passphrase: String,
     /// Texto de la clave privada pegada en la ficha.
     pub private_key: String,
+    /// El segundo factor, para contestar solo cuando el servidor pida el
+    /// código. (Se borra él mismo al soltarlo.)
+    pub totp: Option<Totp>,
 }
 
 /// Los secretos de una conexión temporal, compartidos por las copias de la
@@ -33,7 +43,10 @@ pub type Held = Option<Arc<Secrets>>;
 impl Secrets {
     /// `true` si no hay ningún secreto que llevar.
     pub fn is_empty(&self) -> bool {
-        self.password.is_empty() && self.passphrase.is_empty() && self.private_key.is_empty()
+        self.password.is_empty()
+            && self.passphrase.is_empty()
+            && self.private_key.is_empty()
+            && self.totp.is_none()
     }
 
     /// Los secretos listos para una sesión, o `None` si no hay ninguno.
@@ -67,11 +80,18 @@ mod tests {
     fn secrets_are_never_written_nor_shown() {
         let secrets = Secrets {
             password: "la contraseña".into(),
-            passphrase: String::new(),
-            private_key: String::new(),
+            passphrase: "la passphrase".into(),
+            private_key: "-----BEGIN de mentira".into(),
+            totp: Some(Totp::parse("JBSWY3DPEHPK3PXP").unwrap()),
         };
         assert!(!secrets.is_empty());
         assert_eq!(format!("{secrets:?}"), "Secrets(oculto)");
+        let hidden = [
+            "la contraseña",
+            "la passphrase",
+            "BEGIN",
+            "JBSWY3DPEHPK3PXP",
+        ];
         let session = Session {
             temporary: true,
             secrets: secrets.clone().held(),
@@ -81,13 +101,13 @@ mod tests {
         };
         // Ni al guardar el árbol ni en una traza.
         let json = serde_json::to_string(&session).unwrap();
-        assert!(!json.contains("la contraseña"), "{json}");
+        assert!(!hidden.iter().any(|s| json.contains(s)), "{json}");
         assert!(
             !json.contains("temporary") && !json.contains("temporal"),
             "{json}"
         );
         let shown = format!("{session:?}");
-        assert!(!shown.contains("la contraseña"), "{shown}");
+        assert!(!hidden.iter().any(|s| shown.contains(s)), "{shown}");
         assert!(shown.contains("Secrets(oculto)"), "{shown}");
 
         // Y una sesión que se lee del disco nunca es temporal.
@@ -96,5 +116,9 @@ mod tests {
 
         assert!(Secrets::default().is_empty());
         assert!(Secrets::default().held().is_none());
+        // Con uno solo basta para que haya algo que llevar.
+        let mut only_totp = Secrets::default();
+        only_totp.totp = secrets.totp.clone();
+        assert!(only_totp.held().is_some());
     }
 }

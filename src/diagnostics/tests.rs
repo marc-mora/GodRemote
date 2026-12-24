@@ -275,6 +275,21 @@ fn known_secrets_never_reach_the_report() {
     assert!(text.contains("••••"), "{text}");
 }
 
+/// Lo que dice el informe de cómo está configurado un equipo, con sus
+/// nombres y ocultándolos.
+fn configured(plan: &Plan) -> (String, String) {
+    let report = Arc::new(Mutex::new(Report::new(plan)));
+    let rec = Recorder::new(
+        plan,
+        report.clone(),
+        Arc::new(Mutex::new(vec![])),
+        Arc::new(|| {}),
+    );
+    configuration(plan, &rec);
+    let report = lock(&report);
+    (report.text(false), report.text(true))
+}
+
 /// La configuración resuelta dice de qué credencial guardada sale la
 /// contraseña (sin el secreto) y su nombre se oculta al ocultar nombres.
 #[test]
@@ -286,22 +301,10 @@ fn the_vault_credential_is_named_but_hidden_when_asked() {
         credential: Some(uuid::Uuid::new_v4()),
         ..Default::default()
     };
-    let run = |plan: &Plan| {
-        let report = Arc::new(Mutex::new(Report::new(plan)));
-        let rec = Recorder::new(
-            plan,
-            report.clone(),
-            Arc::new(Mutex::new(vec![])),
-            Arc::new(|| {}),
-        );
-        configuration(plan, &rec);
-        let report = lock(&report);
-        (report.text(false), report.text(true))
-    };
     let mut plan = Plan::new(session.clone(), Credentials::default());
     plan.creds.password = Some("secreto-de-la-credencial".into());
     plan.credential = Some("Administrador del dominio".into());
-    let (shown, hidden) = run(&plan);
+    let (shown, hidden) = configured(&plan);
     assert!(
         shown.contains("Contraseña: de la credencial «Administrador del dominio» del baúl"),
         "{shown}"
@@ -311,11 +314,55 @@ fn the_vault_credential_is_named_but_hidden_when_asked() {
     assert!(hidden.contains("«entrada-1»"), "{hidden}");
     // Con el baúl bloqueado no se sabe cuál es: se dice que se preguntará.
     let plan = Plan::new(session, Credentials::default());
-    let (shown, _) = run(&plan);
+    let (shown, _) = configured(&plan);
     assert!(
         shown.contains("de una credencial del baúl que no se puede leer"),
         "{shown}"
     );
+}
+
+/// Lo que se escribió en la ficha de una conexión temporal no está en el
+/// baúl: el informe dice de dónde sale, sin enseñarlo.
+#[test]
+fn what_was_typed_for_a_temporary_connection_is_not_from_the_vault() {
+    let mut secrets = crate::temporary::Secrets::default();
+    secrets.password = "la-escrita-42".into();
+    secrets.passphrase = "la frase escrita".into();
+    secrets.totp = crate::totp::Totp::parse("JBSWY3DPEHPK3PXP").ok();
+    let mut session = Session {
+        host: "web.lan".into(),
+        username: "root".into(),
+        auth: AuthMethod::Password,
+        temporary: true,
+        totp_autofill: true,
+        secrets: secrets.clone().held(),
+        ..Default::default()
+    };
+    let creds = Credentials {
+        password: Some(secrets.password.clone()),
+        passphrase: Some(secrets.passphrase.clone()),
+        totp: secrets.totp.clone(),
+        ..Default::default()
+    };
+    let hidden = ["la-escrita", "frase escrita", "JBSWY3DPEHPK3PXP"];
+    let plan = Plan::new(session.clone(), creds.clone());
+    let (text, _) = configured(&plan);
+    assert!(text.contains("Contraseña: escrita en la ficha"), "{text}");
+    assert!(text.contains("el código TOTP se rellena solo"), "{text}");
+    assert!(!hidden.iter().any(|s| text.contains(s)), "{text}");
+
+    session.auth = AuthMethod::Key;
+    session.key_path = "/claves/prod".into();
+    let (text, _) = configured(&Plan::new(session.clone(), creds.clone()));
+    assert!(text.contains("Passphrase: escrita en la ficha"), "{text}");
+    assert!(!hidden.iter().any(|s| text.contains(s)), "{text}");
+
+    // La de un equipo guardado (o la de la carpeta de la temporal) sí sale
+    // del baúl.
+    session.auth = AuthMethod::Password;
+    session.secrets = None;
+    let (text, _) = configured(&Plan::new(session, creds));
+    assert!(text.contains("Contraseña: guardada en el baúl"), "{text}");
 }
 
 #[test]

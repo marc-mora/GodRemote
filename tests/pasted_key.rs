@@ -227,6 +227,7 @@ fn a_temporary_connection_leaves_nothing_behind() {
         password: String::new(),
         passphrase: "fr".into(),
         private_key: text.clone(),
+        totp: None,
     }
     .held();
 

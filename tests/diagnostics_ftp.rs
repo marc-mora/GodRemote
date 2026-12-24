@@ -438,6 +438,33 @@ mod ftp {
         assert!(!ftpd.server_log()[before.len()..].contains("USER root"));
     }
 
+    /// Al probar una conexión temporal, lo que se teclee tampoco se ofrece
+    /// guardarlo (ni se guarda).
+    #[test]
+    fn the_password_of_a_temporary_connection_is_never_saved() {
+        let _serial = serial();
+        let Some(ftpd) = Ftpd::start(Mode::Plain) else {
+            return;
+        };
+        for temporary in [true, false] {
+            let mut session = ftpd.session();
+            session.temporary = temporary;
+            session.ftp.plain_ok = true;
+            let ask = answers(true, &[PASSWORD]);
+            let mut plan = Plan::new(session, Credentials::default());
+            plan.test_auth = true;
+            let outcome = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(diagnostics::run(plan, &prompter(ask.clone())));
+            assert_eq!(ask.secrets_asked(), 1, "{}", outcome.report.text(false));
+            let offers = ask.save_offers.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                (offers == 0, outcome.to_save.is_empty()),
+                (temporary, temporary)
+            );
+        }
+    }
+
     #[test]
     fn something_that_is_not_ftp() {
         let _serial = serial();

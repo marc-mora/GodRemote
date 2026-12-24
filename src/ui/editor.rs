@@ -7,7 +7,9 @@ use crate::keys::KeyInfo;
 use crate::model::{
     AuthMethod, Protocol, SerialFlow, SerialParity, Session, Tree, Tunnel, TunnelKind,
 };
+use crate::temporary::Secrets;
 use crate::trf;
+use crate::ui::auth_extras::TotpUse;
 use crate::ui::number::Number;
 use crate::vault::Vault;
 
@@ -63,6 +65,8 @@ pub enum EditorResult {
     Saved {
         connect: bool,
     },
+    /// Conectar sin guardar nada, con esta sesión temporal ya lista.
+    ConnectTemporary(Box<Session>),
 }
 
 const FIELD_WIDTH: f32 = 320.0;
@@ -185,6 +189,24 @@ fn uses_password(s: &Session) -> bool {
     }
 }
 
+/// Qué secretos de los que se escriben en la ficha son los que usa la
+/// sesión: la contraseña y la passphrase. `own_auth`: se autentica con lo
+/// suyo y no con lo de su carpeta.
+///
+/// Lo que sale de KeePass, de Bitwarden o de una credencial guardada
+/// (contraseña o clave pegada) no es un secreto propio del equipo. Es la
+/// misma regla para lo que se guarda en el baúl y para lo que lleva consigo
+/// una conexión temporal: una contraseña escrita antes de elegir otro método
+/// no cuenta en ninguno de los dos sitios.
+fn own_secrets(s: &Session, own_auth: bool) -> (bool, bool) {
+    let own = own_auth
+        && s.keepass.is_none()
+        && s.bitwarden.is_none()
+        && s.credential.is_none()
+        && s.key_credential.is_none();
+    (uses_password(s) && own, uses_key(s) && own)
+}
+
 impl SessionEditor {
     pub fn new(parent: Option<Uuid>) -> Self {
         Self::build(Session::default(), true, parent)
@@ -262,13 +284,32 @@ impl SessionEditor {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
+                // (En dos filas si no caben en una.)
+                ui.horizontal_wrapped(|ui| {
                     let mut save = None;
                     if ui.button(tr("Guardar")).clicked() {
                         save = Some(false);
                     }
                     if ui.button(tr("Guardar y conectar")).clicked() {
                         save = Some(true);
+                    }
+                    // Solo al crear: la sesión de un equipo que ya existe
+                    // llevaría su identificador, y su pestaña se confundiría
+                    // con las de él.
+                    if self.is_new
+                        && ui
+                            .button(tr("⌛ Conexión temporal"))
+                            .on_hover_text(tr(
+                                "Conecta sin guardar el equipo: no se añade al árbol ni a los \
+                                 recientes, y la contraseña que escribas se olvida al cerrar la \
+                                 pestaña. De la carpeta elegida solo toma los ajustes",
+                            ))
+                            .clicked()
+                    {
+                        match self.temporary_session(tree) {
+                            Ok(s) => result = EditorResult::ConnectTemporary(Box::new(s)),
+                            Err(e) => self.error = Some(e),
+                        }
                     }
                     if ui.button(tr("Cancelar")).clicked() {
                         result = EditorResult::Cancelled;
@@ -623,8 +664,15 @@ impl SessionEditor {
                 if s.protocol.is_ssh() {
                     ui.label(tr("Segundo factor"));
                     let key = s.totp_key();
-                    self.totp
-                        .ui(ui, vault, &key, &mut s.totp_autofill, FIELD_WIDTH);
+                    let usage = if self.temporary {
+                        TotpUse::Once
+                    } else if self.is_new {
+                        TotpUse::SavedOrOnce
+                    } else {
+                        TotpUse::Saved
+                    };
+                    let autofill = &mut s.totp_autofill;
+                    self.totp.ui(ui, vault, &key, autofill, FIELD_WIDTH, usage);
                     ui.end_row();
                 }
 
@@ -1197,19 +1245,62 @@ impl SessionEditor {
         }
     }
 
-    /// Los secretos que se han escrito en la ficha (para una conexión
-    /// temporal, que no los guarda en el baúl: viven en memoria mientras
-    /// está abierta).
-    pub(super) fn typed_secrets(&self) -> crate::temporary::Secrets {
-        let pasted = self.pasted.pending();
-        crate::temporary::Secrets {
-            password: self.password.clone(),
-            passphrase: match pasted {
-                Some(p) if !p.passphrase.is_empty() => p.passphrase.to_string(),
-                _ => self.passphrase.clone(),
-            },
-            private_key: pasted.map(|p| p.text.to_string()).unwrap_or_default(),
+    /// Los secretos escritos en la ficha que usa `s` al conectar: para una
+    /// conexión temporal, que no los guarda en el baúl (viven en memoria
+    /// mientras está abierta). `own_auth`, como en [`own_secrets`].
+    fn typed_secrets(&self, s: &Session, own_auth: bool) -> Result<Secrets, String> {
+        let (password, passphrase) = own_secrets(s, own_auth);
+        let mut secrets = Secrets::default();
+        if password {
+            secrets.password = self.password.clone();
         }
+        // Una clave pegada trae su propia passphrase.
+        match self.pasted.pending() {
+            Some(pasted) if uses_key(s) && own_auth => {
+                secrets.private_key = pasted.text.to_string();
+                secrets.passphrase = pasted.passphrase.to_string();
+            }
+            _ if passphrase => secrets.passphrase = self.passphrase.clone(),
+            _ => {}
+        }
+        // El segundo factor es siempre del equipo, aunque la autenticación
+        // sea la de su carpeta.
+        if s.protocol.is_ssh() {
+            secrets.totp = self.totp.typed()?.filter(|_| s.totp_autofill);
+        }
+        Ok(secrets)
+    }
+
+    /// La sesión de la ficha lista para conectar sin guardarla. Sale como si
+    /// se hubiera guardado en la carpeta elegida (usuario, autenticación,
+    /// saltos, keepalive, color…) y lleva consigo, solo en memoria, los
+    /// secretos que se habrían guardado en el baúl. Es la de «Conexión
+    /// temporal» en esta ficha y la de la ventana de
+    /// [`super::temp_connect`].
+    pub(super) fn temporary_session(&self, tree: &Tree) -> Result<Session, String> {
+        let s = self.normalized(tree)?;
+        // Lo heredado se deja como sale de aquí, marcas incluidas: así valen
+        // la contraseña o la clave de la carpeta (`secret_owner`) y se
+        // respeta su «conexión directa» (sin `inherit_jumps`, el perfil de
+        // red metería sus saltos: véase `crate::net_profile`).
+        let mut session = tree.resolve(&s, self.parent);
+        let own_auth = session.secret_owner.is_none();
+        let secrets = self.typed_secrets(&s, own_auth)?;
+        if !secrets.private_key.is_empty() {
+            // Lo que se eligiera antes para la passphrase de un fichero.
+            session.keepass = None;
+            session.bitwarden = None;
+            session.credential = None;
+        }
+        // Sin secreto no hay con qué rellenar el código.
+        session.totp_autofill = secrets.totp.is_some();
+        session.secrets = secrets.held();
+        session.temporary = true;
+        session.temporary_folder = self.parent;
+        // Lo que solo tiene sentido en un equipo del árbol.
+        session.favorite = false;
+        session.wol = None;
+        Ok(session)
     }
 
     /// La sesión de la ficha lista para usarse: con el texto recortado, lo
@@ -1220,9 +1311,11 @@ impl SessionEditor {
         // Una clave recién pegada aún no es una credencial del baúl, pero ya
         // es la clave de esta ficha: al guardarla se crea su credencial y,
         // en una conexión temporal, se queda en memoria.
-        if self.pasted.pending().is_some() {
+        if let Some(pasted) = self.pasted.pending() {
             s.key_credential = None;
-            s.secrets = self.typed_secrets().held();
+            let mut secrets = Secrets::default();
+            secrets.private_key = pasted.text.to_string();
+            s.secrets = secrets.held();
         }
         s.name = s.name.trim().to_string();
         s.host = s.host.trim().to_string();
@@ -1289,25 +1382,18 @@ impl SessionEditor {
         s.secrets = None;
         let resolved = tree.resolve(&s, self.parent);
         let own_auth = !(s.inherit_auth && resolved.secret_owner.is_some());
-        // Lo que sale de KeePass, de Bitwarden o de una credencial guardada
-        // (contraseña o clave pegada) no se guarda (ni se conserva) en el
-        // baúl como propio del equipo. (Las claves propias: con una
-        // credencial, `password_key` es la de la credencial, que la ficha no
-        // toca nunca.)
-        let in_vault = s.keepass.is_none()
-            && s.bitwarden.is_none()
-            && s.credential.is_none()
-            && s.key_credential.is_none();
+        // Lo que no es un secreto propio del equipo no se guarda (ni se
+        // conserva) en el baúl. (Las claves propias: con una credencial,
+        // `password_key` es la de la credencial, que la ficha no toca nunca.)
+        let (with_password, with_passphrase) = own_secrets(&s, own_auth);
 
         if let Some(vault) = vault {
-            let with_password = uses_password(&s) && own_auth && in_vault;
             let res = (|| -> anyhow::Result<()> {
                 if with_password && !self.password.is_empty() && self.save_password {
                     vault.set(&s.own_password_key(), &self.password)?;
                 } else if self.forget_password || !with_password {
                     vault.remove(&s.own_password_key())?;
                 }
-                let with_passphrase = uses_key(&s) && own_auth && in_vault;
                 if with_passphrase && !self.passphrase.is_empty() {
                     vault.set(&s.own_passphrase_key(), &self.passphrase)?;
                 } else if self.forget_passphrase || !with_passphrase {

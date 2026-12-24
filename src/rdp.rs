@@ -3,7 +3,7 @@
 //! - Linux/macOS: FreeRDP (`xfreerdp3`, `sdl-freerdp3`, `xfreerdp`, …).
 //! - Windows: `mstsc.exe` con un fichero `.rdp` temporal.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -132,10 +132,28 @@ pub fn rdp_file(session: &Session) -> String {
     out
 }
 
+/// Carpeta con el fichero `.rdp` y la salida del cliente de cada equipo.
+fn files_dir() -> PathBuf {
+    crate::paths::data_dir().join("rdp")
+}
+
+/// Borra lo que [`launch`] dejó en el disco para un equipo: el fichero para
+/// `mstsc` o la salida de FreeRDP, que dicen a dónde y con qué usuario se
+/// conectó. Para una conexión temporal, cuando su cliente se ha cerrado.
+pub fn remove_files(session: uuid::Uuid) {
+    remove_files_in(&files_dir(), session);
+}
+
+fn remove_files_in(dir: &Path, session: uuid::Uuid) {
+    for extension in ["rdp", "log"] {
+        let _ = std::fs::remove_file(dir.join(format!("{session}.{extension}")));
+    }
+}
+
 /// Lanza el cliente RDP. Devuelve el proceso hijo y, si existe, el fichero
 /// donde se guarda su salida (para poder explicar un fallo).
 pub fn launch(session: &Session, password: Option<&str>) -> Result<(Child, Option<PathBuf>)> {
-    let dir = crate::paths::data_dir().join("rdp");
+    let dir = files_dir();
     std::fs::create_dir_all(&dir)?;
     if cfg!(windows) {
         let file = dir.join(format!("{}.rdp", session.id));
@@ -250,6 +268,26 @@ mod tests {
         assert!(args.contains(&"/v:[fe80::1]:3389".to_string()));
         assert!(args.contains(&"/f".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("/p:")));
+    }
+
+    #[test]
+    fn only_the_files_of_that_host_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temporary, saved) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for id in [temporary, saved] {
+            for extension in ["rdp", "log"] {
+                std::fs::write(dir.path().join(format!("{id}.{extension}")), "x").unwrap();
+            }
+        }
+        remove_files_in(dir.path(), temporary);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(left, [format!("{saved}.log"), format!("{saved}.rdp")]);
+        // Sin nada que borrar no pasa nada.
+        remove_files_in(dir.path(), temporary);
     }
 
     #[test]

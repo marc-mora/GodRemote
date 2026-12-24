@@ -511,11 +511,9 @@ where
                         host = session.host.trim(),
                         port = session.port
                     );
-                    match prompter
-                        .secret("VNC", &msg, false, session.credential.is_none())
-                        .await
-                    {
-                        Some(a) => (a.value, a.save),
+                    let can_save = session.can_save_secrets();
+                    match prompter.secret("VNC", &msg, false, can_save).await {
+                        Some(a) => (a.value, a.save && can_save),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
@@ -870,6 +868,98 @@ mod tests {
         let data = [8, 1, 0x00, 0xFF];
         assert!(decode_hextile(&mut &data[..], 2, 2).await.is_err());
         assert!(decode_hextile(&mut &[2u8, 0][..], 2, 2).await.is_err());
+    }
+
+    /// Entra en un servidor cuya contraseña es «secreta»; si se pregunta, el
+    /// usuario la escribe y pide guardarla. Devuelve si la pregunta ofrecía
+    /// guardarla (`None`: no se ha preguntado) y lo que se manda guardar.
+    async fn enter(session: &Session, password: Option<&str>) -> (Option<bool>, Vec<String>) {
+        use crate::ssh::{PromptRequest, SecretAnswer};
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let challenge = [7u8; 16];
+            server.write_all(b"RFB 003.008\n").await.unwrap();
+            server.read_exact(&mut [0u8; 12]).await.unwrap();
+            server.write_all(&[1, 2]).await.unwrap();
+            server.read_u8().await.unwrap();
+            server.write_all(&challenge).await.unwrap();
+            let mut response = [0u8; 16];
+            server.read_exact(&mut response).await.unwrap();
+            assert_eq!(response, vnc_auth_response("secreta", &challenge));
+            server.write_u32(0).await.unwrap();
+            server.read_u8().await.unwrap();
+            // Escritorio de 2x2, formato de píxel y nombre vacío.
+            server.write_all(&[0, 2, 0, 2]).await.unwrap();
+            server.write_all(&[0u8; 20]).await.unwrap();
+            let _ = server.read_to_end(&mut vec![]).await;
+        });
+        let (tx, questions) = std::sync::mpsc::channel();
+        let human = std::thread::spawn(move || {
+            let mut offered = None;
+            while let Ok(question) = questions.recv() {
+                if let PromptRequest::Secret {
+                    allow_save, reply, ..
+                } = question
+                {
+                    offered = Some(allow_save);
+                    let _ = reply.send(Some(SecretAnswer {
+                        value: "secreta".into(),
+                        save: true,
+                    }));
+                }
+            }
+            offered
+        });
+        let saved: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let emit: Emit = {
+            let saved = saved.clone();
+            Arc::new(move |event| {
+                if let DesktopEvent::SaveSecrets(secrets) = event {
+                    let values = secrets.into_iter().map(|(_, value)| value);
+                    saved.lock().unwrap().extend(values);
+                }
+            })
+        };
+        let (input_tx, input_rx) = mpsc::unbounded_channel();
+        input_tx.send(DesktopInput::Close).unwrap();
+        let (rd, wr) = tokio::io::split(client);
+        run(
+            rd,
+            wr,
+            session,
+            password.map(str::to_string),
+            &Prompter::new(tx, Arc::new(|| {})),
+            &[],
+            input_rx,
+            Framebuffer::shared(1, 1),
+            emit,
+        )
+        .await
+        .unwrap();
+        let saved = saved.lock().unwrap().clone();
+        (human.join().unwrap(), saved)
+    }
+
+    #[tokio::test]
+    async fn saving_is_offered_only_when_it_can_be_saved() {
+        let saved = Session::default();
+        assert_eq!(enter(&saved, Some("secreta")).await, (None, vec![]));
+        assert_eq!(
+            enter(&saved, None).await,
+            (Some(true), vec!["secreta".to_string()])
+        );
+        // Ni la de una conexión temporal ni la de una credencial del baúl.
+        let temporary = Session {
+            temporary: true,
+            ..Default::default()
+        };
+        assert_eq!(enter(&temporary, Some("secreta")).await, (None, vec![]));
+        assert_eq!(enter(&temporary, None).await, (Some(false), vec![]));
+        let credential = Session {
+            credential: Some(uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        assert_eq!(enter(&credential, None).await, (Some(false), vec![]));
     }
 
     #[test]

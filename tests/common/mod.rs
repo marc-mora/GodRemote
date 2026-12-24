@@ -15,6 +15,8 @@ pub struct Answers {
     pub secrets: Mutex<Vec<String>>,
     pub host_prompts: AtomicUsize,
     pub secret_prompts: AtomicUsize,
+    /// Preguntas que ofrecían guardar en el baúl lo que se escribiera.
+    pub save_offers: AtomicUsize,
     /// Textos de las preguntas recibidas.
     pub messages: Mutex<Vec<String>>,
 }
@@ -35,6 +37,7 @@ pub fn answers(accept_host: bool, secrets: &[&str]) -> Arc<Answers> {
         secrets: Mutex::new(secrets.iter().map(|s| s.to_string()).collect()),
         host_prompts: AtomicUsize::new(0),
         secret_prompts: AtomicUsize::new(0),
+        save_offers: AtomicUsize::new(0),
         messages: Mutex::new(vec![]),
     })
 }
@@ -52,8 +55,15 @@ pub fn prompter(answers: Arc<Answers>) -> Prompter {
                     answers.host_prompts.fetch_add(1, Ordering::SeqCst);
                     let _ = reply.send(answers.accept_host);
                 }
-                PromptRequest::Secret { reply, message, .. } => {
+                PromptRequest::Secret {
+                    reply,
+                    message,
+                    allow_save,
+                    ..
+                } => {
                     answers.secret_prompts.fetch_add(1, Ordering::SeqCst);
+                    let offers = usize::from(allow_save);
+                    answers.save_offers.fetch_add(offers, Ordering::SeqCst);
                     answers.messages.lock().unwrap().push(message);
                     let mut s = answers.secrets.lock().unwrap();
                     let answer = if s.is_empty() {

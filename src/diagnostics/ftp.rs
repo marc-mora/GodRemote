@@ -930,11 +930,12 @@ async fn authenticate(
         (false, Some(password)) => password,
         (false, None) => {
             let message = trf!("Contraseña FTP de {user}@{host}", user, host);
-            let asked =
-                tokio::time::timeout(ASK_TIMEOUT, prompter.secret("FTP", &message, false, true))
-                    .await
-                    .ok()
-                    .flatten();
+            let can_save = session.can_save_secrets();
+            let question = prompter.secret("FTP", &message, false, can_save);
+            let asked = tokio::time::timeout(ASK_TIMEOUT, question)
+                .await
+                .ok()
+                .flatten();
             let Some(answer) = asked else {
                 rec.end(
                     open,
@@ -942,7 +943,7 @@ async fn authenticate(
                 );
                 return false;
             };
-            save = answer.save;
+            save = answer.save && can_save;
             Zeroizing::new(answer.value)
         }
     };
