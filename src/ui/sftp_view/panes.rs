@@ -28,6 +28,7 @@ use crate::sftp::{
 };
 use crate::tags::{self, Query, Searchable};
 use crate::trf;
+use crate::ui::chrome;
 use crate::ui::tags_view::completions_ui;
 
 /// Qué enseña un panel.
@@ -194,10 +195,16 @@ fn last_folder(id: Uuid) -> Option<String> {
         .map(|(_, path)| path.clone())
 }
 
+/// La cabecera de un panel, para lo que tiene que caber en ella
+/// ([`chrome::header_name`]).
+pub(super) fn header_id(ui: &egui::Ui, place: Place) -> egui::Id {
+    ui.make_persistent_id(("header", place as usize))
+}
+
 /// Un botón con aspecto de desplegable: el texto y un triángulo a la
 /// derecha.
 fn dropdown(ui: &mut egui::Ui, text: RichText) -> egui::Response {
-    let response = ui.add(egui::Button::new(text).right_text("   "));
+    let response = ui.add(egui::Button::new(text).right_text("   ").truncate());
     let rect = response.rect;
     let center = egui::pos2(rect.right() - 10.0, rect.center().y);
     let size = 3.5;
@@ -510,10 +517,12 @@ impl SftpView {
             )
             .to_string(),
         };
-        if dropdown(ui, RichText::new(text).strong())
-            .on_hover_text(hint)
-            .clicked()
-        {
+        // (El nombre de un servidor puede ser largo: la pestaña lo dice
+        // entero.)
+        let header = header_id(ui, Place::Left);
+        let selector =
+            chrome::header_name(ui, header, |ui| dropdown(ui, RichText::new(text).strong()));
+        if selector.on_hover_text(hint).clicked() {
             self.open_host_picker(None);
         }
     }

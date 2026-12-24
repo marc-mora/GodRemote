@@ -4095,6 +4095,7 @@ impl App {
         ui.push_id(tab_id, |ui| match &mut tab.kind {
             TabKind::Terminal(term) => {
                 ui.horizontal(|ui| {
+                    let header = ui.make_persistent_id("header");
                     match &term.state {
                         ConnState::Connecting => {
                             ui.spinner();
@@ -4145,7 +4146,9 @@ impl App {
                     }
                     if let Some(s) = &tab.session {
                         // (Con el modo presentación, tapado: `crate::mask`.)
-                        ui.weak(crate::mask::target(&s.target()).into_owned());
+                        let target = crate::mask::target(&s.target()).into_owned();
+                        let target = egui::Label::new(RichText::new(target).weak()).truncate();
+                        chrome::header_name(ui, header, |ui| ui.add(target));
                         detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
@@ -4210,6 +4213,7 @@ impl App {
                         }
                     }
                     broadcast_button(ui, &mut self.broadcast, &terminals, tab_id);
+                    let start = ui.next_widget_position().x;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let now = ui.input(|i| i.time);
                         if ui
@@ -4318,6 +4322,7 @@ impl App {
                             &mut notice,
                             &mut self.term_tools,
                         );
+                        chrome::header_room(ui, header, start);
                     });
                 });
                 // Lo que se esté subiendo a este equipo por haberlo soltado

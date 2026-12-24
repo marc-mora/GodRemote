@@ -2179,6 +2179,7 @@ impl SftpView {
             .cloned();
 
         ui.horizontal(|ui| {
+            let header = panes::header_id(ui, place);
             if right {
                 if self.host.is_empty() {
                     ui.strong(tr("Servidor remoto"));
@@ -2186,7 +2187,9 @@ impl SftpView {
                     // (El nombre del servidor y su destino, tapados con el
                     // modo presentación; los ficheros, no: véase
                     // `crate::mask`.)
-                    ui.strong(format!("🖧 {}", crate::mask::names(&self.host)))
+                    let host = RichText::new(format!("🖧 {}", crate::mask::names(&self.host)));
+                    let host = egui::Label::new(host.strong()).truncate();
+                    crate::ui::chrome::header_name(ui, header, |ui| ui.add(host))
                         .on_hover_text(crate::mask::target(&self.host_detail).into_owned());
                 }
             } else {
@@ -2196,6 +2199,7 @@ impl SftpView {
                 ui.spinner();
             }
             sudo::badge(ui, sudo_state);
+            let start = ui.next_widget_position().x;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
@@ -2226,6 +2230,7 @@ impl SftpView {
                     ui.add_enabled(false, egui::Button::new(tr("Comparar…")))
                         .on_disabled_hover_text(why);
                 }
+                crate::ui::chrome::header_room(ui, header, start);
             });
         });
         ui.horizontal(|ui| {
