@@ -240,6 +240,10 @@ name = "startup"
 path = "../tests/startup.rs"
 
 [[test]]
+name = "main_window"
+path = "../tests/main_window.rs"
+
+[[test]]
 name = "inventory"
 path = "../tests/inventory.rs"
 
