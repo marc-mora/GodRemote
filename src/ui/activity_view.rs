@@ -37,9 +37,10 @@ enum Action {
 /// donde ir.
 fn goto_label(source: Source) -> Option<&'static str> {
     Some(match source {
-        Source::Transfer { .. } | Source::Dropped { .. } | Source::Follow { .. } => {
-            mark!("Ir a su pestaña")
-        }
+        Source::Transfer { .. }
+        | Source::Dropped { .. }
+        | Source::Follow { .. }
+        | Source::ConnectAll(_) => mark!("Ir a su pestaña"),
         Source::Tunnel(_) | Source::Browser(_) => mark!("Abrir el gestor de túneles"),
         Source::Watch(_) => mark!("Abrir los ficheros vigilados"),
         Source::Copy(_) => mark!("Abrir las copias programadas"),
@@ -61,6 +62,7 @@ fn stop_label(source: Source) -> &'static str {
         Source::Copy(_) => mark!("Cancelar esta pasada"),
         Source::Checks => mark!("Dejar de vigilar"),
         Source::Fleet => mark!("Interrumpir lo que quede"),
+        Source::ConnectAll(_) => super::connect_all_view::STOP_HINT,
         Source::Broadcast => mark!("Apagar la difusión"),
         Source::Update => mark!("Dejar de descargarla"),
         Source::Watch(_) => mark!("Pararlo"),
@@ -171,6 +173,15 @@ impl ActivityWindow {
     }
 }
 
+/// Lo que se cuenta en una fila, tapado con el modo presentación. En una
+/// tanda de «Conectar con todos» son los nombres de sus equipos.
+fn masked(source: Source, text: &str) -> std::borrow::Cow<'_, str> {
+    match source {
+        Source::ConnectAll(_) => crate::mask::names(text),
+        _ => crate::mask::message(text),
+    }
+}
+
 /// Una fila: lo que es y cómo va, con lo que se puede hacer con ella.
 fn row_ui(ui: &mut egui::Ui, entry: &Entry, now: Instant, actions: &mut Vec<Action>) {
     let item = &entry.item;
@@ -245,20 +256,23 @@ fn row_ui(ui: &mut egui::Ui, entry: &Entry, now: Instant, actions: &mut Vec<Acti
         match &item.how {
             How::Running if !item.detail.is_empty() => {
                 ui.add(
-                    egui::Label::new(RichText::new(crate::mask::message(&item.detail)).weak())
-                        .truncate(),
+                    egui::Label::new(RichText::new(masked(source, &item.detail)).weak()).truncate(),
                 );
             }
             How::Running => {}
             How::Done => {
-                ui.colored_label(ui.visuals().weak_text_color(), tr("Ha terminado"));
+                let text = match item.detail.as_str() {
+                    "" => tr("Ha terminado").into(),
+                    how => masked(source, how),
+                };
+                ui.colored_label(ui.visuals().weak_text_color(), text);
             }
             How::Failed(why) => {
                 ui.add(
                     egui::Label::new(
                         RichText::new(trf!(
                             "Falló: {motivo}",
-                            motivo = crate::mask::message(why).into_owned()
+                            motivo = masked(source, why).into_owned()
                         ))
                         .color(error_color()),
                     )
@@ -390,6 +404,7 @@ impl App {
                     run.cancel();
                 }
             }
+            Source::ConnectAll(_) => self.stop_connect_all(),
             Source::Broadcast => self.broadcast.enabled = false,
             Source::Update => self.stop_update(),
             // Una mirada a un fichero vigilado dura un momento y no se
@@ -415,6 +430,7 @@ impl App {
             Source::Watch(_) => self.open_watched(),
             Source::Copy(_) => self.open_copy_tasks(),
             Source::Checks => self.show_dashboard(),
+            Source::ConnectAll(number) => self.show_connect_all(number),
             Source::Update => self.show_update(),
             Source::Fleet | Source::Broadcast => {}
         }
@@ -447,6 +463,7 @@ impl App {
         self.file_items(&mut items);
         self.scheduled_items(&mut items);
         self.command_items(&mut items);
+        self.connect_all_items(&mut items);
         self.update_items(&mut items);
         items
     }
@@ -777,7 +794,7 @@ mod tests {
 
     #[test]
     fn the_panel_shows_what_runs_what_failed_and_how_it_goes() {
-        let h = Harness::new(registry());
+        let h = crate::mask::plain_mode(|| Harness::new(registry()));
         assert!(h.sees("⏱ Actividad"));
         // Lo que corre, lo que falló y su cuenta.
         assert!(h.sees("2 cosas en marcha") && h.sees("1 ha fallado"));
@@ -846,6 +863,54 @@ mod tests {
         assert!(h.sees("Nada en marcha ahora mismo") && h.sees("No hay nada que contar."));
         h.click("Solo lo que corre");
         assert!(h.sees("No hay nada que contar."));
+    }
+
+    /// Una tanda de «Conectar con todos»: se para, lleva a sus pestañas, y
+    /// los nombres de sus equipos se tapan aunque parezcan una palabra.
+    #[test]
+    fn a_batch_of_connections_stops_leads_to_its_tabs_and_hides_its_names() {
+        let batch = Source::ConnectAll(2);
+        let row = || Item::new(batch, "8 equipos de «Clientes»").steps(5, 8);
+        let registry = |item: Item| {
+            let mut registry = Registry::default();
+            registry.update(vec![item], Instant::now());
+            registry
+        };
+        crate::mask::plain_mode(|| {
+            let running = row().detail("Conectando: Proxmox, web-01").stoppable();
+            let mut h = Harness::new(registry(running));
+            assert!(h.sees("Conectar con todos") && h.sees("5 / 8"));
+            assert!(h.sees("Conectando: Proxmox, web-01"));
+            h.click("⏹ Parar");
+            h.click("➡ Ir");
+            assert!(matches!(
+                h.actions[..],
+                [Action::Stop(a), Action::Go(b)] if a == batch && b == batch
+            ));
+            let h = Harness::new(registry(row().failed("Proxmox, web-01 y 1 más")));
+            assert!(h.sees("Falló: Proxmox, web-01 y 1 más"));
+            // Parada a medias no es lo mismo que terminada.
+            let h = Harness::new(registry(row().detail("Parado").done()));
+            assert!(h.sees("Parado") && !h.sees("Ha terminado"));
+        });
+        crate::mask::presenting(|| {
+            use crate::mask::Kind;
+            crate::mask::learn(&[
+                (Kind::Host, "Proxmox".into()),
+                (Kind::Folder, "Clientes".into()),
+            ]);
+            for item in [
+                row().detail("Conectando: Proxmox"),
+                row().failed("Proxmox (sin respuesta)"),
+            ] {
+                let h = Harness::new(registry(item));
+                assert!(
+                    !h.sees("Proxmox") && !h.sees("Clientes"),
+                    "{:?}",
+                    h.all_texts()
+                );
+            }
+        });
     }
 
     /// La costura con el modo presentación (véase [`crate::mask`]): esta

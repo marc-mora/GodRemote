@@ -9,6 +9,7 @@ pub mod browser_view;
 pub mod cast_view;
 mod changed_key_view;
 pub(crate) mod chrome;
+mod connect_all_view;
 mod containers_view;
 pub mod copy_tasks_view;
 mod crash_view;
@@ -339,6 +340,9 @@ enum TreeAction {
     RenameFolder(Uuid),
     /// Ejecutar una orden en los equipos de una carpeta.
     RunOnFolder(Uuid),
+    /// Conectar con todos los equipos de una carpeta (véase
+    /// `connect_all_view`).
+    ConnectAll(Uuid),
     /// Abrir el panel de estado de los equipos de una carpeta.
     Dashboard(Uuid),
     /// Abrir los contenedores de un equipo SSH.
@@ -365,6 +369,22 @@ struct RdpPrompt {
     password: String,
     save: bool,
     focused: bool,
+}
+
+impl RdpPrompt {
+    /// La casilla de guardar la contraseña. No se ofrece con la de una
+    /// conexión temporal ni con la de una credencial, que no se guardan
+    /// desde aquí.
+    fn save_row(&mut self, ui: &mut egui::Ui, vault_open: bool) {
+        if !self.session.can_save_secrets() {
+            return;
+        }
+        if vault_open {
+            ui.checkbox(&mut self.save, tr("Guardar en el baúl cifrado"));
+        } else {
+            ui.weak(tr("Baúl bloqueado: no se guardará."));
+        }
+    }
 }
 
 pub struct App {
@@ -535,6 +555,9 @@ pub struct App {
     /// Navegadores tunelizados abiertos, por equipo (véase
     /// [`crate::browser`]).
     browsers: HashMap<Uuid, browser_view::BrowserRun>,
+    /// Perfiles de navegador de conexiones temporales ya cerradas que se
+    /// están borrando (véase [`crate::browser::discard`]).
+    discarding: Vec<std::thread::JoinHandle<()>>,
     /// Avisos del sistema operativo: lo que hay que recordar entre
     /// fotogramas (véase `system_notice_view`).
     os_notices: system_notice_view::NoticesUi,
@@ -545,6 +568,8 @@ pub struct App {
     /// `activity_view`).
     activity: crate::activity::Registry,
     activity_window: Option<activity_view::ActivityWindow>,
+    /// «Conectar con todos»: su lista y la tanda en marcha.
+    connect_all: connect_all_view::ConnectAllUi,
     /// Las novedades de la versión que aún no han salido (véase
     /// `whats_new_view`).
     whats_new: whats_new_view::WhatsNewUi,
@@ -823,10 +848,12 @@ impl App {
             main_window: main_window::MainWindow::open(cc),
             detach: Default::default(),
             browsers: HashMap::new(),
+            discarding: vec![],
             os_notices: Default::default(),
             crashes: Default::default(),
             activity: Default::default(),
             activity_window: None,
+            connect_all: Default::default(),
             whats_new,
         }
     }
@@ -848,7 +875,14 @@ impl App {
     }
 
     fn creds_for(&self, session: &Session) -> Credentials {
-        let mut creds = match &self.vault {
+        Self::creds_with(session, self.vault.as_ref())
+    }
+
+    /// Los secretos con los que se conecta una sesión, sea cual sea su
+    /// protocolo: los del baúl, si está abierto, y los que lleva consigo una
+    /// conexión temporal, que mandan.
+    fn creds_with(session: &Session, vault: Option<&Vault>) -> Credentials {
+        let mut creds = match vault {
             Some(v) => {
                 let mut creds = Credentials {
                     password: v.get(&session.password_key()).map(str::to_string),
@@ -884,6 +918,9 @@ impl App {
                 if !value.is_empty() {
                     *field = Some(value.clone());
                 }
+            }
+            if secrets.totp.is_some() {
+                creds.totp = secrets.totp.clone();
             }
         }
         creds
@@ -1671,10 +1708,7 @@ impl App {
 
     /// Crea la vista de un escritorio remoto integrado (RDP o VNC).
     fn new_desktop(&self, session: &Session) -> Result<DesktopView, String> {
-        let password = self
-            .vault
-            .as_ref()
-            .and_then(|v| v.get(&session.password_key()).map(str::to_string));
+        let password = self.creds_for(session).password;
         let via = self.route_for(session)?;
         let algorithms = Notes::default();
         let prompter = self.asker().noting(&algorithms);
@@ -1729,18 +1763,15 @@ impl App {
         if (session.keepass.is_some() || session.bitwarden.is_some()) && !cfg!(windows) {
             return self.open_rdp_keepass(session);
         }
-        let stored = self
-            .vault
-            .as_ref()
-            .and_then(|v| v.get(&session.password_key()).map(str::to_string));
-        if stored.is_some() || cfg!(windows) {
+        let known = self.creds_for(&session).password;
+        if known.is_some() || cfg!(windows) {
             // En Windows, mstsc gestiona él mismo las credenciales.
-            self.launch_rdp(&session, stored.as_deref());
+            self.launch_rdp(&session, known.as_deref());
         } else {
             self.rdp_prompt = Some(RdpPrompt {
-                session,
                 password: String::new(),
-                save: self.vault.is_some(),
+                save: self.vault.is_some() && session.can_save_secrets(),
+                session,
                 focused: false,
             });
         }
@@ -1749,6 +1780,7 @@ impl App {
     fn launch_rdp(&mut self, session: &Session, password: Option<&str>) {
         match crate::rdp::launch(session, password) {
             Ok((mut child, log)) => {
+                self.connect_all.launched(session.id, None);
                 self.notify(
                     trf!(
                         "Cliente RDP lanzado para {name}",
@@ -1757,6 +1789,7 @@ impl App {
                     false,
                 );
                 let name = session.display_name();
+                let temporary = session.temporary.then_some(session.id);
                 let tx = self.notice_tx.clone();
                 let waker = self.waker.clone();
                 std::thread::spawn(move || {
@@ -1771,11 +1804,18 @@ impl App {
                     } else {
                         trf!("Sesión RDP «{name}» finalizada", name)
                     };
+                    if let Some(id) = temporary {
+                        crate::rdp::remove_files(id);
+                    }
                     let _ = tx.send((msg, failed));
                     waker();
                 });
             }
-            Err(e) => self.notify(format!("{e:#}"), true),
+            Err(e) => {
+                self.connect_all
+                    .launched(session.id, Some(format!("{e:#}")));
+                self.notify(format!("{e:#}"), true)
+            }
         }
     }
 
@@ -1942,6 +1982,9 @@ impl App {
                 }
                 TreeAction::RunOnFolder(id) => {
                     self.fleet_window = Some(FleetWindow::new(Some(id)));
+                }
+                TreeAction::ConnectAll(id) => {
+                    self.open_connect_all(crate::connect_all::Source::Folder(id));
                 }
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
                 TreeAction::Containers(id) => self.open_containers(id),
@@ -3473,6 +3516,7 @@ impl App {
         // túnel. (No se deja a lo que haga la librería de ventanas al
         // terminar: la ventana del navegador es un programa aparte.)
         if leaving {
+            self.discard_temporary_browsers();
             self.browsers.clear();
         }
         if self.pending_quit.is_none() {
@@ -3557,7 +3601,9 @@ impl App {
         self.split.chosen.remove(&closed.id);
         // Lo que se estuviera subiendo a este equipo se corta con ella.
         self.uploads.forget(closed.id);
-        // El navegador que salió de esta pestaña se cierra con ella.
+        // El navegador que salió de esta pestaña se cierra con ella (y el
+        // de una conexión temporal se va del todo).
+        self.discard_browser_of(&closed);
         self.close_browsers_of_tab(closed.id);
         if self
             .tab_rename
@@ -4712,6 +4758,7 @@ impl App {
         };
         let path = crate::paths::vault_file();
         let mut close = false;
+        let mut stop = false;
         let mut opened: Option<Vault> = None;
         let mut changed = false;
         egui::Modal::new(egui::Id::unique("vault_dialog")).show(ctx, |ui| {
@@ -4865,6 +4912,7 @@ impl App {
                     });
                 }
             }
+            stop = self.connect_all.prompt_row(ui);
         });
         if let Some(v) = opened {
             self.vault = Some(v);
@@ -4873,8 +4921,11 @@ impl App {
         } else if changed {
             self.vault_dialog = None;
             self.notify(tr("Contraseña maestra cambiada"), false);
-        } else if close {
+        } else if close || stop {
             self.vault_dialog = None;
+        }
+        if stop {
+            self.stop_connect_all();
         }
     }
 
@@ -4883,9 +4934,13 @@ impl App {
             self.prompts.pop_front();
         }
         if let Some(ActivePrompt::ChangedKey(question)) = self.prompts.front_mut() {
-            if question.show(ctx) {
+            let mut stop = false;
+            if question.show(ctx, |ui| stop = self.connect_all.prompt_row(ui)) {
                 self.prompts.pop_front();
                 self.focus_active_terminal();
+            }
+            if stop {
+                self.stop_connect_all();
             }
             return;
         }
@@ -4894,6 +4949,7 @@ impl App {
             return;
         };
         let mut done = false;
+        let mut stop = false;
         egui::Modal::new(egui::Id::unique("ssh_prompt")).show(ctx, |ui| {
             ui.set_width(460.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -5004,10 +5060,14 @@ impl App {
                     });
                 }
             }
+            stop = self.connect_all.prompt_row(ui);
         });
         if done {
             self.prompts.pop_front();
             self.focus_active_terminal();
+        }
+        if stop {
+            self.stop_connect_all();
         }
     }
 
@@ -5090,6 +5150,7 @@ impl App {
         };
         let mut close = false;
         let mut launch = false;
+        let mut stop = false;
         egui::Modal::new(egui::Id::unique("rdp_prompt")).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading(tr("Escritorio remoto"));
@@ -5111,11 +5172,7 @@ impl App {
                 resp.request_focus();
                 prompt.focused = true;
             }
-            if vault_open {
-                ui.checkbox(&mut prompt.save, tr("Guardar en el baúl cifrado"));
-            } else {
-                ui.weak(tr("Baúl bloqueado: no se guardará."));
-            }
+            prompt.save_row(ui, vault_open);
             ui.weak(trf!(
                 "Cliente: {client}",
                 client = crate::rdp::client_description()
@@ -5136,14 +5193,16 @@ impl App {
                     close = true;
                 }
             });
+            stop = self.connect_all.prompt_row(ui);
         });
-        if launch {
+        if stop {
+            self.stop_connect_all();
+        } else if launch {
             if let Some(prompt) = self.rdp_prompt.take() {
                 // Solo se guarda si la sesión pertenece al árbol.
-                // (Ni en una credencial guardada: esa se cambia en el baúl.)
                 if prompt.save
                     && vault_open
-                    && prompt.session.credential.is_none()
+                    && prompt.session.can_save_secrets()
                     && self.tree.session(prompt.session.id).is_some()
                 {
                     self.store_secrets(vec![(
@@ -5470,6 +5529,7 @@ fn tree_ui(
                         ui.close();
                     }
                     tree_look_view::color_menu(ui, f.id, f.defaults.color, actions);
+                    connect_all_view::folder_entry(ui, f, actions);
                     if ui
                         .button(tr("▶ Ejecutar una orden en sus equipos…"))
                         .on_hover_text(tr(
@@ -5723,6 +5783,7 @@ impl eframe::App for App {
         self.sync_sftp_views();
         self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
+        self.connect_all_tick(ui.ctx());
         self.workspaces_tick();
         self.sync_saved_tabs();
         self.whats_new_tick();
@@ -5798,6 +5859,11 @@ impl eframe::App for App {
                 }
                 EditorResult::Open => {}
                 EditorResult::Cancelled => self.editor = None,
+                // Sin guardar nada: ni se toca el árbol ni lo elegido en él.
+                EditorResult::ConnectTemporary(session) => {
+                    self.editor = None;
+                    self.connect(*session, None);
+                }
                 EditorResult::Saved { connect } => {
                     let saved = editor.session.clone();
                     self.selected = Some(saved.id);
@@ -5996,6 +6062,7 @@ impl eframe::App for App {
         self.term_tools_windows(&ctx);
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);
+        self.connect_all_ui(&ctx);
         self.dashboard_ui(&ctx);
         self.copy_tasks_ui(&ctx);
         self.net_profiles_ui(&ctx);
@@ -6184,7 +6251,97 @@ fn wants_server_bar(config: &crate::monitor::ServerBar, session: &Session) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::{rdp_error_summary, reconnect_delay, split_grid, worth_retrying};
+    use super::{
+        App, Protocol, RdpPrompt, Session, Uuid, Vault, rdp_error_summary, reconnect_delay,
+        split_grid, worth_retrying,
+    };
+    use crate::temporary::Secrets;
+    use crate::totp::Totp;
+
+    /// RDP, VNC, FTP y SSH conectan con lo que se escribió en la ficha de una
+    /// conexión temporal, aunque el baúl esté bloqueado o tenga otra cosa.
+    #[test]
+    fn a_temporary_connection_uses_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = Vault::create(&dir.path().join("vault.json"), "maestra").unwrap();
+        let totp = Totp::parse("JBSWY3DPEHPK3PXP").unwrap();
+        let mut secrets = Secrets::default();
+        secrets.password = "la escrita".into();
+        secrets.totp = Some(totp.clone());
+        for protocol in [
+            Protocol::Rdp,
+            Protocol::Vnc,
+            Protocol::Ftp,
+            Protocol::Ssh,
+            Protocol::Sftp,
+        ] {
+            let mut session = Session {
+                protocol,
+                temporary: true,
+                secrets: secrets.clone().held(),
+                ..Default::default()
+            };
+            let creds = App::creds_with(&session, None);
+            assert_eq!(
+                creds.password.as_deref(),
+                Some("la escrita"),
+                "{protocol:?}"
+            );
+            assert_eq!(creds.totp.map(|t| t.code_at(59)), Some(totp.code_at(59)));
+            vault.set(&session.password_key(), "la del baúl").unwrap();
+            let creds = App::creds_with(&session, Some(&vault));
+            assert_eq!(
+                creds.password.as_deref(),
+                Some("la escrita"),
+                "{protocol:?}"
+            );
+            // Sin nada escrito vale la del baúl (la de su carpeta), y con el
+            // baúl bloqueado se pregunta.
+            session.secrets = None;
+            let creds = App::creds_with(&session, Some(&vault));
+            assert_eq!(creds.password.as_deref(), Some("la del baúl"));
+            assert_eq!(App::creds_with(&session, None).password, None);
+        }
+    }
+
+    /// La ventana que pide la contraseña del cliente RDP externo solo ofrece
+    /// guardarla si se puede guardar.
+    #[test]
+    fn the_rdp_password_window_offers_saving_only_when_it_can() {
+        let texts = |session: Session, vault_open: bool| -> Vec<String> {
+            let mut prompt = RdpPrompt {
+                session,
+                password: String::new(),
+                save: vault_open,
+                focused: true,
+            };
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| prompt.save_row(ui, vault_open));
+            output.textures_delta.clear();
+            let mut texts = vec![];
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push(text.galley.text().to_string());
+                }
+            }
+            texts
+        };
+        let saved = Session::default();
+        assert_eq!(texts(saved.clone(), true), ["Guardar en el baúl cifrado"]);
+        assert_eq!(texts(saved, false), ["Baúl bloqueado: no se guardará."]);
+        let temporary = Session {
+            temporary: true,
+            ..Default::default()
+        };
+        let credential = Session {
+            credential: Some(Uuid::new_v4()),
+            ..Default::default()
+        };
+        for session in [temporary, credential] {
+            assert!(texts(session.clone(), true).is_empty());
+            assert!(texts(session, false).is_empty());
+        }
+    }
 
     #[test]
     fn split_view_grid() {

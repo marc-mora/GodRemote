@@ -367,6 +367,25 @@ impl tokio::io::AsyncWrite for NetStream {
     }
 }
 
+/// Se cumple si la pestaña que ha pedido una conexión se cierra antes de que
+/// esté lista (`ready`). Quien la abre la deja entonces a medias: con ella se
+/// va la pregunta que estuviera haciendo, que ya no espera nadie. `tab` es el
+/// canal por el que manda la pestaña. (Los terminales y RDP leen ese canal
+/// mientras conectan y no lo necesitan.)
+pub(crate) async fn closed_before_ready<C>(
+    tab: mpsc::WeakUnboundedSender<C>,
+    ready: Arc<std::sync::atomic::AtomicBool>,
+) {
+    while !ready.load(std::sync::atomic::Ordering::Relaxed) {
+        if tab.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Ya está lista: si se cierra, acaba ella sola y en orden.
+    std::future::pending().await
+}
+
 /// Camino hasta un equipo que no habla SSH (RDP, VNC, Telnet): directo o a
 /// través de una cadena de saltos SSH que se mantiene abierta mientras viva.
 pub struct Route {

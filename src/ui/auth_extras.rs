@@ -227,6 +227,18 @@ pub struct TotpField {
     was_valid: bool,
 }
 
+/// Para qué vale el secreto que se escribe en la ficha.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TotpUse {
+    /// Se guarda en el baúl: la ficha de un equipo que ya existe.
+    Saved,
+    /// Se guarda o, si se conecta sin guardar el equipo, vale una vez: la
+    /// ficha de un equipo nuevo.
+    SavedOrOnce,
+    /// Vale solo para esta conexión, que no se guarda.
+    Once,
+}
+
 /// El código que vale ahora, lo que le queda y un botón para copiarlo.
 fn code_line(ui: &mut egui::Ui, label: &str, totp: &Totp) {
     let code = totp.code();
@@ -264,7 +276,8 @@ fn code_line(ui: &mut egui::Ui, label: &str, totp: &Totp) {
 
 impl TotpField {
     /// Dibuja el campo. `key` es la entrada del baúl con el secreto del
-    /// equipo y `autofill`, su opción de rellenar el código al conectar.
+    /// equipo, `autofill`, su opción de rellenar el código al conectar, y
+    /// `usage`, para qué vale lo que se escriba.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -272,6 +285,7 @@ impl TotpField {
         key: &str,
         autofill: &mut bool,
         width: f32,
+        usage: TotpUse,
     ) {
         ui.vertical(|ui| {
             let stored = vault
@@ -289,11 +303,18 @@ impl TotpField {
                     .hint_text(hint)
                     .desired_width(width),
             )
-            .on_hover_text(tr(
-                "El secreto que da el servidor al activar la verificación en dos pasos: el \
-                 texto que acompaña al código QR, o la dirección otpauth:// que este contiene. \
-                 Se guarda cifrado en el baúl, nunca en claro",
-            ));
+            .on_hover_text(match usage {
+                TotpUse::Once => tr(
+                    "El secreto que da el servidor al activar la verificación en dos pasos: el \
+                     texto que acompaña al código QR, o la dirección otpauth:// que este \
+                     contiene. No se guarda en ningún sitio",
+                ),
+                _ => tr(
+                    "El secreto que da el servidor al activar la verificación en dos pasos: el \
+                     texto que acompaña al código QR, o la dirección otpauth:// que este contiene. \
+                     Se guarda cifrado en el baúl, nunca en claro",
+                ),
+            });
             let typed = (!self.input.trim().is_empty()).then(|| Totp::parse(&self.input));
             let valid = matches!(typed, Some(Ok(_)));
             // Al escribir un secreto válido se activa el relleno automático
@@ -316,11 +337,28 @@ impl TotpField {
                     }
                 }
             }
-            if vault.is_none() {
-                ui.weak(tr(
-                    "Baúl bloqueado: el secreto TOTP no se puede guardar ni usar.",
-                ));
-            } else if valid || keeps_stored {
+            match usage {
+                TotpUse::Once if typed.is_some() => {
+                    ui.weak(tr(
+                        "Vale solo para esta conexión: se olvida al cerrar la pestaña.",
+                    ));
+                }
+                TotpUse::SavedOrOnce if vault.is_none() => {
+                    ui.weak(tr(
+                        "Baúl bloqueado: no se podrá guardar (sí sirve para una conexión temporal).",
+                    ));
+                }
+                TotpUse::Saved if vault.is_none() => {
+                    ui.weak(tr(
+                        "Baúl bloqueado: el secreto TOTP no se puede guardar ni usar.",
+                    ));
+                }
+                _ => {}
+            }
+            // (Con el baúl bloqueado solo sirve de algo si no hay que
+            // guardarlo.)
+            let usable = vault.is_some() || usage != TotpUse::Saved;
+            if usable && (valid || keeps_stored) {
                 ui.checkbox(autofill, tr("Rellenar el código solo al conectar"))
                     .on_hover_text(tr(
                         "Cuando el servidor pida un código de verificación (por \
@@ -332,6 +370,16 @@ impl TotpField {
                 ui.checkbox(&mut self.forget, tr("Olvidar el secreto TOTP guardado"));
             }
         });
+    }
+
+    /// El secreto escrito, si hay alguno: para una conexión que no lo
+    /// guarda en el baúl. Un error si no es un secreto.
+    pub fn typed(&self) -> Result<Option<Totp>, String> {
+        if self.input.trim().is_empty() {
+            return Ok(None);
+        }
+        let totp = Totp::parse(&self.input).map_err(|e| format!("{e:#}"))?;
+        Ok(Some(totp))
     }
 
     /// Lleva al baúl lo que haya cambiado y deja coherente la opción del
@@ -357,8 +405,7 @@ impl TotpField {
             }
             return Ok(());
         }
-        if !self.input.trim().is_empty() {
-            let totp = Totp::parse(&self.input).map_err(|e| format!("{e:#}"))?;
+        if let Some(totp) = self.typed()? {
             let Some(vault) = vault.as_deref_mut() else {
                 return Err(tr(
                     "Desbloquea el baúl para guardar el secreto TOTP: no se guarda en claro",
@@ -570,5 +617,65 @@ mod tests {
         field.input.clear();
         field.commit(&mut session, Some(&mut vault)).unwrap();
         assert!(!vault.contains(&key) && !session.totp_autofill);
+    }
+
+    /// Los textos que pinta el campo con el baúl bloqueado.
+    fn painted(input: &str, usage: TotpUse) -> Vec<String> {
+        let mut field = TotpField {
+            input: input.into(),
+            ..Default::default()
+        };
+        let mut autofill = false;
+        let ctx = egui::Context::default();
+        let mut texts = vec![];
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                field.ui(ui, None, "clave", &mut autofill, 320.0, usage);
+            });
+            output.textures_delta.clear();
+            texts.clear();
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push(text.galley.text().to_string());
+                }
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn a_typed_secret_is_good_for_a_connection_that_is_not_saved() {
+        // Sin baúl: se entrega lo escrito, sin guardarlo en ningún sitio.
+        let mut field = TotpField::default();
+        assert!(field.typed().unwrap().is_none());
+        field.input = " GEZD GNBV GY3T QOJQ ".into();
+        assert_eq!(
+            field.typed().unwrap().map(|t| t.code_at(59)),
+            Some(Totp::parse("GEZDGNBVGY3TQOJQ").unwrap().code_at(59))
+        );
+        field.input = "esto no es base32!".into();
+        assert!(field.typed().is_err());
+
+        // Y la ficha deja usarlo: solo la de un equipo guardado necesita el
+        // baúl abierto.
+        let autofill = "Rellenar el código solo al conectar";
+        let secret = "GEZDGNBVGY3TQOJQ";
+        let sees = |texts: &[String], what: &str| texts.iter().any(|t| t.contains(what));
+        for usage in [TotpUse::Once, TotpUse::SavedOrOnce] {
+            let texts = painted(secret, usage);
+            assert!(sees(&texts, autofill), "{texts:?}");
+            assert!(!sees(&texts, "no se puede guardar ni usar"), "{texts:?}");
+        }
+        assert!(sees(
+            &painted(secret, TotpUse::SavedOrOnce),
+            "sí sirve para una conexión temporal"
+        ));
+        assert!(sees(
+            &painted(secret, TotpUse::Once),
+            "se olvida al cerrar la pestaña"
+        ));
+        let texts = painted(secret, TotpUse::Saved);
+        assert!(!sees(&texts, autofill), "{texts:?}");
+        assert!(sees(&texts, "no se puede guardar ni usar"), "{texts:?}");
     }
 }

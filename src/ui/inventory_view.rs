@@ -869,6 +869,7 @@ pub(super) fn folder_menu(
         ui.weak(trf!("Grupo de la carpeta de inventario «{name}»", name));
         ui.separator();
     }
+    super::connect_all_view::folder_entry(ui, folder, actions);
     if ui
         .button(tr("▶ Ejecutar una orden en sus equipos…"))
         .on_hover_text(tr(

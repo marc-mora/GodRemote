@@ -119,6 +119,19 @@ impl Drop for TermTools {
     }
 }
 
+/// `true` si un disparador con ese ámbito vale para una pestaña. Una
+/// conexión temporal no está en el árbol: le valen los de la carpeta con
+/// cuyos ajustes se abrió, como a los equipos que están en ella.
+fn trigger_applies(scope: &Scope, session: Option<&Session>, tree: &Tree) -> bool {
+    match scope {
+        Scope::All => true,
+        Scope::Session(id) => session.is_some_and(|s| s.id == *id),
+        Scope::Folder(id) => session
+            .map(|s| s.temporary_folder.unwrap_or(s.id))
+            .is_some_and(|place| tree.is_inside(*id, place)),
+    }
+}
+
 /// Clave del historial de órdenes de una pestaña: la de su equipo si está
 /// en el árbol, la común de los terminales locales, o ninguna (una conexión
 /// rápida, que no se guarda en ningún sitio).
@@ -354,12 +367,8 @@ impl App {
             let history_key =
                 history_key(tab.session.as_ref(), tree).filter(|key| history.records(key));
             term.set_command_capture(history_key.is_some());
-            let session = tab.session.as_ref().map(|s| s.id);
-            let fired = term.run_triggers(&rules, &|scope| match scope {
-                Scope::All => true,
-                Scope::Session(id) => session == Some(*id),
-                Scope::Folder(id) => session.is_some_and(|s| tree.is_inside(*id, s)),
-            });
+            let session = tab.session.as_ref();
+            let fired = term.run_triggers(&rules, &|scope| trigger_applies(scope, session, tree));
             for fired in fired {
                 let (text, is_error) = describe_fired(&tab.title, &fired);
                 if !watched {
@@ -857,6 +866,50 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Los disparadores de una carpeta valen para sus equipos y para las
+    /// conexiones temporales que se abren con los ajustes de ella.
+    #[test]
+    fn folder_triggers_reach_its_temporary_connections() {
+        let mut tree = Tree::default();
+        let clients = tree.add_folder(None, "Clientes");
+        let acme = tree.add_folder(Some(clients), "Acme");
+        let other = tree.add_folder(None, "Otros");
+        let host = Session::default();
+        tree.upsert_session(Some(acme), host.clone());
+        let applies =
+            |scope: Scope, session: &Session| trigger_applies(&scope, Some(session), &tree);
+        assert!(applies(Scope::Folder(acme), &host));
+
+        let temporary = Session {
+            temporary: true,
+            temporary_folder: Some(acme),
+            ..Default::default()
+        };
+        assert!(applies(Scope::Folder(acme), &temporary));
+        assert!(applies(Scope::Folder(clients), &temporary), "la de encima");
+        assert!(!applies(Scope::Folder(other), &temporary));
+        assert!(applies(Scope::All, &temporary));
+        // Los de un equipo son solo de ese equipo.
+        assert!(applies(Scope::Session(host.id), &host));
+        assert!(!applies(Scope::Session(host.id), &temporary));
+
+        // Sin carpeta (o si se ha borrado), ninguno de carpeta.
+        let loose = Session {
+            temporary: true,
+            ..Default::default()
+        };
+        let orphan = Session {
+            temporary_folder: Some(uuid::Uuid::new_v4()),
+            ..loose.clone()
+        };
+        for session in [&loose, &orphan] {
+            assert!(!applies(Scope::Folder(acme), session));
+        }
+        // Un terminal local no tiene equipo.
+        assert!(trigger_applies(&Scope::All, None, &tree));
+        assert!(!trigger_applies(&Scope::Folder(acme), None, &tree));
+    }
 
     #[test]
     fn notices_say_what_happened() {

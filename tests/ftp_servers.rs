@@ -15,6 +15,7 @@ mod common;
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -682,6 +683,28 @@ fn wrong_password_is_asked_again_and_saved() {
     let mut c = Client::spawn(env.session(), None, &[]);
     let error = c.closed().unwrap_or_default();
     assert!(error.contains("cancelada"), "{error}");
+}
+
+/// La contraseña de una conexión temporal vale mientras dura: se pregunta si
+/// falta o no vale, pero ni se ofrece guardarla ni se guarda.
+#[test]
+fn the_password_of_a_temporary_connection_is_never_saved() {
+    let Some(env) = Env::start(Mode::Explicit) else {
+        return;
+    };
+    let offers = |c: &Client| c.answers.save_offers.load(Ordering::SeqCst);
+    let mut session = env.session();
+    session.temporary = true;
+    for typed in [None, Some("equivocada")] {
+        let mut c = Client::spawn(session.clone(), typed, &[PASSWORD]);
+        c.ready();
+        assert_eq!((c.answers.secrets_asked(), offers(&c)), (1, 0), "{typed:?}");
+        assert!(c.saved.is_empty(), "{typed:?}");
+    }
+    // En un equipo guardado sí se ofrece.
+    let mut c = Client::spawn(env.session(), None, &[PASSWORD]);
+    c.ready();
+    assert_eq!((c.answers.secrets_asked(), offers(&c)), (1, 1));
 }
 
 #[test]

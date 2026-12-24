@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use russh::Disconnect;
@@ -345,6 +345,39 @@ pub fn remove_profile(session: Uuid) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lo que se insiste, como mucho, en borrar el perfil de una conexión
+/// temporal. (Al salir de GodRemote se espera por él.)
+const DISCARD_LIMIT: Duration = Duration::from_secs(4);
+const DISCARD_PAUSE: Duration = Duration::from_millis(100);
+
+/// Cierra el navegador de una conexión temporal, si seguía abierto, y borra
+/// su perfil: el equipo no está en el árbol, así que nadie lo volvería a
+/// usar, y dentro queda por dónde se ha navegado.
+///
+/// Lo hace en un hilo aparte: al matar el navegador, sus procesos tardan un
+/// momento en soltar los ficheros (en Windows no se pueden borrar mientras
+/// tanto) y alguno aún puede escribir. Se insiste hasta que la carpeta no
+/// vuelve a aparecer.
+pub fn discard(session: Uuid, running: Option<RunningBrowser>) -> std::thread::JoinHandle<()> {
+    discard_dir(profile_dir(session), running)
+}
+
+fn discard_dir(dir: PathBuf, running: Option<RunningBrowser>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let limit = Instant::now() + DISCARD_LIMIT;
+        if let Some(running) = running {
+            running.close(limit);
+        }
+        loop {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::thread::sleep(DISCARD_PAUSE);
+            if !dir.exists() || Instant::now() >= limit {
+                return;
+            }
+        }
+    })
+}
+
 /// Cuántos equipos tienen perfil guardado.
 pub fn profile_count() -> usize {
     std::fs::read_dir(profiles_dir())
@@ -653,6 +686,19 @@ impl RunningBrowser {
             let _ = stop.send(());
         }
         kill(&self.child);
+    }
+
+    /// Lo cierra y espera, hasta `limit`, a que acabe su tarea: a partir de
+    /// ahí ya no puede lanzar el navegador ni tocar su perfil.
+    fn close(mut self, limit: Instant) {
+        self.stop();
+        loop {
+            let left = limit.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(left) {
+                Ok(Event::Closed(_)) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
     }
 
     /// Abriéndose o abierto.
@@ -1006,6 +1052,75 @@ mod tests {
         assert!(!is_open(b));
         set_open(vec![]);
         assert!(!is_open(a));
+    }
+
+    /// Un perfil con algo dentro y un «navegador» que no para de escribir en
+    /// él (y que lo vuelve a crear si se lo quitan).
+    #[cfg(unix)]
+    fn busy_browser(profile: &Path) -> Child {
+        Command::new("sh")
+            .arg("-c")
+            .arg("while :; do mkdir -p \"$0/Default\"; echo x > \"$0/Default/Cookies\"; done")
+            .arg(profile)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// El perfil de una conexión temporal se borra entero, y no antes de que
+    /// su navegador haya dejado de escribir en él.
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_profile_goes_with_its_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        // El navegador ya abierto, o uno que se estaba abriendo: al pararlo
+        // aún no había proceso que matar.
+        for opening in [false, true] {
+            let profile = dir.path().join(format!("perfil-{opening}"));
+            std::fs::create_dir_all(profile.join("Default")).unwrap();
+            std::fs::write(profile.join("Default/History"), "visitas").unwrap();
+            let child = Arc::new(Mutex::new((!opening).then(|| busy_browser(&profile))));
+            let (event_tx, events) = std::sync::mpsc::channel();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let task = std::thread::spawn({
+                let profile = profile.clone();
+                move || {
+                    let _ = stopped.blocking_recv();
+                    if opening {
+                        std::thread::sleep(Duration::from_millis(300));
+                        let mut late = busy_browser(&profile);
+                        std::thread::sleep(Duration::from_millis(100));
+                        let _ = (late.kill(), late.wait());
+                    }
+                    let _ = event_tx.send(Event::Closed(None));
+                }
+            });
+            let running = RunningBrowser {
+                events,
+                stop: Some(stop),
+                child: child.clone(),
+                state: BrowserState::Open(1080),
+                secrets_to_save: vec![],
+            };
+            discard_dir(profile.clone(), Some(running)).join().unwrap();
+            task.join().unwrap();
+            assert!(child.lock().unwrap().is_none(), "sigue en marcha");
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!profile.exists(), "abriéndose: {opening}");
+        }
+    }
+
+    /// Sin navegador abierto (se cerró antes que la pestaña), solo se borra.
+    #[test]
+    fn a_temporary_profile_is_removed_without_a_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("perfil");
+        std::fs::create_dir_all(profile.join("Default")).unwrap();
+        std::fs::write(profile.join("Default/History"), "visitas").unwrap();
+        discard_dir(profile.clone(), None).join().unwrap();
+        assert!(!profile.exists());
+        // Y si no lo había, no pasa nada.
+        discard_dir(profile, None).join().unwrap();
     }
 
     #[test]

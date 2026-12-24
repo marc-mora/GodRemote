@@ -188,20 +188,9 @@ pub(super) const T: super::Table = &[
         "Details with everything a host has (authentication, jump hosts, tunnels…) that connects \
          without adding anything to the tree",
     ),
-    ("⏳ No se guarda en ningún sitio", "⏳ Not saved anywhere"),
     (
         "(ni en el árbol, ni en los recientes)",
         "(not in the tree, not in the recent list)",
-    ),
-    (
-        "La conexión vale mientras su pestaña esté abierta: al cerrarla no queda nada, ni se \
-         reabre al arrancar. Lo que escribas como contraseña se olvida al cerrarla",
-        "The connection lasts while its tab is open: when you close it nothing is left, and it is \
-         not reopened at startup. Any password you type is forgotten when you close it",
-    ),
-    (
-        "Conexión temporal: no está en el árbol y no deja rastro al cerrarla",
-        "Temporary connection: it is not in the tree and leaves no trace when closed",
     ),
     (
         "Abre la pestaña sin añadir el equipo al árbol",

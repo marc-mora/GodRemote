@@ -357,6 +357,8 @@ pub(super) enum Action {
     DeleteView(Uuid),
     /// Ejecutar una orden en los equipos de una vista.
     RunOnView(Uuid),
+    /// Conectar con todos los equipos de una vista.
+    ConnectAllOfView(Uuid),
     /// Abrir el panel de estado de los equipos de una vista.
     DashboardOfView(Uuid),
     /// Volver a abrir una conexión rápida reciente.
@@ -599,7 +601,7 @@ pub(super) fn sections(
                      carpeta que estén",
                     query = view.query
                 ))
-                .context_menu(|ui| view_menu(ui, view.id, actions));
+                .context_menu(|ui| view_menu(ui, view.id, found.len(), actions));
         }
     }
 
@@ -613,11 +615,15 @@ pub(super) fn sections(
 }
 
 /// Menú de una vista: las acciones de carpeta que tienen sentido en ella.
-fn view_menu(ui: &mut egui::Ui, id: Uuid, actions: &mut Vec<TreeAction>) {
+/// `hosts`: cuántos equipos la cumplen.
+fn view_menu(ui: &mut egui::Ui, id: Uuid, hosts: usize, actions: &mut Vec<TreeAction>) {
     let mut push = |ui: &mut egui::Ui, action: Action| {
         actions.push(TreeAction::Organizer(action));
         ui.close();
     };
+    if super::connect_all_view::menu_entry(ui, hosts) {
+        push(ui, Action::ConnectAllOfView(id));
+    }
     if ui
         .button(tr("▶ Ejecutar una orden en sus equipos…"))
         .on_hover_text(tr(
@@ -701,6 +707,11 @@ impl App {
             Action::RunOnView(id) => {
                 if let Some(view) = self.org.views.get(id) {
                     self.fleet_window = Some(super::FleetWindow::for_view(view.clone()));
+                }
+            }
+            Action::ConnectAllOfView(id) => {
+                if let Some(view) = self.org.views.get(id).cloned() {
+                    self.open_connect_all(crate::connect_all::Source::View(view));
                 }
             }
             Action::DashboardOfView(id) => {

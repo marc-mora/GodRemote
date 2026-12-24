@@ -407,6 +407,7 @@ fn the_left_pane_of_an_explorer_offers_it_for_its_own_host() {
         protocol: "SFTP",
         favorite: false,
         recent: None,
+        tags: vec![],
     };
     let mut view = explorer(false, &Notes::default());
     view.attach_left(client(true, &refused_by(&left, Remedy::Allow)), host, None);

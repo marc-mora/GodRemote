@@ -79,7 +79,7 @@ impl<S> Screen<S> {
     }
 
     pub fn settle(&mut self) {
-        for _ in 0..4 {
+        for _ in 0..8 {
             self.frame(vec![]);
         }
     }

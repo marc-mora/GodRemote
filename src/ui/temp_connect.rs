@@ -2,12 +2,15 @@
 //! (protocolo, usuario, autenticación —también una clave pegada—, puerto,
 //! saltos, proxy, tmux…) que conecta **sin añadir nada al árbol**.
 //!
-//! Se llega a ella desde la pantalla de inicio («⏳ Conexión temporal…»),
-//! desde el menú de la barra y desde la paleta de órdenes. Mientras está
-//! abierta, su pestaña se usa como cualquier otra; al cerrarla no queda
-//! nada: ni en el árbol, ni en los recientes, ni en los espacios de
+//! Se llega a ella desde la pantalla de inicio («⌛ Conexión temporal…»),
+//! desde el menú de la barra y desde la paleta de órdenes; y «Nueva sesión»
+//! tiene su propio botón para conectar así con lo que haya en la ficha (los
+//! dos preparan la sesión con [`SessionEditor::temporary_session`]).
+//! Mientras está abierta, su pestaña se usa como cualquier otra; al cerrarla
+//! no queda ni en el árbol, ni en los recientes, ni en los espacios de
 //! trabajo, ni en las pestañas que se reabren al arrancar. Lo que se escriba
-//! como contraseña vale solo para esa sesión (véase [`crate::temporary`]).
+//! como contraseña vale solo para esa sesión (véase [`crate::temporary`],
+//! que dice también qué es lo que sí queda).
 //!
 //! «Guardar en el árbol…» convierte la conexión en un equipo normal: pide
 //! carpeta y nombre y, desde ese momento, es un equipo como los demás (sus
@@ -63,9 +66,19 @@ impl TempConnect {
         }
     }
 
-    /// La ficha, tal como está, para «🩺 Probar conexión…».
-    pub(super) fn take_diagnose(&mut self) -> Option<Session> {
-        std::mem::take(&mut self.editor.diagnose).then(|| self.editor.session.clone())
+    /// La ficha, tal como está, para «🩺 Probar conexión…»: con lo escrito,
+    /// que no está en ningún otro sitio. A medias también se prueba (el
+    /// informe dice qué le falta).
+    pub(super) fn take_diagnose(&mut self, tree: &Tree) -> Option<Session> {
+        if !std::mem::take(&mut self.editor.diagnose) {
+            return None;
+        }
+        let session = self.editor.temporary_session(tree);
+        Some(session.unwrap_or_else(|_| Session {
+            temporary: true,
+            temporary_folder: self.editor.parent,
+            ..self.editor.session.clone()
+        }))
     }
 
     pub(super) fn set_embedded_rdp(&mut self, enabled: bool) {
@@ -90,12 +103,13 @@ impl TempConnect {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(warn_color(), tr("⏳ No se guarda en ningún sitio"));
+                    ui.colored_label(warn_color(), tr("⏳ No se guarda"));
                     ui.weak(tr("(ni en el árbol, ni en los recientes)"))
                         .on_hover_text(tr(
-                            "La conexión vale mientras su pestaña esté abierta: al cerrarla no \
-                             queda nada, ni se reabre al arrancar. Lo que escribas como \
-                             contraseña se olvida al cerrarla",
+                            "La conexión vale mientras su pestaña esté abierta: no se reabre al \
+                             arrancar y la contraseña que escribas se olvida al cerrarla. Sí se \
+                             guardan la clave del servidor que aceptes y, si los tienes \
+                             activados, el registro y la grabación de la sesión",
                         ));
                 });
                 ui.separator();
@@ -119,7 +133,7 @@ impl TempConnect {
                         .on_hover_text(tr("Abre la pestaña sin añadir el equipo al árbol"))
                         .clicked()
                     {
-                        match self.session_to_connect(tree) {
+                        match self.editor.temporary_session(tree) {
                             Ok(session) => result = TempResult::Connect(Box::new(session)),
                             Err(e) => self.error = Some(e),
                         }
@@ -225,20 +239,6 @@ impl TempConnect {
         outcome
     }
 
-    /// La sesión temporal lista para conectar: comprobada y con sus secretos
-    /// solo en memoria.
-    fn session_to_connect(&mut self, tree: &Tree) -> Result<Session, String> {
-        let mut session = self.editor.normalized(tree)?;
-        session.temporary = true;
-        session.secrets = self.editor.typed_secrets().held();
-        // Por si acaso: una conexión temporal no es de ninguna carpeta, así
-        // que no hereda nada de ninguna.
-        session.inherit_auth = false;
-        session.inherit_jumps = false;
-        session.secret_owner = None;
-        Ok(session)
-    }
-
     /// Guarda la conexión en el árbol: a partir de ahora es un equipo normal
     /// (y sus secretos, si los hay, pasan al baúl).
     fn save_to_tree(
@@ -263,7 +263,10 @@ impl TempConnect {
 /// Lo que se dice de la pestaña de una conexión temporal al pasar el ratón
 /// (su marca es el ⌛ que le pone `Tab::mark`).
 pub(super) fn tab_hover() -> &'static str {
-    tr("Conexión temporal: no está en el árbol y no deja rastro al cerrarla")
+    tr(
+        "Conexión temporal: no está en el árbol ni en los recientes, y la contraseña que \
+         escribiste se olvida al cerrar la pestaña",
+    )
 }
 
 impl super::App {
@@ -275,12 +278,14 @@ impl super::App {
         window.set_embedded_rdp(crate::HAS_EMBEDDED_RDP && self.settings.rdp_embedded);
         let result = window.show(ctx, &mut self.tree, &mut self.vault);
         // «🩺 Probar conexión…» con lo que haya en la ficha.
+        let tree = &self.tree;
         if let Some(session) = self
             .temp_connect
             .as_mut()
-            .and_then(super::temp_connect::TempConnect::take_diagnose)
+            .and_then(|window| window.take_diagnose(tree))
         {
-            self.open_diagnostics(session, None, None);
+            let folder = session.temporary_folder;
+            self.open_diagnostics(session, folder, None);
         }
         match result {
             TempResult::Open => {}
@@ -327,7 +332,7 @@ mod tests {
             port: 22,
             ..Default::default()
         });
-        let session = window.session_to_connect(&tree).unwrap();
+        let session = window.editor.temporary_session(&tree).unwrap();
         assert!(session.temporary);
         assert!(tree.session(session.id).is_none());
         assert!(tree.nodes.is_empty());
@@ -336,7 +341,7 @@ mod tests {
 
         // Lo que no vale, no conecta (y tampoco se guarda).
         window.editor.session.host.clear();
-        assert!(window.session_to_connect(&tree).is_err());
+        assert!(window.editor.temporary_session(&tree).is_err());
 
         // «Guardar en el árbol…» la convierte en un equipo normal.
         window.editor.session.host = "equipo".into();
@@ -354,15 +359,54 @@ mod tests {
     #[test]
     fn a_temporary_connection_never_offers_to_save_its_password() {
         let tree = Tree::default();
+        let window = TempConnect::with(Session {
+            host: "equipo".into(),
+            username: "ana".into(),
+            auth: AuthMethod::Password,
+            ..Default::default()
+        });
+        let session = window.editor.temporary_session(&tree).unwrap();
+        // Lo que se teclee al conectar no se puede guardar en el baúl.
+        assert!(!session.can_save_secrets());
+    }
+
+    #[test]
+    fn this_window_and_the_new_session_form_prepare_the_same() {
+        let session = Session {
+            name: " prueba ".into(),
+            host: " 10.0.0.9 ".into(),
+            username: "ana".into(),
+            auth: AuthMethod::Agent,
+            ..Default::default()
+        };
+        let mut form = SessionEditor::new(None);
+        form.session = session.clone();
+        let window = TempConnect::with(session);
+        let tree = Tree::default();
+        let prepared = form.temporary_session(&tree).unwrap();
+        assert_eq!(prepared, window.editor.temporary_session(&tree).unwrap());
+        assert_eq!(prepared.host, "10.0.0.9");
+        assert!(prepared.temporary && prepared.temporary_folder.is_none());
+    }
+
+    #[test]
+    fn testing_the_connection_keeps_it_temporary() {
+        let tree = Tree::default();
         let mut window = TempConnect::with(Session {
             host: "equipo".into(),
             username: "ana".into(),
             auth: AuthMethod::Password,
             ..Default::default()
         });
-        let session = window.session_to_connect(&tree).unwrap();
-        // Lo que se teclee al conectar no se puede guardar en el baúl: la
-        // conexión no deja rastro.
-        assert!(!session.can_save_secrets());
+        assert!(window.take_diagnose(&tree).is_none(), "no se ha pedido");
+        window.editor.diagnose = true;
+        let session = window.take_diagnose(&tree).unwrap();
+        // Lo que se teclee al probar tampoco se ofrece guardarlo.
+        assert!(session.temporary && !session.can_save_secrets());
+        // A medias también se prueba: el informe dice qué falta.
+        window.editor.session.host.clear();
+        window.editor.diagnose = true;
+        let session = window.take_diagnose(&tree).unwrap();
+        assert!(session.temporary && session.host.is_empty());
     }
 }

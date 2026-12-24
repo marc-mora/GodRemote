@@ -197,6 +197,10 @@ name = "pasted_key"
 path = "../tests/pasted_key.rs"
 
 [[test]]
+name = "temporary_connection"
+path = "../tests/temporary_connection.rs"
+
+[[test]]
 name = "security_keys"
 path = "../tests/security_keys.rs"
 
@@ -319,6 +323,10 @@ path = "../tests/diagnostics_ftp.rs"
 [[test]]
 name = "keepalive"
 path = "../tests/keepalive.rs"
+
+[[test]]
+name = "connect_all"
+path = "../tests/connect_all.rs"
 
 [[test]]
 name = "credentials"

@@ -113,9 +113,7 @@ impl App {
             let password = if crate::ftp::is_anonymous(session) {
                 None
             } else {
-                self.vault
-                    .as_ref()
-                    .and_then(|v| v.get(&session.password_key()).map(str::to_string))
+                self.creds_for(session).password
             };
             Ok(crate::ftp::spawn(
                 self.rt.handle(),

@@ -52,8 +52,9 @@ impl Question {
         self.reply.as_ref().is_none_or(|reply| reply.is_closed())
     }
 
-    /// Enseña la pregunta. `true` cuando se ha contestado.
-    pub(super) fn show(&mut self, ctx: &egui::Context) -> bool {
+    /// Enseña la pregunta, con lo que se quiera poner debajo de los botones.
+    /// `true` cuando se ha contestado.
+    pub(super) fn show(&mut self, ctx: &egui::Context, below: impl FnOnce(&mut egui::Ui)) -> bool {
         // En una ventana suelta pequeña lo de encima de los botones se
         // desplaza: ellos están siempre a la vista.
         let room = ctx.content_rect().size() - egui::vec2(40.0, 80.0);
@@ -101,6 +102,7 @@ impl Question {
                         }
                     });
                 });
+                below(ui);
                 answer
             })
             .inner;

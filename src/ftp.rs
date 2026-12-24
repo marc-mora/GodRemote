@@ -179,10 +179,10 @@ async fn run(
         prompter: &prompter,
         status: &status,
         user: &user,
+        can_save: session.can_save_secrets(),
     };
     let (first, password, save) = login.run(anonymous, creds.password).await?;
-    // (Una credencial guardada se cambia en el baúl, no al conectar.)
-    if save && session.credential.is_none() {
+    if save {
         emit(SftpEvent::SaveSecrets(vec![(
             session.password_key(),
             password.to_string(),
@@ -212,6 +212,9 @@ struct FirstLogin<'a> {
     prompter: &'a Prompter,
     status: &'a (dyn Fn(String) + Send + Sync),
     user: &'a str,
+    /// Se puede ofrecer guardar la contraseña que se teclee (véase
+    /// [`Session::can_save_secrets`]).
+    can_save: bool,
 }
 
 impl FirstLogin<'_> {
@@ -271,13 +274,16 @@ impl FirstLogin<'_> {
                         ),
                     };
                     (self.status)(tr("Esperando tu respuesta…").to_string());
-                    let Some(answer) = self.prompter.secret("FTP", &message, false, true).await
+                    let Some(answer) = self
+                        .prompter
+                        .secret("FTP", &message, false, self.can_save)
+                        .await
                     else {
                         control.quit().await;
                         bail!("{}", tr("Autenticación cancelada"));
                     };
                     asked = true;
-                    save = answer.save;
+                    save = answer.save && self.can_save;
                     Zeroizing::new(answer.value)
                 }
             };

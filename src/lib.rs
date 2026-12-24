@@ -10,6 +10,7 @@ pub mod cast;
 pub mod changed_key;
 pub mod checks;
 pub mod cmd_history;
+pub mod connect_all;
 pub mod containers;
 pub mod crash;
 pub mod credentials;

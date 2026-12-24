@@ -49,7 +49,7 @@ fn token(text: &str, max: usize) -> String {
 impl QuickHost {
     /// El destino de una sesión que no está en el árbol; `None` si no es de
     /// las que se pueden volver a abrir con solo eso (puerto serie, sin
-    /// dirección) o si es una conexión temporal, que no deja rastro (véase
+    /// dirección) o si es una conexión temporal, que no se guarda (véase
     /// [`crate::temporary`]).
     pub fn of(session: &Session) -> Option<Self> {
         if session.temporary {

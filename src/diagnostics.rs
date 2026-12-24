@@ -835,6 +835,9 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                     None if session.key_credential.is_some() || session.credential.is_some() => {
                         credential_line(plan, true)
                     }
+                    None if typed(plan, |s| &s.passphrase) => {
+                        tr("Passphrase: escrita en la ficha (conexión temporal)").to_string()
+                    }
                     None if plan.creds.passphrase.is_some() => {
                         tr("Passphrase: guardada en el baúl").to_string()
                     }
@@ -938,12 +941,22 @@ impl Manager {
     }
 }
 
+/// `true` si ese secreto es el que se escribió en la ficha de una conexión
+/// temporal: vive en memoria, no en el baúl.
+fn typed(plan: &Plan, secret: impl Fn(&crate::temporary::Secrets) -> &String) -> bool {
+    let secrets = plan.session.secrets.as_ref();
+    secrets.is_some_and(|secrets| !secret(secrets).is_empty())
+}
+
 /// De dónde sale la contraseña.
 fn password_line(manager: Option<Manager>, plan: &Plan) -> String {
     match manager {
         Some(Manager::KeePass) => tr("Contraseña: de KeePass").into(),
         Some(Manager::Bitwarden) => tr("Contraseña: de Bitwarden").into(),
         None if plan.session.credential.is_some() => credential_line(plan, false),
+        None if typed(plan, |s| &s.password) => {
+            tr("Contraseña: escrita en la ficha (conexión temporal)").into()
+        }
         None if plan.creds.password.is_some() => tr("Contraseña: guardada en el baúl").into(),
         None => tr("Contraseña: no guardada (se preguntará)").into(),
     }

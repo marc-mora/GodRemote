@@ -192,6 +192,7 @@ fn disarm(session: &mut Session) -> bool {
     session.old_algorithms = None;
     // Una conexión temporal no se publica ni se acepta: no es del árbol.
     session.temporary = false;
+    session.temporary_folder = None;
     session.secrets = None;
     session.agent_forwarding = false;
     session.x11_forwarding = false;

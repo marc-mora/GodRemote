@@ -152,6 +152,7 @@ impl App {
             }
         }
         self.auto_reconnect(ctx);
+        self.connect_all_tick(ctx);
         if self.tabs.iter().any(|tab| tab.reconnect.is_some()) {
             // Las esperas de la reconexión van por tiempo, no por eventos.
             ctx.request_repaint_after(Duration::from_secs(1));

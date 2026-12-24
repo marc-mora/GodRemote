@@ -621,8 +621,7 @@ async fn ask_password(target: &Target<'_>, secret: &mut Secret) -> Result<()> {
             host
         )
     };
-    // (Una credencial guardada se cambia en el baúl, no aquí.)
-    let can_save = target.session.credential.is_none();
+    let can_save = target.session.can_save_secrets();
     let answer = target
         .emit
         .prompter
@@ -1856,6 +1855,72 @@ mod tests {
         let mut tab_size = None;
         wait_close(&mut rx, &mut clipboard, &mut tab_size).await;
         assert_eq!(tab_size, Some((1100, 700)));
+    }
+
+    /// Pide la contraseña de un equipo a un usuario que la escribe y pide
+    /// guardarla. Devuelve si se le ofrecía y si se guarda.
+    async fn ask(session: &Session) -> (bool, bool) {
+        use crate::ssh::{PromptRequest, SecretAnswer};
+        let (tx, questions) = std::sync::mpsc::channel();
+        let human = std::thread::spawn(move || match questions.recv() {
+            Ok(PromptRequest::Secret {
+                allow_save, reply, ..
+            }) => {
+                let _ = reply.send(Some(SecretAnswer {
+                    value: "secreta".into(),
+                    save: true,
+                }));
+                allow_save
+            }
+            _ => panic!("se esperaba que pidiera la contraseña"),
+        });
+        let emit = Emitter {
+            tx: std::sync::mpsc::channel().0,
+            prompter: Prompter::new(tx, Arc::new(|| {})),
+        };
+        let (route, _) = Route::establish(None, &emit.prompter, &|_| {})
+            .await
+            .unwrap();
+        let target = Target {
+            session,
+            host: "10.0.0.5".into(),
+            port: 3389,
+            user: "ana".into(),
+            domain: None,
+            size: (800, 600),
+            keyboard: Keyboard {
+                klid: 0x040A,
+                layout: None,
+            },
+            emit: &emit,
+            clip_tx: None,
+            sound: None,
+            route,
+        };
+        let mut secret = Secret {
+            password: None,
+            save: false,
+            rejected: 0,
+        };
+        ask_password(&target, &mut secret).await.unwrap();
+        assert_eq!(secret.password.as_deref(), Some("secreta"));
+        (human.join().unwrap(), secret.save)
+    }
+
+    #[tokio::test]
+    async fn saving_is_offered_only_when_it_can_be_saved() {
+        assert_eq!(ask(&Session::default()).await, (true, true));
+        // Ni la de una conexión temporal ni la de una credencial del baúl.
+        let temporary = Session {
+            temporary: true,
+            ..Default::default()
+        };
+        assert_eq!(ask(&temporary).await, (false, false));
+        let credential = Session {
+            credential: Some(uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        assert_eq!(ask(&credential).await, (false, false));
     }
 
     #[test]

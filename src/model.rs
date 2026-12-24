@@ -509,10 +509,15 @@ pub struct Session {
     /// [`crate::wol`]). Sin ella, no se puede encender.
     #[serde(rename = "wol", skip_serializing_if = "Option::is_none")]
     pub wol: Option<crate::wol::Wol>,
-    /// Conexión temporal: no está en el árbol y no deja rastro (véase
-    /// [`crate::temporary`]). Nunca se guarda ni se lee de ningún fichero.
+    /// Conexión temporal: no está en el árbol ni se guarda (véase
+    /// [`crate::temporary`]). Nunca se escribe ni se lee de ningún fichero.
     #[serde(skip)]
     pub temporary: bool,
+    /// Carpeta con cuyos ajustes se abrió una conexión temporal. Como no
+    /// está en el árbol, es la única forma de saber que los disparadores de
+    /// esa carpeta también son para ella.
+    #[serde(skip)]
+    pub temporary_folder: Option<Uuid>,
     /// Secretos de una conexión temporal: solo en memoria.
     #[serde(skip)]
     pub secrets: crate::temporary::Held,
@@ -564,6 +569,7 @@ impl Default for Session {
             browser_url: String::new(),
             wol: None,
             temporary: false,
+            temporary_folder: None,
             secrets: None,
             notes: String::new(),
         }
@@ -617,8 +623,8 @@ impl Session {
 
     /// `true` si al conectar se le puede ofrecer guardar en el baúl lo que
     /// teclee. Una credencial guardada (o una clave pegada) se cambia en el
-    /// baúl, no al conectar; y una conexión temporal no deja rastro: su
-    /// contraseña vive solo mientras está abierta.
+    /// baúl, no al conectar; y la contraseña de una conexión temporal vive
+    /// solo mientras está abierta.
     pub fn can_save_secrets(&self) -> bool {
         self.credential.is_none() && self.key_credential.is_none() && !self.temporary
     }

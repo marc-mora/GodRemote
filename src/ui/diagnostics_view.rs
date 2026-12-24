@@ -413,8 +413,12 @@ impl App {
                 let parent = self.tree.parent_of(session.id);
                 self.open_diagnostics(raw, parent, Some(error));
             }
-            // Una conexión rápida o abierta desde fuera: no está en el árbol.
-            None => self.open_diagnostics(session, None, Some(error)),
+            // Una conexión rápida, temporal o abierta desde fuera: no está en
+            // el árbol. (La temporal dice de qué carpeta son sus ajustes.)
+            None => {
+                let folder = session.temporary_folder;
+                self.open_diagnostics(session, folder, Some(error));
+            }
         }
     }
 

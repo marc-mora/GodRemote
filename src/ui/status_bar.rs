@@ -121,6 +121,11 @@ impl Notices {
         self.current.as_ref().map(|(notice, _)| notice)
     }
 
+    /// El último aviso que se ha dado, si no se ha ido ya.
+    pub(super) fn last(&self) -> Option<&Notice> {
+        self.queue.back().or(self.current())
+    }
+
     /// Cuántos avisos se han dado en total; si el número no ha cambiado,
     /// nada ha avisado mientras.
     pub(super) fn given(&self) -> u64 {

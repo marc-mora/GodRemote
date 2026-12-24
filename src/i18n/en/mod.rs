@@ -12,6 +12,7 @@ mod bitwarden;
 mod browser;
 mod changed_key;
 mod checks;
+mod connect_all;
 mod containers;
 mod credentials;
 mod detach;
@@ -48,6 +49,7 @@ mod sync;
 mod system_notices;
 mod tabs_follow;
 mod tags;
+mod temporary;
 mod terminal_extra;
 mod terminal_more;
 mod terminal_paint;
@@ -80,6 +82,7 @@ pub(super) fn tables() -> &'static [Table] {
         browser::T,
         changed_key::T,
         checks::T,
+        connect_all::T,
         containers::T,
         credentials::T,
         detach::T,
@@ -116,6 +119,7 @@ pub(super) fn tables() -> &'static [Table] {
         system_notices::T,
         tabs_follow::T,
         tags::T,
+        temporary::T,
         terminal_extra::T,
         terminal_more::T,
         terminal_paint::T,

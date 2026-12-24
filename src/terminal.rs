@@ -1199,6 +1199,12 @@ impl TerminalView {
         self.want_focus = true;
     }
 
+    /// Ya no pide el teclado (lo pide al abrirse, y también el selector de
+    /// tmux): se está usando otro.
+    pub fn yield_focus(&mut self) {
+        self.want_focus = false;
+    }
+
     fn note(&mut self, color: u8, text: &str) {
         let line = format!("\r\x1b[{color}m{text}\x1b[0m\r\n");
         self.local_output(line.as_bytes());

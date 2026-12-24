@@ -62,6 +62,9 @@ pub enum Source {
     Checks,
     /// Una orden en los equipos de una carpeta.
     Fleet,
+    /// Una tanda de «Conectar con todos», por su número: así, la que falló
+    /// sigue en la lista aunque se empiece otra.
+    ConnectAll(u64),
     /// La difusión del terminal (se escribe en varios a la vez).
     Broadcast,
     /// La descarga de una versión nueva de GodRemote.
@@ -81,6 +84,7 @@ impl Source {
             Source::Copy(_) => "🕘",
             Source::Checks => "📊",
             Source::Fleet => "⚡",
+            Source::ConnectAll(_) => "🔌",
             Source::Broadcast => "📡",
             Source::Update => "⬇",
         }
@@ -99,6 +103,7 @@ impl Source {
             Source::Copy(_) => mark!("Copia programada"),
             Source::Checks => mark!("Panel de estado"),
             Source::Fleet => mark!("Orden en varios equipos"),
+            Source::ConnectAll(_) => mark!("Conectar con todos"),
             Source::Broadcast => mark!("Difusión"),
             Source::Update => mark!("Versión nueva"),
         }
@@ -163,7 +168,8 @@ pub struct Item {
     pub progress: Option<Progress>,
     /// Cuántas cosas agrupa la fila (1 si es una sola).
     pub count: usize,
-    /// En qué va ahora: el fichero en curso, «Conectando…».
+    /// En qué va ahora: el fichero en curso, «Conectando…». Si ya ha
+    /// terminado, cómo (vacío: «Ha terminado»).
     pub detail: String,
     /// Se puede parar de verdad (si no, la fila no ofrece pararlo).
     pub can_stop: bool,
