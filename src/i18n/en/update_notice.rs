@@ -69,8 +69,8 @@ pub(super) const T: super::Table = &[
     ),
     ("Abrir la página de descargas", "Open the downloads page"),
     (
-        "Esta edición («SSH reforzada») no consulta por sí misma si hay versiones nuevas: no lleva TLS y no se conecta a nada que no le pidas. Tienes la {version}; las nuevas se publican en la página de descargas.",
-        "This edition (hardened SSH) does not check for new versions on its own: it has no TLS and connects to nothing you do not ask for. You have {version}; new ones are published on the downloads page.",
+        "Esta edición («SSH reforzada») no consulta por sí misma si hay versiones nuevas, ni las descarga: no lleva TLS y no se conecta a nada que no le pidas. Tienes la {version}; las nuevas se publican en la página de descargas.",
+        "This edition (hardened SSH) does not check for new versions on its own, nor does it download them: it has no TLS and connects to nothing you do not ask for. You have {version}; new ones are published on the downloads page.",
     ),
     // --- Ajustes ----------------------------------------------------------------
     (
@@ -106,8 +106,8 @@ pub(super) const T: super::Table = &[
     ("Actualizaciones", "Updates"),
     ("Buscar actualizaciones", "Check for updates"),
     (
-        "Pregunta ya a github.com cuál es la última versión publicada (sin esperar a las 24 h). No descarga ni instala nada",
-        "Asks github.com for the latest published version right away (without waiting for the 24 h). Nothing is downloaded or installed",
+        "Pregunta ya a github.com cuál es la última versión publicada (sin esperar a las 24 h)",
+        "Asks github.com for the latest published version right away (without waiting for the 24 h)",
     ),
     ("Abre {url} en el navegador", "Opens {url} in the browser"),
 ];

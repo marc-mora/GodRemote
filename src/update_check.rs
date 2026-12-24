@@ -18,6 +18,10 @@
 //! y con las del sistema: tras un proxy de empresa que inspecciona HTTPS
 //! (con su autoridad instalada en el sistema) solo así se llega.
 //!
+//! Aquí solo se sabe qué versión hay. Bajarla, comprobarla e instalarla es
+//! cosa de `crate::updater`, que se guía por lo que diga este aviso y usa la
+//! misma clase de conexión ([`Https`]).
+//!
 //! Se puede desactivar en los ajustes, y solo existe en las ediciones
 //! compiladas con `aviso-versiones` (la «SSH reforzada» no lo lleva: no hace
 //! ninguna conexión que no se le pida).
@@ -157,7 +161,7 @@ pub struct Failed {
 }
 
 impl Failed {
-    fn new(reason: Reason, detail: impl AsRef<str>) -> Self {
+    pub(crate) fn new(reason: Reason, detail: impl AsRef<str>) -> Self {
         Self {
             reason,
             detail: clean(detail.as_ref(), MAX_DETAIL),
@@ -167,7 +171,7 @@ impl Failed {
 
 /// Texto de fuera (un error, una línea de la respuesta) en una línea,
 /// sin caracteres de control y acotado.
-fn clean(text: &str, max: usize) -> String {
+pub(crate) fn clean(text: &str, max: usize) -> String {
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {
@@ -394,26 +398,57 @@ where
     })
 }
 
-/// Pregunta a `host:port` (en la aplicación, siempre github.com:443) cuál
-/// es la última versión. Público solo para la prueba con un servidor TLS
-/// propio.
+/// Solo en compilaciones de depuración: a qué servidor preguntar y de cuál
+/// bajar las versiones en lugar de github.com (`https://localhost:4443`),
+/// para probar el recorrido entero sin salir del equipo.
+#[cfg(all(debug_assertions, feature = "aviso-versiones"))]
+pub const SERVER_ENV: &str = "GODREMOTE_PRUEBA_DESCARGAS";
+
+/// El servidor al que se pregunta: github.com.
 #[cfg(feature = "aviso-versiones")]
-#[doc(hidden)]
-pub async fn query(host: &str, port: u16) -> Result<String, Failed> {
-    use tokio_rustls::rustls;
+pub(crate) fn server() -> (String, u16) {
+    #[cfg(debug_assertions)]
+    if let Ok(address) = std::env::var(SERVER_ENV) {
+        let (host, port) = address
+            .strip_prefix("https://")
+            .and_then(|rest| rest.trim_end_matches('/').rsplit_once(':'))
+            .unwrap_or_else(|| panic!("{SERVER_ENV}: «{address}» no es https://equipo:puerto"));
+        let port = port.parse().expect("el puerto es un número");
+        return (host.to_string(), port);
+    }
+    (HOST.to_string(), 443)
+}
+
+/// Abre la conexión con `host:port`, por el proxy de salida si lo hay.
+#[cfg(feature = "aviso-versiones")]
+async fn dial(host: &str, port: u16) -> Result<tokio::net::TcpStream, Failed> {
     const DIAL: Duration = Duration::from_secs(10);
-    const TOTAL: Duration = Duration::from_secs(20);
-    let work = async {
-        let tcp = crate::proxy::dial(host, port, false, DIAL)
-            .await
-            .map_err(|e| {
-                let reason = if crate::proxy::proxy_for(host, false).is_some() {
-                    Reason::Proxy
-                } else {
-                    Reason::Connect
-                };
-                Failed::new(reason, format!("{e:#}"))
-            })?;
+    crate::proxy::dial(host, port, false, DIAL)
+        .await
+        .map_err(|e| {
+            let reason = if crate::proxy::proxy_for(host, false).is_some() {
+                Reason::Proxy
+            } else {
+                Reason::Connect
+            };
+            Failed::new(reason, format!("{e:#}"))
+        })
+}
+
+/// Lo que hace falta para hablar HTTPS: con qué autoridades se comprueba el
+/// certificado del otro lado. Leerlas tarda un poco, así que se hace una vez
+/// y vale para varias conexiones.
+#[cfg(feature = "aviso-versiones")]
+pub(crate) struct Https {
+    config: Arc<tokio_rustls::rustls::ClientConfig>,
+    /// Cuántas autoridades del sistema se usan (para contar un fallo).
+    system: usize,
+}
+
+#[cfg(feature = "aviso-versiones")]
+impl Https {
+    pub(crate) async fn load() -> Result<Self, Failed> {
+        use tokio_rustls::rustls;
         // Leer el almacén del sistema puede tardar (un fichero grande, el
         // llavero): fuera del hilo de tokio.
         let (roots, system) = tokio::task::spawn_blocking(roots::load)
@@ -425,12 +460,46 @@ pub async fn query(host: &str, port: u16) -> Result<String, Failed> {
             .map_err(|e| Failed::new(Reason::Tls, e.to_string()))?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        Ok(Self {
+            config: Arc::new(config),
+            system,
+        })
+    }
+
+    /// Abre una conexión con `host:port` y comprueba su certificado.
+    pub(crate) async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Failed> {
+        self.secure(host, dial(host, port).await?).await
+    }
+
+    /// Lo mismo, sobre una conexión ya abierta.
+    async fn secure(
+        &self,
+        host: &str,
+        tcp: tokio::net::TcpStream,
+    ) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Failed> {
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| Failed::new(Reason::Tls, e.to_string()))?;
-        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+        tokio_rustls::TlsConnector::from(self.config.clone())
             .connect(name, tcp)
             .await
-            .map_err(|e| roots::failure(&e, system))?;
+            .map_err(|e| roots::failure(&e, self.system))
+    }
+}
+
+/// Pregunta a `host:port` (en la aplicación, siempre github.com:443) cuál
+/// es la última versión. Público solo para la prueba con un servidor TLS
+/// propio.
+#[cfg(feature = "aviso-versiones")]
+#[doc(hidden)]
+pub async fn query(host: &str, port: u16) -> Result<String, Failed> {
+    const TOTAL: Duration = Duration::from_secs(20);
+    let work = async {
+        let tcp = dial(host, port).await?;
+        let mut tls = Https::load().await?.secure(host, tcp).await?;
         ask(&mut tls).await
     };
     tokio::time::timeout(TOTAL, work)
@@ -450,7 +519,8 @@ fn real_fetch() -> Fetch {
         Box::pin(async {
             #[cfg(feature = "aviso-versiones")]
             {
-                query(HOST, 443).await
+                let (host, port) = server();
+                query(&host, port).await
             }
             #[cfg(not(feature = "aviso-versiones"))]
             {

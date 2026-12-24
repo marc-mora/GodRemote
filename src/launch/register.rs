@@ -249,7 +249,7 @@ mod platform {
 
     impl Identity {
         fn find() -> Result<Self, String> {
-            let program = std::env::current_exe()
+            let program = crate::paths::program()
                 .map_err(|e| trf!("No se sabe dónde está GodRemote: {error}", error = e))?;
             let stem: String = program
                 .file_stem()
@@ -476,7 +476,7 @@ mod platform {
     }
 
     fn program() -> Result<String, String> {
-        let program = std::env::current_exe()
+        let program = crate::paths::program()
             .map_err(|e| trf!("No se sabe dónde está GodRemote: {error}", error = e))?;
         program
             .to_str()

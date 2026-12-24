@@ -2,15 +2,15 @@
 
 use std::process::ExitCode;
 
-use godremote::render::{self, Backend};
-
-/// Errores de los motores de dibujo que ya se han probado (entre procesos).
-const ERRORS_ENV: &str = "GODREMOTE_RENDER_ERRORES";
+use godremote::render::{self, Backend, ERRORS_ENV};
 
 fn main() -> ExitCode {
     // Antes que nada, el gancho que deja un informe si GodRemote se cierra
     // solo (véase `godremote::crash`).
     godremote::crash::install();
+    // Y dónde está el ejecutable: más tarde puede haber cambiado de nombre
+    // (véase `godremote::paths::program`).
+    let _ = godremote::paths::program();
 
     // El idioma, lo siguiente: lo que se enseñe antes del primer fotograma
     // (también el aviso de que no se puede abrir la ventana) ya sale en él.
@@ -36,7 +36,16 @@ fn main() -> ExitCode {
     // al volver: el proceso relanzado lo vuelve a abrir.)
     let decorations = !godremote::ui::titlebar::wanted(&settings);
     let error = match run(backend, startup, decorations) {
-        Ok(()) => return ExitCode::SUCCESS,
+        Ok(()) => {
+            // La ventana ya se ha cerrado: es el momento de instalar la
+            // versión nueva, si hay una lista. Un proceso relanzado se lo
+            // deja al que lo espera (aquí abajo): en Windows, mientras ese
+            // siga vivo, el ejecutable está en uso.
+            if !relaunched {
+                godremote::updater::finish(std::process::id());
+            }
+            return ExitCode::SUCCESS;
+        }
         Err(error) => format!("{}: {error}", backend.label()),
     };
     eprintln!("No se pudo abrir la ventana con {error}");
@@ -50,14 +59,18 @@ fn main() -> ExitCode {
     // siguiente motor se prueba en un proceso nuevo, y este espera por él.
     let rest = &plan[1..];
     if !rest.is_empty()
-        && let Ok(program) = std::env::current_exe()
+        && let Ok(program) = godremote::paths::program()
     {
-        let status = std::process::Command::new(program)
+        let child = std::process::Command::new(program)
             .args(std::env::args_os().skip(1))
             .env(render::ENV, render::remaining(rest))
             .env(ERRORS_ENV, &errors)
-            .status();
-        if let Ok(status) = status {
+            .spawn();
+        if let Ok(mut child) = child
+            && let Ok(status) = child.wait()
+        {
+            // Lo mismo que arriba, por la ventana que tenía él.
+            godremote::updater::finish(child.id());
             return ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8);
         }
     }
@@ -79,6 +92,9 @@ fn main() -> ExitCode {
 /// `decorations`: con la barra de título del sistema (sin ella, la hace la
 /// propia aplicación: véase `ui::titlebar`).
 fn run(backend: Backend, startup: godremote::launch::Startup, decorations: bool) -> eframe::Result {
+    // Mientras dure, el instalador de Windows sabe que GodRemote está
+    // abierto.
+    let _open = godremote::running::announce();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)

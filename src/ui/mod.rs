@@ -68,6 +68,8 @@ mod tree_look_view;
 pub mod triggers_view;
 pub mod tunnels_view;
 mod update_view;
+#[cfg_attr(not(feature = "aviso-versiones"), path = "updater_view/none.rs")]
+mod updater_view;
 pub mod util;
 mod vault_lock_view;
 pub mod vault_view;
@@ -384,6 +386,8 @@ pub struct App {
     probe: Option<probe::StartupProbe>,
     /// Aviso de versión nueva.
     updates: crate::update_check::UpdateCheck,
+    /// La descarga y la instalación de esa versión (véase `updater_view`).
+    update: updater_view::UpdateUi,
     themes_window: Option<ThemesWindow>,
     server_bar_window: Option<ServerBarWindow>,
     settings_window: Option<SettingsWindow>,
@@ -646,6 +650,8 @@ impl App {
             std::env::var_os(probe::ENV).is_none(),
             waker.clone(),
         );
+        let (update, tabs_before) =
+            updater_view::UpdateUi::start(rt.handle(), &settings, waker.clone());
         // Para que un aviso del escritorio que se pulse despierte a la
         // ventana (véase `crate::system_notice`).
         crate::system_notice::install(waker.clone());
@@ -718,6 +724,7 @@ impl App {
             applied_theme: Some(applied_theme),
             probe: probe::StartupProbe::from_env(),
             updates,
+            update,
             themes_window: None,
             server_bar_window: None,
             settings_window: None,
@@ -733,7 +740,8 @@ impl App {
             split: SplitView::default(),
             tab_rename: None,
             tab_drag: None,
-            pending_restore: restore_tabs.then(|| saved_tabs.clone()),
+            // (Las de antes de actualizar, aunque el ajuste esté apagado.)
+            pending_restore: tabs_before.or_else(|| restore_tabs.then(|| saved_tabs.clone())),
             saved_tabs,
             tunnel_store: TunnelStore::load(&crate::paths::tunnels_file()),
             tunnel_runs: HashMap::new(),
@@ -2100,18 +2108,7 @@ impl App {
                 ),
                 None => ui.colored_label(warn_color(), tr("🔒 Baúl bloqueado")),
             };
-            if let Some(version) = self.updates.notice(self.settings.check_updates) {
-                ui.separator();
-                if ui
-                    .link(trf!("⬆ Versión {version} disponible", version))
-                    .on_hover_text(tr("Abre la página de descargas en el navegador"))
-                    .clicked()
-                {
-                    // (Si el navegador no se abre, la dirección sigue a la
-                    // vista.)
-                    let _ = crate::paths::open_url(crate::update_check::RELEASES_URL);
-                }
-            }
+            self.update_notice(ui);
             self.crash_notice(ui);
             self.sync_status(ui);
             self.dashboard_status(ui);
@@ -5376,6 +5373,11 @@ impl eframe::App for App {
         self.share_tick(ctx);
         self.launch_poll(ctx);
         self.inventory_tick(ctx);
+        self.update_sync();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.update_leave();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -5834,6 +5836,7 @@ impl eframe::App for App {
         }
         self.tunnels_window_ui(&ctx);
         self.crash_window_ui(&ctx);
+        self.update_window_ui(&ctx);
         self.term_tools_windows(&ctx);
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);

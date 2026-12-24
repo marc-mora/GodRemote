@@ -55,6 +55,7 @@ mod ui_tools;
 mod ui_views;
 mod unlock;
 mod update_notice;
+mod updater;
 mod vault_reuse;
 mod watch_file;
 mod window_look;
@@ -116,6 +117,7 @@ pub(super) fn tables() -> &'static [Table] {
         ui_views::T,
         unlock::T,
         update_notice::T,
+        updater::T,
         vault_reuse::T,
         watch_file::T,
         window_look::T,

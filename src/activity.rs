@@ -64,6 +64,8 @@ pub enum Source {
     Fleet,
     /// La difusión del terminal (se escribe en varios a la vez).
     Broadcast,
+    /// La descarga de una versión nueva de GodRemote.
+    Update,
 }
 
 impl Source {
@@ -80,6 +82,7 @@ impl Source {
             Source::Checks => "📊",
             Source::Fleet => "⚡",
             Source::Broadcast => "📡",
+            Source::Update => "⬇",
         }
     }
 
@@ -97,6 +100,7 @@ impl Source {
             Source::Checks => mark!("Panel de estado"),
             Source::Fleet => mark!("Orden en varios equipos"),
             Source::Broadcast => mark!("Difusión"),
+            Source::Update => mark!("Versión nueva"),
         }
     }
 }

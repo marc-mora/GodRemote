@@ -4,10 +4,12 @@
 //! Las del sistema hacen falta tras un proxy de empresa que inspecciona
 //! HTTPS (Netskope, Zscaler…): presenta certificados firmados por una
 //! autoridad propia que la empresa instala en los equipos, y que no está
-//! entre las de Mozilla. Solo se usan para esta consulta, cuya respuesta es
-//! un número de versión: lo peor que puede hacer una autoridad falsa es
-//! anunciar una versión que no existe (el enlace va siempre a la página de
-//! descargas de GitHub).
+//! entre las de Mozilla. Se usan para la consulta y para bajar las versiones
+//! nuevas, y en ninguna de las dos hay que fiarse de ellas: la respuesta a
+//! la consulta es un número de versión (lo peor que puede hacer una
+//! autoridad falsa es anunciar una que no existe), y lo que se baja no se
+//! instala sin la firma de quien publica GodRemote
+//! (`crate::updater::manifest`), que no depende de quién haya por el medio.
 //!
 //! - Windows: el almacén «ROOT» del usuario (`rustls-native-certs`, que
 //!   incluye las del equipo) y, por si acaso, el del equipo leído aparte

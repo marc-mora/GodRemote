@@ -474,8 +474,9 @@ pub const SYNC_FILE: &str = "godremote-sync.json";
 /// vio en la ventana de ajustes, el navegador tunelizado (es un programa
 /// de esta máquina) y, de los perfiles de red, cuál está activo y si se
 /// detecta solo (dependen de dónde esté cada máquina; los perfiles en sí
-/// viajan) y el modo presentación (depende de qué pantalla se comparte).
-pub const LOCAL_SETTINGS: [&str; 19] = [
+/// viajan), el modo presentación (depende de qué pantalla se comparte) y si
+/// las versiones nuevas se instalan solas (no todas las copias pueden).
+pub const LOCAL_SETTINGS: [&str; 20] = [
     "modo_presentacion",
     "registro",
     "editor",
@@ -495,6 +496,7 @@ pub const LOCAL_SETTINGS: [&str; 19] = [
     "copias_programadas",
     "perfil_red",
     "detectar_red",
+    "instalar_versiones",
 ];
 
 /// Un valor tipado como JSON. Pasa por texto para que los decimales queden

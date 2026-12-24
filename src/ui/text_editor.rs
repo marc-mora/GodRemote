@@ -1602,7 +1602,7 @@ pub(super) struct EditorUi {
     closing: Option<UnsavedClose>,
     /// Se está saliendo: cuando terminen de guardarse los ficheros, se
     /// vuelve a pedir el cierre de la ventana.
-    quit_after_save: bool,
+    pub(super) quit_after_save: bool,
 }
 
 impl EditorUi {

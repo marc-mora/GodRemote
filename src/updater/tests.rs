@@ -1,0 +1,741 @@
+//! La tarea de fondo entera, con un GitHub de mentira.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::exit::Order;
+use super::fetch::sha256;
+use super::fetch::tests::{Reply, World, sized};
+use super::manifest::Refused;
+use super::manifest::tests::{keys, sign};
+use super::origin::System;
+use super::store::{Attempt, Back, Exit, MAX_ATTEMPTS};
+use super::*;
+
+const RUNNING: &str = "0.16.0";
+const NEW: &str = "0.17.0";
+const FILE: &str = "GodRemote-linux-x64.tar.gz";
+const PACKAGE: &[u8] = b"los bytes del paquete";
+
+fn url(file: &str) -> String {
+    format!("github.com/marc-mora/GodRemote/releases/download/v{NEW}/{file}")
+}
+
+/// El fichero de la versión, para los dos paquetes de Linux.
+fn manifest() -> Vec<u8> {
+    let entry = |kind: &str, file: &str| {
+        serde_json::json!({
+            "edicion": manifest::EDITION, "sistema": "linux-x64", "tipo": kind,
+            "fichero": file, "tamano": PACKAGE.len(), "sha256": sha256(PACKAGE),
+        })
+    };
+    serde_json::to_vec(&serde_json::json!({
+        "formato": 1,
+        "version": NEW,
+        "paquetes": [entry("tar.gz", FILE), entry("deb", "godremote.deb")],
+    }))
+    .unwrap()
+}
+
+/// Una copia de GodRemote con su carpeta de datos y su GitHub.
+struct Bench {
+    rt: tokio::runtime::Runtime,
+    dir: tempfile::TempDir,
+    world: World,
+    support: Support,
+    /// Las veces que se ha mirado qué puede hacer esta copia.
+    looked: Arc<AtomicUsize>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let bench = Self {
+            rt: tokio::runtime::Runtime::new().unwrap(),
+            dir: tempfile::tempdir().unwrap(),
+            world: World::default(),
+            support: Support::Full(Origin::Portable(System::Linux)),
+            looked: Arc::default(),
+        };
+        std::fs::write(bench.dir.path().join("GodRemote"), b"x").unwrap();
+        bench
+    }
+
+    /// Con la versión ya publicada.
+    fn published() -> Self {
+        let bench = Self::new();
+        bench.publish();
+        bench
+    }
+
+    fn publish(&self) {
+        let manifest = manifest();
+        self.world.set(&url(SIGNATURE), sized(&sign(1, &manifest)));
+        self.world.set(&url(MANIFEST), sized(&manifest));
+        self.world.set(&url(FILE), sized(PACKAGE));
+        self.world.set(&url("godremote.deb"), sized(PACKAGE));
+    }
+
+    fn store(&self) -> Store {
+        Store::new(
+            self.dir.path().join("actualizaciones"),
+            self.dir.path().join("GodRemote"),
+        )
+    }
+
+    fn open(&self, auto: bool) -> (Updater, Welcome) {
+        let (world, support, looked) = (
+            self.world.clone(),
+            self.support.clone(),
+            self.looked.clone(),
+        );
+        Updater::spawn(
+            self.rt.handle(),
+            Options {
+                auto,
+                store: Some(self.store()),
+                running: RUNNING,
+                keys: keys(&[1]),
+                detect: Arc::new(move || {
+                    looked.fetch_add(1, Ordering::Relaxed);
+                    support.clone()
+                }),
+                connect: Arc::new(move || {
+                    let world = world.clone();
+                    Box::pin(async move { Ok(world.client("github.com").0) })
+                }),
+                settled: Duration::from_millis(100),
+            },
+            Arc::new(|| {}),
+        )
+    }
+
+    /// Abierta, y con la versión nueva anunciada.
+    fn told(&self, auto: bool) -> Updater {
+        let (updater, _) = self.open(auto);
+        updater.sync(Some(NEW), auto);
+        updater
+    }
+
+    fn asked(&self) -> usize {
+        self.world.asked.lock().unwrap().len()
+    }
+
+    fn folder(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.store().folder(NEW))
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+/// Espera a que pase algo de lo que se ocupa la tarea de fondo.
+fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no ha pasado: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn phase(updater: &Updater) -> Option<Phase> {
+    updater.status().map(|status| status.phase)
+}
+
+/// Espera a que esté en ese punto.
+fn reaches(updater: &Updater, expected: Phase) -> Status {
+    let start = Instant::now();
+    loop {
+        let status = updater.status();
+        if let Some(status) = &status
+            && status.phase == expected
+        {
+            return status.clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no llega a {expected:?}: {status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Deja pasar un rato para lo que **no** tiene que pasar.
+fn a_while() {
+    std::thread::sleep(Duration::from_millis(150));
+}
+
+#[test]
+fn a_new_version_gets_ready_on_its_own() {
+    let bench = Bench::published();
+    let (updater, welcome) = bench.open(true);
+    assert_eq!(welcome, Welcome::default());
+    // Sin versión nueva no se mira ni se pide nada, ni se crea la carpeta.
+    a_while();
+    assert_eq!(updater.status(), None);
+    assert_eq!(
+        (bench.asked(), bench.looked.load(Ordering::Relaxed)),
+        (0, 0)
+    );
+    assert!(!bench.dir.path().join("actualizaciones").exists());
+
+    updater.sync(Some(NEW), true);
+    let status = reaches(&updater, Phase::Ready);
+    assert_eq!(status.version, NEW);
+    assert_eq!(
+        (status.obstacle, status.by_hand, status.problem),
+        (None, None, None)
+    );
+    // Primero lo que se comprueba, y luego el paquete.
+    assert_eq!(
+        *bench.world.asked.lock().unwrap(),
+        [url(MANIFEST), url(SIGNATURE), url(FILE)]
+    );
+    assert_eq!(bench.folder(), [FILE, MANIFEST, SIGNATURE]);
+    let package = updater.package().unwrap();
+    assert_eq!(std::fs::read(package).unwrap(), PACKAGE);
+    assert_eq!(
+        bench.store().record().ready,
+        Some(Ready {
+            version: NEW.into(),
+            file: FILE.into(),
+            requested: false
+        })
+    );
+    // Y ya no se pide nada más.
+    updater.sync(Some(NEW), true);
+    updater.look();
+    a_while();
+    assert_eq!(bench.asked(), 3);
+
+    // Al cerrar, se instala.
+    updater.leave(None);
+    let exit = bench.store().record().exit.unwrap();
+    assert_eq!(
+        exit,
+        Exit {
+            pid: std::process::id(),
+            install: true,
+            reopen: false
+        }
+    );
+    // Con el ajuste recién apagado, no: hay que pedirlo.
+    updater.sync(Some(NEW), false);
+    assert_eq!(phase(&updater), Some(Phase::Offered));
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+
+    // Otra ventana de esta copia, o esta misma al volver a abrirla, la tiene
+    // lista sin pedir nada.
+    let (other, _) = bench.open(true);
+    other.sync(Some(NEW), true);
+    reaches(&other, Phase::Ready);
+    // Y otra copia que quiera el mismo paquete lo aprovecha.
+    let portable = Store::new(
+        bench.dir.path().join("actualizaciones"),
+        bench.dir.path().join("otra"),
+    );
+    assert_eq!(portable.record().ready, None);
+    assert_eq!(bench.asked(), 3);
+}
+
+#[test]
+fn with_the_setting_off_it_waits_to_be_asked() {
+    let bench = Bench::published();
+    let updater = bench.told(false);
+    reaches(&updater, Phase::Offered);
+    a_while();
+    assert_eq!(bench.asked(), 0);
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+
+    // «Descargar y actualizar».
+    assert!(!updater.status().unwrap().requested);
+    updater.download();
+    assert!(updater.status().unwrap().requested);
+    reaches(&updater, Phase::Ready);
+    assert!(bench.store().record().ready.unwrap().requested);
+    updater.leave(None);
+    assert!(bench.store().record().exit.unwrap().install);
+
+    // Lo pedido sigue pedido al volver a abrir GodRemote.
+    let again = bench.told(false);
+    assert!(reaches(&again, Phase::Ready).requested);
+    assert_eq!(bench.asked(), 3);
+}
+
+#[test]
+fn a_version_without_its_packages_is_being_published() {
+    let bench = Bench::new();
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Publishing);
+    assert_eq!(status.problem, None, "no es un fallo");
+    assert_eq!(bench.asked(), 1);
+    // No se insiste: se vuelve a mirar al cabo de un rato.
+    updater.look();
+    a_while();
+    assert_eq!(bench.asked(), 1);
+    {
+        let state = updater.shared.lock();
+        let wait = state.retry_at - now();
+        assert!(
+            (PUBLISHING_RETRY - 60..=PUBLISHING_RETRY).contains(&wait),
+            "{wait}"
+        );
+    }
+    // Falta solo la firma: sigue subiéndose.
+    bench.world.set(&url(MANIFEST), sized(&manifest()));
+    updater.shared.lock().retry_at = 0;
+    updater.look();
+    until("vuelve a mirar", || bench.asked() == 3);
+    reaches(&updater, Phase::Publishing);
+    // Ya está.
+    bench.publish();
+    updater.shared.lock().retry_at = 0;
+    updater.look();
+    reaches(&updater, Phase::Ready);
+    assert_eq!(bench.store().record().publishing, None);
+}
+
+#[test]
+fn a_version_that_never_gets_its_packages_is_only_offered() {
+    let bench = Bench::new();
+    bench
+        .store()
+        .update(|record| {
+            record.publishing = Some(Publishing {
+                version: NEW.into(),
+                since: now() - PUBLISHING_FOR - 1,
+            });
+        })
+        .unwrap();
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Offered);
+    let problem = status.problem.unwrap();
+    assert_eq!(problem.failure.trouble, Trouble::Missing);
+    assert!(!problem.installing);
+    // Por si acaso, se vuelve a mirar más tarde.
+    assert!(problem.retry.unwrap() > now());
+}
+
+#[test]
+fn what_is_not_well_signed_is_never_kept() {
+    let bench = Bench::published();
+    let manifest = manifest();
+    bench.world.set(&url(SIGNATURE), sized(&sign(2, &manifest)));
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Offered);
+    let failure = status.problem.unwrap().failure;
+    assert_eq!(failure.trouble, Trouble::Refused(Refused::Signature));
+    assert_eq!(bench.asked(), 2, "el paquete ni se pide");
+    assert_eq!(bench.folder(), Vec::<String>::new());
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+
+    // El fichero está bien firmado, pero el paquete es otro.
+    bench.publish();
+    bench.world.set(&url(FILE), sized(b"LOS BYTES DEL PAQUETE"));
+    updater.download();
+    until("falla de otra manera", || {
+        let failure = updater.status().unwrap().problem.map(|p| p.failure.trouble);
+        failure == Some(Trouble::Damaged)
+    });
+    assert_eq!(bench.folder(), Vec::<String>::new());
+
+    // Cada fallo espera más que el anterior, y lo que se pide a mano no
+    // espera.
+    for wait in [RETRIES[1], RETRIES[2], RETRIES[2]] {
+        let left = updater.shared.lock().retry_at - now();
+        assert!(
+            (wait - 60..=wait).contains(&left),
+            "{left} en lugar de {wait}"
+        );
+        let before = bench.asked();
+        updater.download();
+        until("lo vuelve a intentar", || bench.asked() == before + 3);
+        until("vuelve a fallar", || {
+            phase(&updater) == Some(Phase::Offered)
+        });
+    }
+    bench.publish();
+    updater.download();
+    assert_eq!(reaches(&updater, Phase::Ready).problem, None);
+}
+
+/// Un paquete que no acaba de llegar.
+fn stalled() -> Reply {
+    let mut reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        PACKAGE.len()
+    )
+    .into_bytes();
+    reply.extend_from_slice(&PACKAGE[..7]);
+    Reply::Stall(reply)
+}
+
+#[test]
+fn a_download_can_be_stopped() {
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let updater = bench.told(true);
+    until("empieza", || bench.asked() == 3);
+    let total = PACKAGE.len() as u64;
+    until(
+        "se sabe cuánto mide",
+        || matches!(phase(&updater), Some(Phase::Downloading { total: t, .. }) if t == total),
+    );
+    assert_eq!(bench.folder(), [format!("{FILE}.part")]);
+
+    updater.stop();
+    assert_eq!(phase(&updater), Some(Phase::Offered));
+    until("no deja nada a medias", || bench.folder().is_empty());
+    // Y no vuelve a empezar sola…
+    updater.look();
+    a_while();
+    assert_eq!(bench.asked(), 3);
+    assert_eq!(updater.status().unwrap().problem, None);
+    // … pero sí si se pide.
+    bench.publish();
+    updater.download();
+    reaches(&updater, Phase::Ready);
+}
+
+#[test]
+fn turning_the_setting_off_stops_it_too() {
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let updater = bench.told(true);
+    until("empieza", || bench.asked() == 3);
+    updater.sync(Some(NEW), false);
+    until("para", || phase(&updater) == Some(Phase::Offered));
+    until("no deja nada a medias", || bench.folder().is_empty());
+    // Lo mismo si se apaga el aviso entero.
+    updater.sync(Some(NEW), true);
+    until("empieza otra vez", || bench.asked() == 6);
+    updater.sync(None, true);
+    assert_eq!(updater.status(), None);
+    until("no deja nada a medias", || bench.folder().is_empty());
+}
+
+#[test]
+fn a_download_that_is_cut_is_told_and_leaves_nothing() {
+    let bench = Bench::published();
+    let mut cut = b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n".to_vec();
+    cut.extend_from_slice(&PACKAGE[..7]);
+    bench.world.set(&url(FILE), Reply::Bytes(cut));
+    let updater = bench.told(true);
+    let problem = reaches(&updater, Phase::Offered).problem.unwrap();
+    assert_eq!(problem.failure.trouble, Trouble::Cut);
+    assert_eq!(bench.folder(), Vec::<String>::new());
+}
+
+#[test]
+fn a_skipped_version_is_not_talked_about() {
+    let bench = Bench::published();
+    let updater = bench.told(true);
+    reaches(&updater, Phase::Ready);
+    updater.skip();
+    assert_eq!(updater.status(), None);
+    assert_eq!(updater.skipped().as_deref(), Some(NEW));
+    // Está escrito ya, por si la ventana se cierra ahora mismo.
+    assert_eq!(bench.store().record().ready, None);
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+    until("se borra lo que se bajó", || {
+        !bench.store().folder(NEW).exists()
+    });
+
+    // La próxima vez, igual.
+    let again = bench.told(true);
+    a_while();
+    assert_eq!(again.status(), None);
+    assert_eq!(bench.asked(), 3);
+    // Con una posterior se vuelve a hablar. (No está en este GitHub.)
+    again.sync(Some("0.18.0"), true);
+    assert_eq!(reaches(&again, Phase::Publishing).version, "0.18.0");
+    assert_eq!(again.skipped(), None);
+
+    // Y se puede cambiar de idea.
+    let third = bench.told(true);
+    a_while();
+    third.offer_again();
+    assert_eq!(third.skipped(), None);
+    reaches(&third, Phase::Ready);
+}
+
+#[test]
+fn two_windows_do_not_download_it_twice() {
+    let bench = Bench::published();
+    // La otra ventana la está bajando.
+    let held = bench.store().lock_downloads().unwrap();
+    assert!(held.is_some());
+    let updater = bench.told(true);
+    reaches(&updater, Phase::Elsewhere);
+    assert_eq!(bench.asked(), 0);
+    // Acaba, y se nota también aquí.
+    let folder = bench.store().folder(NEW);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(FILE), PACKAGE).unwrap();
+    bench
+        .store()
+        .update(|record| {
+            record.ready = Some(Ready {
+                version: NEW.into(),
+                file: FILE.into(),
+                requested: false,
+            });
+        })
+        .unwrap();
+    drop(held);
+    updater.look();
+    reaches(&updater, Phase::Ready);
+    assert_eq!(bench.asked(), 0);
+
+    // Si la instala al cerrarse, aquí se dice y no se vuelve a bajar.
+    bench
+        .store()
+        .update(|record| {
+            record.ready = None;
+            record.installed = NEW.into();
+        })
+        .unwrap();
+    updater.look();
+    reaches(&updater, Phase::Installed);
+    a_while();
+    assert_eq!(bench.asked(), 0);
+    // Al cerrar esta no hay nada que instalar; volver a abrir, sí se puede.
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+    updater.leave(Some(serde_json::json!([])));
+    let exit = bench.store().record().exit.unwrap();
+    assert!(exit.reopen && !exit.install);
+}
+
+#[test]
+fn a_copy_that_cannot_change_itself_only_warns() {
+    let mut bench = Bench::published();
+    bench.support = Support::None(Obstacle::NoKey);
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Offered);
+    assert_eq!(status.obstacle, Some(Obstacle::NoKey));
+    // Ni pidiéndolo.
+    updater.download();
+    a_while();
+    assert_eq!(bench.asked(), 0);
+    updater.leave(None);
+    assert!(!bench.dir.path().join("actualizaciones").exists());
+}
+
+#[test]
+fn what_the_user_has_to_finish_is_only_prepared() {
+    let mut bench = Bench::published();
+    bench.support = Support::ByHand(Origin::Deb, ByHand::Administrator);
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Ready);
+    assert_eq!(status.by_hand, Some(ByHand::Administrator));
+    assert!(
+        updater
+            .package()
+            .unwrap()
+            .ends_with(Path::new("0.17.0/godremote.deb"))
+    );
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+
+    // La aplicación de macOS, cuando ya se ha visto que el sistema no deja:
+    // se prepara igual, para abrir la imagen a mano, y no se insiste.
+    let mut bench = Bench::new();
+    bench.support = Support::Full(Origin::Bundle("/Applications/GodRemote.app".into()));
+    let mut attempt = Attempt {
+        version: NEW.into(),
+        from: RUNNING.into(),
+        automatic: MAX_ATTEMPTS,
+        ..Attempt::default()
+    };
+    attempt.fail(&Failure::new(Trouble::Folder, "Operation not permitted"));
+    bench
+        .store()
+        .update(|record| record.attempt = Some(attempt))
+        .unwrap();
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Publishing);
+    assert_eq!(status.by_hand, Some(ByHand::ReadOnly));
+    let problem = status.problem.unwrap();
+    assert!(problem.installing);
+    assert_eq!(problem.failure.trouble, Trouble::Folder);
+}
+
+#[test]
+fn after_two_failed_attempts_it_only_warns() {
+    let bench = Bench::published();
+    let attempts = |automatic: u32, requested: bool| {
+        let mut attempt = Attempt {
+            version: NEW.into(),
+            from: RUNNING.into(),
+            automatic,
+            requested,
+            ..Attempt::default()
+        };
+        attempt.fail(&Failure::new(Trouble::Program, "GLIBC_2.99"));
+        bench
+            .store()
+            .update(|record| record.attempt = Some(attempt))
+            .unwrap();
+    };
+    // Una vez: se prepara para probar otra, y se cuenta lo que pasó.
+    attempts(1, false);
+    let (updater, welcome) = bench.open(true);
+    assert!(!welcome.failed, "nadie lo había pedido");
+    updater.sync(Some(NEW), true);
+    let problem = reaches(&updater, Phase::Ready).problem.unwrap();
+    assert!(problem.installing);
+    assert_eq!(problem.failure.detail, "GLIBC_2.99");
+
+    // Dos: se acabó, salvo que se pida.
+    bench.store().update(|record| record.ready = None).unwrap();
+    attempts(2, false);
+    let updater = bench.told(true);
+    let status = reaches(&updater, Phase::Offered);
+    assert_eq!(status.problem.unwrap().failure.trouble, Trouble::Program);
+    a_while();
+    assert_eq!(phase(&updater), Some(Phase::Offered));
+    updater.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+    updater.download();
+    reaches(&updater, Phase::Ready);
+    assert!(bench.store().record().ready.unwrap().requested);
+
+    // Lo que se pidió a mano y no salió se cuenta nada más abrir.
+    attempts(0, true);
+    assert!(bench.open(true).1.failed);
+}
+
+#[test]
+fn the_tabs_come_back_after_updating() {
+    let bench = Bench::new();
+    let tabs = serde_json::json!({"pestanas": ["una"]});
+    exit::leave(
+        &bench.store(),
+        Order {
+            install: true,
+            reopen: Some(tabs.clone()),
+        },
+    );
+    assert!(matches!(bench.store().record().back, Some(Back { .. })));
+    let (_, welcome) = bench.open(true);
+    assert_eq!(welcome.tabs, Some(tabs));
+    // Una vez.
+    assert_eq!(bench.open(true).1, Welcome::default());
+}
+
+#[test]
+fn what_the_installer_says_is_read_when_it_ends() {
+    let bench = Bench::new();
+    let store = bench.store();
+    let attempt = |at: u64| {
+        store
+            .update(|record| {
+                record.attempt = Some(Attempt {
+                    version: NEW.into(),
+                    from: RUNNING.into(),
+                    installer: true,
+                    requested: true,
+                    at,
+                    ..Attempt::default()
+                });
+            })
+            .unwrap();
+    };
+    let trouble = || store.record().attempt.unwrap().failure();
+    // Está en marcha: todavía no se dice nada.
+    attempt(now());
+    let updater = bench.told(true);
+    assert_eq!(reaches(&updater, Phase::Installing).problem, None);
+    assert_eq!(bench.asked(), 0);
+    std::fs::write(store.log(), "2026-12-24 10:00:00.000   Log opened.\n").unwrap();
+    assert!(settle_installer(&store, RUNNING));
+    assert_eq!(trouble(), None);
+    // Ha terminado sin conseguirlo.
+    std::fs::write(
+        store.log(),
+        "2026-12-24 10:00:00.000   Message box (OK/Cancel):\n   GodRemote está abierto.\n\
+         2026-12-24 10:00:09.300   Log closed.\n",
+    )
+    .unwrap();
+    updater.look();
+    until("se sabe qué pasó", || trouble().is_some());
+    let failure = trouble().unwrap();
+    assert_eq!(failure.trouble, Trouble::Installer);
+    assert_eq!(failure.detail, "GodRemote está abierto.");
+    // Uno del que no se sabe nada hace rato se da por perdido.
+    std::fs::remove_file(store.log()).unwrap();
+    attempt(now() - INSTALLER_FOR - 1);
+    assert!(!settle_installer(&store, RUNNING));
+    assert_eq!(trouble().unwrap().trouble, Trouble::Installer);
+    // Y si la versión ya es la nueva, salió bien, diga lo que diga.
+    attempt(now());
+    assert!(!settle_installer(&store, NEW));
+    assert_eq!(trouble(), None);
+}
+
+#[test]
+fn once_the_new_version_runs_the_old_one_goes() {
+    let bench = Bench::new();
+    let store = bench.store();
+    let aside = bench.dir.path().join("GodRemote.anterior");
+    std::fs::write(&aside, b"la de antes").unwrap();
+    std::fs::create_dir_all(store.folder("0.16.0")).unwrap();
+    store
+        .update(|record| {
+            record.installed = RUNNING.into();
+            record.attempt = Some(Attempt {
+                version: RUNNING.into(),
+                from: "0.15.9".into(),
+                ..Attempt::default()
+            });
+        })
+        .unwrap();
+    let (_updater, welcome) = bench.open(true);
+    assert_eq!(welcome, Welcome::default());
+    assert_eq!(store.record().attempt, None);
+    until("se borra la de antes", || !aside.exists());
+    until("y lo que se bajó", || !store.folder("0.16.0").exists());
+}
+
+#[test]
+fn where_nothing_is_allowed_nothing_happens() {
+    let bench = Bench::published();
+    let (updater, welcome) = Updater::spawn(
+        bench.rt.handle(),
+        Options {
+            auto: true,
+            // (Es lo que hace `start` en la prueba de arranque.)
+            store: None,
+            running: RUNNING,
+            keys: keys(&[1]),
+            detect: Arc::new(|| unreachable!()),
+            connect: Arc::new(|| unreachable!()),
+            settled: Duration::ZERO,
+        },
+        Arc::new(|| {}),
+    );
+    assert_eq!(welcome, Welcome::default());
+    updater.sync(Some(NEW), true);
+    updater.download();
+    updater.leave(Some(serde_json::json!([])));
+    a_while();
+    // Queda el aviso de siempre.
+    let status = updater.status().unwrap();
+    assert_eq!(status.phase, Phase::Offered);
+    assert_eq!(status.obstacle, Some(Obstacle::Unknown));
+    updater.skip();
+    assert_eq!(updater.status(), None);
+    assert!(!bench.dir.path().join("actualizaciones").exists());
+}

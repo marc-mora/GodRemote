@@ -1,7 +1,7 @@
 //! Aviso de versión nueva en la interfaz: su parte de los ajustes (la
 //! casilla, una línea con el estado y «Comprobar ahora») y esas líneas de
 //! estado, que también enseña «Acerca de» (la última categoría de los
-//! ajustes).
+//! ajustes). Lo de descargarla e instalarla está en `updater_view`.
 
 use egui::RichText;
 
@@ -22,7 +22,7 @@ fn now() -> u64 {
 
 /// Un momento, para una frase: «hoy a las 10:32», «ayer a las 9:05»,
 /// «mañana a las 8:00» o «el 2026-11-28 a las 9:05».
-fn when(secs: u64, now: u64) -> String {
+pub(super) fn when(secs: u64, now: u64) -> String {
     let local = |secs: u64| {
         chrono::DateTime::from_timestamp(secs.min(i64::MAX as u64) as i64, 0)
             .map(|at| at.with_timezone(&chrono::Local))
@@ -142,8 +142,8 @@ fn lines(status: &Status, now: u64, running: &str) -> Vec<(Tone, String)> {
     out
 }
 
-/// Pinta el estado del aviso. Si hay una versión nueva, con el enlace a la
-/// página de descargas.
+/// Pinta el estado del aviso. Si hay una versión nueva, con cómo va su
+/// descarga y el enlace a la página.
 pub(super) fn status_ui(ui: &mut egui::Ui, status: &Status) {
     if status.checking {
         ui.horizontal(|ui| {
@@ -160,6 +160,7 @@ pub(super) fn status_ui(ui: &mut egui::Ui, status: &Status) {
         };
         ui.add(egui::Label::new(text).wrap());
         if tone == Tone::News {
+            super::updater_view::news_ui(ui);
             downloads_link(ui);
         }
     }
@@ -180,9 +181,9 @@ pub(super) fn downloads_link(ui: &mut egui::Ui) {
 /// Lo que dice la edición sin aviso (la «SSH reforzada»).
 pub(super) fn no_notice_text() -> String {
     trf!(
-        "Esta edición («SSH reforzada») no consulta por sí misma si hay versiones nuevas: \
-         no lleva TLS y no se conecta a nada que no le pidas. Tienes la {version}; las \
-         nuevas se publican en la página de descargas.",
+        "Esta edición («SSH reforzada») no consulta por sí misma si hay versiones nuevas, ni \
+         las descarga: no lleva TLS y no se conecta a nada que no le pidas. Tienes la \
+         {version}; las nuevas se publican en la página de descargas.",
         version = RUNNING
     )
 }
@@ -220,6 +221,7 @@ pub(super) fn settings_part(ui: &mut egui::Ui, settings: &mut Settings) {
             check.check_now();
         }
     });
+    super::updater_view::settings_part(ui, settings);
     if let Some(status) = status.filter(|s| s.available) {
         ui.indent("update_status", |ui| status_ui(ui, &status));
     }
