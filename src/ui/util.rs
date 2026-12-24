@@ -101,10 +101,18 @@ pub fn masked_edit(
     if hidden == *text {
         return show(ui, text);
     }
+    let length = hidden.chars().count();
     let response = show(ui, &mut hidden);
     if ui.memory(|m| m.has_focus(id))
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
     {
+        // En Linux, el botón central pega en el campo sin estar en él: lo pegado,
+        // que ha caído en el tapado, se añade al de verdad.
+        let pasted = hidden.chars().count().saturating_sub(length);
+        if let Some(cursor) = state.cursor.char_range() {
+            let from = cursor.primary.index.0.saturating_sub(pasted);
+            text.extend(hidden.chars().skip(from).take(pasted));
+        }
         // Al pulsarlo, egui ya se ha guardado lo que enseñaba, para deshacer: si
         // no se olvida, Ctrl+Z acabaría poniendo el tapado en lugar del nombre.
         state.clear_undoer();
@@ -1008,6 +1016,42 @@ mod tests {
             screen.click_at(screen.rect_of("sin nombres").left_center());
             screen.write("· ");
             assert_eq!(screen.state, "· sin nombres");
+        });
+    }
+
+    /// Con el botón central se pega (en Linux) en un campo en el que no se
+    /// estaba: lo pegado llega al dato de verdad, y lo tapado no.
+    #[test]
+    fn a_middle_click_pastes_into_the_real_text() {
+        use crate::ui::host_combo::tests::Screen;
+        const HINT: &str = "Escribe aquí";
+        const NAME: &str = "zzpegado.example.net";
+        crate::mask::presenting(|| {
+            let hidden = crate::mask::host(NAME).into_owned();
+            for (name, shown) in [("", HINT), (NAME, &hidden)] {
+                let mut screen = Screen::new(name.to_string(), |text, ui| {
+                    masked_field(ui, text, crate::mask::host, |field| field.hint_text(HINT));
+                });
+                let pos = screen.rect_of(shown).center();
+                screen.point(pos);
+                screen.frame(vec![
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Middle,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::MiddleClickPaste {
+                        pos,
+                        text: ".lan".into(),
+                    },
+                ]);
+                screen.settle();
+                assert_eq!(screen.state, format!("{name}.lan"));
+                // Y se sigue escribiendo detrás.
+                screen.write(".x");
+                assert_eq!(screen.state, format!("{name}.lan.x"));
+            }
         });
     }
 
