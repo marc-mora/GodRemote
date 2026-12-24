@@ -220,6 +220,9 @@ impl Screen {
         }
         godremote::i18n::set(lang);
         let ctx = egui::Context::default();
+        // El reloj es el de verdad: con la máquina cargada, entre pulsar y
+        // soltar puede pasar tanto que ya no contaría como un clic.
+        ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
