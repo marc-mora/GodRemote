@@ -40,6 +40,20 @@ pub fn needs_shift(c: char) -> bool {
     c.is_uppercase() || US.stroke(c).is_some_and(|stroke| stroke.shift)
 }
 
+/// Los caracteres de un texto, con sus saltos de línea de una sola forma
+/// (`\n`): cada uno es un Intro, y el de Windows son dos caracteres.
+pub fn typed_chars(text: &str) -> impl Iterator<Item = char> {
+    let mut chars = text.chars().peekable();
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
+        if c != '\r' {
+            return Some(c);
+        }
+        chars.next_if_eq(&'\n');
+        Some('\n')
+    })
+}
+
 /// Lo que se va a teclear. Puede ser una contraseña: su `Debug` la tapa y se
 /// borra de la memoria al soltarla.
 #[derive(Clone, PartialEq, Eq)]
@@ -54,13 +68,8 @@ impl TypedText {
         // (Con sitio de sobra desde el principio: al crecer, la cadena
         // dejaría en la memoria copias sin borrar.)
         let mut out = Zeroizing::new(String::with_capacity(text.len()));
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
+        for c in typed_chars(text) {
             match c {
-                '\r' => {
-                    chars.next_if_eq(&'\n');
-                    out.push('\n');
-                }
                 '\n' | '\t' => out.push(c),
                 c if c.is_control() => {}
                 c => out.push(c),

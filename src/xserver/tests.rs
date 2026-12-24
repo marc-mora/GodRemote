@@ -846,6 +846,13 @@ async fn input_reaches_the_window_under_the_pointer_and_the_focus() {
         let ev = c.event(KEY_PRESS).await;
         assert_eq!((ev.0[1], ev.u32_at(12)), (code, window));
         assert_eq!(c.event(KEY_RELEASE).await.0[1], code);
+        // El salto de línea de Windows, un solo Intro.
+        send(DesktopInput::Text("\r\na".into()));
+        let enter = lock(&server.inner.state).keymap.keycode(0xFF0D).unwrap();
+        for expected in [enter, code] {
+            assert_eq!(c.event(KEY_PRESS).await.0[1], expected);
+            assert_eq!(c.event(KEY_RELEASE).await.0[1], expected);
+        }
         // Un carácter que no cabe en el mapa fijo: MappingNotify y su tecla.
         // (Uno distinto en cada vuelta: el primero ya tiene tecla asignada.)
         let (extra, keysym) = if be {

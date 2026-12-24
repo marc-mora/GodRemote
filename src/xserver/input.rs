@@ -686,9 +686,9 @@ impl Server {
 
     /// Texto ya compuesto: una pulsación y una suelta por carácter.
     pub fn input_text(&mut self, text: &str) {
-        for c in text.chars() {
+        for c in crate::desktop::typing::typed_chars(text) {
             let keysym = match c {
-                '\n' | '\r' => 0xFF0D,
+                '\n' => 0xFF0D,
                 '\t' => 0xFF09,
                 '\u{8}' => 0xFF08,
                 '\u{1b}' => 0xFF1B,

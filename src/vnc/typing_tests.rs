@@ -234,3 +234,19 @@ async fn typing_stops_halfway_with_nothing_held() {
     let ended = tokio::time::timeout(PATIENCE, rig.session).await;
     assert!(ended.is_ok(), "la sesión sigue tecleando sin servidor");
 }
+
+/// El salto de línea de Windows son dos caracteres, pero un solo Intro.
+#[tokio::test]
+async fn a_windows_line_break_is_a_single_enter() {
+    let mut rig = start().await;
+    let text = "a\r\nb\rc\n";
+    rig.input.send(DesktopInput::Text(text.into())).unwrap();
+    let [a, b, c] = ['a', 'b', 'c'].map(char_keysym);
+    for keysym in [a, ENTER, b, ENTER, c, ENTER] {
+        for down in [true, false] {
+            let (pressed, received, _) = rig.key().await;
+            assert_eq!((pressed, received), (down, keysym));
+        }
+    }
+    rig.silence().await;
+}

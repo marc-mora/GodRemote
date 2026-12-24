@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use crate::desktop::typing::{Typist, needs_shift};
+use crate::desktop::typing::{Typist, needs_shift, typed_chars};
 use crate::desktop::{
     DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, KeyCode, MouseButton, SharedFrame,
     char_keysym,
@@ -660,9 +660,9 @@ where
                     wr.write_all(&key_msg(pressed, key.keysym())).await?;
                 }
                 Some(DesktopInput::Text(text)) => {
-                    for c in text.chars() {
+                    for c in typed_chars(&text) {
                         let keysym = match c {
-                            '\n' | '\r' => 0xFF0D,
+                            '\n' => 0xFF0D,
                             '\t' => 0xFF09,
                             c => char_keysym(c),
                         };
