@@ -27,7 +27,6 @@ impl App {
     /// partir de aquí puede salir lo que solo informa. En la prueba de
     /// arranque (`GODREMOTE_CAPTURA`), nunca: su captura enseña la ventana
     /// limpia, sea el día que sea.
-    #[allow(dead_code)]
     pub(super) fn startup_settled(&self) -> bool {
         self.probe.is_none()
             && self.startup_opened()

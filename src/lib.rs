@@ -20,6 +20,7 @@ pub mod fleet_groups;
 pub mod fonts;
 #[cfg(feature = "ftp")]
 pub mod ftp;
+pub mod greeting;
 pub mod highlight;
 pub mod i18n;
 pub mod import;

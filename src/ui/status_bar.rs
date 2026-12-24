@@ -108,6 +108,14 @@ impl Notices {
         }
     }
 
+    /// Algo tapa la barra: mientras nadie puede leerlo, el aviso de turno no
+    /// gasta su tiempo.
+    pub(super) fn hold(&mut self, now: Instant) {
+        if let Some((_, since)) = &mut self.current {
+            *since = now;
+        }
+    }
+
     /// El aviso que está ocupando el sitio del túnel, si hay alguno.
     pub(super) fn current(&self) -> Option<&Notice> {
         self.current.as_ref().map(|(notice, _)| notice)
@@ -567,5 +575,25 @@ mod tests {
             notices.queue.back().map(|n| n.text.clone()),
             Some(format!("Aviso {}", MAX_QUEUED + 9))
         );
+    }
+
+    #[test]
+    fn a_covered_notice_does_not_run_out() {
+        let mut notices = Notices::default();
+        let at = Instant::now();
+        notices.push_at("Uno".into(), false, at);
+        notices.push_at("Dos".into(), false, at);
+        // Tapada un rato largo: al destaparla empieza a contar el primero, y
+        // el que espera sigue esperando.
+        let uncovered = at + ERROR_TTL;
+        notices.hold(uncovered);
+        assert_eq!(notices.tick(uncovered), Some(BUSY_TTL));
+        assert_eq!(notices.current().map(|n| n.text.as_str()), Some("Uno"));
+        notices.tick(uncovered + BUSY_TTL);
+        assert_eq!(notices.current().map(|n| n.text.as_str()), Some("Dos"));
+        // Sin avisos no hay nada que guardar.
+        assert_eq!(notices.tick(uncovered + BUSY_TTL + TTL), None);
+        notices.hold(uncovered);
+        assert!(notices.current().is_none());
     }
 }

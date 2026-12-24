@@ -262,6 +262,12 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             "⏱",
             mark!("Panel de actividad: lo que está pasando ahora"),
         ),
+        // Solo está unos días al año: no se ofrece para la barra.
+        Command::Greeting => (
+            "felicitacion",
+            "🎄",
+            mark!("Ver la felicitación de estas fechas"),
+        ),
         Command::VaultLock => ("bloquear_baul", "🔒", mark!("Bloquear el baúl")),
         Command::VaultUnlock => ("desbloquear_baul", "🔓", mark!("Desbloquear el baúl…")),
         Command::VaultContents => ("ver_baul", "🔐", mark!("Ver lo guardado en el baúl")),

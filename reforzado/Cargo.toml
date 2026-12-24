@@ -280,6 +280,10 @@ name = "workspaces"
 path = "../tests/workspaces.rs"
 
 [[test]]
+name = "greeting"
+path = "../tests/greeting.rs"
+
+[[test]]
 name = "diagnostics"
 path = "../tests/diagnostics.rs"
 

@@ -79,6 +79,9 @@ impl App {
         self.launch.listener = startup.listener;
         // Un espacio de trabajo pedido al arrancar es lo que se abre.
         self.workspaces_requested_at_launch(&startup.requests);
+        if !startup.requests.is_empty() {
+            self.greeting.step_aside();
+        }
         self.launch.queue.extend(startup.requests);
         self
     }
@@ -93,6 +96,7 @@ impl App {
         if arrived.is_empty() {
             return;
         }
+        self.greeting.step_aside();
         self.launch.queue.extend(arrived);
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

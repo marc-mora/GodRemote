@@ -16,6 +16,7 @@ mod credentials;
 mod detach;
 mod diagnostics;
 mod ftp;
+mod greeting;
 mod hosts_bulk;
 mod images;
 mod inventory;
@@ -77,6 +78,7 @@ pub(super) fn tables() -> &'static [Table] {
         detach::T,
         diagnostics::T,
         ftp::T,
+        greeting::T,
         hosts_bulk::T,
         images::T,
         inventory::T,
