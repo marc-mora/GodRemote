@@ -64,6 +64,15 @@ pub(super) fn header_button(ui: &mut Ui, run: Option<&BrowserRun>) -> Option<Bro
     }
 }
 
+/// Lo que se dice al pulsar un enlace que se abre en ese navegador: puede
+/// tardar en salir, o hacerlo en una ventana que ya estaba detrás.
+fn opening_link(name: &str) -> String {
+    trf!(
+        "Abriendo el enlace en el navegador de «{nombre}»…",
+        nombre = crate::mask::names(name)
+    )
+}
+
 impl App {
     /// La pestaña activa es un terminal de un equipo SSH: se le puede abrir
     /// el navegador.
@@ -100,7 +109,7 @@ impl App {
             _ => None,
         };
         let tab = tab.id;
-        self.start_browser(session, handle, Some(tab));
+        self.start_browser(session, handle, Some(tab), None);
     }
 
     /// «🌐 Navegador» en el menú del árbol: con la conexión de un terminal
@@ -118,32 +127,62 @@ impl App {
             _ => None,
         });
         match live {
-            Some((handle, tab)) => self.start_browser(session, Some(handle), Some(tab)),
-            None => self.start_browser(session, None, None),
+            Some((handle, tab)) => self.start_browser(session, Some(handle), Some(tab), None),
+            None => self.start_browser(session, None, None, None),
         }
     }
 
     /// Abre el navegador de un equipo: su proxy SOCKS5 sobre la conexión
-    /// SSH y la ventana del navegador que haya en esta máquina.
-    fn start_browser(&mut self, session: Session, handle: Option<SshHandle>, tab: Option<u64>) {
+    /// SSH y la ventana del navegador que haya en esta máquina. Con `link`
+    /// (un enlace pulsado en un terminal), en esa dirección; y si ya está
+    /// abierto, se la pasa.
+    pub(super) fn start_browser(
+        &mut self,
+        session: Session,
+        handle: Option<SshHandle>,
+        tab: Option<u64>,
+        link: Option<String>,
+    ) {
         let name = session.display_name();
         if !session.protocol.is_ssh() {
             return self.notify(tr("El navegador tunelizado solo vale en equipos SSH"), true);
         }
-        if self
-            .browsers
-            .get(&session.id)
-            .is_some_and(|run| run.running.is_running())
-        {
-            return self.notify(
-                trf!("El navegador de «{nombre}» ya está abierto", nombre = name),
-                false,
-            );
+        let running = self.browsers.get(&session.id);
+        if let Some(run) = running.filter(|run| run.running.is_running()) {
+            match &link {
+                None => {
+                    return self.notify(
+                        trf!("El navegador de «{nombre}» ya está abierto", nombre = name),
+                        false,
+                    );
+                }
+                Some(url) if run.running.open(url) => {
+                    return self.notify(opening_link(&name), false);
+                }
+                // Se acaba de cerrar: se abre otro.
+                Some(_) => {}
+            }
         }
         // El navegador de esta máquina: sin ninguno no se abre el túnel.
-        let program = match browser::resolve(&self.settings.browser) {
-            Ok(program) => program,
-            Err(e) => return self.notify(e, true),
+        let program = match (browser::resolve(&self.settings.browser), &link) {
+            (Ok(program), _) => program,
+            (Err(e), None) => return self.notify(e, true),
+            // El enlace se abre como los demás, diciéndolo: esa página la
+            // pedirá esta máquina, no el equipo.
+            (Err(e), Some(url)) => {
+                if self.open_with_system(url) {
+                    self.notify(
+                        trf!(
+                            "Abierto con el navegador de tu sistema, sin pasar por «{nombre}»: \
+                             {error}",
+                            nombre = crate::mask::names(&name),
+                            error = e
+                        ),
+                        true,
+                    );
+                }
+                return;
+            }
         };
         let profile = match browser::create_profile(session.id) {
             Ok(dir) => dir,
@@ -157,9 +196,6 @@ impl App {
                 );
             }
         };
-        // La página de inicio se validó al guardar la ficha; se vuelve a
-        // validar porque el fichero se puede haber editado a mano.
-        let url = browser::check_url(&session.browser_url).unwrap_or_default();
         let source = match handle {
             Some(handle) => browser::Source::Existing(handle),
             None => match self.endpoint_for(&session) {
@@ -167,10 +203,23 @@ impl App {
                 Err(e) => return self.notify(e, true),
             },
         };
-        let launch = browser::Launch {
-            profile,
-            url,
-            no_address_bar: self.settings.browser.no_address_bar,
+        let launch = match link {
+            // (De un enlace se sigue a otro sitio: siempre con su barra.)
+            Some(url) => {
+                self.notify(opening_link(&name), false);
+                browser::Launch {
+                    profile,
+                    url,
+                    no_address_bar: false,
+                }
+            }
+            // La página de inicio se validó al guardar la ficha; se vuelve a
+            // validar porque el fichero se puede haber editado a mano.
+            None => browser::Launch {
+                profile,
+                url: browser::check_url(&session.browser_url).unwrap_or_default(),
+                no_address_bar: self.settings.browser.no_address_bar,
+            },
         };
         let running = browser::spawn(
             self.rt.handle(),
@@ -204,9 +253,13 @@ impl App {
         secrets: &mut Vec<(String, String)>,
     ) {
         let mut finished: Vec<(Uuid, Option<String>)> = vec![];
+        let mut troubles: Vec<(String, String)> = vec![];
         for (id, run) in &mut self.browsers {
             run.running.poll();
             secrets.append(&mut run.running.secrets_to_save);
+            for error in run.running.troubles.drain(..) {
+                troubles.push((run.name.clone(), error));
+            }
             match &run.running.state {
                 // Mientras está abierto se mira de vez en cuando: así se
                 // nota enseguida que el usuario ha cerrado su ventana.
@@ -221,11 +274,14 @@ impl App {
         for (id, error) in finished {
             let run = self.browsers.remove(&id);
             if let (Some(run), Some(error)) = (run, error) {
-                self.notify(
-                    trf!("Navegador de «{nombre}»: {error}", nombre = run.name, error),
-                    true,
-                );
+                troubles.push((run.name, error));
             }
+        }
+        for (nombre, error) in troubles {
+            self.notify(
+                trf!("Navegador de «{nombre}»: {error}", nombre, error),
+                true,
+            );
         }
         // Qué perfiles están en uso, para que no se borren desde los
         // ajustes ni desde la ficha del equipo (véase `browser::set_open`).

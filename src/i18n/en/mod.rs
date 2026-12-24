@@ -20,6 +20,7 @@ mod hosts_bulk;
 mod images;
 mod inventory;
 mod launch;
+mod links;
 mod menu_editor;
 mod net_profiles;
 mod presentation;
@@ -81,6 +82,7 @@ pub(super) fn tables() -> &'static [Table] {
         images::T,
         inventory::T,
         launch::T,
+        links::T,
         menu_editor::T,
         net_profiles::T,
         presentation::T,

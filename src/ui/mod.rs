@@ -30,6 +30,7 @@ pub mod keepass_view;
 mod keymap_view;
 pub mod keys_view;
 mod launch_view;
+mod links_view;
 pub mod macros_view;
 mod menu_bar;
 mod menu_editor;
@@ -632,6 +633,7 @@ impl App {
             theme.apply(&cc.egui_ctx);
         }
         crate::highlight::set(&settings.highlight);
+        crate::terminal::set_link_click(settings.link_click);
         crate::terminal::set_paste_guard(settings.confirm_paste);
         crate::terminal::set_integration(&settings.term_integration);
         crate::terminal::set_images(settings.term_images);
@@ -1746,6 +1748,7 @@ impl App {
         self.applied_theme = None;
         self.sync_theme(ctx);
         crate::highlight::set(&self.settings.highlight);
+        crate::terminal::set_link_click(self.settings.link_click);
         crate::terminal::set_paste_guard(self.settings.confirm_paste);
         crate::terminal::set_integration(&self.settings.term_integration);
         crate::terminal::set_images(self.settings.term_images);
@@ -4363,16 +4366,6 @@ impl App {
                         );
                     }
                 }
-                // «📂 Abrir SFTP» del menú del terminal: como el botón.
-                if term.take_sftp_request()
-                    && let Some(s) = &tab.session
-                {
-                    open_sftp = Some((s.clone(), term.ssh.clone()));
-                }
-                // Y «🌐 Navegador», igual.
-                if term.take_browser_request() {
-                    browser = Some(browser_view::BrowserRequest::Open);
-                }
                 mirrored = term.mirror.take().unwrap_or_default();
                 if sending {
                     // Un marco bien visible: escribir en varios servidores a
@@ -5544,6 +5537,7 @@ impl eframe::App for App {
         }
         self.poll_tunnels(ui.ctx(), &mut secrets);
         self.poll_browsers(ui.ctx(), &mut secrets);
+        self.serve_terminals(ui.ctx());
         if let Some(run) = self.fleet_window.as_mut().and_then(|w| w.run.as_mut()) {
             run.poll();
             secrets.append(&mut run.secrets_to_save);
@@ -5734,6 +5728,7 @@ impl eframe::App for App {
             if changed {
                 self.settings.highlight.sanitize();
                 crate::highlight::set(&self.settings.highlight);
+                crate::terminal::set_link_click(self.settings.link_click);
                 crate::terminal::set_paste_guard(self.settings.confirm_paste);
                 crate::terminal::set_integration(&self.settings.term_integration);
                 crate::terminal::set_images(self.settings.term_images);

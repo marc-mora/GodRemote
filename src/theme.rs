@@ -1287,6 +1287,11 @@ pub struct Settings {
     /// Palabras resaltadas y enlaces en los terminales.
     #[serde(rename = "resaltado")]
     pub highlight: crate::highlight::Highlight,
+    /// Abrir los enlaces de los terminales con un clic; si no, con
+    /// Ctrl+clic. Va suelto y no con los demás del resaltado: una versión
+    /// que no lo conozca lo conserva al sincronizar, y ahí lo perdería.
+    #[serde(rename = "enlaces_con_un_clic")]
+    pub link_click: bool,
     /// Proxy por el que salen las conexiones (su contraseña va al baúl).
     /// Con un perfil de red activo manda el suyo (véase
     /// [`crate::net_profile`]).
@@ -1479,6 +1484,7 @@ impl Default for Settings {
             activity_notice: true,
             system_notices: Default::default(),
             highlight: Default::default(),
+            link_click: true,
             x_server: Default::default(),
             proxy: Default::default(),
             net_profiles: vec![],
@@ -1910,6 +1916,7 @@ mod tests {
                     crate::highlight::HlColor::Magenta,
                 )],
             },
+            link_click: false,
             triggers: crate::triggers::TriggerSettings {
                 rules: vec![crate::triggers::Trigger {
                     name: "Confirmar".into(),
@@ -1979,6 +1986,21 @@ mod tests {
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+    }
+
+    /// Cómo se abren los enlaces va en su propia clave, de primer nivel: una
+    /// versión que no la conozca la conserva al sincronizar, y dentro de
+    /// «resaltado» la perdería. Si falta, con un clic.
+    #[test]
+    fn opening_links_with_a_click_has_its_own_key() {
+        const KEY: &str = "enlaces_con_un_clic";
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json[KEY], true);
+        assert!(json["resaltado"].is_object() && json["resaltado"].get(KEY).is_none());
+        let before: Settings = serde_json::from_str("{}").unwrap();
+        assert!(before.link_click);
+        let off: Settings = serde_json::from_str(&format!(r#"{{"{KEY}": false}}"#)).unwrap();
+        assert!(!off.link_click);
     }
 
     #[test]

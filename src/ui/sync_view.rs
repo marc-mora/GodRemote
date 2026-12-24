@@ -428,6 +428,7 @@ impl App {
         if applied.settings {
             self.settings = Settings::load(&crate::paths::settings_file());
             crate::highlight::set(&self.settings.highlight);
+            crate::terminal::set_link_click(self.settings.link_click);
             crate::terminal::set_paste_guard(self.settings.confirm_paste);
             crate::terminal::set_images(self.settings.term_images);
         }

@@ -29,6 +29,7 @@ pub mod keepass;
 pub mod keymap;
 pub mod keys;
 pub mod launch;
+pub mod links;
 pub mod macros;
 pub mod mask;
 pub mod menu_layout;

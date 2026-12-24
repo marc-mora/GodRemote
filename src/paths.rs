@@ -176,12 +176,15 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
         c.arg(url);
         c
     };
-    command
+    let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
+        .spawn()?;
+    // Se espera a que acabe, aparte: si no, en Unix cada enlace abierto
+    // dejaría un proceso terminado sin recoger hasta cerrar la aplicación.
+    let _ = std::thread::Builder::new().spawn(move || child.wait());
+    Ok(())
 }
 
 /// Abre un fichero con el editor indicado en los ajustes (una orden como

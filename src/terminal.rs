@@ -40,6 +40,8 @@ mod sixel;
 pub(crate) mod keys;
 mod select;
 mod selection;
+// Abrir los enlaces con un clic (o con Ctrl+clic).
+mod links;
 // Colores de cada celda (atenuado legible incluido) y el aviso flotante
 // del zoom y de la pista del ratón.
 mod dim;
@@ -50,6 +52,7 @@ pub mod root;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
+pub use links::{LinkRequest, set_link_click};
 
 pub enum TermCmd {
     Input(Vec<u8>),
@@ -880,7 +883,9 @@ pub struct TerminalView {
     /// (contenido, desplazamiento, tamaño y versión de las reglas).
     decor: Option<(DecorKey, Arc<Decor>)>,
     /// Enlace sobre el que se abrió el menú contextual.
-    menu_link: Option<String>,
+    menu_link: Option<links::Target>,
+    /// Los clics sobre los enlaces y lo que se ha pedido abrir.
+    clicks: links::Clicks,
     /// Texto de varias líneas a la espera de que el usuario confirme que
     /// quiere pegarlo.
     pending_paste: Option<String>,
@@ -996,6 +1001,7 @@ impl TerminalView {
             generation: 0,
             decor: None,
             menu_link: None,
+            clicks: Default::default(),
             pending_paste: None,
             paste_requested: None,
             on_connect: vec![],
@@ -1225,14 +1231,6 @@ impl TerminalView {
         let decor = Arc::new(decor);
         self.decor = Some((key, decor.clone()));
         decor
-    }
-
-    /// Abre un enlace con el navegador del sistema.
-    fn open_link(&mut self, url: &str) {
-        if let Err(e) = crate::paths::open_url(url) {
-            self.notices
-                .push(trf!("No se pudo abrir el enlace: {e}", e));
-        }
     }
 
     /// Procesa los eventos pendientes de la shell.
@@ -2032,9 +2030,11 @@ impl TerminalView {
         // los eventos; con Mayús pulsada se vuelve a la selección local.
         let mouse_mode = self.parser.screen().mouse_protocol_mode();
         let mouse_encoding = self.parser.screen().mouse_protocol_encoding();
-        let app_mouse = mouse_mode != vt100::MouseProtocolMode::None
-            && self.state == ConnState::Connected
-            && !ui.input(|i| i.modifiers.shift);
+        let app_uses_mouse =
+            mouse_mode != vt100::MouseProtocolMode::None && self.state == ConnState::Connected;
+        let app_mouse = app_uses_mouse && !ui.input(|i| i.modifiers.shift);
+        // La pulsación del botón izquierdo, si la hay, para los enlaces.
+        let mut link_press = None;
         if app_mouse {
             // (Lo seleccionado con Mayús se queda hasta que se pulse en la
             // aplicación: así se puede copiar después de soltar Mayús.)
@@ -2066,6 +2066,9 @@ impl TerminalView {
                                 // El clic derecho es suyo: se recuerda
                                 // cómo sacar el menú del terminal.
                                 self.mouse_menu_hint(now);
+                            }
+                            if code == 0 {
+                                link_press = Some((pos, links::Press::Taken));
                             }
                             if let Some(r) =
                                 mouse_report(mouse_encoding, code, modifiers, col, row, false)
@@ -2130,10 +2133,14 @@ impl TerminalView {
                 let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
                 for (pos, shift) in presses {
                     self.drag.extending = false;
+                    // (Antes de que la pulsación cambie la selección.)
+                    let opens = self.click_opens(ui.ctx(), shift, app_uses_mouse);
                     if shift && self.extend_selection(to_cell(pos), &keymap.word_chars) {
+                        link_press = Some((pos, links::Press::Extending));
                         continue;
                     }
                     let count = self.picking.press(now, pos, delay);
+                    link_press = Some((pos, links::Press::Plain { count, opens }));
                     self.pick_press(count, to_cell(pos), &keymap.word_chars);
                 }
             }
@@ -2148,7 +2155,8 @@ impl TerminalView {
         }
 
         // --- Enlaces --------------------------------------------------------
-        // Enlace bajo el puntero: se abre con Ctrl+clic o desde el menú.
+        // Enlace bajo el puntero: se abre con un clic (o con Ctrl+clic, según
+        // el ajuste; véase `links`) o desde el menú.
         let rules = crate::highlight::current();
         let grid = Rect::from_min_size(
             origin,
@@ -2162,36 +2170,22 @@ impl TerminalView {
         let hovered_link = hovered_cell.and_then(|(row, col)| {
             let decor = self.decor(&rules);
             let index = decor.link_at(row, col)?;
-            let link = &decor.links[index];
-            Some((index, link.url.clone(), link.explicit.clone()))
+            Some((index, links::Target::of(&decor.links[index])))
         });
-        let hovered_url = hovered_link.as_ref().map(|(_, url, _)| url.clone());
         if response.secondary_clicked() {
-            self.menu_link = hovered_url.clone();
+            self.menu_link = hovered_link.as_ref().map(|(_, link)| link.clone());
             self.extras.menu_row =
                 hovered_cell.map(|(row, _)| self.cell_view().view_top() + row as u64);
             self.extras.menu_image = response
                 .interact_pointer_pos()
                 .and_then(|pos| self.image_at(pos, origin, Vec2::new(cell_w, cell_h), grid));
         }
-        if let Some((_, url, explicit)) = &hovered_link {
-            if ui.input(|i| i.modifiers.command) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if response.clicked() {
-                    self.open_link(url);
-                }
-            }
-            let mut tip = trf!("{url}\nCtrl+clic para abrirlo", url);
-            // El texto de un enlace del servidor puede aparentar otra dirección.
-            if let Some(Some(shown)) = explicit {
-                tip.push('\n');
-                tip.push_str(&trf!(
-                    "⚠ El texto dice «{shown}», pero el enlace lleva a otro sitio",
-                    shown
-                ));
-            }
-            response.clone().on_hover_text_at_pointer(tip);
+        if let Some((pos, press)) = link_press {
+            let cell = grid.contains(pos).then(|| to_cell(pos));
+            self.link_pressed(ui.ctx(), press, cell, &rules, now);
         }
+        let hovered = hovered_link.as_ref().map(|(_, link)| link);
+        self.links_frame(ui, &response, hovered, app_uses_mouse, now);
 
         let has_focus = response.has_focus();
         self.has_focus = has_focus;
@@ -2297,9 +2291,13 @@ impl TerminalView {
         }
 
         // --- Teclado ------------------------------------------------------
-        // (Con un pegado por confirmar o el selector de tmux abierto, las
-        // teclas son para ellos.)
-        if has_focus && self.pending_paste.is_none() && self.tmux.picker.is_none() {
+        // (Con un pegado o un enlace por confirmar, o el selector de tmux
+        // abierto, las teclas son para ellos.)
+        if has_focus
+            && self.pending_paste.is_none()
+            && self.tmux.picker.is_none()
+            && !self.is_asking_link()
+        {
             let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
             // Alt (Opción en macOS): Meta o caracteres, según el sistema y
             // el ajuste.
@@ -2338,17 +2336,33 @@ impl TerminalView {
             keys::context_popup(r, right_click && !right_paste).show(|ui| {
                 // Sobre una imagen: copiarla o guardarla.
                 self.images_menu(ui);
-                if let Some(url) = &menu_link {
+                if let Some(link) = &menu_link {
+                    let shown = crate::mask::names(&link.url);
                     if ui
                         .button(tr("🔗 Abrir enlace"))
-                        .on_hover_text(url)
+                        .on_hover_text(&*shown)
                         .clicked()
                     {
-                        open_link = Some(url.clone());
+                        open_link = Some((link.clone(), false));
+                        ui.close();
+                    }
+                    // (Lo que es del propio servidor ya se abre por él.)
+                    if self.ssh.is_some()
+                        && crate::links::is_web(&link.url)
+                        && !crate::links::is_own(&link.url)
+                        && ui
+                            .button(tr("🌐 Abrir por este servidor"))
+                            .on_hover_text(tr(
+                                "En el navegador que sale por este servidor: la página verá \
+                                 llegar la visita desde él, no desde esta máquina",
+                            ))
+                            .clicked()
+                    {
+                        open_link = Some((link.clone(), true));
                         ui.close();
                     }
                     if ui.button(tr("Copiar enlace")).clicked() {
-                        ui.ctx().copy_text(url.clone());
+                        ui.ctx().copy_text(link.url.clone());
                         ui.close();
                     }
                     ui.separator();
@@ -2416,8 +2430,9 @@ impl TerminalView {
             ui.ctx().request_repaint();
         }
         self.menu_was_open = menu_open;
-        if let Some(url) = open_link {
-            self.open_link(&url);
+        self.note_open_menus(ui.ctx());
+        if let Some((link, by_server)) = open_link {
+            self.open_link(ui.ctx(), link, by_server);
         }
         self.save_image_dialog();
         if paste_request {
@@ -2622,9 +2637,11 @@ impl TerminalView {
         for link in decor.links.iter().filter(|link| link.explicit.is_some()) {
             underline(link, Stroke::new(1.0, link_color.gamma_multiply(0.55)));
         }
-        if let Some(link) = hovered_link
-            .as_ref()
-            .and_then(|(index, _, _)| decor.links.get(*index))
+        let hovered = hovered_link.as_ref().map(|(index, _)| *index);
+        for link in [hovered, self.waiting_link(&decor)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| decor.links.get(index))
         {
             underline(link, Stroke::new(1.0, link_color));
         }
@@ -2678,6 +2695,7 @@ impl TerminalView {
         }
         self.search_bar(ui, rect);
         self.paste_dialog(ui, rect);
+        self.link_question(ui, rect);
         // El servidor quiere copiar algo y los ajustes dicen «Preguntar».
         if let Some(text) = self.clipboard_question()
             && let Some(allow) =
