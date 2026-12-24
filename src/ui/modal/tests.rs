@@ -44,6 +44,8 @@ struct Window {
     /// Su campo acaba de salir y pide el teclado.
     form_asks: bool,
     viewport: ViewportId,
+    /// Lo que falta para el fotograma siguiente si no pasa nada.
+    next: Duration,
 }
 
 impl Window {
@@ -59,6 +61,7 @@ impl Window {
             form: None,
             form_asks: false,
             viewport: ViewportId::ROOT,
+            next: Duration::ZERO,
         };
         window.settle();
         window
@@ -146,6 +149,7 @@ impl Window {
             });
         });
         output.textures_delta.clear();
+        self.next = output.viewport_output[&self.viewport].repaint_delay;
     }
 
     fn settle(&mut self) {
@@ -338,11 +342,29 @@ fn a_field_that_comes_up_behind_waits_for_the_keyboard() {
         } else {
             w.asks.clear();
             w.write("ve secreta");
-            w.rest();
+            while w.form_asks {
+                assert!(w.next <= LOOK_EVERY);
+                w.frame(vec![]);
+            }
+            // (Y se ve que lo tiene, aunque no se toque nada.)
+            assert_eq!(w.next, Duration::ZERO);
+            w.settle();
         }
         w.write("web");
         assert_eq!(w.form.as_deref(), Some("web"), "{answered}");
     }
+}
+
+/// Sin ninguna pregunta de por medio lo tiene en el acto, aunque la ventana se
+/// haya abierto con el teclado: lo que se escribe a continuación es para él.
+#[test]
+fn a_field_nothing_has_covered_does_not_wait() {
+    let mut w = Window::new(vec![]);
+    w.write(" ");
+    (w.form, w.form_asks) = (Some(String::new()), true);
+    w.frame(vec![]);
+    w.write("maestra");
+    assert_eq!(w.form.as_deref(), Some("maestra"));
 }
 
 /// Dos que salen en el mismo fotograma: una, y luego la otra.
