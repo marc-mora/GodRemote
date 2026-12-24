@@ -1185,11 +1185,13 @@ pub(crate) async fn serve<F: RemoteFs>(
             SftpCmd::ShareFs(reply) => {
                 let _ = reply.send(fs.share());
             }
-            SftpCmd::LinkFs(reply) => {
-                if let fs::AnyFs::Sftp(fs) = fs.share() {
+            SftpCmd::LinkFs(reply) => match fs.share() {
+                fs::AnyFs::Sftp(fs) => {
                     let _ = reply.send(Arc::downgrade(&fs));
                 }
-            }
+                #[cfg(feature = "ftp")]
+                fs::AnyFs::Ftp(_) => {}
+            },
             SftpCmd::Download {
                 id,
                 remote,
