@@ -361,21 +361,40 @@ mod tests {
         assert_eq!(copies(dir.path()).len(), 1);
     }
 
+    /// Pone en `file` algo que no se puede apartar mientras siga abierto lo que
+    /// devuelve. En Linux y macOS, una carpeta: no se puede llevar encima de un
+    /// fichero, y el nombre de la copia está reservado con uno.
+    #[cfg(not(windows))]
+    fn cannot_be_moved(file: &Path) -> std::fs::File {
+        std::fs::create_dir(file).unwrap();
+        std::fs::File::create(file.join("dentro")).unwrap()
+    }
+
+    /// En Windows eso sí se puede; lo que no, mover un fichero que otro programa
+    /// tiene abierto y solo deja leer (`FILE_SHARE_READ`).
+    #[cfg(windows)]
+    fn cannot_be_moved(file: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::write(file, "[1, 2").unwrap();
+        let mut only_read = std::fs::OpenOptions::new();
+        only_read.read(true).share_mode(1).open(file).unwrap()
+    }
+
     /// Si no se puede apartar, no se escribe: se pierde lo nuevo y no lo viejo.
     #[test]
     fn without_a_copy_nothing_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("equipos.json");
-        // Una carpeta con ese nombre no se puede llevar encima de un fichero.
-        std::fs::create_dir(&file).unwrap();
-        std::fs::write(file.join("dentro"), "x").unwrap();
+        let held = cannot_be_moved(&file);
         assert!(open(&file, load).is_empty());
         let error = write_private(&file, b"[1]").unwrap_err().to_string();
         assert!(error.contains("equipos.json"), "{error}");
         assert_eq!(names(dir.path()), ["equipos.json"], "ni copia ni temporal");
-        assert!(file.join("dentro").exists());
+        assert!(load(&file).is_err(), "sigue estando lo de antes");
         assert!(is_unread(&file), "la próxima vez, tampoco");
+        drop(held);
     }
+
     /// Todos los ficheros de datos que se leen al abrir y luego se guardan.
     #[test]
     fn every_data_file_is_set_aside() {
