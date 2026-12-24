@@ -409,6 +409,60 @@ fn a_download_can_be_stopped() {
     reaches(&updater, Phase::Ready);
 }
 
+/// Con dos ventanas, la que espera no la baja por su cuenta en cuanto se para
+/// en la otra.
+#[test]
+fn a_download_that_is_stopped_is_stopped_in_every_window() {
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let one = bench.told(true);
+    until("empieza", || bench.asked() == 3);
+    let other = bench.told(true);
+    reaches(&other, Phase::Elsewhere);
+    one.stop();
+    until("no deja nada a medias", || bench.folder().is_empty());
+    until("se entera", || {
+        other.look();
+        phase(&other) == Some(Phase::Offered)
+    });
+    a_while();
+    other.look();
+    a_while();
+    assert_eq!(bench.asked(), 3);
+    assert_eq!(phase(&other), Some(Phase::Offered));
+
+    // Pedirla en cualquiera la vuelve a bajar.
+    bench.publish();
+    other.download();
+    reaches(&other, Phase::Ready);
+    one.look();
+    reaches(&one, Phase::Ready);
+
+    // Y si la había pedido la que espera, también se para: vale lo último.
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let one = bench.told(true);
+    until("empieza", || bench.asked() == 3);
+    let other = bench.told(false);
+    reaches(&other, Phase::Offered);
+    other.download();
+    reaches(&other, Phase::Elsewhere);
+    one.stop();
+    other.look();
+    let stopped = reaches(&other, Phase::Offered);
+    assert!(!stopped.requested);
+    a_while();
+    assert_eq!(bench.asked(), 3);
+    drop((one, other));
+
+    // Al volver a abrir GodRemote ya no cuenta.
+    assert_eq!(bench.store().record().stopped, NEW);
+    bench.publish();
+    let again = bench.told(true);
+    reaches(&again, Phase::Ready);
+    assert_eq!(bench.store().record().stopped, "");
+}
+
 #[test]
 fn turning_the_setting_off_stops_it_too() {
     let bench = Bench::published();

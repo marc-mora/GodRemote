@@ -125,6 +125,10 @@ pub struct Record {
     /// La que se pulsó «Saltar esta versión».
     #[serde(rename = "saltada", skip_serializing_if = "String::is_empty")]
     pub skipped: String,
+    /// La que se pulsó «Parar» mientras se bajaba: hasta que se vuelva a
+    /// abrir GodRemote, solo se baja si se pide.
+    #[serde(rename = "parada", skip_serializing_if = "String::is_empty")]
+    pub stopped: String,
     #[serde(rename = "publicandose", skip_serializing_if = "Option::is_none")]
     pub publishing: Option<Publishing>,
     #[serde(rename = "intento", skip_serializing_if = "Option::is_none")]
@@ -145,6 +149,11 @@ impl Record {
         self.attempt
             .as_ref()
             .is_some_and(|attempt| attempt.version == version && attempt.automatic >= MAX_ATTEMPTS)
+    }
+
+    /// ¿Se ha dicho que no a esa versión, saltándola o parando la descarga?
+    pub fn refused(&self, version: &str) -> bool {
+        self.skipped == version || self.stopped == version
     }
 
     /// Las pestañas que hay que volver a abrir, si las hay y no son viejas.
@@ -362,6 +371,7 @@ impl Record {
         if stale(&self.skipped) {
             self.skipped.clear();
         }
+        self.stopped.clear();
         if self.publishing.as_ref().is_some_and(|p| stale(&p.version)) {
             self.publishing = None;
         }

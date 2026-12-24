@@ -139,12 +139,13 @@ struct State {
     // Lo que pide el usuario en esta ejecución.
     /// «Descargar y actualizar».
     requested: Option<String>,
-    /// «Parar».
-    stopped: Option<String>,
     // Lo que se sabe.
     support: Option<Support>,
     /// Lo guardado de esta copia, tal como estaba la última vez que se leyó.
     record: Record,
+    /// Cuántas veces se ha cambiado desde aquí. Lo que la tarea estuviera
+    /// leyendo mientras tanto ya no vale.
+    changes: u64,
     /// Se está bajando esta, y cuánto se lleva.
     downloading: Option<(String, u64, u64)>,
     /// La está bajando otra ventana.
@@ -166,9 +167,9 @@ impl State {
             auto,
             curious: false,
             requested: None,
-            stopped: None,
             support: None,
             record,
+            changes: 0,
             downloading: None,
             elsewhere: false,
             trouble: None,
@@ -179,9 +180,16 @@ impl State {
     }
 
     fn is_requested(&self, version: &str) -> bool {
-        // (Si está saltada es que se ha dicho después, quizá en otra ventana:
-        // pedirla la quita de ahí, véase `Updater::download`.)
-        self.requested.as_deref() == Some(version) && self.record.skipped != version
+        self.requested.as_deref() == Some(version)
+    }
+
+    /// Lo que hay ahora en el disco. Si en otra ventana se ha saltado o
+    /// parado lo que se pidió aquí, vale aquello, que se ha dicho después
+    /// (pedirla borra lo que se hubiera dicho antes: [`Updater::download`]).
+    fn take_in(&mut self, record: Record) {
+        self.record = record;
+        self.requested
+            .take_if(|version| self.record.refused(version));
     }
 
     /// El último paso lo tiene que dar el usuario: porque esta copia es así,
@@ -218,7 +226,7 @@ impl State {
             return true;
         }
         self.auto
-            && self.stopped.as_deref() != Some(version)
+            && self.record.stopped != version
             // (Lo que va a instalar el usuario no se «intenta».)
             && (!self.record.exhausted(version) || self.by_hand().is_some())
     }
@@ -526,32 +534,32 @@ impl Updater {
 
     /// «Descargar y actualizar»: la quiere, diga lo que diga el ajuste.
     pub fn download(&self) {
-        // Vale lo último que se diga: si se había saltado, aunque fuera en
-        // otra ventana, ya no.
-        let (version, here) = {
-            let state = self.shared.lock();
-            (state.newer.clone(), state.record.skipped.clone())
+        let Some(version) = self.shared.lock().newer.clone() else {
+            return;
         };
+        // Vale lo último que se diga: si se había saltado o parado, aunque
+        // fuera en otra ventana, ya no.
+        let here = self.shared.lock().record.refused(&version);
         let store = self.shared.store.as_ref();
-        let skipped = [Some(here), store.map(|store| store.record().skipped)];
-        if version.is_some() && skipped.contains(&version) {
+        if here || store.is_some_and(|store| store.record().refused(&version)) {
             self.offer_again();
         }
         let mut state = self.shared.lock();
-        state.requested = state.newer.clone();
-        state.stopped = None;
+        state.requested = Some(version);
         state.retry_at = 0;
         self.shared.wake.notify_one();
     }
 
-    /// «Parar»: deja de bajarla, y no lo vuelve a intentar por su cuenta
-    /// hasta que se abra otra vez GodRemote.
+    /// «Parar»: deja de bajarla, y ninguna ventana lo vuelve a intentar por
+    /// su cuenta hasta que se abra otra vez GodRemote.
     pub fn stop(&self) {
-        let mut state = self.shared.lock();
-        state.stopped = state.newer.clone();
-        state.requested = None;
-        state.downloading = None;
-        self.shared.wake.notify_one();
+        let version = self.shared.lock().newer.clone();
+        if let Some(version) = version {
+            self.change(|record| record.stopped = version.clone());
+            let mut state = self.shared.lock();
+            state.downloading = None;
+            state.trouble = None;
+        }
     }
 
     /// «Saltar esta versión»: no se vuelve a hablar de ella hasta que haya
@@ -568,7 +576,10 @@ impl Updater {
 
     /// «Volver a ofrecerla».
     pub fn offer_again(&self) {
-        self.change(|record| record.skipped.clear());
+        self.change(|record| {
+            record.skipped.clear();
+            record.stopped.clear();
+        });
     }
 
     /// Ya se ha contado que no se pudo instalar lo que se pidió: la próxima
@@ -592,7 +603,6 @@ impl Updater {
         let mut state = self.write(change);
         state.unwanted = state.newer.as_ref() == Some(&state.record.skipped);
         state.requested = None;
-        state.stopped = None;
         self.shared.wake.notify_one();
     }
 
@@ -608,6 +618,7 @@ impl Updater {
                 .ok()
         });
         let mut state = self.shared.lock();
+        state.changes += 1;
         match written {
             Some(record) => state.record = record,
             None => change(&mut state.record),
@@ -678,6 +689,7 @@ impl Task {
             // Lo que haya escrito otra ventana mientras tanto.
             let store = self.store.clone();
             let running = self.shared.running;
+            let changes = self.shared.lock().changes;
             let read = blocking(move || {
                 let installing = settle_installer(&store, running);
                 (store.record(), installing)
@@ -687,7 +699,9 @@ impl Task {
                 let mut state = self.shared.lock();
                 let before = state.status();
                 if let Some((record, installing)) = read {
-                    state.record = record;
+                    if state.changes == changes {
+                        state.take_in(record);
+                    }
                     state.installing = installing;
                 }
                 if let Some(support) = found.take() {
@@ -737,8 +751,8 @@ impl Task {
     }
 
     /// Baja una versión y apunta cómo ha ido. Se deja a medias si mientras
-    /// tanto deja de hacer falta («Parar», el ajuste, que se salte en otra
-    /// ventana…).
+    /// tanto deja de hacer falta: «Parar» o «Saltar», aquí o en otra
+    /// ventana, el ajuste…
     async fn fetch(&self, version: &str) {
         let result = {
             let mut work = std::pin::pin!(self.download(version));
@@ -751,10 +765,13 @@ impl Task {
                     _ = glance.tick() => {}
                 }
                 let store = self.store.clone();
+                let changes = self.shared.lock().changes;
                 let read = blocking(move || store.record()).await;
                 let mut state = self.shared.lock();
-                if let Some(record) = read {
-                    state.record = record;
+                if let Some(record) = read
+                    && state.changes == changes
+                {
+                    state.take_in(record);
                 }
                 if !state.wants(version) {
                     break None;
