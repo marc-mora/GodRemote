@@ -315,6 +315,10 @@ path = "../tests/browser.rs"
 name = "watch_file"
 path = "../tests/watch_file.rs"
 
+[[test]]
+name = "publicacion"
+path = "../tests/publicacion.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

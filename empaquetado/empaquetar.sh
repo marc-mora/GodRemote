@@ -6,6 +6,10 @@
 #
 # <carpeta-binarios> contiene `godremote` y `godremote-reforzado` (con .exe en
 # Windows; en macOS, binarios universales). Lo usa el CI, y sirve igual a mano.
+#
+# Las copias instaladas se bajan los paquetes por su nombre: si cambia alguno,
+# hay que cambiarlo también en actualizacion.sh. Y si cambia el del ejecutable,
+# o la carpeta donde se instala, las que ya hay no se actualizarían bien.
 set -euo pipefail
 
 sistema="$1"
