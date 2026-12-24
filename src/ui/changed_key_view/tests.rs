@@ -84,7 +84,7 @@ impl Harness {
         let (question, done) = (&mut self.question, &mut self.done);
         let mut output = self.ctx.run_ui(input, |ui| {
             // (egui puede repetir el fotograma: contestada, no se vuelve.)
-            *done = *done || question.show(ui.ctx(), |_| ());
+            *done = *done || question.show(ui.ctx(), |_| ()).is_some();
         });
         output.textures_delta.clear();
         fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
@@ -387,4 +387,27 @@ fn a_question_nobody_waits_for_is_abandoned() {
     // Se ha cerrado la pestaña que preguntaba.
     drop(answer);
     assert!(question.abandoned());
+}
+
+/// Varias conexiones que pasan por el mismo salto preguntan todas por él: lo
+/// que se decida vale para las que han encontrado esa misma clave.
+#[test]
+fn only_the_same_new_key_is_the_same_question() {
+    let question = Question::new(change(), oneshot::channel().0);
+    // (Da igual con qué nombre o para llegar adónde se pregunte.)
+    let mut same = change();
+    same.name = "otro nombre".into();
+    same.hop = !same.hop;
+    assert!(question.is_about(&same));
+    let others: [fn(&mut Change); 4] = [
+        |c| c.host.push('x'),
+        |c| c.port += 1,
+        |c| c.certificate = !c.certificate,
+        |c| c.received.fingerprint.push('x'),
+    ];
+    for alter in others {
+        let mut other = change();
+        alter(&mut other);
+        assert!(!question.is_about(&other), "{other:?}");
+    }
 }

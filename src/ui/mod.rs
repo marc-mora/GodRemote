@@ -348,6 +348,43 @@ enum ActivePrompt {
 }
 
 impl ActivePrompt {
+    /// La clave desconocida por la que pregunta, y de qué equipo es.
+    fn unknown_key(&self) -> Option<(&str, u16, &str, &str)> {
+        match self {
+            ActivePrompt::HostKey {
+                host,
+                port,
+                algorithm,
+                fingerprint,
+                ..
+            } => Some((host, *port, algorithm, fingerprint)),
+            _ => None,
+        }
+    }
+
+    /// Se confía en la clave de `answered`: si esta pregunta es por la misma
+    /// del mismo equipo, ya está contestada. (Varios equipos que se abren a
+    /// la vez y pasan por un salto nuevo preguntan todos por él.)
+    fn trust_alike(&mut self, answered: &ActivePrompt) {
+        let key = self.unknown_key();
+        if key.is_some()
+            && key == answered.unknown_key()
+            && let ActivePrompt::HostKey { reply, .. } = self
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(true);
+        }
+    }
+
+    /// Lo mismo con una clave que se acaba de aceptar en lugar de otra.
+    fn answer_changed_key(&mut self, accepted: &crate::changed_key::Change) {
+        if let ActivePrompt::ChangedKey(question) = self
+            && question.is_about(accepted)
+        {
+            question.answer(true);
+        }
+    }
+
     /// La conexión que preguntaba ya no existe (p. ej. se cerró la pestaña).
     fn abandoned(&self) -> bool {
         match self {
@@ -5002,8 +5039,14 @@ impl App {
         }
         if let Some(ActivePrompt::ChangedKey(question)) = self.prompts.front_mut() {
             let mut stop = false;
-            if question.show(ctx, |ui| stop = self.connect_all.prompt_row(ui)) {
+            if let Some(accepted) = question.show(ctx, |ui| stop = self.connect_all.prompt_row(ui))
+            {
                 self.prompts.pop_front();
+                if let Some(change) = accepted {
+                    for prompt in &mut self.prompts {
+                        prompt.answer_changed_key(&change);
+                    }
+                }
                 self.focus_active_terminal();
             }
             if stop {
@@ -5017,6 +5060,7 @@ impl App {
         };
         let mut done = false;
         let mut stop = false;
+        let mut trusted = false;
         egui::Modal::new(egui::Id::unique("ssh_prompt")).show(ctx, |ui| {
             ui.set_width(460.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -5068,6 +5112,7 @@ impl App {
                                 let _ = r.send(true);
                             }
                             done = true;
+                            trusted = true;
                         }
                         if ui.button(tr("Cancelar")).clicked() || escape {
                             if let Some(r) = reply.take() {
@@ -5130,7 +5175,12 @@ impl App {
             stop = self.connect_all.prompt_row(ui);
         });
         if done {
-            self.prompts.pop_front();
+            let answered = self.prompts.pop_front();
+            if let Some(answered) = answered.filter(|_| trusted) {
+                for prompt in &mut self.prompts {
+                    prompt.trust_alike(&answered);
+                }
+            }
             self.focus_active_terminal();
         }
         if stop {
@@ -6326,8 +6376,8 @@ fn wants_server_bar(config: &crate::monitor::ServerBar, session: &Session) -> bo
 #[cfg(test)]
 mod tests {
     use super::{
-        App, Protocol, RdpPrompt, Session, Uuid, Vault, rdp_error_summary, reconnect_delay,
-        split_grid, worth_retrying,
+        ActivePrompt, App, Protocol, RdpPrompt, Session, Uuid, Vault, oneshot, rdp_error_summary,
+        reconnect_delay, split_grid, worth_retrying,
     };
     use crate::temporary::Secrets;
     use crate::totp::Totp;
@@ -6414,6 +6464,36 @@ mod tests {
         for session in [temporary, credential] {
             assert!(texts(session.clone(), true).is_empty());
             assert!(texts(session, false).is_empty());
+        }
+    }
+
+    /// Los equipos que pasan por un salto nuevo preguntan todos por él: se
+    /// contesta una vez, y solo vale para esa clave de ese equipo.
+    #[test]
+    fn the_same_unknown_key_is_asked_about_once() {
+        let ask = |host: &str, port, fingerprint: &str| {
+            let (reply, answer) = oneshot::channel();
+            let prompt = ActivePrompt::HostKey {
+                host: host.into(),
+                port,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: fingerprint.into(),
+                reply: Some(reply),
+            };
+            (prompt, answer)
+        };
+        let (answered, _) = ask("salto", 22, "SHA256:a");
+        for (host, port, fingerprint, same) in [
+            ("salto", 22, "SHA256:a", true),
+            ("salto", 22, "SHA256:b", false),
+            ("salto", 2222, "SHA256:a", false),
+            ("otro", 22, "SHA256:a", false),
+        ] {
+            let (mut prompt, mut answer) = ask(host, port, fingerprint);
+            prompt.trust_alike(&answered);
+            let case = format!("{host}:{port} {fingerprint}");
+            assert_eq!(answer.try_recv().ok(), same.then_some(true), "{case}");
+            assert_eq!(prompt.abandoned(), same, "{case}");
         }
     }
 

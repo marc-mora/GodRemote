@@ -217,19 +217,30 @@ fn leftovers(dir: &Path) -> Vec<String> {
 /// tiene. (Con Python porque la biblioteca de Rust no los toca; sin él, o donde
 /// el disco no los admita, no se comprueban.)
 fn attributes(path: &Path, set: bool) -> Vec<String> {
+    attributes_after(path, if set { "pon" } else { "ver" })
+}
+
+/// Lo mismo tras hacer con ellos lo que diga `what`: `pon`, `ver` o, con una
+/// carpeta, `reparte` (una ACL de las que hereda lo que se cree dentro).
+fn attributes_after(path: &Path, what: &str) -> Vec<String> {
     const SCRIPT: &str = r#"
 import os, struct, sys
-path, put = sys.argv[1], sys.argv[2] == "pon"
+path, what = sys.argv[1:]
 who = 0xFFFFFFFF
-acl = struct.pack("<I", 2) + b"".join(
-    struct.pack("<HHI", *entry)
-    for entry in [(1, 6, who), (2, 4, 1234), (4, 4, who), (16, 4, who), (32, 0, who)]
-)
-for name, value in [
-    ("user.prueba", b"valor"),
-    ("security.selinux", b"system_u:object_r:shadow_t:s0\0"),
-    ("system.posix_acl_access", acl),
-] if put else []:
+def acl(user):
+    return struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", *entry)
+        for entry in [(1, 6, who), (2, 4, user), (4, 4, who), (16, 4, who), (32, 0, who)]
+    )
+for name, value in {
+    "ver": [],
+    "pon": [
+        ("user.prueba", b"valor"),
+        ("security.selinux", b"system_u:object_r:shadow_t:s0\0"),
+        ("system.posix_acl_access", acl(1234)),
+    ],
+    "reparte": [("system.posix_acl_default", acl(4321))],
+}[what]:
     try:
         os.setxattr(path, name, value)
     except OSError:
@@ -243,7 +254,7 @@ for name in sorted(os.listxattr(path)):
     let out = std::process::Command::new(python)
         .args(["-I", "-c", SCRIPT])
         .arg(path)
-        .arg(if set { "pon" } else { "ver" })
+        .arg(what)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -478,8 +489,11 @@ fn a_file_in_someone_elses_folder_is_saved_too() {
     let file = folder.join("de-root.conf");
     std::fs::write(&file, "a = 1\n").unwrap();
     chmod(&file, 0o600);
-    attributes(&file, true);
+    let own = attributes(&file, true);
     let before = owner_and_mode(&file);
+    // (Lo que se cree en la carpeta sí hereda lo que ella reparta, como pasa
+    // con el `/home` de las máquinas del CI.)
+    attributes_after(&folder, "reparte");
     let explorer = env.explorer(&[]);
     explorer.sudo(true);
     let mut editor = env.editor(&explorer, &file, true);
@@ -487,7 +501,8 @@ fn a_file_in_someone_elses_folder_is_saved_too() {
     editor.save("a = 2\n").unwrap();
     assert_eq!(read(&file), "a = 2\n");
     assert_eq!(owner_and_mode(&file), before);
-    assert_eq!(attributes(&file, false), [""; 0]);
+    let after = attributes(&file, false);
+    assert!(after.iter().all(|a| !own.contains(a)), "{after:?}");
 }
 
 /// La contraseña se escribe al encender el modo y no se vuelve a pedir mientras

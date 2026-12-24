@@ -52,9 +52,38 @@ impl Question {
         self.reply.as_ref().is_none_or(|reply| reply.is_closed())
     }
 
+    /// Es de otra conexión que ha encontrado lo mismo: el mismo equipo (el
+    /// salto por el que pasan varios), con la misma clave nueva.
+    pub(super) fn is_about(&self, change: &Change) -> bool {
+        let Change {
+            host,
+            port,
+            certificate,
+            received,
+            ..
+        } = &self.change;
+        (host, port, certificate, received)
+            == (
+                &change.host,
+                &change.port,
+                &change.certificate,
+                &change.received,
+            )
+    }
+
+    pub(super) fn answer(&mut self, answer: bool) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(answer);
+        }
+    }
+
     /// Enseña la pregunta, con lo que se quiera poner debajo de los botones.
-    /// `true` cuando se ha contestado.
-    pub(super) fn show(&mut self, ctx: &egui::Context, below: impl FnOnce(&mut egui::Ui)) -> bool {
+    /// Cuando se ha contestado, dice qué; y si se ha aceptado, el cambio.
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        below: impl FnOnce(&mut egui::Ui),
+    ) -> Option<Option<Change>> {
         // En una ventana suelta pequeña lo de encima de los botones se
         // desplaza: ellos están siempre a la vista.
         let room = ctx.content_rect().size() - egui::vec2(40.0, 80.0);
@@ -106,13 +135,9 @@ impl Question {
                 answer
             })
             .inner;
-        let Some(answer) = answer else {
-            return false;
-        };
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(answer);
-        }
-        true
+        let answer = answer?;
+        self.answer(answer);
+        Some(answer.then(|| self.change.clone()))
     }
 
     /// Si las teclas de este fotograma son de algo que se venía escribiendo.

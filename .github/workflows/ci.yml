@@ -164,12 +164,14 @@ jobs:
       - name: Formato
         run: cargo fmt --check
       # Con `--no-fail-fast`, y las dos ediciones aunque falle la primera: una
-      # prueba rota no esconde las demás hasta la siguiente subida.
+      # prueba rota no esconde las demás hasta la siguiente subida. Y con
+      # `--show-output`: las que se omiten solas («OMITIDA: …») salen en verde,
+      # y sin él no se sabría.
       - name: Pruebas, edición completa
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast -- --show-output
       - name: Pruebas, edición SSH reforzada
         if: success() || failure()
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast --manifest-path reforzado/Cargo.toml
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast --manifest-path reforzado/Cargo.toml -- --show-output
       # La consulta real del aviso de versiones. Depende de la red, así que
       # su fallo no tumba la ejecución (pero queda a la vista).
       - name: Aviso de versión nueva contra github.com
@@ -228,10 +230,11 @@ jobs:
           key: ${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'reforzado/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ env.RUST_VERSION }}-
       - name: Pruebas, edición completa
-        run: cargo test --locked --no-fail-fast
+        run: cargo test --locked --no-fail-fast -- --show-output
       # La aplicación de verdad: se abre, pinta su ventana, guarda una captura
       # y se cierra sola (src/ui/probe.rs).
       - name: Arranque de la aplicación
+        if: success() || failure()
         shell: bash
         timeout-minutes: 3
         run: |
@@ -245,6 +248,7 @@ jobs:
           path: arranque-${{ runner.os }}.png
           if-no-files-found: ignore
       - name: Compila la edición SSH reforzada
+        if: success() || failure()
         run: cargo check --locked --all-targets --manifest-path reforzado/Cargo.toml --target-dir target
       # El cliente RDP integrado contra un Windows de verdad: el servicio de
       # Escritorio remoto del propio ejecutor (es un Windows Server), por
