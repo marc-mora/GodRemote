@@ -5924,7 +5924,7 @@ impl eframe::App for App {
             match editor.show(&ctx, &mut self.tree, &mut self.vault) {
                 // «🩺 Probar conexión…» desde la ficha, con lo que tenga.
                 EditorResult::Open if std::mem::take(&mut editor.diagnose) => {
-                    let (raw, parent) = (editor.session.clone(), editor.parent);
+                    let (raw, parent) = (editor.to_diagnose(&self.tree), editor.parent);
                     self.open_diagnostics(raw, parent, None);
                 }
                 EditorResult::Open => {}

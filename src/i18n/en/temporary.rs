@@ -36,11 +36,11 @@ pub(super) const T: super::Table = &[
     ),
     // --- El diagnóstico ---------------------------------------------------
     (
-        "Contraseña: escrita en la ficha (conexión temporal)",
-        "Password: typed into the details (temporary connection)",
+        "Contraseña: escrita en la ficha (sin guardar)",
+        "Password: typed into the details (not saved)",
     ),
     (
-        "Passphrase: escrita en la ficha (conexión temporal)",
-        "Passphrase: typed into the details (temporary connection)",
+        "Passphrase: escrita en la ficha (sin guardar)",
+        "Passphrase: typed into the details (not saved)",
     ),
 ];

@@ -1297,6 +1297,19 @@ impl SessionEditor {
         Ok(session)
     }
 
+    /// La ficha tal como está, para «🩺 Probar conexión…»: con los secretos
+    /// escritos en ella, que aún no están en el baúl. A medias también se
+    /// prueba (el informe dice qué le falta).
+    pub(super) fn to_diagnose(&self, tree: &Tree) -> Session {
+        let mut raw = self
+            .normalized(tree)
+            .unwrap_or_else(|_| self.session.clone());
+        let own_auth = tree.resolve(&raw, self.parent).secret_owner.is_none();
+        let secrets = self.typed_secrets(&raw, own_auth).unwrap_or_default();
+        raw.secrets = secrets.held();
+        raw
+    }
+
     /// La sesión de la ficha lista para usarse: con el texto recortado, lo
     /// que no corresponde al protocolo quitado y todo comprobado tal como se
     /// va a conectar.
@@ -1463,5 +1476,32 @@ mod tests {
         };
         let saved = form.normalized(&tree).unwrap();
         assert!(saved.keepass.is_some() && saved.key_credential.is_none());
+    }
+
+    /// «Probar conexión…» prueba lo que hay en la ficha, sin guardarlo antes.
+    #[test]
+    fn the_connection_test_uses_what_is_typed() {
+        let tree = Tree::default();
+        let session = Session {
+            host: "10.0.0.1".into(),
+            auth: AuthMethod::Password,
+            ..Default::default()
+        };
+        let mut form = SessionEditor::edit(session, None);
+        let typed = |form: &SessionEditor| {
+            let secrets = form.to_diagnose(&tree).secrets;
+            secrets.map(|secrets| secrets.password.clone())
+        };
+        // Sin escribir nada, vale lo que haya en el baúl.
+        assert_eq!(typed(&form), None);
+        form.password = "s3creta".into();
+        assert_eq!(typed(&form).as_deref(), Some("s3creta"));
+        // A medias también se prueba.
+        form.session.host.clear();
+        assert!(form.normalized(&tree).is_err());
+        assert_eq!(typed(&form).as_deref(), Some("s3creta"));
+        // Lo escrito antes de elegir otro método no cuenta.
+        form.session.auth = AuthMethod::Agent;
+        assert_eq!(typed(&form), None);
     }
 }

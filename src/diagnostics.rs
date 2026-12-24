@@ -819,7 +819,7 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                         None => tr("Clave privada: pegada en el baúl").to_string(),
                     }
                 } else if plan.creds.private_key.is_some() {
-                    tr("Clave privada: pegada en la ficha (conexión temporal)").to_string()
+                    tr("Clave privada: pegada en la ficha (sin guardar)").to_string()
                 } else {
                     trf!("Clave privada: {path}", path = v(session.key_path.trim()))
                 });
@@ -836,7 +836,7 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                         credential_line(plan, true)
                     }
                     None if typed(plan, |s| &s.passphrase) => {
-                        tr("Passphrase: escrita en la ficha (conexión temporal)").to_string()
+                        tr("Passphrase: escrita en la ficha (sin guardar)").to_string()
                     }
                     None if plan.creds.passphrase.is_some() => {
                         tr("Passphrase: guardada en el baúl").to_string()
@@ -955,7 +955,7 @@ fn password_line(manager: Option<Manager>, plan: &Plan) -> String {
         Some(Manager::Bitwarden) => tr("Contraseña: de Bitwarden").into(),
         None if plan.session.credential.is_some() => credential_line(plan, false),
         None if typed(plan, |s| &s.password) => {
-            tr("Contraseña: escrita en la ficha (conexión temporal)").into()
+            tr("Contraseña: escrita en la ficha (sin guardar)").into()
         }
         None if plan.creds.password.is_some() => tr("Contraseña: guardada en el baúl").into(),
         None => tr("Contraseña: no guardada (se preguntará)").into(),

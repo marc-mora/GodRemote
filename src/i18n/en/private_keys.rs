@@ -124,8 +124,8 @@ pub(super) const T: super::Table = &[
         "Private key: pasted into the vault, in the credential \"{name}\"",
     ),
     (
-        "Clave privada: pegada en la ficha (conexión temporal)",
-        "Private key: pasted into the details (temporary connection)",
+        "Clave privada: pegada en la ficha (sin guardar)",
+        "Private key: pasted into the details (not saved)",
     ),
     // --- Comprobación de una clave pegada -------------------------------
     (
