@@ -10,7 +10,10 @@
 //!   ninguna ([`turn`]);
 //! - la que se acaba de pedir (salir, cerrar una pestaña) sale encima, y al irse
 //!   la de debajo sigue con lo que tenía escrito y con el teclado ([`hold`]);
-//! - Intro y Escape son solo para la de encima ([`pressed`]).
+//! - Intro y Escape son solo para la de encima ([`pressed`]);
+//! - la que sale sola tampoco corta una palabra a medias: si se está escribiendo
+//!   en otro sitio (la contraseña de la ficha de un equipo, la maestra de
+//!   KeePass, un `sudo` en el terminal), espera a que se pare ([`watch_typing`]).
 //!
 //! Nadie espera a una pregunta que no esté en pantalla: dos no pueden esperarse
 //! la una a la otra. Por lo mismo, lo que se queda en pantalla trabajando y
@@ -18,12 +21,16 @@
 //! ventana de la aplicación, la principal y las sueltas, lleva su cuenta, porque
 //! tiene su teclado.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::{Context, Event, Id, Key, LayerId, Order, Ui};
 
 /// Cada cuánto se mira si se ha ido la de delante.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// Los segundos sin teclear con los que se da por acabado lo que se escribía.
+const PAUSE: f64 = 1.0;
 
 /// La última pregunta que se ha pintado en una ventana, y en qué pasada.
 #[derive(Clone, Copy)]
@@ -43,6 +50,10 @@ pub(super) fn turn(ctx: &Context, id: Id) -> bool {
     if ctx.memory(|m| m.areas().visible_last_frame(&mine)) {
         return true;
     }
+    if let Some(left) = typing(ctx) {
+        ctx.request_repaint_after(left);
+        return false;
+    }
     let pass = ctx.cumulative_pass_nr();
     // (Una que sale a la vez que esta ya se ha apuntado en esta pasada.)
     let other = last_shown(ctx).is_some_and(|last| last.layer != mine && last.pass + 1 >= pass);
@@ -50,6 +61,47 @@ pub(super) fn turn(ctx: &Context, id: Id) -> bool {
         ctx.request_repaint_after(LOOK_EVERY);
     }
     !other
+}
+
+/// Al crear la aplicación: se apunta cuándo se teclea en cada ventana. (Intro,
+/// Escape, el tabulador o una pulsación dan por acabado lo que se escribía.)
+pub(super) fn watch_typing(ctx: &Context) {
+    let note = |ui: &mut Ui| {
+        let ctx = ui.ctx();
+        let mut last = None;
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    Event::Text(_) | Event::Ime(_) => last = Some(Some(i.time)),
+                    Event::Key {
+                        key: Key::Enter | Key::Escape | Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                    | Event::PointerButton { pressed: true, .. } => last = Some(None),
+                    _ => {}
+                }
+            }
+        });
+        if let Some(last) = last {
+            let key = typed_key(ctx);
+            ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, last));
+        }
+    };
+    ctx.on_begin_pass("godremote_typing", Arc::new(note));
+}
+
+/// Se está escribiendo en esta ventana: lo que falta para darlo por acabado.
+fn typing(ctx: &Context) -> Option<Duration> {
+    let key = typed_key(ctx);
+    let last = ctx.data(|d| d.get_temp::<Option<f64>>(key)).flatten()?;
+    let left = last + PAUSE - ctx.input(|i| i.time);
+    // (Nunca más que la pausa, si alguien cambia el reloj.)
+    (left > 0.0).then(|| Duration::from_secs_f64(left.min(PAUSE)))
+}
+
+fn typed_key(ctx: &Context) -> Id {
+    Id::unique("modal_typed").with(ctx.viewport_id())
 }
 
 /// Al empezar a pintar una pregunta: mientras siga en pantalla, las que salen

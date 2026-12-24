@@ -377,8 +377,10 @@ impl TerminalView {
         let Some((target, _)) = &self.clicks.asking else {
             return;
         };
-        // (En el mosaico, el Esc puede ser para el terminal de al lado.)
-        let ours = self.has_focus || ui.memory(|m| m.focused().is_none());
+        // (En el mosaico, el Esc puede ser para el terminal de al lado; y con un
+        // diálogo delante, es suyo.)
+        let ours = (self.has_focus || ui.memory(|m| m.focused().is_none()))
+            && ui.memory(|m| m.top_modal_layer().is_none());
         let mut decision = (ours
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)))
         .then_some(false);

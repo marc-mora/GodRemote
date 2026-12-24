@@ -163,6 +163,39 @@ fn a_question_that_comes_up_alone_waits_for_the_one_in_sight() {
     }
 }
 
+/// Se está escribiendo en otro sitio que no es una pregunta: la que sale sola
+/// espera a que se acabe, y no se queda con media contraseña.
+#[test]
+fn a_question_does_not_cut_what_is_being_typed() {
+    let writing = |alone: bool| {
+        let mut w = Window::new(vec![]);
+        watch_typing(&w.ctx);
+        w.write("cla");
+        w.asks.push(match alone {
+            true => Ask::alone("huella"),
+            false => Ask::asked_for("salir"),
+        });
+        w.write("ve");
+        w
+    };
+    let mut w = writing(true);
+    assert!(w.seen.is_empty());
+    // Al parar un segundo, sale, y ya no se va aunque se siga tecleando.
+    for _ in 0..70 {
+        w.frame(vec![]);
+    }
+    assert_eq!(w.seen, ["huella"]);
+    w.write("más");
+    assert_eq!((&w.seen[..], w.value("huella")), (&["huella"][..], "más"));
+    // Con Intro ya se ha acabado: no hay que esperar.
+    let mut w = writing(true);
+    w.key(Key::Enter);
+    assert_eq!(w.seen, ["huella"]);
+    assert!(w.answers.is_empty(), "ese Intro no era para ella");
+    // La que se acaba de pedir no espera.
+    assert_eq!(writing(false).seen, ["salir"]);
+}
+
 /// Dos que salen en el mismo fotograma: una, y luego la otra.
 #[test]
 fn two_at_once_come_out_one_by_one() {

@@ -803,6 +803,7 @@ impl App {
             .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
         // «Pegar» en las pestañas sueltas y en las aplicaciones X.
         cc.egui_ctx.add_plugin(paste_relay::PasteRelay::default());
+        modal::watch_typing(&cc.egui_ctx);
         // Con la prueba de arranque no se consulta nada fuera.
         let updates = crate::update_check::UpdateCheck::start(
             rt.handle(),
