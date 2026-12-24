@@ -334,13 +334,40 @@ impl TerminalView {
     }
 }
 
+/// Los eventos de un fotograma que son del terminal habiendo un menú (`open`)
+/// o acabándose de cerrar (`was_open`): mientras está abierto, lo que se
+/// teclea es suyo. También el Esc que lo cierra, que a la shell le cambiaría
+/// la letra siguiente; lo que venga detrás ya no.
+pub(super) fn past_menu(mut events: Vec<Event>, open: bool, was_open: bool) -> Vec<Event> {
+    if !open && !was_open {
+        return events;
+    }
+    let closes = |event: &Event| {
+        matches!(
+            event,
+            Event::Key {
+                key: Key::Escape,
+                pressed: true,
+                ..
+            }
+        )
+    };
+    match events.iter().position(closes) {
+        Some(at) => events.split_off(at + 1),
+        None if open => vec![],
+        None => events,
+    }
+}
+
 /// El menú contextual del terminal: se abre con el botón derecho o, si el
 /// botón derecho pega, con Ctrl+clic derecho (`open`).
 pub(crate) fn context_popup(response: &egui::Response, open: bool) -> egui::Popup<'static> {
-    use egui::SetOpenCommand;
+    use egui::{PointerButton, SetOpenCommand};
+    // (Con `clicked` lo cerrarían también Intro y Espacio.)
+    let clicked = response.clicked_by(PointerButton::Primary);
     let command = if open {
         Some(SetOpenCommand::Bool(true))
-    } else if response.clicked() || response.secondary_clicked() {
+    } else if clicked || response.secondary_clicked() {
         Some(SetOpenCommand::Bool(false))
     } else {
         None

@@ -298,6 +298,10 @@ name = "sftp_outage"
 path = "../tests/sftp_outage.rs"
 
 [[test]]
+name = "keyboard"
+path = "../tests/keyboard.rs"
+
+[[test]]
 name = "sftp_drop"
 path = "../tests/sftp_drop.rs"
 

@@ -39,6 +39,9 @@ pub(super) struct FileTransfers {
     /// Guardar en una carpeta donde ya existen algunos: falta decidir qué
     /// hacer con ellos.
     confirm: Option<Confirm>,
+    /// Esa pregunta estaba a la vista: al quitarse, el teclado vuelve al
+    /// escritorio.
+    asking: bool,
     /// Ficheros que se ofrecerán en cuanto se sepa el texto del
     /// portapapeles local (y hasta cuándo se espera a saberlo).
     pending_offer: Option<(Vec<PathBuf>, f64)>,
@@ -311,8 +314,13 @@ impl DesktopView {
     /// ¿Qué hacer con los ficheros que ya existen?
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(confirm) = &self.files.confirm else {
+            // (También se quita sola, si en el remoto se copia otra cosa.)
+            if std::mem::take(&mut self.files.asking) {
+                self.request_focus();
+            }
             return;
         };
+        self.files.asking = true;
         // `Some(None)`: cancelar; `Some(Some(sobrescribir))`: guardar.
         let mut answer: Option<Option<bool>> = None;
         egui::Modal::new(egui::Id::unique("rdp_files_confirm")).show(ctx, |ui| {
@@ -371,6 +379,7 @@ impl DesktopView {
         let Some(confirm) = self.files.confirm.take() else {
             return;
         };
+        ctx.request_repaint();
         if let Some(overwrite) = answer {
             self.send(DesktopInput::Files(FileOrder::Save {
                 list: confirm.list,
@@ -509,5 +518,73 @@ impl DesktopView {
             rect.width() - 60.0,
         );
         painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::files::RemoteEntry;
+    use crate::desktop::{DesktopBackend, DesktopEvent, Framebuffer};
+    use crate::ui::host_combo::tests::Screen;
+
+    /// Al irse la pregunta por los ficheros que ya existen, se conteste lo
+    /// que se conteste (o se quite sola), el teclado vuelve al escritorio.
+    #[test]
+    fn the_keyboard_comes_back_after_the_question() {
+        const QUESTION: &str = "Algunos ficheros ya existen";
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notas.txt"), "").unwrap();
+        let copied = |id| {
+            DesktopEvent::Files(FileEvent::Remote(Some(RemoteFiles {
+                id,
+                entries: vec![RemoteEntry {
+                    path: "notas.txt".into(),
+                    is_dir: false,
+                    size: Some(1),
+                }],
+                renamed: 0,
+            })))
+        };
+        let (input, mut orders) = tokio::sync::mpsc::unbounded_channel();
+        let (session, events) = std::sync::mpsc::channel();
+        let view = DesktopView::new(
+            DesktopBackend {
+                input,
+                events,
+                frame: Framebuffer::shared(800, 500),
+            },
+            true,
+        );
+        session.send(DesktopEvent::Connected).unwrap();
+        let mut screen = Screen::new(view, |view, ui| {
+            view.header(ui, |ui, view| view.header_extras(ui));
+            view.ui(ui);
+        });
+        let mut typed = |screen: &mut Screen<DesktopView>| {
+            while orders.try_recv().is_ok() {}
+            screen.write("a");
+            let mut sent = std::iter::from_fn(|| orders.try_recv().ok());
+            sent.any(|order| order == DesktopInput::Text("a".into()))
+        };
+        screen.state.request_focus();
+        screen.settle();
+        assert!(typed(&mut screen));
+        for answer in ["Sustituir", "Omitir", "Cancelar", "Escape", "otra copia"] {
+            session.send(copied(1)).unwrap();
+            screen.settle();
+            screen.state.save_remote(folder.path().to_owned());
+            screen.settle();
+            assert!(screen.sees(QUESTION));
+            assert!(!typed(&mut screen), "con la pregunta delante");
+            match answer {
+                "Escape" => screen.key(egui::Key::Escape),
+                "otra copia" => session.send(copied(2)).unwrap(),
+                button => screen.click(button),
+            }
+            screen.settle();
+            assert!(!screen.sees(QUESTION));
+            assert!(typed(&mut screen), "{answer}");
+        }
     }
 }

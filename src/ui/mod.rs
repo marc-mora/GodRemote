@@ -50,9 +50,11 @@ mod old_algorithms_view;
 mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
+mod paste_relay;
 pub mod pasted_key;
 mod presentation_view;
 pub mod probe;
+mod refocus;
 mod root_files;
 pub mod server_bar;
 pub mod settings_view;
@@ -775,6 +777,8 @@ impl App {
         // los sistemas (medio segundo) no se pierde si uno tarda en pintarse.
         cc.egui_ctx
             .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
+        // «Pegar» en las pestañas sueltas y en las aplicaciones X.
+        cc.egui_ctx.add_plugin(paste_relay::PasteRelay::default());
         // Con la prueba de arranque no se consulta nada fuera.
         let updates = crate::update_check::UpdateCheck::start(
             rt.handle(),
@@ -1143,6 +1147,30 @@ impl App {
             term.algorithms = algorithms;
         }
         Ok(())
+    }
+
+    /// El idioma de los ajustes (solo cuesta una comparación). Al cambiarlo,
+    /// los títulos de las pestañas que no son de ningún equipo ni de ningún
+    /// fichero cambian con él; los que se han puesto a mano, no.
+    fn sync_language(&mut self) {
+        const TITLES: [&str; 4] = [
+            mark!("Terminal local"),
+            mark!("Servidor X"),
+            mark!("Novedades"),
+            mark!("Actualizar GodRemote"),
+        ];
+        let language = crate::i18n::resolve(self.settings.language);
+        if language == crate::i18n::current() {
+            return;
+        }
+        let before = TITLES.map(tr);
+        crate::i18n::set(language);
+        for tab in &mut self.tabs {
+            let title = before.iter().position(|title| *title == tab.title);
+            if let Some(title) = title.filter(|_| tab.session.is_none() && !tab.renamed) {
+                tab.title = tr(TITLES[title]).into();
+            }
+        }
     }
 
     /// Atiende al servidor X integrado: abre su pestaña cuando arranca, la
@@ -3146,8 +3174,16 @@ impl App {
             PaletteResult::Open => self.palette = Some(palette),
             PaletteResult::Closed => self.focus_active_terminal(),
             PaletteResult::Chosen(action) => {
-                self.focus_active_terminal();
+                let before = self.tabs.get(self.active).map(|tab| tab.id);
                 self.run_palette_action(action);
+                // Después de la acción: si también lo pidiera la de antes, en
+                // el mosaico se lo quedaría la última en pintarse.
+                self.focus_active_terminal();
+                // (La de una ventana suelta tiene el suyo aparte: lo recupera
+                // aunque se haya elegido otra pestaña.)
+                if let Some(id) = before.filter(|id| self.detach.has(*id)) {
+                    self.focus_tab(id);
+                }
             }
         }
     }
@@ -3808,7 +3844,7 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 ui.push_id(("tile", tab_id), |ui| {
                     // Cabecera compacta: estado, nombre y botones.
-                    ui.horizontal(|ui| {
+                    let header = ui.horizontal(|ui| {
                         let color = match term.state {
                             ConnState::Connecting => warn_color(),
                             ConnState::Connected => ok_color(),
@@ -3867,6 +3903,7 @@ impl App {
                             );
                         });
                     });
+                    refocus::bar(ui, header.response.rect, Some(tab_id));
                     // Terminal y, si cabe, la barra de información.
                     let body = ui.available_rect_before_wrap();
                     let bar = tab
@@ -3922,6 +3959,7 @@ impl App {
                                 bar_request = Some((session.clone(), request));
                             }
                         });
+                        refocus::bar(ui, bar_rect, Some(tab_id));
                     }
                 });
             });
@@ -3957,11 +3995,26 @@ impl App {
     }
 
     fn focus_active_terminal(&mut self) {
-        match self.tabs.get_mut(self.active).map(|t| &mut t.kind) {
-            Some(TabKind::Terminal(t)) => t.request_focus(),
-            Some(TabKind::Desktop(d)) => d.request_focus(),
-            Some(TabKind::Editor(e)) => e.request_focus(),
-            _ => {}
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.request_focus();
+        }
+    }
+
+    /// El teclado, a la pestaña `id` (o a la activa, si ya se ha cerrado).
+    fn focus_tab(&mut self, id: u64) {
+        let index = self.tab_index(id).unwrap_or(self.active);
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.request_focus();
+        }
+    }
+
+    /// Tras usar una barra de esta ventana, el teclado vuelve a su pestaña
+    /// (véase `refocus`).
+    fn refocus_after_bars(&mut self, ctx: &egui::Context) {
+        match refocus::due(ctx) {
+            Some(Some(id)) => self.focus_tab(id),
+            Some(None) => self.focus_active_terminal(),
+            None => {}
         }
     }
 
@@ -4131,6 +4184,8 @@ impl App {
             && let Some(action) = ctx.input_mut(|i| keymap.take_app_action(&mut i.events))
         {
             use crate::keymap::Action;
+            // Con un menú abierto, el terminal al que se vaya no oiría nada.
+            egui::Popup::close_all(ctx);
             self.run_command(match action {
                 Action::Palette => {
                     self.palette = Some(Palette::default());
@@ -4356,6 +4411,8 @@ impl App {
         };
         // Cada pestaña tiene su propio espacio de ids (foco, scroll…).
         let tab_id = tab.id;
+        // Lo que va por encima del terminal o del escritorio.
+        let above = ui.available_rect_before_wrap();
         let allow = old_algorithms_view::offer(tab, &self.tree).filter(|offer| offer.banner(ui));
         ui.push_id(tab_id, |ui| match &mut tab.kind {
             TabKind::Terminal(term) => {
@@ -4589,6 +4646,7 @@ impl App {
                 };
                 let mut term_rect = area;
                 term_rect.max.y -= bar_height;
+                refocus::bar(ui, above.with_max_y(term_rect.top()), None);
                 // Con la difusión activa, lo que se escriba aquí se anota para
                 // repetirlo en los demás terminales del grupo.
                 let receivers = terminals
@@ -4649,6 +4707,7 @@ impl App {
                             bar_request = Some((session.clone(), request));
                         }
                     });
+                    refocus::bar(ui, bar_rect, None);
                 }
             }
             TabKind::Sftp(view) => {
@@ -4696,6 +4755,7 @@ impl App {
                         ));
                     }
                 });
+                refocus::bar(ui, above.with_max_y(ui.cursor().top()), None);
                 if self.xhost.running().is_some_and(|s| s.rootless().is_some()) {
                     xwindows_view::placeholder(ui, self.x_windows.count());
                 } else {
@@ -4755,6 +4815,7 @@ impl App {
                         view.header_extras(ui);
                     }
                 });
+                refocus::bar(ui, above.with_max_y(ui.cursor().top()), None);
                 egui::Frame::NONE.show(ui, |ui| view.ui(ui));
             }
         });
@@ -5719,8 +5780,7 @@ impl eframe::App for App {
         crate::agent::set_choice(agent);
         crate::agent::set_path(agent_path);
         self.sync_theme(ui.ctx());
-        // El idioma de los ajustes (solo cuesta una comparación).
-        crate::i18n::set(crate::i18n::resolve(self.settings.language));
+        self.sync_language();
         // El modo presentación, igual; con él puesto se apuntan los nombres
         // que hay que tapar (véase `crate::mask`), una vez cada uno.
         crate::mask::set(self.settings.presentation);
@@ -5917,14 +5977,16 @@ impl eframe::App for App {
         // La barra de arriba hace de barra de título si no está la del
         // sistema (véase `titlebar`).
         let title_bar = titlebar::TitleBar::begin(ui.ctx(), &self.settings);
-        egui::Panel::top("toolbar")
+        let toolbar = egui::Panel::top("toolbar")
             .frame(title_bar.frame(ui.style()))
             .show(ui, |ui| {
                 title_bar.toolbar(ui, |ui, fit| self.toolbar(ui, fit))
             });
-        egui::Panel::bottom("status")
+        refocus::bar(ui, toolbar.response.rect, None);
+        let status = egui::Panel::bottom("status")
             .frame(chrome::bar_frame(ui.style()))
             .show(ui, |ui| self.status_bar(ui));
+        refocus::bar(ui, status.response.rect, None);
         let sidebar = egui::Panel::left("sidebar")
             .resizable(true)
             .default_size(self.main_window.tree_width())
@@ -5937,8 +5999,10 @@ impl eframe::App for App {
                 self.welcome(ui);
             } else {
                 self.fix_active();
+                let top = ui.available_rect_before_wrap();
                 self.tab_bar(ui);
                 ui.separator();
+                refocus::bar(ui, top.with_max_y(ui.cursor().top()), None);
                 self.content_size = ui.available_size();
                 // Mosaico, si la pestaña activa es uno de sus terminales y
                 // hay al menos dos; si no, la pestaña activa a solas.
@@ -6237,6 +6301,7 @@ impl eframe::App for App {
         if self.shows_dialog(detach::Dialog::Prompt, None) {
             self.prompt_ui(&ctx);
         }
+        self.refocus_after_bars(&ctx);
         // Las ventanas de las pestañas sueltas, dentro de este fotograma.
         self.detached_windows_ui(&ctx);
         // Por encima de todo lo demás.

@@ -39,9 +39,9 @@ impl Painted {
     }
 }
 
-struct Lab {
-    ctx: egui::Context,
-    view: TerminalView,
+pub(in crate::terminal) struct Lab {
+    pub ctx: egui::Context,
+    pub view: TerminalView,
     events: std::sync::mpsc::Sender<TermEvent>,
     sent: mpsc::UnboundedReceiver<TermCmd>,
     time: f64,
@@ -83,7 +83,7 @@ impl Lab {
     }
 
     /// Un terminal con esa salida ya en pantalla.
-    fn showing(output: &str) -> Self {
+    pub fn showing(output: &str) -> Self {
         let mut lab = Self::new();
         lab.feed(output);
         lab
@@ -95,7 +95,7 @@ impl Lab {
         self.frame(vec![]);
     }
 
-    fn frame(&mut self, mut events: Vec<Event>) {
+    pub fn frame(&mut self, mut events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         events.insert(0, Event::ModifiersChanged(self.modifiers));
         let input = RawInput {
@@ -116,7 +116,7 @@ impl Lab {
     }
 
     /// El centro de `text` donde está pintado (la primera vez que sale).
-    fn at(&self, text: &str) -> Pos2 {
+    pub fn at(&self, text: &str) -> Pos2 {
         let texts = &self.painted.texts;
         let (line, rect) = texts
             .iter()
@@ -128,7 +128,7 @@ impl Lab {
         Pos2::new(rect.min.x + middle * width, rect.center().y)
     }
 
-    fn sees(&self, text: &str) -> bool {
+    pub fn sees(&self, text: &str) -> bool {
         self.painted
             .texts
             .iter()
@@ -164,20 +164,20 @@ impl Lab {
     }
 
     /// Un clic entero, repartido en tres fotogramas.
-    fn click(&mut self, pos: Pos2) {
+    pub fn click(&mut self, pos: Pos2) {
         self.hover(pos);
         self.press(pos);
         self.release(pos);
     }
 
-    fn right_click(&mut self, pos: Pos2) {
+    pub fn right_click(&mut self, pos: Pos2) {
         self.hover(pos);
         self.frame(vec![self.button(pos, PointerButton::Secondary, true)]);
         self.frame(vec![self.button(pos, PointerButton::Secondary, false)]);
         self.frame(vec![]);
     }
 
-    fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key) {
         for pressed in [true, false] {
             self.frame(vec![Event::Key {
                 key,
@@ -189,7 +189,7 @@ impl Lab {
         }
     }
 
-    fn wait(&mut self, secs: f64) {
+    pub fn wait(&mut self, secs: f64) {
         self.time += secs;
         self.frame(vec![]);
     }
@@ -210,7 +210,7 @@ impl Lab {
     }
 
     /// Lo que ha llegado a la shell.
-    fn sent(&mut self) -> Vec<u8> {
+    pub fn sent(&mut self) -> Vec<u8> {
         let mut out = vec![];
         while let Ok(cmd) = self.sent.try_recv() {
             if let TermCmd::Input(bytes) = cmd {

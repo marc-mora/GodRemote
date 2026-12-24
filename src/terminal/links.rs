@@ -121,7 +121,7 @@ pub(super) struct Clicks {
     requests: Vec<LinkRequest>,
     /// Al terminar el fotograma anterior había un menú abierto. (Se cierra
     /// al pulsar fuera, y para cuando se mira aquí puede estar ya cerrado.)
-    menu_open: bool,
+    pub(super) menu_open: bool,
     /// Veces que se ha recordado lo de Mayús + clic.
     hinted: u8,
     /// La dirección bajo el puntero, si es de la propia máquina que la
@@ -463,4 +463,4 @@ fn open_with_ctrl() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -36,7 +36,7 @@ use egui::{Pos2, Rect, RichText, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::palette_view::{Command, PaletteAction, PaletteItem};
-use super::{App, Tab, TabKind, chrome, status_dot, tab_badge, titlebar};
+use super::{App, Tab, TabKind, chrome, refocus, status_dot, tab_badge, titlebar};
 use crate::i18n::tr;
 use crate::mark;
 use crate::theme::ok_color;
@@ -267,13 +267,18 @@ fn cascade(place: Place, taken: &[Pos2], monitor: Option<Vec2>) -> Place {
     placed
 }
 
+/// Lo que una ventana suelta lleva alrededor de su pestaña: los márgenes y la
+/// barra de arriba. Con menos ancho que en la principal, un terminal perdería
+/// columnas al desacoplarlo y, con ellas, el final de las líneas ya escritas.
+const AROUND: Vec2 = vec2(16.0, 56.0);
+
 /// Tamaño de la ventana de una pestaña de la que no se recuerda ninguno: el
-/// del escritorio remoto si lo tiene (más la barra de arriba), o el sitio
-/// que tenía en la ventana principal.
+/// del escritorio remoto si lo tiene (con su cabecera), o el sitio que tenía
+/// en la ventana principal.
 fn default_size(content: Vec2, desktop: Option<(u32, u32)>, monitor: Option<Vec2>) -> Vec2 {
     let wanted = match desktop {
-        Some((w, h)) => vec2(w as f32, h as f32 + 70.0),
-        None if content.x >= MIN_SIZE.x && content.y >= MIN_SIZE.y => content + vec2(0.0, 40.0),
+        Some((w, h)) => vec2(w as f32, h as f32 + 30.0) + AROUND,
+        None if content.x >= MIN_SIZE.x && content.y >= MIN_SIZE.y => content + AROUND,
         None => DEFAULT_SIZE,
     };
     let max = monitor
@@ -676,13 +681,7 @@ impl App {
             .insert(id, Window::new(id, place, decorated));
         // El teclado, a su ventana nueva.
         if let Some(tab) = self.tabs.get_mut(index) {
-            match &mut tab.kind {
-                TabKind::Terminal(view) => view.request_focus(),
-                TabKind::Desktop(view) => view.request_focus(),
-                TabKind::Editor(view) => view.request_focus(),
-                TabKind::Sftp(_) | TabKind::Follow(_) | TabKind::Diff(_) | TabKind::WhatsNew(_) => {
-                }
-            }
+            tab.request_focus();
         }
         // (Ni en el mosaico ni en la difusión cambia nada más: el mosaico
         // se salta las sueltas.)
@@ -990,8 +989,10 @@ impl App {
     }
 
     /// Lo que se sabe de la ventana de la pestaña `id` en este fotograma:
-    /// si tiene el foco, si está minimizada y dónde está.
-    fn note_window(&mut self, id: u64, info: &egui::ViewportInfo) {
+    /// si tiene el foco, si está minimizada, dónde está y su tamaño. (Donde
+    /// no se sabe el sitio, en Wayland, egui tampoco da el tamaño: vale el
+    /// de lo que se pinta, `painted`.)
+    fn note_window(&mut self, id: u64, info: &egui::ViewportInfo, painted: Vec2) {
         let key = self.tabs.iter().find(|tab| tab.id == id).map(place_key);
         let Some(window) = self.detach.windows.get_mut(&id) else {
             return;
@@ -1006,10 +1007,9 @@ impl App {
         let normal = !window.minimized
             && !info.maximized.unwrap_or(false)
             && !info.fullscreen.unwrap_or(false);
-        if let (true, Some(inner), Some(key), Some(places)) =
-            (normal, info.inner_rect, key, self.detach.places.as_mut())
-        {
-            let place = Place::new(info.outer_rect.map(|r| r.min), inner.size());
+        if let (true, Some(key), Some(places)) = (normal, key, self.detach.places.as_mut()) {
+            let size = info.inner_rect.map_or(painted, |inner| inner.size());
+            let place = Place::new(info.outer_rect.map(|r| r.min), size);
             if places.remember(&key, place) {
                 self.detach.unsaved.get_or_insert_with(Instant::now);
             }
@@ -1047,8 +1047,8 @@ impl App {
         let Some(index) = self.tab_index(id) else {
             return;
         };
-        let info = ctx.input(|i| i.viewport().clone());
-        self.note_window(id, &info);
+        let (info, painted) = ctx.input(|i| (i.viewport().clone(), i.viewport_rect().size()));
+        self.note_window(id, &info, painted);
         let focused = info.focused.unwrap_or(false);
         let (clicked, active_input) = ctx.input(|i| {
             (
@@ -1091,14 +1091,15 @@ impl App {
                 titlebar::wanted(&self.settings),
                 egui::Id::unique(("godremote_detached_titlebar", id)),
             );
-            egui::Panel::top(("detached_bar", id))
+            let bar = egui::Panel::top(("detached_bar", id))
                 .frame(title_bar.frame(ui.style()))
                 .show(ui, |ui| {
                     title_bar.toolbar(ui, |ui, fit| attach = self.detached_bar(ui, fit));
                 });
+            refocus::bar(ui, bar.response.rect, None);
             if focused && let Some(notice) = self.notices.current() {
                 let (message, is_error) = (&notice.text, notice.is_error);
-                egui::Panel::bottom(("detached_status", id))
+                let status = egui::Panel::bottom(("detached_status", id))
                     .frame(chrome::bar_frame(ui.style()))
                     .show(ui, |ui| {
                         let color = if is_error {
@@ -1109,6 +1110,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
                             .on_hover_text(message);
                     });
+                refocus::bar(ui, status.response.rect, None);
             } else {
                 // Que el aviso salga o se vaya no puede cambiar el
                 // identificador de lo que viene detrás: el terminal perdería
@@ -1159,6 +1161,10 @@ impl App {
                 Dialog::Prompt => self.prompt_ui(&ctx),
             }
             alive = self.settle(id, &mut intent);
+        }
+
+        if alive {
+            self.refocus_after_bars(&ctx);
         }
 
         // Un aviso nuevo (campana, disparador) con la ventana en segundo
@@ -1426,15 +1432,15 @@ mod tests {
     #[test]
     fn new_windows_get_a_sensible_size() {
         let monitor = Some(vec2(1920.0, 1080.0));
-        // El sitio que tenía la pestaña, más la barra de arriba.
+        // El sitio que tenía la pestaña, más lo que lleva alrededor.
         assert_eq!(
             default_size(vec2(1000.0, 700.0), None, monitor),
-            vec2(1000.0, 740.0)
+            vec2(1016.0, 756.0)
         );
         // Un escritorio remoto, a su tamaño (sin pasar del monitor).
         assert_eq!(
             default_size(vec2(1000.0, 700.0), Some((1280, 720)), monitor),
-            vec2(1280.0, 790.0)
+            vec2(1296.0, 806.0)
         );
         assert_eq!(
             default_size(vec2(1000.0, 700.0), Some((3840, 2160)), monitor),

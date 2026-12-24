@@ -154,9 +154,28 @@ pub fn save_tabs(dir: &Path, tabs: serde_json::Value) {
 
 // --- La aplicación, sin ventana -------------------------------------------------
 
+/// Los textos pintados en un fotograma y dónde.
+pub fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((text.galley.text().to_string(), rect));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = vec![];
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
 pub struct Screen {
     pub app: App,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
     frame: eframe::Frame,
     started: Instant,
     /// Lo que se adelanta el reloj entre un clic y otro, para que no cuenten
@@ -164,6 +183,10 @@ pub struct Screen {
     ahead: f64,
     /// Textos pintados en el último fotograma y dónde.
     pub texts: Vec<(String, egui::Rect)>,
+    /// El texto del portapapeles. Como en eframe, llega cuando lo pide la
+    /// ventana principal (y solo ella).
+    pub clipboard: Option<String>,
+    paste_asked: bool,
     state: PathBuf,
     edit: PathBuf,
 }
@@ -202,6 +225,8 @@ impl Screen {
             started: Instant::now(),
             ahead: 0.0,
             texts: vec![],
+            clipboard: None,
+            paste_asked: false,
             state: home.join("state.json"),
             edit: home.join("edit"),
         }
@@ -217,6 +242,11 @@ impl Screen {
             focused: true,
             ..Default::default()
         };
+        if std::mem::take(&mut self.paste_asked)
+            && let Some(text) = self.clipboard.clone()
+        {
+            input.events.push(egui::Event::Paste(text));
+        }
         edit(&mut input);
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut output = self.ctx.run_ui(input, |ui| {
@@ -225,20 +255,10 @@ impl Screen {
         });
         // No hay nadie que pinte: las texturas se descartan a propósito.
         output.textures_delta.clear();
-        fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
-            match shape {
-                egui::Shape::Text(text) => {
-                    let rect = text.galley.rect.translate(text.pos.to_vec2());
-                    out.push((text.galley.text().to_string(), rect));
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
-                _ => {}
-            }
-        }
-        self.texts.clear();
-        for clipped in &output.shapes {
-            collect(&clipped.shape, &mut self.texts);
-        }
+        self.paste_asked = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::RequestPaste);
+        self.texts = painted_texts(&output);
         std::thread::sleep(Duration::from_millis(5));
     }
 

@@ -2393,7 +2393,8 @@ impl TerminalView {
             if response.drag_stopped() {
                 self.drag_end();
                 self.selection_finished(&keymap).apply(ui.ctx());
-            } else if response.clicked() {
+            } else if response.clicked_by(egui::PointerButton::Primary) {
+                // (Para egui, Intro y Espacio también son clics.)
                 if self.drag.extending || self.picking_by_unit() {
                     self.selection_finished(&keymap).apply(ui.ctx());
                 } else {
@@ -2415,6 +2416,8 @@ impl TerminalView {
             && !self.is_asking_link()
         {
             let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
+            let menu_open = egui::Popup::is_any_open(ui.ctx());
+            let events = keys::past_menu(events, menu_open, self.clicks.menu_open);
             // Alt (Opción en macOS): Meta o caracteres, según el sistema y
             // el ajuste.
             let alt = crate::keymap::AltKeys::current();

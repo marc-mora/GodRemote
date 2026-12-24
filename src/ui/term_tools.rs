@@ -58,6 +58,16 @@ impl Tab {
         }
     }
 
+    /// Pide el teclado, si es de las que lo usan.
+    pub(super) fn request_focus(&mut self) {
+        match &mut self.kind {
+            TabKind::Terminal(view) => view.request_focus(),
+            TabKind::Desktop(view) => view.request_focus(),
+            TabKind::Editor(view) => view.request_focus(),
+            TabKind::Sftp(_) | TabKind::Follow(_) | TabKind::Diff(_) | TabKind::WhatsNew(_) => {}
+        }
+    }
+
     /// `true` si la pestaña es de una conexión temporal (véase
     /// [`crate::temporary`]).
     pub(super) fn is_temporary(&self) -> bool {

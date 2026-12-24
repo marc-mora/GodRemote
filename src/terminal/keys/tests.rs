@@ -4,6 +4,7 @@
 
 use tokio::sync::mpsc;
 
+use super::super::links::tests::Lab;
 use super::super::{TermBackend, TermCmd, TermEvent};
 use super::*;
 use crate::keymap::{KeyboardSettings, OptionKey};
@@ -605,4 +606,70 @@ fn altgr_types_its_characters() {
             .is_empty()
     );
     assert_eq!(keymap.lookup(Key::Num2, ctrl_alt, false), None);
+}
+
+/// Lo que se teclea con un menú abierto no llega a la shell. El Esc que lo
+/// cierra, tampoco: le cambiaría la letra siguiente («eco» saldría «co»).
+#[test]
+fn an_open_menu_keeps_the_keys() {
+    const ENTRY: &str = "Copiar toda la pantalla";
+    let escape = |pressed| Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let text = |text: &str| Event::Text(text.into());
+    let mut lab = Lab::showing("hola mundo\r\n");
+    let pos = lab.at("hola");
+    lab.click(pos);
+    lab.right_click(pos);
+    assert!(lab.sees(ENTRY));
+    lab.frame(vec![text("rm")]);
+    lab.key(Key::Space);
+    lab.key(Key::Enter);
+    lab.key(Key::ArrowDown);
+    assert!(lab.sees(ENTRY));
+    lab.key(Key::Escape);
+    assert!(!lab.sees(ENTRY));
+    assert_eq!(lab.sent(), b"");
+    lab.frame(vec![text("eco")]);
+    assert_eq!(lab.sent(), b"eco");
+
+    // Todo en un fotograma: lo de después de cerrarlo ya es de la shell.
+    lab.right_click(pos);
+    lab.frame(vec![text("no"), escape(true), escape(false), text("sí")]);
+    assert_eq!(lab.sent(), "sí".as_bytes());
+
+    // Un menú que se cierra antes de que el terminal vea la tecla.
+    let id = egui::Id::unique("otro menú");
+    egui::Popup::open_id(&lab.ctx, id);
+    lab.frame(vec![]);
+    egui::Popup::close_id(&lab.ctx, id);
+    lab.frame(vec![escape(true), text("a")]);
+    assert_eq!(lab.sent(), b"a");
+
+    // Sin ninguno, el Esc es de la shell, como siempre.
+    lab.key(Key::Escape);
+    assert_eq!(lab.sent(), b"\x1b");
+}
+
+/// Para egui, Intro y Espacio también son clics en quien tiene el teclado: no
+/// quitan lo seleccionado, como no lo quita ninguna otra tecla.
+#[test]
+fn enter_and_space_keep_the_selection() {
+    let mut lab = Lab::showing("hola mundo\r\n");
+    let pos = lab.at("mundo");
+    lab.click(pos);
+    lab.view.select_cells((0, 0), (0, 3));
+    for key in [Key::A, Key::Space, Key::Enter] {
+        lab.key(key);
+        let selected = lab.view.selected_text();
+        assert_eq!(selected.as_deref(), Some("hola"), "{key:?}");
+    }
+    // Un clic de verdad, sí.
+    lab.wait(1.0);
+    lab.click(pos);
+    assert_eq!(lab.view.selected_text(), None);
 }
