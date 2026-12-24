@@ -607,14 +607,13 @@ fn no_name_is_seen_in_the_tabs() {
     );
     let mut leaks = Leaks::default();
     let mut s = profile.open(true);
-    let titles = [
-        "💻 pestaña-",
-        "📂 equipo-1",
-        "🗄 equipo-3",
-        "📜 equipo-1.log",
-    ];
+    let mut titles = vec!["💻 pestaña-", "📂 equipo-1", "📜 equipo-1.log"];
+    // (La edición reforzada no tiene FTP, y no la reabre.)
+    if cfg!(feature = "ftp") {
+        titles.push("🗄 equipo-3");
+    }
     s.wait("las pestañas", |s| titles.iter().all(|t| s.sees(t)));
-    for title in titles {
+    for title in &titles {
         s.click(title);
         // (Conectar falla: no existe ni el proxy.)
         s.wait("el error", |s| s.sees("No se pudo conectar"));
