@@ -126,8 +126,9 @@ pub(super) fn watch(ctx: &Context) {
     ctx.on_end_pass("godremote_give_back", Arc::new(settle));
 }
 
-/// Apunta cuándo se teclea en cada ventana. (Intro, Escape, el tabulador o una
-/// pulsación dan por acabado lo que se escribía.)
+/// Apunta cuándo se teclea en cada ventana. (Intro o una pulsación dan por
+/// acabado lo que se escribía. El tabulador no: detrás viene lo que falta de la
+/// palabra que completa, o lo del campo siguiente.)
 fn note_typing(ui: &mut Ui) {
     let ctx = ui.ctx();
     let mut last = None;
@@ -136,13 +137,19 @@ fn note_typing(ui: &mut Ui) {
             match event {
                 // (Hay métodos de entrada que mandan avisos vacíos sin parar.)
                 Event::Text(text)
+                | Event::Paste(text)
                 | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text))
                     if !text.is_empty() =>
                 {
                     last = Some(Some(i.time));
                 }
                 Event::Key {
-                    key: Key::Enter | Key::Escape | Key::Tab,
+                    key: Key::Tab | Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } => last = Some(Some(i.time)),
+                Event::Key {
+                    key: Key::Enter,
                     pressed: true,
                     ..
                 }
@@ -212,6 +219,16 @@ pub(super) fn stay(ui: &Ui) {
     ctx.data_mut(|d| d.insert_temp(key, shown));
     if covered(ui) {
         ctx.request_repaint_after(LOOK_EVERY);
+    }
+}
+
+/// Un campo que acaba de salir pide el teclado, si `wants`. Con una pregunta
+/// encima no se lo daría nadie: se queda pedido hasta que se vaya.
+pub(super) fn ask_keyboard(ui: &Ui, field: &egui::Response, wants: &mut bool) {
+    if *wants && covered(ui) {
+        ui.ctx().request_repaint_after(LOOK_EVERY);
+    } else if std::mem::take(wants) {
+        field.request_focus();
     }
 }
 

@@ -533,10 +533,7 @@ impl Picker {
                                 .hint_text(tr("contraseña maestra"))
                                 .desired_width(f32::INFINITY),
                         );
-                        if self.focus {
-                            field.request_focus();
-                            self.focus = false;
-                        }
+                        super::modal::ask_keyboard(ui, &field, &mut self.focus);
                         if let Some(problem) = problem {
                             ui.colored_label(warn_color(), mask::foreign(problem));
                         }
@@ -589,10 +586,7 @@ impl Picker {
                     .hint_text(tr("🔍 Buscar por nombre, usuario o dirección"))
                     .desired_width(ui.available_width() - 36.0),
             );
-            if self.focus {
-                search.request_focus();
-                self.focus = false;
-            }
+            super::modal::ask_keyboard(ui, &search, &mut self.focus);
             if search.changed() {
                 self.edited = Some(Instant::now());
             }
@@ -952,19 +946,19 @@ mod tests {
     use crate::ui::modal::tests::press;
 
     /// La contraseña maestra a medio escribir no se pierde al cancelar la
-    /// pregunta de otra conexión.
+    /// pregunta de otra conexión, y su campo pide el teclado cuando ella se va.
     #[test]
-    fn escape_is_for_the_question_on_top() {
+    fn the_keyboard_is_for_the_question_on_top() {
         let reference = BitwardenRef {
             item: Uuid::new_v4(),
             name: "web-01".into(),
             no_totp: false,
         };
-        let closes = |question| {
+        let press = |question| {
             let mut picker = Picker {
                 step: Step::Locked(None),
                 master: Zeroizing::new("a medias".into()),
-                focus: true,
+                focus: false,
                 filter: String::new(),
                 edited: None,
                 searching: None,
@@ -972,13 +966,17 @@ mod tests {
                 syncing: None,
                 notice: None,
             };
+            let mut frame = 0;
             let picked = press(egui::Key::Escape, question, |ctx| {
+                // (No era la buena: vuelve a pedirla, con la pregunta ya encima.)
+                frame += 1;
+                picker.focus |= frame == 3;
                 picker.show(ctx, &reference)
             });
-            matches!(picked, Picked::Closed)
+            (matches!(picked, Picked::Closed), picker.focus)
         };
-        assert!(closes(false));
-        assert!(!closes(true));
+        assert_eq!(press(false), (true, false));
+        assert_eq!(press(true), (false, true));
     }
 
     #[test]

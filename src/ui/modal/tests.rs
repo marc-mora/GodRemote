@@ -226,6 +226,35 @@ fn a_question_does_not_cut_what_is_being_typed() {
     w.key(Key::Enter);
     assert_eq!(w.seen, ["huella"]);
     assert!(w.answers.is_empty(), "ese Intro no era para ella");
+    // Con Tab, no: detrás viene la contraseña, en el campo siguiente.
+    for key in [Key::Tab, Key::Escape] {
+        let mut w = writing(true);
+        w.key(key);
+        assert!(w.seen.is_empty(), "{key:?}");
+        w.rest();
+        assert_eq!(w.seen, ["huella"]);
+    }
+    // Y borrar o pegar es escribir.
+    let backspace = Event::Key {
+        key: Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    for event in [backspace, Event::Paste("clave".into())] {
+        let mut w = writing(true);
+        for _ in 0..50 {
+            w.frame(vec![]);
+        }
+        w.frame(vec![event]);
+        for _ in 0..50 {
+            w.frame(vec![]);
+        }
+        assert!(w.seen.is_empty());
+        w.rest();
+        assert_eq!(w.seen, ["huella"]);
+    }
     // La que se acaba de pedir no espera.
     assert_eq!(writing(false).seen, ["salir"]);
 }
