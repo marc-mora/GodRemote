@@ -40,10 +40,10 @@ pub(super) const T: super::Table = &[
     ),
     // --- Lo que se conecta solo (`src/ui/refused.rs`) -----------------------
     (
-        "la contraseña guardada no ha servido para entrar: no se vuelve a probar hasta que la \
-         cambies o lo pidas a mano",
-        "the saved password did not work: it is not tried again until you change it or ask for \
-         it by hand",
+        "la contraseña guardada no ha servido para entrar, y no se vuelve a mandar sola: \
+         corrígela y pídelo a mano",
+        "the saved password did not work, and it is not sent again on its own: correct it and \
+         ask for it by hand",
     ),
     // --- El saludo SSH (`src/ssh.rs`) ---------------------------------------
     (

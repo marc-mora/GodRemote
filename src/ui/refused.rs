@@ -1,21 +1,29 @@
-//! Lo guardado en el baúl con lo que un servidor no ha dejado entrar.
+//! Lo guardado con lo que un servidor no ha dejado entrar.
 //!
-//! Los ficheros vigilados y las copias programadas se conectan solos cada
-//! poco. Volver a enviar en cada vuelta una contraseña que el servidor acaba de
-//! rechazar no sirve de nada y puede bloquear la cuenta: no se repite hasta que
-//! cambia lo guardado, o hasta que se pide a mano y sale bien.
+//! Los ficheros vigilados, las copias programadas y las carpetas de inventario
+//! se conectan solos cada poco. Volver a enviar en cada vuelta una contraseña
+//! que el servidor acaba de rechazar no sirve de nada y puede bloquear la
+//! cuenta: no se repite hasta que cambia lo guardado, o hasta que se pide a mano
+//! y sale bien.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 
 use crate::mark;
-use crate::ssh::Endpoint;
+use crate::ssh::{Endpoint, Refusal};
+use crate::totp::Totp;
 
 /// Lo que se dice cuando no se vuelve a probar.
 pub(super) const REFUSED: &str = mark!(
-    "la contraseña guardada no ha servido para entrar: no se vuelve a probar hasta que la \
-     cambies o lo pidas a mano"
+    "la contraseña guardada no ha servido para entrar, y no se vuelve a mandar sola: \
+     corrígela y pídelo a mano"
 );
+
+/// Lo que se dice cuando se va a probar otra vez.
+const ONCE: &str = mark!("La contraseña guardada o el código de verificación fueron rechazados");
+
+/// Veces que se prueba algo que no vale.
+const TRIES: u8 = 2;
 
 /// La huella de lo que se enviaría al conectar.
 pub(super) type Mark = u64;
@@ -25,7 +33,8 @@ pub(super) struct Refused {
     /// La clave de las huellas, distinta en cada ejecución: de una huella no se
     /// saca la contraseña, y no se guardan en ningún sitio.
     key: RandomState,
-    marks: HashSet<Mark>,
+    /// Las veces que no ha valido cada una.
+    failed: HashMap<Mark, u8>,
 }
 
 impl Refused {
@@ -34,36 +43,53 @@ impl Refused {
     pub(super) fn mark(&self, endpoint: &Endpoint) -> Option<Mark> {
         let route: Vec<_> = std::iter::successors(Some(endpoint), |hop| hop.via.as_deref())
             .map(|hop| {
+                let (session, creds) = (&hop.session, &hop.creds);
+                // (Lo de un gestor se lee al conectar: aquí solo se sabe cuál es.)
+                let managed = (
+                    session.keepass.as_ref().map(|k| (&k.file, k.entry)),
+                    session.bitwarden.as_ref().map(|b| b.item),
+                );
                 (
-                    (&hop.session.host, hop.session.port, &hop.session.username),
-                    [&hop.creds.password, &hop.creds.passphrase],
+                    (&session.host, session.port, &session.username),
+                    (&creds.password, &creds.passphrase),
+                    creds.totp.as_ref().map(Totp::fingerprint),
+                    managed,
                 )
             })
             .collect();
-        let saved = route
-            .iter()
-            .any(|(_, secrets)| secrets.iter().any(|secret| secret.is_some()));
+        let saved = route.iter().any(|(_, secrets, totp, managed)| {
+            *secrets != (&None, &None) || totp.is_some() || *managed != (None, None)
+        });
         saved.then(|| self.key.hash_one(&route))
     }
 
     /// Si con eso mismo ya no se pudo entrar.
     pub(super) fn holds(&self, mark: Option<Mark>) -> bool {
-        mark.is_some_and(|mark| self.marks.contains(&mark))
+        let failed = mark.and_then(|mark| self.failed.get(&mark));
+        failed.is_some_and(|times| *times >= TRIES)
     }
 
-    /// Anota cómo ha ido un intento: `asked`, si el servidor ha pedido otra
-    /// contraseña (que nadie ha contestado); `entered`, si se ha podido entrar.
-    /// Devuelve si lo guardado no sirve.
-    pub(super) fn note(&mut self, mark: Option<Mark>, asked: bool, entered: bool) -> bool {
-        let Some(mark) = mark else {
-            return false;
-        };
+    /// Anota cómo ha ido un intento: si algo de lo guardado no ha valido, y si se
+    /// ha podido entrar. Devuelve lo que hay que decir, si es por lo guardado.
+    pub(super) fn note(
+        &mut self,
+        mark: Option<Mark>,
+        refusal: Refusal,
+        entered: bool,
+    ) -> Option<&'static str> {
+        let mark = mark?;
         if entered {
-            self.marks.remove(&mark);
-        } else if asked {
-            self.marks.insert(mark);
+            self.failed.remove(&mark);
+            return None;
         }
-        asked && !entered
+        let failed = self.failed.get(&mark).copied().unwrap_or(0);
+        let failed = match refusal {
+            Refusal::No => return None,
+            Refusal::Maybe => failed.saturating_add(1),
+            Refusal::Yes => TRIES,
+        };
+        self.failed.insert(mark, failed);
+        Some(if failed < TRIES { ONCE } else { REFUSED })
     }
 }
 
@@ -91,17 +117,51 @@ mod tests {
         let mut refused = Refused::default();
         let old = refused.mark(&to("db", Some("vieja")));
         assert!(!refused.holds(old));
-        assert!(refused.note(old, true, false));
+        assert_eq!(refused.note(old, Refusal::Yes, false), Some(REFUSED));
         // La misma, sola, ya no se envía; la nueva, y la de otro equipo, sí.
         assert!(refused.holds(refused.mark(&to("db", Some("vieja")))));
         assert!(!refused.holds(refused.mark(&to("db", Some("nueva")))));
         assert!(!refused.holds(refused.mark(&to("web", Some("vieja")))));
         // A mano sí se puede probar. Si no hay red sigue igual; si entra,
         // vuelve a ir sola.
-        assert!(!refused.note(old, false, false));
+        assert_eq!(refused.note(old, Refusal::No, false), None);
         assert!(refused.holds(old));
-        assert!(!refused.note(old, false, true));
+        assert_eq!(refused.note(old, Refusal::No, true), None);
         assert!(!refused.holds(old));
+    }
+
+    /// Un código de un solo uso puede haberse gastado en otro sitio: se prueba
+    /// una vez más, y solo una.
+    #[test]
+    fn with_a_code_it_is_tried_once_more() {
+        let mut refused = Refused::default();
+        let mark = refused.mark(&to("db", Some("suya")));
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
+        assert!(!refused.holds(mark));
+        refused.note(mark, Refusal::No, true);
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(REFUSED));
+        assert!(refused.holds(mark));
+    }
+
+    /// Lo que sale de KeePass o de Bitwarden, y los códigos, también se guardan.
+    #[test]
+    fn a_manager_or_a_code_counts_as_saved() {
+        let mut refused = Refused::default();
+        let (mut keepass, mut bitwarden) = (to("db", None), to("db", None));
+        keepass.session.keepass = Some(Default::default());
+        bitwarden.session.bitwarden = Some(Default::default());
+        let mut totp = to("db", None);
+        totp.creds.totp = Totp::parse("JBSWY3DPEHPK3PXP").ok();
+        let marks = [&keepass, &bitwarden, &totp].map(|to| refused.mark(to));
+        for (n, mark) in marks.iter().enumerate() {
+            assert!(mark.is_some() && !marks[..n].contains(mark), "{n}");
+            refused.note(*mark, Refusal::Yes, false);
+            assert!(refused.holds(*mark), "{n}");
+        }
+        // Otra entrada es otra contraseña.
+        keepass.session.keepass.as_mut().unwrap().entry = uuid::Uuid::new_v4();
+        assert!(!refused.holds(refused.mark(&keepass)));
     }
 
     /// Con el baúl bloqueado no se envía nada: se sigue mirando, y en cuanto se
@@ -111,7 +171,7 @@ mod tests {
         let mut refused = Refused::default();
         let nothing = refused.mark(&to("db", None));
         assert_eq!(nothing, None);
-        assert!(!refused.note(nothing, true, false));
+        assert_eq!(refused.note(nothing, Refusal::Yes, false), None);
         assert!(!refused.holds(nothing));
     }
 
@@ -125,7 +185,7 @@ mod tests {
         };
         let mut refused = Refused::default();
         let old = refused.mark(&through("vieja"));
-        assert!(refused.note(old, true, false));
+        assert!(refused.note(old, Refusal::Yes, false).is_some());
         assert!(refused.holds(refused.mark(&through("vieja"))));
         assert!(!refused.holds(refused.mark(&through("nueva"))));
     }

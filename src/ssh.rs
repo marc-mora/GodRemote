@@ -120,6 +120,18 @@ pub enum PromptRequest {
     },
 }
 
+/// Si algo de lo guardado no ha valido para entrar (véase
+/// [`Prompter::refusal`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Refusal {
+    #[default]
+    No,
+    /// Iba con un código de un solo uso, que puede haberse gastado en otro
+    /// sitio: quizá valga con el siguiente.
+    Maybe,
+    Yes,
+}
+
 /// Canal hacia la interfaz para hacer preguntas al usuario.
 #[derive(Clone)]
 pub struct Prompter {
@@ -133,6 +145,8 @@ pub struct Prompter {
     /// Dónde se anotan los algoritmos de lo que se conecte con él (véase
     /// [`Prompter::noting`]).
     algorithms: Option<old_algorithms::Notes>,
+    /// Véase [`Prompter::refusal`].
+    refusal: Arc<Mutex<Refusal>>,
 }
 
 impl Prompter {
@@ -143,6 +157,7 @@ impl Prompter {
             preface: None,
             attended: false,
             algorithms: None,
+            refusal: Arc::default(),
         }
     }
 
@@ -188,6 +203,20 @@ impl Prompter {
             preface: Some(Arc::new(Mutex::new(Some(notice)))),
             ..self.clone()
         }
+    }
+
+    /// Si con él se ha enviado algo guardado (en el baúl o en un gestor) que no
+    /// ha valido. Lo mira lo que se conecta solo, para no volver a mandarlo; una
+    /// pregunta que se ha quedado sin contestar no cuenta.
+    pub fn refusal(&self) -> Refusal {
+        *self.refusal.lock().unwrap()
+    }
+
+    /// Algo guardado no ha valido; con `code`, iba con un código de un solo uso.
+    fn refused(&self, code: bool) {
+        let refusal = if code { Refusal::Maybe } else { Refusal::Yes };
+        let mut worst = self.refusal.lock().unwrap();
+        *worst = refusal.max(*worst);
     }
 
     pub fn wake(&self) {
@@ -1284,6 +1313,7 @@ async fn auth_password(
             return Ok(outcome);
         }
         if from_vault {
+            asker.prompter.refused(code_involved);
             (asker.status)(rejected(session, code_involved).into());
         }
     }
@@ -1316,11 +1346,15 @@ async fn second_factor(
             } else {
                 tr("la respuesta")
             };
-            asker.code_rejected = round.code_asked && matches!(round.outcome, Outcome::Rejected(_));
+            let rejected = matches!(round.outcome, Outcome::Rejected(_));
+            asker.code_rejected = round.code_asked && rejected;
+            if rejected && round.from_vault {
+                asker.prompter.refused(round.code_asked);
+            }
             (round.outcome, what)
         } else if remaining.contains(&MethodKind::Password) {
-            let (password, save) = match asker.password.take() {
-                Some(p) => (p, false),
+            let (password, save, from_vault) = match asker.password.take() {
+                Some(p) => (p, false, true),
                 None => {
                     let msg = if failures == 0 {
                         trf!("Contraseña para {target}", target)
@@ -1333,7 +1367,7 @@ async fn second_factor(
                         .secret(tr("Autenticación SSH"), &msg, false, can_save)
                         .await
                     {
-                        Some(a) => (a.value, a.save && can_save),
+                        Some(a) => (a.value, a.save && can_save, false),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
@@ -1342,7 +1376,11 @@ async fn second_factor(
                 .authenticate_password(asker.user, password.clone())
                 .await?;
             let outcome = Outcome::from(result);
-            if !matches!(outcome, Outcome::Rejected(_)) {
+            if matches!(outcome, Outcome::Rejected(_)) {
+                if from_vault {
+                    asker.prompter.refused(false);
+                }
+            } else {
                 if let Some(typed) = &asker.session.secrets {
                     typed.accepted(&password);
                 }
@@ -1394,6 +1432,8 @@ struct Interactive {
     outcome: Outcome,
     /// Entre las preguntas había un código de verificación.
     code_asked: bool,
+    /// Se ha contestado con algo que ya se tenía, sin preguntar.
+    from_vault: bool,
 }
 
 /// Autenticación keyboard-interactive. A cada pregunta se contesta con lo
@@ -1406,7 +1446,9 @@ async fn keyboard_interactive(
     password: Option<&str>,
 ) -> Result<Interactive> {
     let mut password = password.map(str::to_string);
+    let given = password.is_some();
     let mut code_asked = false;
+    let mut from_vault = false;
     let mut response = handle
         .authenticate_keyboard_interactive_start(asker.user, None::<String>)
         .await?;
@@ -1417,6 +1459,7 @@ async fn keyboard_interactive(
                 return Ok(Interactive {
                     outcome: Outcome::Success,
                     code_asked,
+                    from_vault,
                 });
             }
             KeyboardInteractiveAuthResponse::Failure {
@@ -1431,6 +1474,7 @@ async fn keyboard_interactive(
                 return Ok(Interactive {
                     outcome,
                     code_asked,
+                    from_vault,
                 });
             }
             KeyboardInteractiveAuthResponse::InfoRequest {
@@ -1450,6 +1494,7 @@ async fn keyboard_interactive(
                         code_asked = true;
                         if let Some(code) = asker.totp_code().await {
                             answers.push(code);
+                            from_vault = true;
                             continue;
                         }
                         let rejected = std::mem::take(&mut asker.code_rejected);
@@ -1463,11 +1508,16 @@ async fn keyboard_interactive(
                             msg = trf!("El servidor no aceptó el código anterior.\n{msg}", msg);
                         }
                         asker.code_typed = true;
-                    } else if !p.echo
-                        && let Some(pw) = password.take()
-                    {
-                        answers.push(pw);
-                        continue;
+                    } else if !p.echo {
+                        if let Some(pw) = password.take() {
+                            answers.push(pw);
+                            from_vault = true;
+                            continue;
+                        }
+                        // La vuelve a pedir: la que se le ha dado no ha valido.
+                        if given {
+                            asker.prompter.refused(code_asked);
+                        }
                     }
                     let title = if name.is_empty() {
                         tr("Autenticación SSH").to_string()
@@ -1488,6 +1538,7 @@ async fn keyboard_interactive(
     Ok(Interactive {
         outcome: Outcome::Rejected(MethodSet::empty()),
         code_asked,
+        from_vault,
     })
 }
 
@@ -1661,8 +1712,8 @@ async fn auth_key(
         let mut stored = passphrase;
         let mut found = None;
         for attempt in 0..3 {
-            let (pass, save) = match stored.take() {
-                Some(p) => (p, false),
+            let (pass, save, from_vault) = match stored.take() {
+                Some(p) => (p, false, true),
                 None => {
                     let msg = if attempt == 0 {
                         trf!(
@@ -1682,7 +1733,7 @@ async fn auth_key(
                         .secret(tr("Clave privada"), &msg, false, can_save)
                         .await
                     {
-                        Some(a) => (a.value, a.save && can_save),
+                        Some(a) => (a.value, a.save && can_save, false),
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
@@ -1693,6 +1744,9 @@ async fn auth_key(
                 }
                 found = Some(k);
                 break;
+            }
+            if from_vault {
+                prompter.refused(false);
             }
         }
         found.ok_or_else(|| anyhow!("{}", tr("No se pudo descifrar la clave privada")))?

@@ -12,7 +12,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::Local;
@@ -22,13 +22,14 @@ use uuid::Uuid;
 use super::host_combo::{self, HostCombo};
 use super::refused::{Mark, REFUSED};
 use super::sftp_link::pane_protocol;
+use super::watch_view::{Declined, quiet_prompter};
 use super::{App, util};
 use crate::i18n::tr;
 use crate::mask;
 use crate::model::{Session, Tree};
 use crate::sftp::schedule::{self, CopyTask, Direction, Outcome};
 use crate::sftp::{SftpClient, SftpCmd, SftpEvent, SftpSource, SyncItem, SyncSummary, plan_sync};
-use crate::ssh::{PromptRequest, Prompter};
+use crate::ssh::Prompter;
 use crate::trf;
 use crate::ui::util::masked_field;
 
@@ -41,13 +42,6 @@ enum Stage {
     Connecting,
     Scanning,
     Copying,
-}
-
-/// Preguntas de la conexión que se han contestado que no.
-#[derive(Default)]
-struct Declined {
-    secret: AtomicBool,
-    host_key: AtomicBool,
 }
 
 /// Una pasada en marcha.
@@ -66,8 +60,9 @@ pub(super) struct CopyRun {
     task_copy: CopyTask,
     failures: Vec<(String, String)>,
     declined: Arc<Declined>,
-    /// Lo guardado con lo que se conecta.
+    /// Lo guardado con lo que se conecta, y con qué se sabe si ha valido.
     sent: Option<Mark>,
+    prompter: Prompter,
     cancelled: bool,
     /// Lo que se vio que había que copiar.
     planned: SyncSummary,
@@ -411,31 +406,6 @@ impl CopyTasksWindow {
     }
 }
 
-/// Un `Prompter` que contesta que no a todo y lo anota: una copia que se
-/// ejecuta sola no puede quedarse esperando a que alguien conteste.
-fn quiet_prompter(declined: Arc<Declined>, waker: crate::ssh::Waker) -> Prompter {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Ok(request) = rx.recv() {
-            match request {
-                PromptRequest::HostKey { reply, .. } => {
-                    declined.host_key.store(true, Ordering::Relaxed);
-                    let _ = reply.send(false);
-                }
-                PromptRequest::Secret { reply, .. } => {
-                    declined.secret.store(true, Ordering::Relaxed);
-                    let _ = reply.send(None);
-                }
-                // (No llega: véase `Prompter::attended`.)
-                PromptRequest::ChangedKey { reply, .. } => {
-                    let _ = reply.send(false);
-                }
-            }
-        }
-    });
-    Prompter::new(tx, waker)
-}
-
 impl App {
     /// La ventana de las copias programadas, en cada fotograma.
     pub(super) fn copy_tasks_ui(&mut self, ctx: &egui::Context) {
@@ -567,7 +537,7 @@ impl App {
         let client = crate::sftp::spawn(
             self.rt.handle(),
             SftpSource::Connect(Box::new(endpoint)),
-            prompter,
+            prompter.clone(),
         );
         let local = crate::paths::expand_tilde(&task.local);
         let run = CopyRun {
@@ -586,6 +556,7 @@ impl App {
             failures: vec![],
             declined,
             sent,
+            prompter,
             cancelled: false,
             planned: SyncSummary::default(),
         };
@@ -706,13 +677,13 @@ impl App {
             let Some(run) = self.copy_runs.remove(&key) else {
                 continue;
             };
-            // Una pregunta sin contestar explica mejor el fallo que lo que
-            // diga la conexión.
-            let asked = run.declined.secret.load(Ordering::Relaxed);
+            // Una contraseña que no vale, o una pregunta sin contestar, explican
+            // mejor el fallo que lo que diga la conexión.
             let entered = run.stage != Stage::Connecting;
-            let detail = if self.refused.note(run.sent, asked, entered) {
-                tr(REFUSED).to_string()
-            } else if asked {
+            let refused = self.refused.note(run.sent, run.prompter.refusal(), entered);
+            let detail = if let Some(why) = refused {
+                tr(why).to_string()
+            } else if run.declined.secret.load(Ordering::Relaxed) {
                 tr("falta una contraseña (¿está bloqueado el baúl?): no se ha copiado nada")
                     .to_string()
             } else if run.declined.host_key.load(Ordering::Relaxed) {

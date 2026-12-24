@@ -53,8 +53,9 @@ pub(super) struct WatchRun {
     file: Uuid,
     done: std::sync::mpsc::Receiver<Done>,
     declined: Arc<Declined>,
-    /// Lo guardado con lo que se conecta.
+    /// Lo guardado con lo que se conecta, y con qué se sabe si ha valido.
     sent: Option<Mark>,
+    prompter: Prompter,
 }
 
 impl WatchRun {
@@ -518,8 +519,9 @@ impl App {
         let waker = self.prompter.waker();
         let dir = crate::paths::watched_dir();
         let path = file.path.clone();
+        let connect = prompter.clone();
         self.rt.handle().spawn(async move {
-            let mut peek = watch::RemotePeek::new(path, Box::new(endpoint), prompter);
+            let mut peek = watch::RemotePeek::new(path, Box::new(endpoint), connect);
             let (look, bytes) = watch::inspect(&mut peek, watch::MAX_CONTENT).await;
             let entered = peek.entered();
             peek.hang_up().await;
@@ -547,6 +549,7 @@ impl App {
                 done,
                 declined,
                 sent,
+                prompter,
             },
         );
     }
@@ -564,21 +567,25 @@ impl App {
             let Some(run) = self.watch_runs.remove(&key) else {
                 continue;
             };
-            let asked = run.declined.secret.load(Ordering::Relaxed);
-            let refused = self.refused.note(run.sent, asked, done.entered);
-            // Una pregunta sin contestar explica mejor el fallo que lo que
-            // diga la conexión.
-            let look = match done.look {
-                Look::Failed(_) if refused => Look::Failed(tr(REFUSED).to_string()),
-                Look::Failed(_) if run.declined.secret.load(Ordering::Relaxed) => Look::Failed(
-                    tr("falta una contraseña (¿está bloqueado el baúl?): no se ha podido mirar")
-                        .to_string(),
-                ),
-                Look::Failed(_) if run.declined.host_key.load(Ordering::Relaxed) => Look::Failed(
-                    tr("hay que confirmar la clave del servidor: conéctate una vez a mano")
-                        .to_string(),
-                ),
-                look => look,
+            let refusal = run.prompter.refusal();
+            let refused = self.refused.note(run.sent, refusal, done.entered);
+            // Una contraseña que no vale, o una pregunta sin contestar, explican
+            // mejor el fallo que lo que diga la conexión.
+            let look = match (done.look, refused) {
+                (Look::Failed(_), Some(why)) => Look::Failed(tr(why).to_string()),
+                (Look::Failed(_), None) if run.declined.secret.load(Ordering::Relaxed) => {
+                    Look::Failed(
+                        tr("falta una contraseña (¿está bloqueado el baúl?): no se ha podido mirar")
+                            .to_string(),
+                    )
+                }
+                (Look::Failed(_), None) if run.declined.host_key.load(Ordering::Relaxed) => {
+                    Look::Failed(
+                        tr("hay que confirmar la clave del servidor: conéctate una vez a mano")
+                            .to_string(),
+                    )
+                }
+                (look, _) => look,
             };
             self.finish_look(run.file, look, done.copy_failed);
         }

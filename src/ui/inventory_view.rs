@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use egui::RichText;
 use uuid::Uuid;
 
+use super::refused::Mark;
 use super::{App, TreeAction};
 use crate::damaged;
 use crate::i18n::tr;
@@ -26,6 +27,7 @@ use crate::inventory::{
 };
 use crate::mask;
 use crate::model::{Folder, Node, Protocol, Session, Tree};
+use crate::ssh::{Prompter, Refusal, Waker};
 use crate::sync::Stamp;
 use crate::theme::{error_color, warn_color};
 use crate::ui::host_combo::{self, HostCombo, has_ssh};
@@ -107,6 +109,9 @@ struct Job {
     rx: Receiver<Outcome>,
     /// La pidió el usuario: se le cuenta cómo ha ido.
     interactive: bool,
+    /// Lo guardado con lo que entra en el nodo Proxmox, y con qué se sabe si ha
+    /// valido.
+    sent: Option<(Mark, Prompter)>,
 }
 
 /// Carpetas de inventario en la aplicación.
@@ -171,9 +176,9 @@ impl InventoryUi {
 /// Un `Prompter` que no pregunta nada: las actualizaciones automáticas no
 /// sacan ventanas (sin la contraseña guardada, o con una clave de servidor
 /// nueva, fallan y se dice por qué).
-fn silent_prompter(waker: crate::ssh::Waker) -> crate::ssh::Prompter {
+fn silent_prompter(waker: Waker) -> Prompter {
     let (tx, _) = channel();
-    crate::ssh::Prompter::new(tx, waker)
+    Prompter::new(tx, waker)
 }
 
 /// Hora de la última actualización, para enseñarla.
@@ -219,8 +224,22 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        for (id, outcome, interactive) in finished {
-            self.inventory.jobs.remove(&id);
+        for (id, mut outcome, interactive) in finished {
+            let job = self.inventory.jobs.remove(&id);
+            if let Some((sent, prompter)) = job.and_then(|job| job.sent) {
+                // (A mano se pregunta por el mismo canal que lo demás: solo
+                // cuenta si se ha entrado.)
+                let refusal = if interactive {
+                    Refusal::No
+                } else {
+                    prompter.refusal()
+                };
+                let entered = !matches!(&outcome.result, Err(failure) if failure.tool == "ssh");
+                let refused = self.refused.note(Some(sent), refusal, entered);
+                if let (Err(failure), Some(why)) = (&mut outcome.result, refused) {
+                    failure.detail = tr(why).to_string();
+                }
+            }
             self.inventory.stale = true;
             self.inventory.held.retain(|(held, ..)| *held != id);
             self.inventory.held.push((id, outcome, interactive));
@@ -412,6 +431,7 @@ impl App {
             });
             waker();
         };
+        let mut sent = None;
         if definition.kind == SourceKind::Proxmox {
             let node = definition
                 .node
@@ -425,11 +445,17 @@ impl App {
             };
             match endpoint {
                 Ok(endpoint) => {
+                    let mark = self.refused.mark(&endpoint);
+                    if !interactive && self.refused.holds(mark) {
+                        // (Sigue a la vista por qué no se pudo la última vez.)
+                        return;
+                    }
                     let prompter = if interactive {
                         self.prompter.clone()
                     } else {
                         silent_prompter(self.waker.clone())
                     };
+                    sent = mark.map(|mark| (mark, prompter.clone()));
                     self.rt.spawn(async move {
                         let (result, secrets) =
                             inventory::proxmox::harvest(endpoint, prompter, definition).await;
@@ -444,7 +470,14 @@ impl App {
                 send(result, vec![]);
             });
         }
-        self.inventory.jobs.insert(id, Job { rx, interactive });
+        self.inventory.jobs.insert(
+            id,
+            Job {
+                rx,
+                interactive,
+                sent,
+            },
+        );
         self.inventory.stale = true;
     }
 

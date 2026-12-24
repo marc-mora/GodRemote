@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session};
-use godremote::ssh::{self, Credentials, PromptRequest, Prompter, SecretAnswer};
+use godremote::ssh::{self, Credentials, PromptRequest, Prompter, Refusal, SecretAnswer};
 use godremote::totp::{Totp, TotpAlgorithm};
 use russh::server::{Auth, Response, Server as _};
 use russh::{MethodKind, MethodSet};
@@ -439,6 +439,20 @@ async fn totp_second_factor() {
         "{notes}"
     );
     assert_eq!(human.asked().len(), 1);
+
+    // Un código guardado que no vale puede haberse gastado en otro sitio: lo que
+    // se conecta solo lo prueba otra vez.
+    let wrong = Totp::new(
+        b"otro secreto equivocado".to_vec(),
+        TotpAlgorithm::Sha1,
+        6,
+        30,
+    )
+    .unwrap();
+    let alone = prompter(Human::new(None, 0));
+    let result = ssh::connect(&session, creds(true, Some(&wrong)), &alone, &|_| {}).await;
+    assert!(result.is_err());
+    assert_eq!(alone.refusal(), Refusal::Maybe);
 
     // --- 5. Dos conexiones seguidas no repiten código ------------------------
     // (Periodo corto para no alargar la prueba; se empieza al principio de

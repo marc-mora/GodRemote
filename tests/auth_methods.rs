@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use common::{answers, prompter};
 use godremote::model::{AuthMethod, Session};
-use godremote::ssh::{self, Credentials};
+use godremote::ssh::{self, Credentials, Refusal};
 use godremote::temporary::Secrets;
 use russh::server::{Auth, Response, Server as _};
 use russh::{MethodKind, MethodSet};
@@ -206,4 +206,25 @@ async fn password_and_keyboard_interactive() {
         .expect("keyboard-interactive");
     assert_eq!(a.secrets_asked(), 1);
     assert!(a.messages.lock().unwrap()[0].contains("Código"));
+
+    // --- Sin nadie que conteste (un fichero vigilado, una copia) ----------
+    // Solo cuenta como rechazado lo guardado que se ha enviado y no ha valido;
+    // que falte una contraseña o un código, no.
+    let plain = session(start(&[MethodKind::Password]).await);
+    for (server, password, refusal) in [
+        (&plain, Some("antigua"), Refusal::Yes),
+        (&plain, None, Refusal::No),
+        (&s, Some(PASSWORD), Refusal::No),
+        (&s, None, Refusal::No),
+    ] {
+        let a = answers(true, &[]);
+        let alone = prompter(a.clone());
+        let creds = Credentials {
+            password: password.map(Into::into),
+            ..Default::default()
+        };
+        let result = ssh::connect(server, creds, &alone, &quiet).await;
+        assert!(result.is_err() && a.secrets_asked() == 1, "{password:?}");
+        assert_eq!(alone.refusal(), refusal, "{password:?}");
+    }
 }
