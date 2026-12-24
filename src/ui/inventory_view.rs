@@ -119,7 +119,7 @@ pub(super) struct InventoryUi {
     state: LocalState,
     window: Option<InventoryWindow>,
     jobs: HashMap<Uuid, Job>,
-    /// Lo traído que espera a que se cierre un editor.
+    /// Lo traído que espera a que se pueda tocar el árbol.
     held: Vec<(Uuid, Outcome, bool)>,
     /// Próxima actualización automática de cada carpeta.
     next_due: HashMap<Uuid, Instant>,
@@ -244,13 +244,13 @@ impl App {
             self.inventory.held.retain(|(held, ..)| *held != id);
             self.inventory.held.push((id, outcome, interactive));
         }
-        if !self.inventory.held.is_empty() && self.sync_blocked_by().is_none() {
+        if !self.inventory.held.is_empty() && !self.tree_held() {
             for (id, outcome, interactive) in std::mem::take(&mut self.inventory.held) {
                 self.inventory_apply(id, outcome, interactive);
             }
         }
         // --- El árbol -------------------------------------------------------
-        if self.inventory.rescue_pending && self.sync_blocked_by().is_none() {
+        if self.inventory.rescue_pending && !self.tree_held() {
             self.inventory.rescue_pending = false;
             self.inventory.stale = true;
         }
@@ -309,8 +309,8 @@ impl App {
     /// enseña de ellas, cuándo toca actualizarlas y lo que el usuario haya
     /// metido dentro (que sale).
     fn inventory_rescan(&mut self) {
-        if self.sync_blocked_by().is_some() {
-            // (Con un editor abierto no se toca el árbol: se hace luego.)
+        if self.tree_held() {
+            // (Ahora no se toca el árbol: se hace luego.)
             self.inventory.rescue_pending = true;
         } else {
             let rescued = inventory::rescue(&mut self.tree);

@@ -7,7 +7,7 @@
 //! interfaz, y nunca mientras haya un editor abierto.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -88,7 +88,7 @@ pub(super) struct ShareUi {
     forced: BTreeSet<Uuid>,
     /// Publicaciones que hay que escribir ya.
     publish_now: BTreeSet<Uuid>,
-    /// Lo leído que espera a que se cierre un editor.
+    /// Lo leído que espera a que se pueda tocar el árbol.
     held: Vec<(Uuid, Fetched)>,
     /// `sessions.json`, la última vez que se miró.
     tree_seen: Stamp,
@@ -101,12 +101,16 @@ pub(super) struct ShareUi {
 
 impl ShareUi {
     pub(super) fn new() -> Self {
+        Self::with(damaged::open(
+            &ShareStore::file(&crate::paths::data_dir()),
+            ShareStore::read,
+        ))
+    }
+
+    fn with(store: ShareStore) -> Self {
         let now = Instant::now();
         Self {
-            store: damaged::open(
-                &ShareStore::file(&crate::paths::data_dir()),
-                ShareStore::read,
-            ),
+            store,
             keys: HashMap::new(),
             stored: BTreeSet::new(),
             window: None,
@@ -129,6 +133,29 @@ impl ShareUi {
             .save(&crate::paths::data_dir())
             .err()
             .map(|e| trf!("No se pudo guardar shares.json: {e}", e))
+    }
+
+    /// Una carpeta seguida que falta del árbol (se restauró una copia de
+    /// seguridad, por ejemplo) se vuelve a poner; y lo que el usuario haya
+    /// metido dentro de una se saca a la raíz: la carpeta es de quien la
+    /// publica. `None` si el árbol se queda como estaba; si no, cuántos
+    /// elementos se han sacado.
+    ///
+    /// Mientras el fichero del árbol (`sessions`) esté sin leer no se toca:
+    /// faltan todas, y al guardarlo se apartaría el del usuario.
+    fn put_back(&mut self, tree: &mut Tree, sessions: &Path, tree_changed: bool) -> Option<usize> {
+        if damaged::is_unread(sessions) {
+            self.recheck |= tree_changed;
+            return None;
+        }
+        let mut rescued = None;
+        for sub in &self.store.subscriptions {
+            let missing = sub.content.is_some() && tree.find(sub.id).is_none();
+            if missing || (tree_changed && sub.has_strangers(tree)) {
+                *rescued.get_or_insert(0) += sub.place(tree, sub.content.as_ref());
+            }
+        }
+        rescued
     }
 
     fn is_empty(&self) -> bool {
@@ -317,8 +344,9 @@ impl App {
         }
     }
 
-    /// Aplica al árbol lo leído de una carpeta que se sigue.
-    fn share_apply(&mut self, id: Uuid, fetched: Fetched) {
+    /// Aplica al árbol lo leído de una carpeta que se sigue. `asked`: lo acaba
+    /// de pedir el usuario.
+    fn share_apply(&mut self, id: Uuid, fetched: Fetched, asked: bool) {
         let Some(index) = self
             .shares
             .store
@@ -334,7 +362,7 @@ impl App {
             self.shares.set_status(id, tr("Al día"), false);
             return;
         }
-        if self.sync_blocked_by().is_some() {
+        if self.sync_blocked_by().is_some() || (!asked && self.tree_held()) {
             self.shares.held.retain(|(held, _)| *held != id);
             self.shares.held.push((id, fetched));
             return;
@@ -419,9 +447,9 @@ impl App {
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.shares.job = None,
             _ => {}
         }
-        if !self.shares.held.is_empty() && self.sync_blocked_by().is_none() {
+        if !self.shares.held.is_empty() && !self.tree_held() {
             for (id, fetched) in std::mem::take(&mut self.shares.held) {
-                self.share_apply(id, fetched);
+                self.share_apply(id, fetched, false);
             }
         }
         // --- El árbol y sus marcas -----------------------------------
@@ -435,27 +463,15 @@ impl App {
                 self.shares.stale_marks = true;
                 tree_changed = true;
             }
-            // Una carpeta seguida que falta del árbol (se restauró una
-            // copia de seguridad, por ejemplo) se vuelve a poner; y lo que
-            // el usuario haya metido dentro de una se saca a la raíz: la
-            // carpeta es de quien la publica.
             if self.sync_blocked_by().is_some() {
                 // Con un editor abierto no se toca el árbol: se mira luego.
                 self.shares.recheck |= tree_changed;
-            } else {
-                let mut rescued = 0;
-                let mut replaced = false;
-                for sub in &self.shares.store.subscriptions {
-                    let missing = sub.content.is_some() && self.tree.find(sub.id).is_none();
-                    if missing || (tree_changed && sub.has_strangers(&self.tree)) {
-                        rescued += sub.place(&mut self.tree, sub.content.as_ref());
-                        replaced = true;
-                    }
-                }
-                if replaced {
-                    self.save_tree();
-                    self.shares.stale_marks = true;
-                }
+            } else if let Some(rescued) =
+                self.shares
+                    .put_back(&mut self.tree, &crate::paths::sessions_file(), tree_changed)
+            {
+                self.save_tree();
+                self.shares.stale_marks = true;
                 if rescued > 0 {
                     self.notify(
                         trf!(
@@ -576,7 +592,7 @@ impl App {
                         None => {}
                         Some(Ok(fetched)) => {
                             self.shares.seen.insert(id, stamp);
-                            self.share_apply(id, fetched);
+                            self.share_apply(id, fetched, false);
                         }
                         Some(Err(e)) => {
                             // Lo que había sigue valiendo.
@@ -710,7 +726,7 @@ impl App {
         if let Some(e) = self.shares.save() {
             self.notify(e, true);
         }
-        self.share_apply(id, fetched);
+        self.share_apply(id, fetched, true);
         self.selected = Some(id);
         Ok(trf!(
             "Ahora sigues «{name}»: {count} equipo(s). Está en el árbol, marcada como compartida.",
@@ -1301,4 +1317,55 @@ fn missing_password_ui(
             passwords.push((id, std::mem::take(text)));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Folder, Node, Session};
+
+    /// Si `sessions.json` no se ha podido leer, faltan todas las carpetas que
+    /// se siguen. Ponerlas y guardar apartaría el fichero del usuario sin que
+    /// él haya hecho nada: esperan a que guarde algo.
+    #[test]
+    fn followed_folders_wait_while_the_tree_is_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions.json");
+        std::fs::write(&sessions, "{ a medias").unwrap();
+        let sub = Subscription {
+            content: Some(Folder {
+                id: Uuid::new_v4(),
+                name: "Clientes".into(),
+                defaults: Default::default(),
+                inventory: None,
+                children: vec![Node::Session(Session::default())],
+            }),
+            ..Default::default()
+        };
+        let id = sub.id;
+        let mut shares = ShareUi::with(ShareStore {
+            subscriptions: vec![sub],
+            ..Default::default()
+        });
+        let mut tree = damaged::open(&sessions, Tree::load);
+        let look = |shares: &mut ShareUi, tree: &mut Tree| {
+            if shares.put_back(tree, &sessions, true).is_some() {
+                tree.save(&sessions).unwrap();
+            }
+        };
+        look(&mut shares, &mut tree);
+        assert_eq!(std::fs::read(&sessions).unwrap(), b"{ a medias");
+        assert!(damaged::copies(dir.path()).is_empty());
+        assert!(shares.recheck, "no se volverá a mirar");
+
+        // El usuario guarda un equipo: el fichero se aparta, y ya se ponen.
+        tree.upsert_session(None, Session::default());
+        tree.save(&sessions).unwrap();
+        look(&mut shares, &mut tree);
+        assert_eq!(damaged::copies(dir.path()).len(), 1);
+        let saved = Tree::load(&sessions).unwrap();
+        assert!(saved.find(id).is_some() && saved.nodes.len() == 2);
+        // (Y con todo en su sitio no se vuelve a guardar.)
+        assert_eq!(shares.put_back(&mut tree, &sessions, true), None);
+    }
 }

@@ -328,6 +328,13 @@ impl App {
         }
     }
 
+    /// `true` si ahora nadie más que el usuario puede cambiar el árbol: hay
+    /// una ventana de edición abierta, o `sessions.json` sigue sin leer y al
+    /// guardarlo se apartaría.
+    pub(super) fn tree_held(&self) -> bool {
+        self.sync_blocked_by().is_some() || damaged::is_unread(&crate::paths::sessions_file())
+    }
+
     /// La contraseña de sincronización va y viene del baúl cuando está
     /// abierto; con el baúl cerrado vive solo en memoria.
     fn sync_password(&mut self) {
