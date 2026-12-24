@@ -731,21 +731,24 @@ fn from_the_explorer_it_uses_its_connection_and_outlives_it() {
     assert_eq!(through(port).as_deref(), Some("eco:hola"));
     console.close(&server, 0);
 
-    // Al revés: cerrar la consola no corta el explorador, y otra que se abra
-    // después vuelve a tener los túneles.
+    // Al revés: cerrar la consola no corta el explorador, pero sus túneles se
+    // van con ella; y otra que se abra después vuelve a tenerlos.
     let explorer = server.explorer();
-    server
-        .console_from(&explorer, session.clone(), "/")
-        .close(&server, 1);
-    let console = server.console_from(&explorer, session, "/");
-    assert_eq!(console.view.tunnels, vec![Some(TunnelStatus::Active); 2]);
-    assert!(!console.text().contains("Túnel"), "{}", console.text());
-    drop(console);
-    explorer.cmd.send(SftpCmd::List("/".into())).unwrap();
-    wait_for("el explorador sigue", || {
-        let event = explorer.events.recv_timeout(Duration::from_secs(1));
-        matches!(event, Ok(SftpEvent::Listing { .. }))
+    for _ in 0..3 {
+        let console = server.console_from(&explorer, session.clone(), "/");
+        assert_eq!(console.view.tunnels, vec![Some(TunnelStatus::Active); 2]);
+        assert!(!console.text().contains("Túnel"), "{}", console.text());
+        for tunnel in &session.tunnels {
+            let port = tunnel.listen_port;
+            assert_eq!(through(port).as_deref(), Some("eco:hola"), "{tunnel:?}");
+        }
+        drop(console);
+    }
+    wait_for("nadie escucha en los puertos de los túneles", || {
+        let mut ports = session.tunnels.iter().map(|tunnel| tunnel.listen_port);
+        ports.all(|port| TcpStream::connect(("127.0.0.1", port)).is_err())
     });
+    lists(&explorer, "/");
     drop(explorer);
     wait_for("se corta la conexión", || server.connections().is_empty());
 }

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,8 +10,12 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 use crate::model::{Tunnel, TunnelKind};
-use crate::ssh::SshHandle;
+use crate::ssh::{SshConnection, SshHandle};
 use crate::trf;
+
+/// Lo que se espera a que el servidor deje de escuchar en los puertos de los
+/// remotos que ya no quiere nadie.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TunnelStatus {
@@ -18,24 +23,97 @@ pub enum TunnelStatus {
     Failed(String),
 }
 
-/// Destinos de los reenvíos remotos activos, por puerto del servidor.
-pub type RemoteForwards = Mutex<HashMap<u32, (String, u16)>>;
+/// Los puertos en los que se le ha pedido al servidor que escuche para esta
+/// conexión.
+pub type RemoteForwards = Mutex<HashMap<u32, RemoteForward>>;
+
+/// Uno de ellos.
+#[derive(Default)]
+pub struct RemoteForward {
+    /// Las direcciones en las que se le ha pedido.
+    hosts: Vec<String>,
+    /// Adónde se lleva lo que entre. Sin destino no se deja entrar nada: ya no
+    /// lo quiere nadie, aunque el servidor siga escuchando.
+    pub target: Option<(String, u16)>,
+}
 
 /// Función que informa del estado del túnel número `index`.
 pub type Report = Arc<dyn Fn(usize, TunnelStatus) + Send + Sync>;
 
-/// Túneles en marcha; al soltarlo dejan de aceptarse conexiones.
+/// Túneles en marcha; al soltarlo dejan de aceptarse conexiones, también las
+/// que lleguen por el servidor aunque la conexión SSH siga con otras cosas.
 #[derive(Default)]
 pub struct TunnelSet {
     tasks: Vec<JoinHandle<()>>,
     /// Cómo ha quedado cada uno, en su orden.
     statuses: Vec<TunnelStatus>,
+    /// Los puertos del servidor de los remotos, y la conexión a la que se le
+    /// pidieron.
+    remote: Vec<u32>,
+    connection: Weak<SshConnection>,
 }
 
 impl Drop for TunnelSet {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
+        }
+        if self.remote.is_empty() {
+            return;
+        }
+        let Some(handle) = self.connection.upgrade() else {
+            return;
+        };
+        // Desde ya, y aunque el servidor tarde en enterarse o no sepa dejar de
+        // escuchar.
+        if let Ok(mut forwards) = handle.shared.remote_forwards.lock() {
+            for port in &self.remote {
+                if let Some(forward) = forwards.get_mut(port) {
+                    forward.target = None;
+                }
+            }
+        }
+        // (Si la conexión se cierra con ellos, no hay nada que pedirle.)
+        let connection = self.connection.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Some(handle) = connection.upgrade() {
+                    let _turn = handle.shared.tunnels.0.lock().await;
+                    stop_listening(&handle).await;
+                }
+            });
+        }
+    }
+}
+
+/// Le pide al servidor que deje de escuchar en los puertos que ya no quiere
+/// nadie. Se hace con el turno de [`Carried`], para no cruzarse con quien los
+/// vuelva a pedir.
+async fn stop_listening(handle: &SshHandle) {
+    let unwanted: Vec<(u32, String)> = {
+        let forwards = handle.shared.remote_forwards.lock().unwrap();
+        let unwanted = forwards.iter().filter(|(_, f)| f.target.is_none());
+        unwanted
+            .flat_map(|(port, f)| f.hosts.iter().map(|host| (*port, host.clone())))
+            .collect()
+    };
+    for (port, host) in unwanted {
+        let asked = handle.cancel_tcpip_forward(host.as_str(), port);
+        // (Hay servidores que no saben: ese sigue escuchando hasta que se
+        // corte la conexión, y se recuerda para cuando alguien lo pida.)
+        if let Ok(Ok(())) = tokio::time::timeout(STOP_TIMEOUT, asked).await {
+            forget(handle, port, &host);
+        }
+    }
+}
+
+/// El servidor no escucha ahí para esta conexión.
+fn forget(handle: &SshHandle, port: u32, host: &str) {
+    let mut forwards = handle.shared.remote_forwards.lock().unwrap();
+    if let Some(forward) = forwards.get_mut(&port) {
+        forward.hosts.retain(|known| known != host);
+        if forward.hosts.is_empty() {
+            forwards.remove(&port);
         }
     }
 }
@@ -70,6 +148,7 @@ impl Carried {
             let running = Some(set.statuses.clone());
             return Kept { _set: set, running };
         }
+        stop_listening(handle).await;
         let set = Arc::new(start(handle, tunnels, report).await);
         *current = Arc::downgrade(&set);
         Kept {
@@ -82,19 +161,13 @@ impl Carried {
 /// Pone en marcha los túneles de una sesión sobre una conexión ya abierta.
 pub async fn start(handle: &SshHandle, tunnels: &[Tunnel], report: Report) -> TunnelSet {
     let mut set = TunnelSet::default();
-    // Los remotos que ya se pidieron en esta conexión: el servidor sigue
-    // escuchando hasta que se corta, aunque se cerrara la consola que los
-    // abrió, y no los admite dos veces.
-    let asked: Vec<u32> = {
-        let forwards = handle.shared.remote_forwards.lock().unwrap();
-        forwards.keys().copied().collect()
-    };
+    set.connection = Arc::downgrade(handle);
     for (index, tunnel) in tunnels.iter().enumerate() {
         let result = match tunnel.kind {
             TunnelKind::Local | TunnelKind::Dynamic => listen(handle.clone(), tunnel.clone()).await,
             TunnelKind::Remote => {
-                let standing = asked.contains(&(tunnel.listen_port as u32));
-                remote(handle, tunnel, standing).await.map(|()| None)
+                set.remote.push(tunnel.listen_port as u32);
+                remote(handle, tunnel).await.map(|()| None)
             }
         };
         let status = match result {
@@ -110,12 +183,27 @@ pub async fn start(handle: &SshHandle, tunnels: &[Tunnel], report: Report) -> Tu
     set
 }
 
-/// Pide al servidor que escuche. `standing`: ya lo hace desde antes para
-/// esta conexión, así que su negativa no es un fallo.
-async fn remote(handle: &SshHandle, tunnel: &Tunnel, standing: bool) -> Result<()> {
+/// Pide al servidor que escuche. Si ya lo hacía de antes para esta conexión
+/// (no ha sabido dejarlo), que diga que no es lo normal, y no un fallo.
+async fn remote(handle: &SshHandle, tunnel: &Tunnel) -> Result<()> {
     let host = tunnel.listen_host.trim();
-    let answer = handle.tcpip_forward(host, tunnel.listen_port as u32).await;
+    let port = tunnel.listen_port as u32;
+    let (known, standing) = {
+        let mut forwards = handle.shared.remote_forwards.lock().unwrap();
+        let forward = forwards.entry(port).or_default();
+        let known = forward.hosts.iter().any(|known| known == host);
+        if !known {
+            // (Antes de pedirlo: si se abandona a medias, se sabrá que hay que
+            // quitarlo.)
+            forward.hosts.push(host.to_string());
+        }
+        (known, known && forward.target.is_none())
+    };
+    let answer = handle.tcpip_forward(host, port).await;
     if answer.is_err() && !standing {
+        if !known {
+            forget(handle, port, host);
+        }
         bail!(
             "{}",
             trf!(
@@ -126,10 +214,9 @@ async fn remote(handle: &SshHandle, tunnel: &Tunnel, standing: bool) -> Result<(
             )
         );
     }
-    handle.shared.remote_forwards.lock().unwrap().insert(
-        tunnel.listen_port as u32,
-        (tunnel.target_host.trim().to_string(), tunnel.target_port),
-    );
+    if let Some(forward) = handle.shared.remote_forwards.lock().unwrap().get_mut(&port) {
+        forward.target = Some((tunnel.target_host.trim().to_string(), tunnel.target_port));
+    }
     Ok(())
 }
 

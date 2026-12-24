@@ -643,7 +643,7 @@ impl client::Handler for ClientHandler {
             .lock()
             .unwrap()
             .get(&connected_port)
-            .cloned();
+            .and_then(|forward| forward.target.clone());
         // Solo se aceptan los reenvíos que hemos pedido; el resto se rechaza
         // al soltar `reply`.
         if let Some(target) = target {
