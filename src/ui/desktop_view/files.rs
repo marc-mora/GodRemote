@@ -86,6 +86,11 @@ impl FileTransfers {
         }
     }
 
+    /// Quita el aviso, sin esperar a que pase su rato.
+    pub(super) fn dismiss_notice(&mut self) {
+        self.notice = None;
+    }
+
     /// La sesión ha terminado.
     pub(super) fn closed(&mut self) {
         self.available = false;
@@ -272,8 +277,13 @@ impl DesktopView {
         } else {
             RichText::new(&notice.text).weak()
         };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let whole = ui
+            .painter()
+            .layout_no_wrap(notice.text.clone(), font, egui::Color32::WHITE);
         // (Si no cabe, egui enseña el texto entero al pasar el ratón.)
-        ui.add(egui::Label::new(text).truncate());
+        let shown = ui.add(egui::Label::new(text).truncate());
+        self.header.missing = (whole.size().x - shown.rect.width()).max(0.0);
     }
 
     /// Guardar lo copiado en el remoto en `folder`, preguntando antes si

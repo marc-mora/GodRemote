@@ -734,8 +734,13 @@ fn apply_input(st: &mut Server, input: DesktopInput) {
         }
         DesktopInput::ClipboardText(text) => st.offer_clipboard(text),
         // (La pantalla X cambia de tamaño por otro camino: `XServer::resize`;
-        // y no pasa ficheros por el portapapeles.)
-        DesktopInput::Resize { .. } | DesktopInput::Files(_) | DesktopInput::Close => {}
+        // no pasa ficheros por el portapapeles, y en sus programas se puede
+        // pegar: no se ofrece teclear un texto.)
+        DesktopInput::Resize { .. }
+        | DesktopInput::Files(_)
+        | DesktopInput::Type(_)
+        | DesktopInput::StopTyping
+        | DesktopInput::Close => {}
     }
 }
 

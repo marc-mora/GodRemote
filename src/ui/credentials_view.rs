@@ -719,6 +719,8 @@ fn draft_ui(ui: &mut egui::Ui, draft: &mut Draft, new: bool) -> Option<bool> {
 /// sin él).
 pub(super) enum AfterUnlock {
     Connect(Box<Session>, Option<Protocol>),
+    /// Teclear en esta pestaña la contraseña de su equipo.
+    TypePassword(u64),
     /// Intento `attempt` de reconexión de la pestaña.
     Reconnect {
         tab: u64,
@@ -791,6 +793,7 @@ impl App {
                 // (Sin volver a pedir el baúl: si se ha seguido sin él, se
                 // pregunta la contraseña.)
                 AfterUnlock::Connect(session, protocol) => self.connect_now(*session, protocol),
+                AfterUnlock::TypePassword(tab) => self.type_password_after_unlock(tab),
                 AfterUnlock::Reconnect { tab, attempt } => {
                     if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
                         self.reconnect_tab(index, attempt);

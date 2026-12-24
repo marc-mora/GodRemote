@@ -158,13 +158,33 @@ impl InputEncoder {
                     ));
                 }
             }
-            // El portapapeles (texto y ficheros), el cambio de tamaño y el
-            // cierre se atienden en el bucle de sesión.
+            // El portapapeles (texto y ficheros), el cambio de tamaño, el
+            // texto que se teclea a su ritmo y el cierre se atienden en el
+            // bucle de sesión.
             DesktopInput::ClipboardText(_)
             | DesktopInput::Files(_)
             | DesktopInput::Resize { .. }
+            | DesktopInput::Type(_)
+            | DesktopInput::StopTyping
             | DesktopInput::Close => {}
         }
+    }
+
+    /// Deja el teclado del servidor como hace falta para teclear un texto:
+    /// nada pulsado y sin Bloq Mayús, que cambiaría las mayúsculas de una
+    /// contraseña sin que se viera.
+    pub(super) fn before_typing(&mut self, out: &mut Vec<FastPathInputEvent>) {
+        (self.shift, self.control, self.alt) = (false, false, false);
+        out.push(FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK));
+    }
+
+    /// Las teclas de un carácter de [`DesktopInput::Type`]: como al teclear
+    /// texto, la suya si la tiene en la distribución y si no un evento
+    /// Unicode. Vacío: no hay forma de teclearlo en este servidor.
+    pub(super) fn type_char(&self, c: char) -> Vec<FastPathInputEvent> {
+        let mut out = Vec::new();
+        self.push_char(c, &mut out);
+        out
     }
 
     /// Código de exploración de una tecla en la distribución anunciada: las
@@ -675,6 +695,44 @@ mod tests {
                 key(ALT, true),
             ]
         );
+    }
+
+    #[test]
+    fn what_is_typed_does_not_depend_on_what_was_held() {
+        // Lo que se teclea carácter a carácter empieza con el teclado del
+        // servidor limpio: ni Mayús ni AltGr de antes cambian una contraseña.
+        let mut enc = with_layout(true, layout("es"));
+        for key in [KeyCode::Shift, KeyCode::Control, KeyCode::Alt] {
+            hold(&mut enc, key, true);
+        }
+        let mut out = vec![];
+        enc.before_typing(&mut out);
+        assert_eq!(
+            out,
+            vec![FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK)]
+        );
+        assert_eq!(enc.type_char('a'), vec![key(0x1E, true), key(0x1E, false)]);
+        assert_eq!(
+            enc.type_char('A'),
+            vec![
+                key(SHIFT, true),
+                key(0x1E, true),
+                key(0x1E, false),
+                key(SHIFT, false),
+            ]
+        );
+        assert_eq!(
+            enc.type_char('€'),
+            vec![altgr(true), key(0x12, true), key(0x12, false), altgr(false)]
+        );
+        assert_eq!(
+            enc.type_char('\n'),
+            vec![key(SCANCODE_ENTER, true), key(SCANCODE_ENTER, false)]
+        );
+        // Sin tecla en la distribución: Unicode. Y sin Unicode en el
+        // servidor, nada: se sabe que no se ha podido.
+        assert_eq!(enc.type_char('á').len(), 2);
+        assert_eq!(with_layout(false, layout("es")).type_char('á'), vec![]);
     }
 
     #[test]

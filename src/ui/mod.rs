@@ -79,6 +79,7 @@ pub mod transfer_view;
 mod tree_look_view;
 pub mod triggers_view;
 pub mod tunnels_view;
+mod type_password;
 mod update_view;
 #[cfg_attr(not(feature = "aviso-versiones"), path = "updater_view/none.rs")]
 mod updater_view;
@@ -4282,6 +4283,8 @@ impl App {
         let mut browser: Option<browser_view::BrowserRequest> = None;
         let mut edit_here: Option<String> = None;
         let mut reconnect = false;
+        // «Teclear › La contraseña de este equipo».
+        let mut wants_password = false;
         let mut recorded: Option<Vec<u8>> = None;
         let mut bar_request = None;
         // Terminales abiertos (para el menú de difusión) y cuántos reciben
@@ -4661,7 +4664,7 @@ impl App {
                 }
             }
             TabKind::Desktop(view) => {
-                ui.horizontal(|ui| {
+                view.header(ui, |ui, view| {
                     match &view.state {
                         DesktopState::Connecting(_) => {
                             ui.spinner();
@@ -4686,7 +4689,7 @@ impl App {
                         }
                     }
                     if let Some(s) = &tab.session {
-                        ui.weak(format!(
+                        view.host_label(ui).show(format!(
                             "{} · {}",
                             s.protocol.label(),
                             crate::mask::target(&s.target())
@@ -4699,9 +4702,16 @@ impl App {
                         old_algorithms_view::badge(ui, &view.algorithms);
                     }
                     if let Some((w, h)) = view.remote_size() {
-                        ui.weak(format!("{w}×{h}"));
-                        // Ctrl+Alt+Supr, la tecla Windows y la distribución.
-                        view.key_buttons(ui);
+                        view.size_label(ui, w, h);
+                        // Ctrl+Alt+Supr, la tecla Windows, «Teclear» y la
+                        // distribución.
+                        wants_password = view.key_buttons(ui, || {
+                            type_password::known_password(
+                                tab.session.as_ref(),
+                                self.vault.as_ref(),
+                                || Vault::exists(&crate::paths::vault_file()),
+                            )
+                        });
                         // Ficheros por el portapapeles (RDP) y avisos.
                         view.header_extras(ui);
                     }
@@ -4719,6 +4729,9 @@ impl App {
         }
         if let Some((message, is_error)) = notice {
             self.notify(message, is_error);
+        }
+        if wants_password {
+            self.type_password(tab_id);
         }
         if let Some(error) = diagnose {
             self.diagnose_active_tab(error);
@@ -5645,6 +5658,7 @@ impl eframe::App for App {
         // las teclas.
         crate::keymap::set_option_key(self.settings.option_key);
         crate::keymap::begin_frame(ui.ctx(), &self.settings.keyboard);
+        self.typing_tick(ui.ctx());
         self.dispatch_shortcuts(ui.ctx());
         // Antes de abrir ninguna conexión en este fotograma.
         self.sync_net_profile();

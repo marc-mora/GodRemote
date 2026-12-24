@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 pub mod files;
+pub mod typing;
 
 /// Rectángulo modificado desde la última vez que se consultó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +393,12 @@ pub enum DesktopInput {
     },
     /// Ficheros por el portapapeles (hoy, solo RDP): quien no sepa lo ignora.
     Files(files::FileOrder),
+    /// Teclear este texto carácter a carácter, a su ritmo (véase
+    /// [`typing`]). La sesión cuenta cómo va con [`DesktopEvent::Typing`].
+    /// En la pantalla del servidor X propio no se ofrece: lo ignora.
+    Type(typing::TypedText),
+    /// Dejar de teclear, vaya por donde vaya.
+    StopTyping,
     Close,
 }
 
@@ -490,6 +497,8 @@ pub enum DesktopEvent {
     /// Distribución de teclado anunciada al equipo remoto (hoy, solo RDP):
     /// abreviada (`ES`) y su nombre, ya traducido.
     Keyboard { short: String, name: String },
+    /// Cómo va lo que se está tecleando ([`DesktopInput::Type`]).
+    Typing(typing::TypingEvent),
     /// Fin de la sesión, con el error si lo hubo.
     Closed(Option<String>),
 }

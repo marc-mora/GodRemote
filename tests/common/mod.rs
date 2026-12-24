@@ -365,3 +365,22 @@ pub fn start_xterm(display: &str, args: &[&str], log: &std::path::Path) -> Kille
     }
     panic!("el xterm no llegó a abrir su ventana en {display}: {last}");
 }
+
+/// Atiende los avisos de un escritorio remoto hasta que `done` diga que basta
+/// con uno de cómo va lo que se está tecleando, y lo devuelve.
+pub fn wait_typing(
+    backend: &godremote::desktop::DesktopBackend,
+    mut done: impl FnMut(godremote::desktop::typing::TypingEvent) -> bool,
+) -> godremote::desktop::typing::TypingEvent {
+    use godremote::desktop::DesktopEvent;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match backend.events.recv_timeout(left) {
+            Ok(DesktopEvent::Typing(event)) if done(event) => return event,
+            Ok(DesktopEvent::Closed(error)) => panic!("la sesión se cerró: {error:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("no se acaba de teclear"),
+        }
+    }
+}
