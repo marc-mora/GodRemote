@@ -109,7 +109,7 @@ pub(super) async fn fetch<F: RemoteFs>(
         let before = stamp(fs, remote)
             .await?
             .with_context(|| trf!("No existe: {path}", path = remote))?;
-        tokio::fs::create_dir_all(folder).await.map_err(|e| {
+        crate::paths::create_edit_dir(folder).map_err(|e| {
             Here(trf!(
                 "No se pudo crear {path}: {error}",
                 path = folder.display(),

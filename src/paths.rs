@@ -78,6 +78,37 @@ pub fn edit_dir() -> PathBuf {
     data_dir().join("edit")
 }
 
+/// Crea la carpeta de una de esas copias, cerrada a los demás usuarios de este
+/// equipo: el fichero del servidor puede no ser para todos, y su copia nace
+/// con los permisos de cualquier fichero.
+pub fn create_edit_dir(dir: &Path) -> std::io::Result<()> {
+    // (La de todas pudo dejarla abierta una versión anterior.)
+    let all = edit_dir();
+    if dir.starts_with(&all) {
+        create_private_dir(&all)?;
+    }
+    create_private_dir(dir)
+}
+
+/// Crea una carpeta, y las que falten por encima, en la que en Unix solo entra
+/// el usuario; si ya estaba, la cierra. (En Windows ya lo están las de su
+/// carpeta personal.)
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        builder.mode(0o700).create(dir)?;
+        // (En un disco sin permisos, como el de una memoria USB, no se puede,
+        // y no es motivo para no editar.)
+        let _ = std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    builder.create(dir)?;
+    Ok(())
+}
+
 /// Registros de las sesiones de terminal.
 pub fn logs_dir() -> PathBuf {
     data_dir().join("logs")

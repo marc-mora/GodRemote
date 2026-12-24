@@ -384,10 +384,20 @@ fn what_is_edited_outside_during_the_outage_is_not_lost() {
     profile.saved_tabs(serde_json::json!([
         { "sesion": profile.datos.0, "tipo": "sftp", "ruta": datos }
     ]));
+    // La carpeta de las copias, abierta a todos: así la dejaba la 0.15.
+    use std::os::unix::fs::PermissionsExt;
+    let copies = profile.dir.path().join("perfil/edit");
+    std::fs::create_dir(&copies).unwrap();
+    std::fs::set_permissions(&copies, PermissionsExt::from_mode(0o755)).unwrap();
     let mut s = profile.open();
     s.wait("la carpeta", |s| s.sees("uno.txt"));
     let copy = s.edit("uno.txt");
     assert_eq!(read(&copy), "uno.txt\n");
+    // (El fichero puede no ser para los demás usuarios de este equipo.)
+    for folder in [&copies, copy.parent().unwrap()] {
+        let mode = std::fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", folder.display());
+    }
 
     // Solo ha cambiado aquí: se sube sin preguntar.
     relay.cut(true);
