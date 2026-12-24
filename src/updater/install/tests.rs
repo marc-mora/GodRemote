@@ -383,7 +383,7 @@ mod with_scripts {
         let path = dir.path().join(PROGRAM);
         for (body, stays) in [("exit 3", false), ("exit 0", true)] {
             script(&path, body);
-            let mut child = open_again(None, &path).unwrap().expect("se vigila");
+            let mut child = open_again(None, &path).unwrap();
             let watched = stays_open(&mut child);
             assert_eq!(watched.is_ok(), stays, "{body}: {watched:?}");
             assert!(stays || watched.unwrap_err().contains('3'));

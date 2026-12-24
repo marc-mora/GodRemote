@@ -505,11 +505,14 @@ fn only_app(folder: &Path) -> Option<PathBuf> {
 
 // --- Volver a abrir --------------------------------------------------------------------
 
-/// Vuelve a abrir GodRemote. Devuelve el proceso si se puede vigilar.
-pub fn open_again(origin: Option<&Origin>, program: &Path) -> std::io::Result<Option<Child>> {
+/// Vuelve a abrir GodRemote. Devuelve el proceso, para vigilarlo
+/// ([`stays_open`]).
+pub fn open_again(origin: Option<&Origin>, program: &Path) -> std::io::Result<Child> {
     let mut command = match origin {
         // La aplicación de macOS se abre por el sistema, que es como lo hace
-        // el Finder. (Con otra carpeta de datos no: `open` no la pasaría.)
+        // el Finder. (Con otra carpeta de datos no: `open` no la pasaría.) Lo
+        // que se vigila entonces es `open`, que acaba enseguida: con un error
+        // si el sistema no la ha podido abrir.
         Some(Origin::Bundle(bundle)) if std::env::var_os("GODREMOTE_HOME").is_none() => {
             let mut command = Command::new("/usr/bin/open");
             command.arg("-n").arg(bundle);
@@ -517,7 +520,6 @@ pub fn open_again(origin: Option<&Origin>, program: &Path) -> std::io::Result<Op
         }
         _ => Command::new(program),
     };
-    let watched = command.get_program() == program;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -536,7 +538,7 @@ pub fn open_again(origin: Option<&Origin>, program: &Path) -> std::io::Result<Op
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
-    retry_busy(|| command.spawn()).map(|child| watched.then_some(child))
+    retry_busy(|| command.spawn())
 }
 
 /// Vigila el programa recién abierto. Si se cierra enseguida con un error,

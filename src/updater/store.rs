@@ -15,7 +15,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -250,6 +250,19 @@ impl Store {
     /// lado.
     pub fn lock_program(&self) -> std::io::Result<Option<File>> {
         self.try_lock(&format!("{}.cambio", self.name))
+    }
+
+    /// Lo mismo, esperando hasta `limit` si lo tiene otra ventana.
+    pub fn wait_program(&self, limit: Duration) -> std::io::Result<Option<File>> {
+        let end = Instant::now() + limit;
+        loop {
+            match self.lock_program() {
+                Ok(None) if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
     }
 
     fn try_lock(&self, name: &str) -> std::io::Result<Option<File>> {

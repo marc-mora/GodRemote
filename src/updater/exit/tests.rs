@@ -318,6 +318,74 @@ mod with_scripts {
         assert!(record.exhausted("0.17.0"));
     }
 
+    /// Hay otra ventana abierta, que a su hora recoge lo que sobra. Mientras
+    /// se mira si la nueva arranca, la de antes no sobra.
+    #[test]
+    fn another_window_does_not_throw_away_the_way_back() {
+        let slow = program("0.17.0", 3).replace("exit 3", "sleep 1\nexit 3");
+        let bench = Bench::new(&slow);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for running in ["0.16.0", "0.17.0"] {
+                let (store, done) = (&bench.store, &done);
+                scope.spawn(move || {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        super::super::super::clean(store, running, Some("0.17.0"));
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+            }
+            // (Puede haber que esperar a que acaben de mirar si sobra algo.)
+            let end = bench.close(true, true);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(end, End::Installed);
+        });
+        bench.opened("0.17.0 0.16.0");
+        assert_eq!(bench.version(), "0.16.0");
+    }
+
+    #[test]
+    fn only_the_new_version_throws_away_the_old_one() {
+        let bench = Bench::new(&program("0.17.0", 0));
+        assert_eq!(bench.close(true, false), End::Installed);
+        // Una ventana que sigue con la vieja: la nueva no se ha abierto aún.
+        super::super::super::clean(&bench.store, "0.16.0", None);
+        assert!(bench.aside());
+        super::super::super::clean(&bench.store, "0.17.0", None);
+        assert!(!bench.aside());
+        assert_eq!(bench.version(), "0.17.0");
+    }
+
+    #[test]
+    fn a_new_version_that_cannot_even_be_opened_goes_back_too() {
+        // Contesta al comprobarla, y deja de poder ejecutarse.
+        let once = program("0.17.0", 0).replace("exit 0\nfi", "chmod 644 \"$0\"\nexit 0\nfi");
+        let bench = Bench::new(&once);
+        assert_eq!(bench.close(true, true), End::Installed);
+        bench.opened("0.16.0");
+        assert_eq!(bench.version(), "0.16.0");
+        let record = bench.store.record();
+        assert_eq!(record.installed, "");
+        let failure = record.attempt.unwrap().failure().unwrap();
+        assert_eq!(failure.trouble, Trouble::Program);
+    }
+
+    #[test]
+    fn two_windows_never_change_the_program_at_once() {
+        let bench = Bench::new(&program("0.17.0", 0));
+        let held = bench.store.lock_program().unwrap();
+        assert!(held.is_some());
+        let short = Duration::from_millis(200);
+        assert!(bench.store.wait_program(short).unwrap().is_none());
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(|| bench.close(true, false));
+            std::thread::sleep(short);
+            assert_eq!(bench.version(), "0.16.0", "espera a la otra");
+            drop(held);
+            assert_eq!(closing.join().unwrap(), End::Installed);
+        });
+    }
+
     #[test]
     fn it_waits_when_it_is_not_the_moment() {
         let mut bench = Bench::new(&program("0.17.0", 0));

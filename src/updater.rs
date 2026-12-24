@@ -659,11 +659,11 @@ impl Task {
         // Con la ventana abierta un rato, se recoge lo que sobre.
         let tidy = {
             let (shared, store) = (self.shared.clone(), self.store.clone());
-            let settled = self.options.settled;
+            let (settled, running) = (self.options.settled, self.options.running);
             async move {
                 tokio::time::sleep(settled).await;
                 let keep = shared.lock().newer.clone();
-                blocking(move || clean(&store, keep.as_deref())).await;
+                blocking(move || clean(&store, running, keep.as_deref())).await;
             }
         };
         tokio::join!(tidy, self.watch());
@@ -963,15 +963,20 @@ impl Drop for Partial {
     }
 }
 
-/// Borra la versión de antes, que ya no hace falta, y lo bajado que no
-/// quiera nadie.
-fn clean(store: &Store, keep: Option<&str>) {
+/// Con `running` en marcha hace un rato, borra la versión de antes, que ya no
+/// hace falta, y lo bajado que no quiera nadie.
+fn clean(store: &Store, running: &str, keep: Option<&str>) {
     // (Quien nunca se ha actualizado así no tiene ni la carpeta.)
     if !store.exists() {
         return;
     }
     if let Ok(Some(_held)) = store.lock_program() {
-        install::tidy(store.program());
+        // Si entretanto se ha instalado otra, esta ventana no sabe si aquella
+        // arranca: la de antes la recogerá ella.
+        let installed = store.record().installed;
+        if installed.is_empty() || installed == running {
+            install::tidy(store.program());
+        }
     }
     clean_downloads(store, keep);
 }

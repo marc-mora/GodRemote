@@ -11,7 +11,7 @@
 //! empieza otra vez por la firma.
 
 use std::path::PathBuf;
-use std::process::Child;
+use std::time::Duration;
 
 use super::install::{self, Done, Job};
 use super::manifest::{self, Keys, MANIFEST, SIGNATURE};
@@ -19,6 +19,10 @@ use super::origin::{Origin, Support, detect};
 use super::store::{Attempt, Back, Exit, MAX_ATTEMPTS, Ready, Store, now};
 use super::trouble::{Failure, Trouble};
 use crate::update_check::is_newer;
+
+/// Lo que se espera, con la ventana ya cerrada, a que otra acabe de cambiar
+/// el programa.
+const TURN: Duration = Duration::from_secs(10);
 
 /// Lo que quiere la ventana que se cierra.
 #[derive(Debug, Clone, Default)]
@@ -136,23 +140,28 @@ impl Place<'_> {
             Support::Full(origin) => Some(origin),
             _ => None,
         };
-        let (end, change) = match origin.filter(|_| order.install) {
-            Some(origin) if (self.blocked)(origin) => (End::Postponed, None),
-            Some(origin) => self.install(origin, order.reopen),
+        let installs = origin.filter(|origin| order.install && !(self.blocked)(origin));
+        // Desde antes de empezar hasta que se ha visto arrancar la nueva, que
+        // otra ventana no recoja lo que se deja al lado del programa: es lo
+        // que hay para volver atrás.
+        let turn = installs.map(|_| self.store.wait_program(TURN));
+        let (end, change) = match installs {
+            None if order.install && origin.is_some() => (End::Postponed, None),
             None => (End::Nothing, None),
+            // (Hay otra cambiándolo, y no acaba.)
+            Some(_) if matches!(turn, Some(Ok(None))) => (End::Postponed, None),
+            Some(origin) => self.install(origin, order.reopen),
         };
         // El instalador vuelve a abrir GodRemote él mismo.
         if order.reopen && end != End::HandedOver {
             self.open_again(origin, change);
         }
+        drop(turn);
         end
     }
 
     /// Instala lo que haya listo. Si lo cambia aquí, dice qué ha cambiado.
     fn install(&self, origin: &Origin, reopen: bool) -> (End, Option<Change>) {
-        // Mientras dura, que otra ventana que se esté abriendo no recoja lo
-        // que se deja al lado del programa.
-        let _held = self.store.lock_program();
         // Lo listo se coge antes de empezar (así no lo instalan dos ventanas
         // que se cierren a la vez) y el intento se cuenta también antes: si
         // algo lo corta, la próxima vez se sabe que lo hubo.
@@ -221,33 +230,33 @@ impl Place<'_> {
         })
     }
 
-    /// Vuelve a abrir GodRemote. Si es el que se acaba de poner y se cierra
-    /// nada más abrirse, vuelve el de antes.
+    /// Vuelve a abrir GodRemote. Si es el que se acaba de poner y no se puede
+    /// abrir, o se cierra nada más abrirse, vuelve el de antes.
     fn open_again(&self, origin: Option<&Origin>, change: Option<Change>) {
         let program = self.store.program();
-        let open = || -> Option<Child> {
-            install::open_again(origin, program).unwrap_or_else(|error| {
-                eprintln!("No se pudo volver a abrir GodRemote: {error}");
-                None
-            })
+        let open = || {
+            install::open_again(origin, program)
+                .inspect_err(|e| eprintln!("No se pudo volver a abrir GodRemote: {e}"))
         };
         // (El nuevo las coge al arrancar: si hay que volver atrás, son para
         // el de antes.)
         let back = self.store.record().back;
         let child = open();
-        let (Some(mut child), Some(mut change)) = (child, change) else {
+        let Some(mut change) = change else {
             return;
         };
-        let Err(status) = install::stays_open(&mut child) else {
-            return;
+        let failure = match child.map(|mut child| install::stays_open(&mut child)) {
+            Ok(Ok(())) => return,
+            Ok(Err(status)) => Failure::new(Trouble::Crashed, status),
+            Err(error) => Failure::new(Trouble::Program, error.to_string()),
         };
         match install::go_back(program, &change.aside) {
             Ok(()) => {
                 // Con esta no se vuelve a probar si no se pide.
                 change.attempt.automatic = MAX_ATTEMPTS;
-                self.failed(change.attempt, &Failure::new(Trouble::Crashed, status));
+                self.failed(change.attempt, &failure);
                 self.note(|record| record.back = back);
-                open();
+                let _ = open();
             }
             Err(error) => eprintln!("No se pudo volver a la versión de antes: {error}"),
         }
