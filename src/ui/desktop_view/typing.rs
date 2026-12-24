@@ -985,6 +985,19 @@ mod tests {
         assert!(rig.sees("Teclear") && !rig.sees("⏹ Parar"));
     }
 
+    /// Algo que aparece encima de la imagen (un aviso, otra fila de botones)
+    /// no le quita el teclado.
+    #[test]
+    fn the_keyboard_stays_when_something_appears_above() {
+        let mut rig = Rig::new();
+        assert!(rig.view.was_focused);
+        for beside in [Some(String::new()), None] {
+            rig.beside = beside;
+            rig.settle();
+            assert!(rig.view.was_focused);
+        }
+    }
+
     #[test]
     fn escape_belongs_to_whoever_has_the_keyboard() {
         let mut rig = Rig::new();

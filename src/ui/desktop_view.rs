@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, Event, EventFilter, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions};
+use egui::{Color32, Event, EventFilter, Key, Pos2, Rect, TextureHandle, TextureOptions};
 
 use crate::desktop::{
     CursorShape, DesktopBackend, DesktopCursor, DesktopEvent, DesktopInput, KeyCode, MouseButton,
@@ -717,6 +717,8 @@ impl KeyRelay {
 }
 
 pub struct DesktopView {
+    /// Su nombre en pantalla (véase el de un terminal).
+    id: egui::Id,
     backend: DesktopBackend,
     pub state: DesktopState,
     texture: Option<TextureHandle>,
@@ -767,6 +769,7 @@ pub struct DesktopView {
 impl DesktopView {
     pub fn new(backend: DesktopBackend, clipboard: bool) -> Self {
         Self {
+            id: crate::terminal::own_id(),
             backend,
             state: DesktopState::Connecting(tr("Conectando…").into()),
             texture: None,
@@ -990,7 +993,7 @@ impl DesktopView {
         }
         // Ficheros que se arrastran desde el sistema hasta la pestaña.
         let dragging_files = self.accept_dropped_files(ui);
-        let (area, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+        let (area, response) = crate::terminal::named_area(ui, self.id, avail);
         let (rw, rh) = (self.size.0.max(1) as f32, self.size.1.max(1) as f32);
         // Se reduce para caber, pero nunca se amplía (se vería borroso).
         let scale = (area.width() / rw).min(area.height() / rh).min(1.0);

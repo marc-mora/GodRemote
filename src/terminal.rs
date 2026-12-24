@@ -9,6 +9,7 @@ use egui::{Align2, Color32, Event, EventFilter, FontId, Key, Pos2, Rect, Sense, 
 use tokio::sync::mpsc;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backdrop::Backdrop;
 use crate::highlight::{Clock, Compiled, HlColor};
@@ -243,6 +244,21 @@ fn whole_pixels(size: f32, pixels_per_point: f32) -> f32 {
     // `max` con un NaN se queda con el otro: una medida absurda da una celda
     // de un píxel en vez de propagar el NaN a toda la rejilla.
     (size * ppp).round().max(1.0) / ppp
+}
+
+/// Un nombre en pantalla que no tiene nadie más.
+pub(crate) fn own_id() -> egui::Id {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    egui::Id::unique(("own_id", NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// `allocate_exact_size`, pero con ese nombre. El que da egui sale del orden
+/// en que se pinta: si aparece algo antes, es otro, y el que tenía el teclado
+/// se queda sin él.
+pub(crate) fn named_area(ui: &mut egui::Ui, id: egui::Id, size: Vec2) -> (Rect, egui::Response) {
+    let (_, outer) = ui.allocate_space(size);
+    let response = ui.interact(outer, id, Sense::click_and_drag());
+    (ui.layout().align_size_within_rect(size, outer), response)
 }
 
 fn indexed_color(i: u8, palette: &TermPalette) -> Color32 {
@@ -875,6 +891,10 @@ fn decorate(
 
 /// Una pestaña de terminal: estado del emulador + conexión con la shell.
 pub struct TerminalView {
+    /// Su nombre entre lo que hay en pantalla. Es suyo, y no el que le toque
+    /// por su sitio, para que el teclado siga en él cuando cambia lo que
+    /// tiene alrededor: otra casilla del mosaico delante, un aviso encima…
+    id: egui::Id,
     parser: vt100::Parser<TermCallbacks>,
     backend: TermBackend,
     cols: u16,
@@ -1026,6 +1046,7 @@ impl TerminalView {
         let rows = NonZeroU16::new(INITIAL_ROWS).unwrap();
         let cols = NonZeroU16::new(INITIAL_COLS).unwrap();
         Self {
+            id: own_id(),
             parser: vt100::Parser::new_with_callbacks(
                 rows,
                 cols,
@@ -2085,11 +2106,10 @@ impl TerminalView {
                 self.cols as f32 * cell_w + 2.0 * pad,
                 self.rows as f32 * cell_h + 2.0 * pad,
             );
-            let (rect, response) =
-                ui.allocate_exact_size(wanted.min(avail), Sense::click_and_drag());
+            let (rect, response) = named_area(ui, self.id, wanted.min(avail));
             (rect, response, self.cols, self.rows)
         } else {
-            let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+            let (rect, response) = named_area(ui, self.id, avail);
             let cols = (((rect.width() - 2.0 * pad) / cell_w).floor() as i32).clamp(2, 500) as u16;
             let rows = (((rect.height() - 2.0 * pad) / cell_h).floor() as i32).clamp(1, 300) as u16;
             self.resize(cols, rows);
@@ -3096,6 +3116,31 @@ mod tests {
             }
         }
         out
+    }
+
+    /// El teclado no se le va cuando cambia lo que tiene alrededor: un aviso
+    /// encima, otra casilla del mosaico delante…
+    #[test]
+    fn the_keyboard_stays_when_its_surroundings_change() {
+        let (mut view, _sent, _remote) = fake_terminal();
+        let ctx = egui::Context::default();
+        let shown = |view: &mut TerminalView, before: usize| {
+            // (Lo que ya no se pinta pierde el teclado al acabar.)
+            for _ in 0..2 {
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    for n in 0..before {
+                        ui.label(format!("aviso {n}"));
+                    }
+                    ui.push_id(before, |ui| view.ui(ui));
+                });
+                out.drop_without_applying_deltas();
+            }
+            view.has_focus
+        };
+        assert!(shown(&mut view, 0), "lo pide al abrirse");
+        for before in [1, 3, 0] {
+            assert!(shown(&mut view, before), "con {before} cosas antes");
+        }
     }
 
     #[test]
