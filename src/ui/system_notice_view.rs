@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use super::sftp_view::SftpState;
 use super::{App, TabKind};
 use crate::dashboard::AlertEvent;
 use crate::i18n::tr;
@@ -47,9 +48,8 @@ impl App {
     /// cambios de estado de todas las pestañas, también las de atrás.
     fn watch_tabs(&mut self) {
         let notices = &mut self.os_notices;
-        let mut live: HashSet<u64> = HashSet::new();
+        let live: HashSet<u64> = self.tabs.iter().map(|tab| tab.id).collect();
         for tab in &self.tabs {
-            live.insert(tab.id);
             match &tab.kind {
                 TabKind::Terminal(term) => match &term.state {
                     ConnState::Connected => {
@@ -72,7 +72,24 @@ impl App {
                 TabKind::Sftp(view) => {
                     if view.is_transferring() {
                         notices.transferring.insert(tab.id);
-                    } else if notices.transferring.remove(&tab.id) {
+                    }
+                    if view.state == SftpState::Ready {
+                        notices.lost.remove(&tab.id);
+                    } else if view.has_dropped() && notices.lost.insert(tab.id) {
+                        // Las copias que se han cortado no han terminado.
+                        notices.transferring.remove(&tab.id);
+                        // (El que va por la conexión de un terminal no lo
+                        // repite: ya lo dice el terminal.)
+                        if !tab.follows.is_some_and(|id| live.contains(&id)) {
+                            system_notice::post(
+                                Event::Disconnected,
+                                &tab.title,
+                                tr("Se ha perdido la conexión"),
+                                Some(tab.id),
+                            );
+                        }
+                    }
+                    if !view.is_transferring() && notices.transferring.remove(&tab.id) {
                         system_notice::post(
                             Event::TransferDone,
                             &tab.title,

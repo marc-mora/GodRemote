@@ -269,6 +269,9 @@ pub(super) struct Control {
     /// Algo ha ido mal y no se sabe en qué punto quedó la conversación: la
     /// conexión no se vuelve a usar.
     pub broken: bool,
+    /// Otra con el mismo servidor se ha cortado: se comprueba antes de
+    /// usarla.
+    pub suspect: bool,
 }
 
 /// Una orden con un argumento que viene de fuera (una ruta): sin saltos de
@@ -337,6 +340,7 @@ impl Control {
             home: "/".into(),
             last_used: Instant::now(),
             broken: false,
+            suspect: false,
         };
         // El saludo («120» pide esperar un poco más).
         let mut greeting = control.read(REPLY_TIMEOUT).await?;

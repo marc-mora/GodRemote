@@ -9,7 +9,7 @@
 //! de un solo elemento (con nombre provisional y la fecha del origen), así
 //! que al terminar el elemento queda igual en los dos lados.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use egui::RichText;
@@ -101,6 +101,8 @@ pub(super) struct CompareView {
     pub(super) copies: HashMap<u64, (Vec<SyncItem>, bool)>,
     rows: Vec<Row>,
     dirty: bool,
+    /// Sin conexión: se puede mirar lo comparado, pero no hacer nada.
+    frozen: bool,
 }
 
 impl CompareView {
@@ -135,6 +137,7 @@ impl CompareView {
             copies: HashMap::new(),
             rows: vec![],
             dirty: true,
+            frozen: false,
         }
     }
 
@@ -158,6 +161,19 @@ impl CompareView {
     pub(super) fn running(&self) -> Vec<u64> {
         let scanning = (self.scan.is_none() && self.error.is_none()).then_some(self.scan_id);
         scanning.into_iter().chain(self.hashing).collect()
+    }
+
+    /// Se ha caído la conexión: lo que estaba en marcha (el recorrido, las
+    /// sumas y las copias `cut`) ya no acaba.
+    pub(super) fn interrupted(&mut self, cut: &HashSet<u64>, why: &str) {
+        for id in self.running() {
+            if id == self.scan_id && self.scan.is_none() {
+                self.scanned(Err(why.to_string()));
+            } else {
+                self.checksummed(id, Err(why.to_string()));
+            }
+        }
+        self.copies.retain(|id, _| !cut.contains(id));
     }
 
     pub(super) fn progress(&mut self, id: u64, done: u64, total: u64, current: String) {
@@ -423,7 +439,9 @@ impl CompareView {
                     action = Some(Action::Close);
                 }
                 if (self.scan.is_some() || self.error.is_some())
-                    && ui.button(tr("⟳ Volver a comparar")).clicked()
+                    && ui
+                        .add_enabled(!self.frozen, egui::Button::new(tr("⟳ Volver a comparar")))
+                        .clicked()
                 {
                     action = Some(Action::Rescan);
                 }
@@ -460,7 +478,7 @@ impl CompareView {
             return action;
         }
 
-        if self.pending_hash && self.hashing.is_none() && action.is_none() {
+        if self.pending_hash && self.hashing.is_none() && action.is_none() && !self.frozen {
             self.pending_hash = false;
             let (files, left_out) = compare::hash_candidates(&self.items);
             self.hash_note = match left_out {
@@ -557,7 +575,7 @@ impl CompareView {
         ui.horizontal(|ui| {
             let resp = ui
                 .add_enabled(
-                    self.hashing.is_none() && self.can_hash,
+                    self.hashing.is_none() && self.can_hash && !self.frozen,
                     egui::Checkbox::new(
                         &mut self.content,
                         tr("Comparar también el contenido (SHA-256)"),
@@ -894,7 +912,11 @@ impl SftpView {
     }
 
     pub(super) fn compare_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(action) = self.compare.as_mut().and_then(|c| c.ui(ui)) else {
+        let frozen = self.state != SftpState::Ready;
+        let Some(action) = self.compare.as_mut().and_then(|c| {
+            c.frozen = frozen;
+            c.ui(ui)
+        }) else {
             return;
         };
         let Some(compare) = self.compare.as_ref() else {

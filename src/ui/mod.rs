@@ -46,6 +46,7 @@ pub mod probe;
 pub mod server_bar;
 pub mod settings_view;
 mod sftp_link;
+mod sftp_outage;
 pub mod sftp_view;
 mod share_view;
 mod startup;
@@ -109,7 +110,8 @@ use macros_view::{MacroRequest, MacrosWindow};
 use palette_view::{Command, Palette, PaletteAction, PaletteItem, PaletteResult};
 use server_bar::ServerBarWindow;
 use settings_view::{ProxyVault, SettingsWindow};
-use sftp_view::{SftpState, SftpView};
+use sftp_outage::{Line, countdown_ui, next_attempt};
+use sftp_view::{Place, SftpState, SftpView};
 use themes_view::ThemesWindow;
 use transfer_view::{TransferRequest, TransferWindow};
 use tunnels_view::{TunnelRequest, TunnelView, TunnelsWindow};
@@ -133,7 +135,8 @@ struct Tab {
     /// Sesión de origen (para reconectar o abrir SFTP); `None` = shell local.
     session: Option<Session>,
     kind: TabKind,
-    /// Reconexión automática en marcha (solo terminales).
+    /// Reconexión automática en marcha (la de los terminales; un explorador
+    /// lleva la suya: véase `sftp_outage`).
     reconnect: Option<Reconnect>,
     /// Pestaña de terminal de la que procede (una vista SFTP abierta
     /// sobre su conexión), para seguir su carpeta.
@@ -156,6 +159,9 @@ struct PendingClose {
     ids: Vec<u64>,
     /// Títulos de las que siguen conectadas.
     live: Vec<String>,
+    /// Título de la primera, y los ficheros que tienen con cambios sin subir.
+    title: String,
+    unsent: Vec<sftp_view::Unsent>,
     /// El botón «Cancelar» ya tiene el foco.
     focused: bool,
 }
@@ -230,9 +236,18 @@ pub struct SavedTab {
     /// `terminal`, `sftp`, `ftp`, `escritorio` o `seguir`.
     #[serde(rename = "tipo")]
     pub kind: String,
-    /// Fichero de una pestaña que lo necesita (un fichero seguido).
+    /// Fichero de una pestaña que lo necesita (un fichero seguido), o la
+    /// carpeta del servidor en la que estaba un explorador.
     #[serde(default, rename = "ruta", skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// La carpeta de este equipo que enseñaba un explorador, si no era la
+    /// personal.
+    #[serde(
+        default,
+        rename = "carpeta_local",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub local_path: Option<String>,
     /// Nombre que le puso el usuario, si la renombró.
     #[serde(default, rename = "titulo", skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -252,6 +267,13 @@ pub struct SavedTab {
         skip_serializing_if = "Option::is_none"
     )]
     pub left: Option<Uuid>,
+    /// Y la carpeta suya que se veía.
+    #[serde(
+        default,
+        rename = "carpeta_izquierda",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub left_path: Option<String>,
     /// Iba suelta, en su propia ventana (véase `detach`).
     #[serde(default, rename = "suelta", skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
@@ -1224,6 +1246,7 @@ impl App {
                 TabKind::Terminal(term) => term.take_activity(),
                 // (Un fichero seguido no tiene campana.)
                 TabKind::Follow(view) => (view.take_activity(), false),
+                TabKind::Sftp(view) => (view.take_activity(), false),
                 _ => continue,
             };
             let visible = index == self.active
@@ -1242,11 +1265,11 @@ impl App {
     /// Pasa a las vistas SFTP el editor de los ajustes y, a las abiertas
     /// desde un terminal, la carpeta en la que está ese terminal.
     fn sync_sftp_views(&mut self) {
-        let dirs: Vec<(u64, String)> = self
+        let dirs: Vec<(u64, String, u32)> = self
             .tabs
             .iter()
             .filter_map(|tab| match &tab.kind {
-                TabKind::Terminal(t) => t.working_dir().map(|dir| (tab.id, dir)),
+                TabKind::Terminal(t) => t.working_dir().map(|dir| (tab.id, dir, t.shell_number())),
                 _ => None,
             })
             .collect();
@@ -1257,18 +1280,19 @@ impl App {
             if view.editor != self.settings.editor {
                 view.editor = self.settings.editor.clone();
             }
+            view.max_attempts = self.settings.reconnect_attempts;
             if let Some(source) = tab.follows
-                && let Some((_, dir)) = dirs.iter().find(|(id, _)| *id == source)
+                && let Some((_, dir, shell)) = dirs.iter().find(|(id, ..)| *id == source)
             {
+                view.terminal_shell = *shell;
                 view.follow_dir(dir);
             }
         }
     }
 
-    /// Reconexión automática: los terminales que han perdido la conexión se
-    /// reintentan con esperas crecientes.
+    /// Reconexión automática: los terminales y los exploradores de ficheros
+    /// que han perdido la conexión se reintentan con esperas crecientes.
     fn auto_reconnect(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
         let enabled = self.settings.reconnect;
         let max = self.settings.reconnect_attempts;
         let mut due = vec![];
@@ -1276,34 +1300,17 @@ impl App {
             let TabKind::Terminal(term) = &tab.kind else {
                 continue;
             };
-            match &term.state {
-                ConnState::Connecting => {}
-                ConnState::Connected => tab.reconnect = None,
-                ConnState::Closed(Some(error))
-                    if enabled && tab.session.is_some() && worth_retrying(error) =>
-                {
-                    match &mut tab.reconnect {
-                        // Solo se reintenta lo que llegó a estar conectado.
-                        None if term.was_connected => {
-                            tab.reconnect = Some(Reconnect {
-                                attempt: 0,
-                                next: Some(now + reconnect_delay(0)),
-                            });
-                            // Sin actividad no habría otro fotograma.
-                            ctx.request_repaint_after(reconnect_delay(0));
-                        }
-                        None => {}
-                        Some(r) => match r.next {
-                            Some(at) if now >= at => due.push((index, r.attempt + 1)),
-                            // La cuenta atrás de la cabecera va por segundos.
-                            Some(_) => ctx.request_repaint_after(Duration::from_millis(500)),
-                            // El intento en curso ha fallado.
-                            None if r.attempt >= max => {}
-                            None => r.next = Some(now + reconnect_delay(r.attempt)),
-                        },
-                    }
-                }
-                ConnState::Closed(_) => tab.reconnect = None,
+            let line = match &term.state {
+                ConnState::Connecting => Line::Connecting,
+                ConnState::Connected => Line::Up,
+                ConnState::Closed(error) => Line::Lost {
+                    error: error.as_deref(),
+                    was_up: term.was_connected,
+                },
+            };
+            let enabled = enabled && tab.session.is_some();
+            if let Some(attempt) = next_attempt(&mut tab.reconnect, line, enabled, max, ctx) {
+                due.push((index, attempt));
             }
         }
         for (index, attempt) in due {
@@ -1323,6 +1330,8 @@ impl App {
             }
             self.reconnect_tab(index, attempt);
         }
+        // Después: el que va por la conexión de un terminal lo espera.
+        self.reconnect_explorers(ctx);
     }
 
     /// Intento `attempt` de reconexión del terminal de una pestaña.
@@ -1392,13 +1401,21 @@ impl App {
             TabKind::Follow(_) => "seguir",
             _ => return None,
         };
+        // Las otras dos carpetas que enseña un explorador.
+        let folder = |place| match &tab.kind {
+            TabKind::Sftp(view) => view.folder_to_keep(place),
+            _ => None,
+        };
         Some(SavedTab {
             session,
             kind: kind.to_string(),
             path: match &tab.kind {
                 TabKind::Follow(view) => Some(view.path().to_string()),
+                TabKind::Sftp(view) => view.folder_to_keep(Place::Right),
                 _ => None,
             },
+            local_path: folder(Place::Local),
+            left_path: folder(Place::Left),
             title: tab.renamed.then(|| tab.title.clone()),
             tmux: match &tab.kind {
                 TabKind::Terminal(term) => term.tmux.saved(),
@@ -1484,9 +1501,16 @@ impl App {
             opened.renamed = true;
         }
         let id = opened.id;
-        // Y un explorador, el servidor de su panel izquierdo.
+        // Y un explorador, sus carpetas y el servidor de su panel izquierdo.
+        if let TabKind::Sftp(view) = &mut opened.kind {
+            for (place, dir) in [(Place::Right, &tab.path), (Place::Local, &tab.local_path)] {
+                if let Some(dir) = dir {
+                    view.return_to(place, dir);
+                }
+            }
+        }
         if let Some(left) = tab.left {
-            self.open_left_pane(id, left);
+            self.open_left_pane(id, left, tab.left_path.as_deref());
         }
         // Y su ventana, si iba suelta.
         if tab.detached {
@@ -3300,12 +3324,21 @@ impl App {
             .filter(|t| self.tab_is_live(t))
             .map(|t| t.title.clone())
             .collect();
-        if live.is_empty() || !self.settings.confirm_close {
+        let live = if self.settings.confirm_close {
+            live
+        } else {
+            vec![]
+        };
+        // Lo que no ha llegado al servidor se dice siempre.
+        let unsent = Self::unsent_edits(tabs.iter().copied(), true);
+        if live.is_empty() && unsent.is_empty() {
             self.close_tabs(&ids);
         } else {
             self.pending_close = Some(PendingClose {
+                title: tabs.first().map(|t| t.title.clone()).unwrap_or_default(),
                 ids,
                 live,
+                unsent,
                 focused: false,
             });
         }
@@ -3319,9 +3352,9 @@ impl App {
         }
     }
 
-    /// Pregunta antes de cerrar pestañas con sesiones vivas. El foco va a
-    /// «Cancelar»: una tecla pulsada de más no cierra nada (ni llega al
-    /// terminal).
+    /// Pregunta antes de cerrar pestañas con sesiones vivas o con cambios
+    /// sin subir. El foco va a «Cancelar»: una tecla pulsada de más no cierra
+    /// nada (ni llega al terminal).
     fn close_confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(pending) = &mut self.pending_close else {
             return;
@@ -3338,6 +3371,13 @@ impl App {
                          marcha se interrumpirá.",
                     ));
                 }
+                (1, []) => {
+                    let title = crate::mask::names(&pending.title);
+                    ui.heading(trf!("¿Cerrar «{title}»?", title));
+                }
+                (total, []) => {
+                    ui.heading(trf!("¿Cerrar {total} pestañas?", total));
+                }
                 (total, live) => {
                     ui.heading(trf!("¿Cerrar {total} pestañas?", total));
                     ui.label(trf!(
@@ -3353,6 +3393,7 @@ impl App {
                     }
                 }
             }
+            sftp_outage::unsent_ui(ui, &pending.unsent);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(tr("Cerrar")).clicked() {
@@ -3388,15 +3429,17 @@ impl App {
         (sessions, tunnels)
     }
 
-    /// Al pedir el cierre de la ventana con sesiones vivas, pregunta antes.
+    /// Al pedir el cierre de la ventana con sesiones vivas, o con ficheros
+    /// editados sin subir, pregunta antes.
     fn quit_guard(&mut self, ctx: &egui::Context) {
         if self.unsaved_quit_guard(ctx) {
             return;
         }
         let mut leaving = ctx.input(|i| i.viewport().close_requested());
-        if leaving && !self.quit_confirmed && self.settings.confirm_close {
+        if leaving && !self.quit_confirmed {
             let (sessions, tunnels) = self.live_counts();
-            if sessions + tunnels > 0 {
+            let live = self.settings.confirm_close && sessions + tunnels > 0;
+            if live || !Self::unsent_edits(&self.tabs, true).is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending_quit.get_or_insert(false);
                 leaving = false;
@@ -3412,6 +3455,8 @@ impl App {
             return;
         }
         let (sessions, tunnels) = self.live_counts();
+        // (Con la pregunta delante lo pendiente puede acabar de subirse.)
+        let unsent = Self::unsent_edits(&self.tabs, false);
         let Some(focused) = &mut self.pending_quit else {
             return;
         };
@@ -3440,7 +3485,10 @@ impl App {
                 (Some(one), None) | (None, Some(one)) => one,
                 (None, None) => String::new(),
             };
-            ui.label(trf!("Hay {what}: se cerrarán.", what));
+            if !what.is_empty() {
+                ui.label(trf!("Hay {what}: se cerrarán.", what));
+            }
+            sftp_outage::unsent_ui(ui, &unsent);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(tr("Salir")).clicked() {
@@ -3481,6 +3529,7 @@ impl App {
         // Para poder reabrirla (véase `tab_strip::ClosedTab`).
         self.remember_closed(index);
         let closed = self.tabs.remove(index);
+        self.tell_unsent(&closed);
         if closed.x_server {
             // Cerrar su pestaña para el servidor X (y sus aplicaciones);
             // volverá a arrancar con la siguiente.
@@ -4101,28 +4150,7 @@ impl App {
                             ui.colored_label(ui.visuals().error_fg_color, tr("Desconectado"));
                             if let Some(r) = &tab.reconnect {
                                 let max = self.settings.reconnect_attempts;
-                                match r.next {
-                                    Some(at) => {
-                                        let secs =
-                                            at.saturating_duration_since(Instant::now()).as_secs()
-                                                + 1;
-                                        ui.colored_label(
-                                            warn_color(),
-                                            trf!(
-                                                "Reconectando en {secs} s (intento {n} de {max})",
-                                                secs,
-                                                n = r.attempt + 1,
-                                                max
-                                            ),
-                                        );
-                                        if ui.small_button(tr("Cancelar")).clicked() {
-                                            cancel_reconnect = true;
-                                        }
-                                    }
-                                    None => {
-                                        ui.weak(tr("No se pudo reconectar"));
-                                    }
-                                }
+                                cancel_reconnect = countdown_ui(ui, r, max);
                             }
                             if tab.session.is_some() && ui.button(tr("⟳ Reconectar")).clicked() {
                                 reconnect = true;
@@ -4403,17 +4431,7 @@ impl App {
             TabKind::Sftp(view) => {
                 view.ui(ui);
                 edit_here = view.edit_here.take();
-                // Bajo el mensaje de error de la conexión.
-                if let SftpState::Closed(Some(error)) = &view.state
-                    && tab.session.is_some()
-                {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(8.0);
-                        if diagnostics_view::diagnose_button(ui) {
-                            diagnose = Some(error.clone());
-                        }
-                    });
-                }
+                diagnose = view.requests.diagnose.take();
             }
             TabKind::Editor(view) => view.ui(ui),
             TabKind::Follow(view) => {
@@ -4534,10 +4552,7 @@ impl App {
         }
         if cancel_reconnect && let Some(tab) = self.tabs.get_mut(self.active) {
             // Se deja como un intento agotado: no vuelve a programarse.
-            tab.reconnect = Some(Reconnect {
-                attempt: u32::MAX,
-                next: None,
-            });
+            tab.reconnect = Some(Reconnect::spent());
         }
         if let Some((session, handle)) = open_sftp {
             self.open_sftp_for_terminal(session, handle, tab_id);
@@ -5572,6 +5587,7 @@ impl eframe::App for App {
         self.activity_tick(ui.ctx());
         self.crash_tick();
         self.sync_sftp_views();
+        self.keep_explorers_awake(ui.ctx());
         self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
         self.workspaces_tick();

@@ -136,9 +136,10 @@ const HIDDEN_AFTER: Duration = Duration::from_millis(1500);
 impl App {
     /// Se llama en cada `logic` (también con la ventana oculta): pone en
     /// vigor el keepalive de los ajustes y, si la ventana lleva un rato sin
-    /// pintarse (minimizada, en otro escritorio…), atiende los terminales:
-    /// lee lo que les llega y reintenta las conexiones caídas, que si no
-    /// esperarían a que se volviera a ver la ventana.
+    /// pintarse (minimizada, en otro escritorio…), atiende los terminales y
+    /// los exploradores de ficheros: lee lo que les llega, sube lo que se
+    /// guarde de lo que se edita fuera y reintenta las conexiones caídas, que
+    /// si no esperarían a que se volviera a ver la ventana.
     pub(super) fn connections_tick(&mut self, ctx: &egui::Context) {
         crate::keepalive::set(self.settings.keepalive);
         // Lo que esperaba al baúl (que se cierra desde la ventana).
@@ -147,11 +148,14 @@ impl App {
             return;
         }
         for tab in &mut self.tabs {
-            if let TabKind::Terminal(term) = &mut tab.kind {
-                term.poll();
+            match &mut tab.kind {
+                TabKind::Terminal(term) => term.poll(),
+                TabKind::Sftp(view) => view.poll(),
+                _ => {}
             }
         }
         self.auto_reconnect(ctx);
+        self.keep_explorers_awake(ctx);
         if self.tabs.iter().any(|tab| tab.reconnect.is_some()) {
             // Las esperas de la reconexión van por tiempo, no por eventos.
             ctx.request_repaint_after(Duration::from_secs(1));

@@ -28,9 +28,9 @@ use crate::trf;
 
 /// Preguntas de la conexión que se han contestado que no.
 #[derive(Default)]
-struct Declined {
-    secret: AtomicBool,
-    host_key: AtomicBool,
+pub(super) struct Declined {
+    pub(super) secret: AtomicBool,
+    pub(super) host_key: AtomicBool,
 }
 
 /// Lo que manda una mirada al terminar.
@@ -55,7 +55,7 @@ impl WatchRun {
 }
 
 /// Un `Prompter` que contesta que no a todo y lo anota.
-fn quiet_prompter(declined: Arc<Declined>, waker: crate::ssh::Waker) -> Prompter {
+pub(super) fn quiet_prompter(declined: Arc<Declined>, waker: crate::ssh::Waker) -> Prompter {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(request) = rx.recv() {

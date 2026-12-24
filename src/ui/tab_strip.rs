@@ -19,7 +19,6 @@ use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 use super::chrome::{self, Icon};
 use super::{App, SavedTab, Tab, TabKind};
 use crate::i18n::tr;
-use crate::model::Protocol;
 use crate::trf;
 
 /// Pestañas cerradas que se recuerdan para volver a abrirlas. No se guardan
@@ -234,8 +233,9 @@ impl App {
 
     /// Reconecta la pestaña `index` en su sitio: la misma posición, el mismo
     /// nombre y el mismo color, porque solo se cambia su conexión. Los
-    /// terminales van por el mismo camino que la reconexión automática
-    /// (`App::restart_terminal`).
+    /// terminales y los exploradores van por el mismo camino que la
+    /// reconexión automática (`App::restart_terminal`,
+    /// `App::restart_explorer`).
     fn reconnect_tab_now(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index).filter(|tab| offers_reconnect(tab)) else {
             return;
@@ -259,32 +259,10 @@ impl App {
                 }
                 Err(e) => self.notify(e, true),
             },
-            TabKind::Sftp(_) => self.reconnect_sftp_tab(index, &session),
+            TabKind::Sftp(_) => self.restart_explorer(index),
             TabKind::Follow(_) => self.restart_follow(index, &session),
             TabKind::Editor(_) | TabKind::Diff(_) => {}
         }
-    }
-
-    /// Reconecta el explorador de una pestaña con una conexión propia (ya no
-    /// comparte la del terminal del que pudo salir).
-    fn reconnect_sftp_tab(&mut self, index: usize, session: &crate::model::Session) {
-        let client = if session.protocol == Protocol::Ftp {
-            match self.ftp_client(session) {
-                Ok(client) => client,
-                Err(e) => return self.notify(e, true),
-            }
-        } else {
-            match self.endpoint_for(session) {
-                Ok(endpoint) => crate::sftp::spawn(
-                    self.rt.handle(),
-                    crate::sftp::SftpSource::Connect(Box::new(endpoint)),
-                    self.prompter.clone(),
-                ),
-                Err(e) => return self.notify(e, true),
-            }
-        };
-        self.tabs[index].kind = TabKind::Sftp(Box::new(super::sftp_view::SftpView::new(client)));
-        self.tabs[index].follows = None;
     }
 
     /// La pregunta antes de reconectar una pestaña con la sesión viva.
@@ -725,6 +703,7 @@ fn list_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Protocol;
 
     /// Una pestaña cualquiera con ese tipo y esa sesión (o ninguna: un
     /// terminal local).
@@ -836,9 +815,11 @@ mod tests {
                 session: None,
                 kind: "terminal".into(),
                 path: None,
+                local_path: None,
                 title: Some(title.to_string()),
                 tmux: None,
                 left: None,
+                left_path: None,
                 detached: false,
             },
             index,

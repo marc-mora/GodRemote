@@ -5,18 +5,23 @@
 mod bookmarks;
 mod compare;
 mod drop;
+mod edited;
 mod files;
 mod ftp;
 mod issues;
+mod outage;
 mod panes;
 mod select;
 mod sudo;
 
 use drop::DropSpot;
+use edited::Edited;
+pub use edited::Unsent;
 pub use files::FileRef;
 use issues::Issues;
 pub use panes::PaneHost;
-use panes::{HostPicker, LeftHost, PaneDrag, Place, RemotePane};
+pub(in crate::ui) use panes::Place;
+use panes::{HostPicker, LeftHost, PaneDrag, RemotePane};
 use select::{Mods, Selection};
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -80,6 +85,8 @@ struct TransferRow {
     issues: Vec<(String, String)>,
     /// Panel cuya conexión la hace (y a la que se pide cancelarla).
     runner: Place,
+    /// Las dos rutas de una subida o una descarga, para poder repetirla.
+    item: Option<(PathBuf, String)>,
 }
 
 impl TransferRow {
@@ -107,6 +114,7 @@ impl TransferRow {
             batch,
             issues: vec![],
             runner: Place::Right,
+            item: None,
         }
     }
 }
@@ -251,6 +259,26 @@ enum Dialog {
     },
 }
 
+impl Dialog {
+    /// El panel cuya conexión hace falta para lo que pide.
+    fn place(&self) -> Option<Place> {
+        match self {
+            Dialog::Mkdir { place, .. }
+            | Dialog::Rename { place, .. }
+            | Dialog::ConfirmDelete { place, .. }
+            | Dialog::Permissions { place, .. } => Some(*place),
+            Dialog::Sync(_) => Some(Place::Right),
+            Dialog::Hosts(_) | Dialog::Bookmark { .. } => None,
+        }
+    }
+
+    /// Es sobre lo que hay en la carpeta que ve ese panel (de la que solo
+    /// sabe los nombres).
+    fn is_about_folder(&self, place: Place) -> bool {
+        !matches!(self, Dialog::Sync(_)) && self.place() == Some(place)
+    }
+}
+
 /// Marcadores de las carpetas de los paneles. Los pone y los recoge la
 /// aplicación: los de un servidor son de su equipo (van en el árbol) y los
 /// locales, de esta máquina (van en sus ajustes).
@@ -296,6 +324,11 @@ pub struct Requests {
     /// Dos ficheros que se han pedido comparar, el del panel izquierdo y el
     /// del derecho.
     pub compare: Option<(FileRef, FileRef)>,
+    /// Volver a conectar la pestaña, que se ha quedado sin conexión (la del
+    /// panel izquierdo se pide con `open_left`).
+    pub reconnect: bool,
+    /// Buscar por qué no conecta, a partir de este error.
+    pub diagnose: Option<String>,
 }
 
 /// Acción diferida al cerrar un diálogo.
@@ -363,6 +396,14 @@ pub struct SftpView {
     /// Ficheros remotos abiertos en un editor local.
     edited: Vec<Edited>,
     last_edit_check: std::time::Instant,
+    /// Cómo se recuerda la carpeta de este equipo que se ve (`None` si es la
+    /// personal), y a cuál se está volviendo.
+    local_kept: Option<String>,
+    local_return: Option<outage::LocalReturn>,
+    /// Intentos de reconexión que se hacen, como mucho (los de los ajustes).
+    pub(in crate::ui) max_attempts: u32,
+    /// Ha pasado algo que conviene mirar.
+    activity: bool,
     /// Orden del editor (vacía = el programa asociado en el sistema). La
     /// fija la aplicación a partir de los ajustes.
     pub editor: String,
@@ -370,8 +411,12 @@ pub struct SftpView {
     pub linked: bool,
     /// Ir a la carpeta en la que esté el terminal.
     pub follow: bool,
-    /// Última carpeta del terminal a la que se ha ido.
+    /// Última carpeta del terminal a la que se ha ido, y de qué shell suya.
     followed: Option<String>,
+    followed_shell: u32,
+    /// La shell que tiene ahora ese terminal (véase
+    /// `TerminalView::shell_number`).
+    pub(in crate::ui) terminal_shell: u32,
     /// Fichero remoto que se ha pedido abrir en el editor integrado («📝
     /// Editar aquí»): lo recoge la aplicación, que es quien abre la pestaña.
     pub edit_here: Option<String>,
@@ -392,26 +437,6 @@ pub struct SftpView {
     /// ninguna, la ruta que ve el panel. Se calcula cada fotograma y se
     /// enseña junto al puntero.
     drop_dest: Option<String>,
-}
-
-/// Un fichero remoto que se está editando en local: se descarga a una
-/// carpeta temporal, se abre con el editor y se sube cada vez que cambia.
-struct Edited {
-    name: String,
-    local: PathBuf,
-    remote: String,
-    /// Fecha y tamaño de la copia local la última vez que se subió.
-    seen: Option<(std::time::SystemTime, u64)>,
-    /// Transferencias en curso de este fichero.
-    download: Option<u64>,
-    upload: Option<u64>,
-    status: String,
-    failed: bool,
-}
-
-fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
 }
 
 fn read_local(path: &Path) -> std::io::Result<Vec<LocalEntry>> {
@@ -505,6 +530,9 @@ struct ListMenu {
     /// «📜 Seguir» y «🔍 Comparar con el otro panel…»: hace falta SSH (en
     /// FTP no se puede) o ser este equipo.
     follow: bool,
+    /// Sin conexión: se enseña lo último que se vio, en gris y sin que se
+    /// pueda tocar.
+    frozen: bool,
 }
 
 /// Por qué columna se ordena una lista.
@@ -644,7 +672,12 @@ fn file_list(
     let area = ui.available_rect_before_wrap();
     // (El identificador va con un número: los de las filas son su nombre,
     // y un fichero podría llamarse como esto.)
-    let gap = ui.interact(area, list_id.with(0u8), egui::Sense::click_and_drag());
+    let sense = if menu.frozen {
+        egui::Sense::hover()
+    } else {
+        egui::Sense::click_and_drag()
+    };
+    let gap = ui.interact(area, list_id.with(0u8), sense);
     let mods = ui.input(Mods::of);
     if gap.drag_started()
         && let Some(pos) = ui.ctx().pointer_interact_pos()
@@ -670,6 +703,10 @@ fn file_list(
         .id_salt(id)
         .auto_shrink([false, false])
         .show_rows(ui, row_height, rows.len(), |ui, range| {
+            // (Las filas y no la lista: así se puede seguir desplazando.)
+            if menu.frozen {
+                ui.disable();
+            }
             for row in &rows[range] {
                 let selected = selection.contains(row.name);
                 let width = ui.available_width();
@@ -884,10 +921,16 @@ impl SftpView {
             secrets_to_save: vec![],
             edited: vec![],
             last_edit_check: std::time::Instant::now(),
+            local_kept: None,
+            local_return: None,
+            max_attempts: 0,
+            activity: false,
             editor: String::new(),
             linked: false,
             follow: true,
             followed: None,
+            followed_shell: 0,
+            terminal_shell: 0,
             edit_here: None,
             bookmarks: Bookmarks::default(),
             requests: Requests::default(),
@@ -926,157 +969,16 @@ impl SftpView {
         Some(handle)
     }
 
+    /// Ha pasado algo que conviene mirar desde la última vez que se preguntó.
+    pub(in crate::ui) fn take_activity(&mut self) -> bool {
+        std::mem::take(&mut self.activity)
+    }
+
     fn new_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id - 1
     }
 
-    /// Descarga un fichero remoto a una carpeta temporal para abrirlo con
-    /// el editor local.
-    fn edit_remote(&mut self, name: &str) {
-        let remote = join_remote(&self.remote.path, name);
-        if let Some(existing) = self.edited.iter().find(|e| e.remote == remote) {
-            // Ya está abierto: se vuelve a mostrar en el editor.
-            if existing.download.is_none() {
-                let _ = crate::paths::open_in_editor(&self.editor, &existing.local);
-            }
-            return;
-        }
-        // Una carpeta por fichero: conserva su nombre (y su extensión) sin
-        // chocar con otros que se llamen igual.
-        let dir = crate::paths::edit_dir().join(uuid::Uuid::new_v4().to_string());
-        // El nombre viene del servidor: no debe poder salirse de la carpeta.
-        let safe: String = name
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let safe = if safe.trim_matches('.').is_empty() {
-            "fichero".to_string()
-        } else {
-            safe
-        };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            let msg = trf!(
-                "No se pudo crear {path}: {error}",
-                path = dir.display(),
-                error = e
-            );
-            self.message = Some(Notice::new(msg, true));
-            return;
-        }
-        let local = dir.join(safe);
-        let id = self.new_id();
-        let _ = self.remote.client.cmd.send(SftpCmd::Download {
-            id,
-            remote: remote.clone(),
-            local: local.clone(),
-            on_conflict: OnConflict::Replace,
-        });
-        self.edited.push(Edited {
-            name: name.to_string(),
-            local,
-            remote,
-            seen: None,
-            download: Some(id),
-            upload: None,
-            status: tr("Descargando…").into(),
-            failed: false,
-        });
-    }
-
-    /// Resultado de una transferencia de un fichero en edición. Devuelve
-    /// `true` si la transferencia era suya.
-    fn edit_transfer_finished(&mut self, id: u64, error: Option<&str>) -> bool {
-        let editor = self.editor.clone();
-        let Some(edited) = self
-            .edited
-            .iter_mut()
-            .find(|e| e.download == Some(id) || e.upload == Some(id))
-        else {
-            return false;
-        };
-        let now = chrono::Local::now().format("%H:%M:%S");
-        if edited.download.take() == Some(id) {
-            match error {
-                None => {
-                    edited.seen = file_stamp(&edited.local);
-                    match crate::paths::open_in_editor(&editor, &edited.local) {
-                        Ok(()) => {
-                            edited.status = tr("Abierto en el editor: se sube al guardar").into();
-                            edited.failed = false;
-                        }
-                        Err(e) => {
-                            edited.status = trf!("No se pudo abrir el editor: {error}", error = e);
-                            edited.failed = true;
-                        }
-                    }
-                }
-                Some(e) => {
-                    edited.status = trf!("No se pudo descargar: {error}", error = e);
-                    edited.failed = true;
-                }
-            }
-        } else {
-            edited.upload = None;
-            match error {
-                None => {
-                    edited.status = trf!("Subido a las {time}", time = now);
-                    edited.failed = false;
-                }
-                Some(e) => {
-                    edited.status = trf!("No se pudo subir: {error}", error = e);
-                    edited.failed = true;
-                    // Se reintenta la próxima vez que se guarde.
-                }
-            }
-        }
-        true
-    }
-
-    /// Sube los ficheros en edición cuya copia local ha cambiado.
-    fn upload_edited(&mut self) {
-        if self.edited.is_empty()
-            || self.last_edit_check.elapsed() < std::time::Duration::from_millis(700)
-        {
-            return;
-        }
-        self.last_edit_check = std::time::Instant::now();
-        if self.state != SftpState::Ready {
-            return;
-        }
-        for edited in &mut self.edited {
-            if edited.download.is_some() || edited.upload.is_some() {
-                continue;
-            }
-            let Some(stamp) = file_stamp(&edited.local) else {
-                continue;
-            };
-            if edited.seen == Some(stamp) {
-                continue;
-            }
-            edited.seen = Some(stamp);
-            let id = self.next_id;
-            self.next_id += 1;
-            // Guardar en el editor es sobrescribir: no se pregunta.
-            let _ = self.remote.client.cmd.send(SftpCmd::Upload {
-                id,
-                local: edited.local.clone(),
-                remote: edited.remote.clone(),
-                on_conflict: OnConflict::Replace,
-            });
-            edited.upload = Some(id);
-            edited.status = tr("Subiendo los cambios…").into();
-        }
-    }
-
-    /// Lleva el panel remoto a la carpeta del terminal del que procede,
-    /// si se le ha pedido seguirlo. `dir` puede empezar por `~`.
     /// Hay transferencias (o una sincronización) en marcha: cerrar la
     /// pestaña las dejaría a medias.
     pub fn is_transferring(&self) -> bool {
@@ -1154,6 +1056,8 @@ impl SftpView {
         self.remote.start_dir = Some(dir);
     }
 
+    /// Lleva el panel remoto a la carpeta del terminal del que procede,
+    /// si se le ha pedido seguirlo. `dir` puede empezar por `~`.
     pub fn follow_dir(&mut self, dir: &str) {
         if !self.linked
             || !self.follow
@@ -1167,12 +1071,16 @@ impl SftpView {
             None => dir.to_string(),
         };
         // Solo cuando el terminal cambia de carpeta: si el usuario navega a
-        // mano por el panel, no se le devuelve a la fuerza.
+        // mano por el panel, no se le devuelve a la fuerza. Que se haya
+        // reconectado no es cambiar: su shell nueva empieza en la carpeta
+        // personal, y el panel se queda donde estaba.
+        let restarted = self.followed.is_some() && self.followed_shell != self.terminal_shell;
+        self.followed_shell = self.terminal_shell;
         if self.followed.as_deref() == Some(path.as_str()) {
             return;
         }
         self.followed = Some(path.clone());
-        if path != self.remote.path {
+        if path != self.remote.path && !restarted {
             self.list_remote(path);
         }
     }
@@ -1192,15 +1100,20 @@ impl SftpView {
         self.local_sel.retain(|n| names.contains(n));
     }
 
+    fn show_local(&mut self, path: PathBuf, entries: Vec<LocalEntry>) {
+        self.local_kept = outage::kept_local(&path, &crate::paths::home_dir());
+        self.local_path = path;
+        self.local_edit = self.local_path.display().to_string();
+        self.local_entries = entries;
+        self.local_sel.clear();
+        self.local_error = None;
+    }
+
     fn go_local(&mut self, path: PathBuf) {
+        // (Si se estaba volviendo a otra, ya no.)
+        self.local_return = None;
         match read_local(&path) {
-            Ok(entries) => {
-                self.local_path = path.canonicalize().unwrap_or(path);
-                self.local_edit = self.local_path.display().to_string();
-                self.local_entries = entries;
-                self.local_sel.clear();
-                self.local_error = None;
-            }
+            Ok(entries) => self.show_local(path.canonicalize().unwrap_or(path), entries),
             Err(e) => {
                 self.local_edit = self.local_path.display().to_string();
                 let msg = trf!(
@@ -1256,7 +1169,8 @@ impl SftpView {
                 self.refresh_place(place);
             }
         }
-        self.upload_edited();
+        self.poll_local_return();
+        self.check_edited();
     }
 
     /// Un aviso de la conexión de un panel (el de la derecha o el de la
@@ -1277,25 +1191,40 @@ impl SftpView {
                     }
                 }
             },
-            SftpEvent::Ready { home } => {
-                match from {
-                    Place::Left => {
-                        if let Some(left) = &mut self.left {
-                            left.state = SftpState::Ready;
-                        }
-                    }
-                    _ => self.state = SftpState::Ready,
-                }
-                if let Some(pane) = self.pane_mut(from) {
-                    pane.ready(home);
-                }
-            }
+            SftpEvent::Ready { home } => self.connected(from, home),
             SftpEvent::Listing { path, entries } => {
+                // Un diálogo abierto sobre la carpeta de antes (borrar,
+                // renombrar…) no puede acabar haciéndose en esta.
+                if self.pane(from).is_some_and(|pane| pane.path != path)
+                    && self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|d| d.is_about_folder(from))
+                {
+                    self.dialog = None;
+                }
+                // Si lo último que se dijo es que no se podía abrir, ya no es
+                // verdad.
+                let failed = trf!("No se pudo listar {path}: {error}", path, error = "");
+                if matches!(&self.message, Some(told) if told.text.starts_with(&failed)) {
+                    self.message = None;
+                }
                 if let Some(pane) = self.pane_mut(from) {
                     pane.listing(path, entries);
                 }
                 if from == Place::Left {
                     self.left_listed();
+                }
+            }
+            SftpEvent::Moved {
+                wanted,
+                shown,
+                error,
+            } => self.moved(from, &wanted, &shown, &error),
+            SftpEvent::EditFetched { id, result } => self.edit_fetched(id, result),
+            SftpEvent::EditSaved { id, result } => {
+                if self.edit_saved(id, result) {
+                    refresh.insert(Place::Right);
                 }
             }
             SftpEvent::Done(msg) => {
@@ -1327,9 +1256,11 @@ impl SftpView {
                 if let Some(compare) = &mut self.compare {
                     compare.transfer_finished(id, error.is_none());
                 }
-                if self.edit_transfer_finished(id, error.as_deref()) {
-                    refresh.insert(Place::Right);
-                } else if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id) {
+                // (Lo que ya se dio por cortado al caerse la conexión solo
+                // cambia si, al final, le dio tiempo a acabar.)
+                if let Some(t) = self.transfers.iter_mut().find(|t| t.id == id)
+                    && (matches!(t.state, TransferState::Running) || error.is_none())
+                {
                     // Se vuelve a leer lo que ha cambiado: el destino.
                     let changed: &[Place] = match t.kind {
                         TransferKind::Upload | TransferKind::ToRight => &[Place::Right],
@@ -1403,19 +1334,7 @@ impl SftpView {
             }
             SftpEvent::Sudo { on, error } => self.sudo_answered(from, on, error),
             SftpEvent::SaveSecrets(s) => self.secrets_to_save.extend(s),
-            SftpEvent::Closed(err) => {
-                match from {
-                    Place::Left => {
-                        if let Some(left) = &mut self.left {
-                            left.state = SftpState::Closed(err);
-                        }
-                    }
-                    _ => self.state = SftpState::Closed(err),
-                }
-                if let Some(pane) = self.pane_mut(from) {
-                    pane.plain_warning = None;
-                }
-            }
+            SftpEvent::Closed(err) => self.closed(from, err),
             SftpEvent::Features(features) => {
                 if let Some(pane) = self.pane_mut(from) {
                     pane.features = features;
@@ -1436,8 +1355,11 @@ impl SftpView {
     /// Lanza las transferencias de un lote. Si algún destino ya existe, el
     /// cliente lo pregunta fichero a fichero (véase [`Self::conflict_ui`]).
     fn start_transfers(&mut self, upload: bool, items: Vec<TransferItem>) {
-        if items.is_empty() || self.state != SftpState::Ready {
+        if items.is_empty() {
             return;
+        }
+        if self.state != SftpState::Ready {
+            return self.offline_notice();
         }
         let batch = self.new_id();
         self.batches.insert(
@@ -1450,6 +1372,7 @@ impl SftpView {
         for (local, remote, label) in items {
             let id = self.new_id();
             let on_conflict = OnConflict::Ask;
+            let item = Some((local.clone(), remote.clone()));
             let (kind, cmd) = if upload {
                 let cmd = SftpCmd::Upload {
                     id,
@@ -1467,8 +1390,10 @@ impl SftpView {
                 };
                 (TransferKind::Download, cmd)
             };
-            self.transfers
-                .push(TransferRow::new(id, kind, label, batch));
+            self.transfers.push(TransferRow {
+                item,
+                ..TransferRow::new(id, kind, label, batch)
+            });
             let _ = self.remote.client.cmd.send(cmd);
         }
     }
@@ -1527,6 +1452,12 @@ impl SftpView {
         let (hovering, dropped) =
             ui.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
         if !hovering && dropped.is_empty() {
+            return false;
+        }
+        if self.state != SftpState::Ready {
+            if !dropped.is_empty() {
+                self.offline_notice();
+            }
             return false;
         }
         // Con una ventana o un diálogo encima, lo que se suelta es para
@@ -1765,42 +1696,19 @@ impl SftpView {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.poll();
 
-        match &self.state {
-            SftpState::Connecting(msg) => {
-                ui.centered_and_justified(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(msg);
-                    });
-                });
-                self.plain_warning_ui(ui.ctx(), Place::Right);
-                return;
-            }
-            SftpState::Closed(err) => {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| match err {
-                    Some(e) => {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            trf!("Conexión cerrada: {error}", error = e),
-                        );
-                    }
-                    None if self.remote.features.ssh => {
-                        ui.label(tr("Conexión SFTP cerrada."));
-                    }
-                    None => {
-                        ui.label(tr("Conexión FTP cerrada."));
-                    }
-                });
-                return;
-            }
-            SftpState::Ready => {}
+        let ready = self.state == SftpState::Ready;
+        if !ready && !self.remote.known() {
+            return self.first_connection_ui(ui);
         }
 
         let area = ui.max_rect();
         let dragging = self.accept_drops(ui);
         self.keys = self.read_keys(ui);
 
+        // (Con otro servidor a la izquierda, cada uno lleva la suya encima.)
+        if !ready && (self.left.is_none() || self.compare.is_some()) {
+            self.outage_ui(ui, Place::Right);
+        }
         // --- Ficheros en edición y cola de transferencias (abajo) ----------
         if !self.edited.is_empty() {
             egui::Panel::bottom("sftp_edited").show(ui, |ui| self.edited_ui(ui));
@@ -1819,7 +1727,8 @@ impl SftpView {
                     } else {
                         ui.visuals().weak_text_color()
                     };
-                    let text = RichText::new(&notice.text).color(color);
+                    let text = crate::mask::message(&notice.text);
+                    let text = RichText::new(text).color(color);
                     if notice.issues.is_empty() {
                         ui.label(text);
                     } else if clickable_issues(ui, text, &notice.issues) {
@@ -1854,12 +1763,16 @@ impl SftpView {
         });
         self.drag_ghost(ui);
 
-        if self.dialog.is_some() {
+        if self.dialog.is_some() && !self.dialog_waits() {
             self.dialog_ui(ui.ctx());
-        } else {
+        } else if !self.conflicts.is_empty() {
             self.conflict_ui(ui.ctx());
+        } else {
+            self.clash_ui(ui.ctx());
         }
-        self.plain_warning_ui(ui.ctx(), Place::Left);
+        for place in [Place::Left, Place::Right] {
+            self.plain_warning_ui(ui.ctx(), place);
+        }
         if dragging {
             self.drop_hint(ui, area);
         }
@@ -1891,7 +1804,7 @@ impl SftpView {
             Place::Right => Place::Right,
             _ => self.left_place(),
         };
-        if focus == place {
+        if focus == place && self.place_ready(place) {
             self.keys
         } else {
             Keys::default()
@@ -1912,6 +1825,10 @@ impl SftpView {
     /// si hay una carpeta de la lista bajo el puntero (la ha mirado
     /// [`file_list`], que es la que conoce las filas).
     fn drop_zone(&mut self, ui: &egui::Ui, zone: &egui::Response, place: Place, spot: DropSpot) {
+        // (Sin conexión no hay dónde soltar nada.)
+        if !self.place_ready(place) {
+            return;
+        }
         let from_other = |drag: &PaneDrag| drag.from != place;
         if let Some(drag) = zone.dnd_release_payload::<PaneDrag>()
             && from_other(&drag)
@@ -2002,6 +1919,10 @@ impl SftpView {
         ui.horizontal(|ui| {
             self.left_selector(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Las tres cosas son con el servidor.
+                if self.state != SftpState::Ready {
+                    ui.disable();
+                }
                 let names: Vec<String> = self.local_sel.names();
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(tr("Subir ➡")))
@@ -2095,6 +2016,7 @@ impl SftpView {
             edit: false,
             other_server: false,
             follow: true,
+            frozen: false,
         };
         let keys = self.keys_for(Place::Local);
         let action = file_list(
@@ -2137,6 +2059,12 @@ impl SftpView {
             egui::Sense::hover(),
         );
         let right = place == Place::Right;
+        // Sin conexión se ve lo último que se vio, pero no se puede tocar.
+        // (Si no hay más servidor que este, la franja va arriba del todo.)
+        let frozen = !self.place_ready(place);
+        if frozen && self.left.is_some() {
+            self.outage_ui(ui, place);
+        }
         // Adónde va lo que se pasa al otro panel, y cómo se dice.
         let other = if right {
             self.left_place()
@@ -2197,6 +2125,9 @@ impl SftpView {
             }
             sudo::badge(ui, sudo_state);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if frozen {
+                    ui.disable();
+                }
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
                     .on_hover_text(&transfer_hint)
@@ -2229,6 +2160,9 @@ impl SftpView {
             });
         });
         ui.horizontal(|ui| {
+            if frozen {
+                ui.disable();
+            }
             if ui
                 .button("⬆")
                 .on_hover_text(tr("Carpeta superior"))
@@ -2327,6 +2261,7 @@ impl SftpView {
             other_server: right && other == Place::Local,
             // Las dos leen el fichero por SFTP: en FTP no se ofrecen.
             follow: features.ssh,
+            frozen,
         };
         let keys = self.keys_for(place);
         let Some(pane) = self.pane_mut(place) else {
@@ -2391,55 +2326,28 @@ impl SftpView {
         self.drop_zone(ui, &zone, place, drop);
     }
 
-    /// Ficheros remotos abiertos en el editor local, con su estado.
-    fn edited_ui(&mut self, ui: &mut egui::Ui) {
-        if self.edited.is_empty() {
-            return;
-        }
-        // Mientras haya ficheros en edición se vigila si cambian.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(800));
-        ui.strong(tr("En edición"));
-        let mut close = None;
-        let mut reopen = None;
-        for (i, edited) in self.edited.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(format!("📝 {}", edited.name))
-                    .on_hover_text(&edited.remote);
-                let color = if edited.failed {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().weak_text_color()
-                };
-                ui.colored_label(color, &edited.status);
-                if edited.download.is_none() && ui.small_button(tr("Abrir")).clicked() {
-                    reopen = Some(i);
-                }
-                if ui
-                    .small_button("×")
-                    .on_hover_text(tr("Dejar de vigilarlo y borrar la copia local"))
-                    .clicked()
-                {
-                    close = Some(i);
-                }
-            });
-        }
-        if let Some(i) = reopen {
-            let _ = crate::paths::open_in_editor(&self.editor, &self.edited[i].local);
-        }
-        if let Some(i) = close {
-            let edited = self.edited.remove(i);
-            remove_edit_copy(&edited.local);
-        }
-    }
-
     fn transfers_ui(&mut self, ui: &mut egui::Ui) {
+        let ready = self.state == SftpState::Ready;
+        let hint = tr("Si en el destino se quedó un trozo, se puede reanudar donde se cortó");
+        let mut repeat = vec![];
         ui.horizontal(|ui| {
             ui.strong(tr("Transferencias"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button(tr("Limpiar terminadas")).clicked() {
                     self.transfers
                         .retain(|t| matches!(t.state, TransferState::Running));
+                }
+                let failed = self.transfers.iter().filter(|t| t.repeatable().is_some());
+                if failed.count() > 1
+                    && ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new(tr("Repetir las que fallaron")).small(),
+                        )
+                        .on_hover_text(hint)
+                        .clicked()
+                {
+                    repeat.extend(self.transfers.iter().map(|t| t.id));
                 }
             });
         });
@@ -2500,6 +2408,17 @@ impl SftpView {
                                     ui.visuals().error_fg_color,
                                     trf!("Error: {error}", error = e),
                                 );
+                                if t.repeatable().is_some()
+                                    && ui
+                                        .add_enabled(
+                                            ready,
+                                            egui::Button::new(tr("Repetir")).small(),
+                                        )
+                                        .on_hover_text(hint)
+                                        .clicked()
+                                {
+                                    repeat.push(t.id);
+                                }
                             }
                         }
                     });
@@ -2507,6 +2426,9 @@ impl SftpView {
             });
         if let Some(id) = cancel {
             self.cancel(id);
+        }
+        if !repeat.is_empty() {
+            self.repeat_transfers(&repeat);
         }
         if show.is_some() {
             self.issues = show;
@@ -3255,23 +3177,6 @@ fn sync_plan_ui(ui: &mut egui::Ui, sync: &mut SyncDialog) -> Option<bool> {
         }
     });
     outcome
-}
-
-/// Borra la copia local de un fichero en edición (y su carpeta temporal).
-fn remove_edit_copy(local: &Path) {
-    let _ = std::fs::remove_file(local);
-    if let Some(dir) = local.parent() {
-        let _ = std::fs::remove_dir(dir);
-    }
-}
-
-impl Drop for SftpView {
-    fn drop(&mut self) {
-        // Las copias locales de los ficheros en edición no se dejan atrás.
-        for edited in &self.edited {
-            remove_edit_copy(&edited.local);
-        }
-    }
 }
 
 /// La vista funcionando sin ventana: los fotogramas se ejecutan a mano, se
@@ -4456,7 +4361,7 @@ mod tests {
             .send(SftpEvent::Closed(Some("reset".into())))
             .unwrap();
         h.settle();
-        assert!(h.sees("Conexión cerrada: reset"));
+        assert!(h.sees("Desconectado") && h.sees("reset"));
         h.click("⟳ Reconectar");
         assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(2)));
         h.click("🖥 Volver a este equipo");
@@ -5315,10 +5220,20 @@ mod tests {
         assert!(!h.compare().can_hash);
 
         // Al cerrarse, dice que era FTP.
+        let mut h = Harness::connecting();
+        h.event(SftpEvent::Features(Features {
+            protocol: "FTP",
+            ssh: false,
+            chmod: false,
+        }));
         h.event(SftpEvent::Closed(None));
         h.settle();
         assert!(h.sees("Conexión FTP cerrada."));
     }
+
+    // Quedarse sin conexión y volver, y los ficheros en edición.
+    mod edited;
+    mod outage;
 
     #[test]
     fn plain_ftp_asks_before_sending_the_password() {

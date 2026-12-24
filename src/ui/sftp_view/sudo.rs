@@ -82,6 +82,9 @@ impl SftpView {
         if let Some(pane) = self.pane_mut(place) {
             pane.sudo = if on { Sudo::On } else { Sudo::Off };
         }
+        if on && place == Place::Right {
+            self.retry_refused_edits();
+        }
         match error {
             Some(error) => {
                 self.message = Some(Notice::new(

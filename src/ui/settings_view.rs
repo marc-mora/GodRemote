@@ -477,7 +477,10 @@ impl SettingsWindow {
                 ui.horizontal(|ui| {
                     ui.checkbox(
                         &mut settings.reconnect,
-                        tr("Reconectar los terminales que pierdan la conexión, hasta"),
+                        tr(
+                            "Reconectar los terminales y las pestañas SFTP que pierdan la \
+                             conexión, hasta",
+                        ),
                     );
                     ui.add_enabled(
                         settings.reconnect,
