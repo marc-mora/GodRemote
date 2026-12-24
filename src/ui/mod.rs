@@ -624,6 +624,9 @@ pub struct App {
     /// quitarlo al cambiar de perfil (nunca lo que escriba el usuario), y
     /// dónde se buscan sus palabras.
     net_filter: Option<(String, crate::tags::Scope)>,
+    /// El campo de texto en el que se estaba al apuntar los nombres de la red
+    /// (véase `net_profile_view::learn_names`).
+    net_writing: Option<egui::Id>,
     pending_close: Option<PendingClose>,
     /// Pestaña que se ha pedido reconectar desde su menú y tiene la sesión
     /// viva: se pregunta antes (véase `tab_strip::PendingReconnect`).
@@ -954,6 +957,7 @@ impl App {
             net_detector: Default::default(),
             net_signals: None,
             net_filter: None,
+            net_writing: None,
             pending_close: None,
             pending_reconnect: None,
             closed: Default::default(),
@@ -3399,9 +3403,10 @@ impl App {
     /// Con el modo presentación, apunta los nombres que no están en el árbol
     /// ni en las pestañas: así se reconocen también a mitad de un aviso o de
     /// un error (véase [`crate::mask`]).
-    fn learn_other_names(&self) {
+    fn learn_other_names(&mut self, ctx: &egui::Context) {
         use crate::mask::{self, Kind};
         if !mask::on() {
+            self.net_writing = None;
             return;
         }
         for tunnel in &self.tunnel_store.tunnels {
@@ -3417,20 +3422,7 @@ impl App {
         }
         // La red en la que se está, que suele ser la del cliente: el proxy, los
         // perfiles y lo que se ha reconocido de ella.
-        let profiles = &self.settings.net_profiles;
-        let proxies = profiles.iter().map(|profile| &profile.proxy);
-        for proxy in proxies.chain([&self.settings.proxy]) {
-            mask::learn_name(Kind::Host, &proxy.host);
-            mask::learn_name(Kind::User, &proxy.username);
-            for name in proxy.exception_names() {
-                mask::learn_name(Kind::Host, name);
-            }
-        }
-        for profile in profiles {
-            for name in profile.detect.names() {
-                mask::learn_name(Kind::Host, &name);
-            }
-        }
+        net_profile_view::learn_names(ctx, &self.settings, &mut self.net_writing);
         for name in self.net_signals.iter().flat_map(|seen| seen.names()) {
             mask::learn_name(Kind::Host, name);
         }
@@ -5968,7 +5960,7 @@ impl eframe::App for App {
         for session in self.tabs.iter().filter_map(|tab| tab.session.as_ref()) {
             crate::mask::learn_session(session);
         }
-        self.learn_other_names();
+        self.learn_other_names(ui.ctx());
         if let Some(probe) = &mut self.probe {
             probe.tick(ui.ctx());
         }

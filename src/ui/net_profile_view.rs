@@ -52,6 +52,38 @@ fn title(profile: &NetProfile) -> String {
     mask::names(&profile.title()).into_owned()
 }
 
+/// Con el modo presentación, apunta los nombres del proxy y de los perfiles
+/// (véase [`crate::mask`]).
+///
+/// Cambian según se teclea en sus ventanas, así que mientras no se sale de un
+/// campo de texto no se vuelven a apuntar: cada trozo («p», «po», «por»…) se
+/// quedaría como un nombre, y taparía las palabras de la interfaz. `writing` es
+/// el campo en el que se estaba la última vez.
+pub(super) fn learn_names(
+    ctx: &egui::Context,
+    settings: &Settings,
+    writing: &mut Option<egui::Id>,
+) {
+    let field = ctx.memory(|m| m.focused());
+    let field = field.filter(|_| ctx.text_edit_focused());
+    if field.is_some() && field == *writing {
+        return;
+    }
+    *writing = field;
+    let profiles = &settings.net_profiles;
+    let proxies = profiles.iter().map(|profile| &profile.proxy);
+    for proxy in proxies.chain([&settings.proxy]) {
+        mask::learn_name(mask::Kind::Host, &proxy.host);
+        mask::learn_name(mask::Kind::User, &proxy.username);
+        for name in proxy.exception_names() {
+            mask::learn_name(mask::Kind::Host, name);
+        }
+    }
+    for name in profiles.iter().flat_map(|profile| profile.detect.names()) {
+        mask::learn_name(mask::Kind::Host, &name);
+    }
+}
+
 /// El desplegable del perfil activo. Lo usan la ventana y ⚙ Ajustes →
 /// Conexiones.
 pub(in crate::ui) fn chooser_ui(ui: &mut egui::Ui, settings: &mut Settings, salt: &str) {
@@ -712,5 +744,52 @@ impl App {
         if open {
             self.open_net_profiles();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::host_combo::tests::Screen;
+    use crate::ui::settings_view::{ProxyVault, sections::proxy_fields};
+
+    /// Mientras se escribe no se apunta cada trozo, que taparía las palabras de
+    /// la interfaz; al salir del campo, el nombre entero.
+    #[test]
+    fn a_network_is_learned_whole_and_not_as_it_is_typed() {
+        const PLAIN: &str = "Se sale por aquí, con el zzproxy de siempre";
+        mask::presenting(|| {
+            let mut settings = Settings::default();
+            settings.proxy.kind = crate::proxy::ProxyKind::Http;
+            settings.proxy.username = "zzviejo".into();
+            let mut screen = Screen::new((settings, None), |(settings, writing), ui| {
+                learn_names(ui.ctx(), settings, writing);
+                let vault = ProxyVault {
+                    open: false,
+                    stored: false,
+                };
+                let (password, save) = (&mut String::new(), &mut None);
+                proxy_fields(ui, &mut settings.proxy, vault, password, save, "prueba");
+                for text in [PLAIN, "De zzviejo a portal.zz", "A contar.zz"] {
+                    ui.label(mask::message(text));
+                }
+            });
+            screen.click("por ejemplo: .interno, 10., 192.168.");
+            for piece in ["por", "tal.zz", ", con", "tar.zz"] {
+                screen.write(piece);
+                assert!(screen.sees(PLAIN), "{:?}", screen.texts());
+                // Lo que ya se sabía sigue tapado.
+                assert!(!screen.sees("zzviejo"), "{:?}", screen.texts());
+            }
+            // Al pasar a otro campo, también de texto.
+            screen.click("servidor del proxy");
+            assert!(!screen.sees("portal.zz") && !screen.sees("contar.zz"));
+            for piece in ["zzproxy", ".example.net"] {
+                screen.write(piece);
+                assert!(screen.sees(PLAIN), "{:?}", screen.texts());
+            }
+            assert_eq!(screen.state.0.proxy.exceptions, "portal.zz, contar.zz");
+            assert_eq!(screen.state.0.proxy.host, "zzproxy.example.net");
+        });
     }
 }
