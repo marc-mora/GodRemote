@@ -142,7 +142,8 @@ fn a_ready_version_can_be_installed_seen_or_skipped() {
     let mut screen = Screen::new(status(Phase::Ready));
     assert!(screen.sees("GodRemote 0.17.0"));
     assert!(screen.sees("Se instala al cerrar GodRemote."));
-    assert!(screen.sees("con tus pestañas"));
+    assert!(screen.sees("con tus pestañas, menos las de conexiones sin guardar"));
+    assert!(screen.sees("ficheros abiertos en el editor"));
     assert_eq!(
         screen.click("Actualizar y volver a abrir"),
         Some(Action::Reopen)

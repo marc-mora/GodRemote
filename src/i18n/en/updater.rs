@@ -78,8 +78,8 @@ pub(super) const T: super::Table = &[
         "macOS does not let GodRemote change itself where it is.",
     ),
     (
-        "Si la actualizas ahora, GodRemote se cierra y se vuelve a abrir con tus pestañas, menos las de conexiones que no estén guardadas.",
-        "If you update now, GodRemote closes and opens again with your tabs, except those of connections that are not saved.",
+        "Si la actualizas ahora, GodRemote se cierra y se vuelve a abrir con tus pestañas, menos las de conexiones sin guardar, contenedores, comparaciones y ficheros abiertos en el editor.",
+        "If you update now, GodRemote closes and opens again with your tabs, except those of unsaved connections, containers, comparisons and files open in the editor.",
     ),
     (
         "Hay otra ventana de GodRemote abierta. La versión nueva se instala al cerrar la última.",

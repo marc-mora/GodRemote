@@ -249,7 +249,8 @@ fn window_body(ui: &mut egui::Ui, status: &Status, blocked: bool, now: u64) -> O
     if installs {
         ui.weak(tr(
             "Si la actualizas ahora, GodRemote se cierra y se vuelve a abrir con tus pestañas, \
-             menos las de conexiones que no estén guardadas.",
+             menos las de conexiones sin guardar, contenedores, comparaciones y ficheros \
+             abiertos en el editor.",
         ));
     }
     problem_ui(ui, status, now);
