@@ -89,7 +89,7 @@ fn updates_part(ui: &mut egui::Ui, updates: Option<UpdateCheck>) {
         .add_enabled(!checking, egui::Button::new(tr("Buscar actualizaciones")))
         .on_hover_text(tr(
             "Pregunta ya a github.com cuál es la última versión publicada (sin esperar a \
-             las 24 h). No descarga ni instala nada",
+             las 24 h)",
         ))
         .clicked()
         && let Some(updates) = &updates

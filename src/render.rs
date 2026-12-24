@@ -8,6 +8,9 @@
 
 /// Variable de entorno para elegir el motor de dibujo a mano.
 pub const ENV: &str = "GODREMOTE_RENDER";
+/// Errores de los motores que ya se han probado (entre procesos, véase
+/// `main.rs`).
+pub const ERRORS_ENV: &str = "GODREMOTE_RENDER_ERRORES";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {

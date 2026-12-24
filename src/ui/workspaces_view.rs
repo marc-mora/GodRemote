@@ -295,6 +295,8 @@ impl App {
             }
             if self.workspaces.launched {
                 self.pending_restore = None;
+            } else if self.update.came_back() {
+                // Se viene de actualizar: las pestañas que había.
             } else if let Some(id) = self.settings.startup_workspace {
                 if self.workspaces.store.get(id).is_some() {
                     self.pending_restore = None;

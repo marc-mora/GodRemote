@@ -970,6 +970,11 @@ fn has_stdout() -> bool {
 // --- Ayuda y versión ---------------------------------------------------------
 
 /// La versión, como la enseña `--version`.
+///
+/// También la lee la versión anterior cuando se actualiza sola, para saber
+/// que ha bajado la buena y que funciona en ese equipo
+/// (`crate::updater::install`): si cambia cómo empieza, las que ya están
+/// instaladas no se podrán actualizar a esta.
 pub fn version() -> String {
     let edition = if crate::HAS_EMBEDDED_RDP {
         tr("Edición completa")

@@ -44,6 +44,7 @@ fn goto_label(source: Source) -> Option<&'static str> {
         Source::Watch(_) => mark!("Abrir los ficheros vigilados"),
         Source::Copy(_) => mark!("Abrir las copias programadas"),
         Source::Checks => mark!("Abrir el panel de estado"),
+        Source::Update => mark!("Ver la versión nueva"),
         // La orden en varios equipos ya tiene su ventana abierta, y la
         // difusión no está en ningún sitio al que ir.
         Source::Fleet | Source::Broadcast => return None,
@@ -61,6 +62,7 @@ fn stop_label(source: Source) -> &'static str {
         Source::Checks => mark!("Dejar de vigilar"),
         Source::Fleet => mark!("Interrumpir lo que quede"),
         Source::Broadcast => mark!("Apagar la difusión"),
+        Source::Update => mark!("Dejar de descargarla"),
         Source::Watch(_) => mark!("Pararlo"),
     }
 }
@@ -389,6 +391,7 @@ impl App {
                 }
             }
             Source::Broadcast => self.broadcast.enabled = false,
+            Source::Update => self.stop_update(),
             // Una mirada a un fichero vigilado dura un momento y no se
             // puede cortar: su fila no ofrece pararla.
             Source::Watch(_) => {}
@@ -412,6 +415,7 @@ impl App {
             Source::Watch(_) => self.open_watched(),
             Source::Copy(_) => self.open_copy_tasks(),
             Source::Checks => self.show_dashboard(),
+            Source::Update => self.show_update(),
             Source::Fleet | Source::Broadcast => {}
         }
     }
@@ -443,6 +447,7 @@ impl App {
         self.file_items(&mut items);
         self.scheduled_items(&mut items);
         self.command_items(&mut items);
+        self.update_items(&mut items);
         items
     }
 

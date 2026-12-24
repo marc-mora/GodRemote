@@ -313,6 +313,7 @@ impl Item {
             Item::Updates => &[
                 mark!("Actualizaciones"),
                 mark!("Avisar cuando haya una versión nueva"),
+                mark!("Descargarla e instalarla sola"),
                 mark!("Comprobar ahora"),
             ],
             Item::Links => &[
@@ -493,8 +494,8 @@ impl Item {
                  depurar crash report panic backtrace diagnose"
             }
             Item::Updates => {
-                "actualizar actualización versión nueva novedades github update new version \
-                 release check"
+                "actualizar actualización versión nueva novedades github descargar instalar \
+                 automática sola update new version release check download install auto"
             }
             Item::Links => {
                 "enlace url protocolo navegador una sola ventana línea de órdenes consola \

@@ -48,6 +48,7 @@ pub mod rdp_client;
 pub mod recents;
 pub mod remote_edit;
 pub mod render;
+pub mod running;
 pub mod serial;
 pub mod session_log;
 pub mod sftp;
@@ -72,6 +73,8 @@ pub mod tunnel_manager;
 pub mod tunnels;
 pub mod ui;
 pub mod update_check;
+#[cfg_attr(not(feature = "aviso-versiones"), path = "updater/none.rs")]
+pub mod updater;
 pub mod vault;
 pub mod views;
 pub mod vnc;

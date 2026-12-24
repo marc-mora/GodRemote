@@ -1,6 +1,7 @@
 //! Rutas de configuración de la aplicación.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Directorio de datos. Se puede forzar con la variable `GODREMOTE_HOME`.
 pub fn data_dir() -> PathBuf {
@@ -43,6 +44,33 @@ pub fn state_file() -> PathBuf {
 /// Última consulta de versiones publicadas (para el aviso de versión nueva).
 pub fn update_file() -> PathBuf {
     data_dir().join("version.json")
+}
+
+/// Versiones nuevas descargadas, y cómo va la actualización de cada copia de
+/// GodRemote (véase `crate::updater`).
+pub fn updates_dir() -> PathBuf {
+    data_dir().join("actualizaciones")
+}
+
+/// El ejecutable de GodRemote que está en marcha. Se mira una sola vez
+/// (`main` lo hace nada más empezar) y se recuerda: cuando GodRemote se
+/// actualiza, el fichero cambia con el programa abierto, y desde entonces
+/// `std::env::current_exe` da otra cosa (en Linux, la ruta acabada en
+/// « (deleted)»; en Windows, el nombre con el que se ha apartado).
+pub fn program() -> std::io::Result<PathBuf> {
+    static PROGRAM: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            let program = std::env::current_exe().ok()?;
+            // (En macOS puede llegar por un enlace. En Windows no se
+            // resuelve: `canonicalize` da rutas que pocos entienden.)
+            #[cfg(target_os = "macos")]
+            let program = program.canonicalize().unwrap_or(program);
+            Some(program)
+        })
+        .clone()
+        // (Sin guardar, el error de ahora: es lo que hay que contar.)
+        .map_or_else(std::env::current_exe, Ok)
 }
 
 /// Copias locales de los ficheros remotos que se están editando.

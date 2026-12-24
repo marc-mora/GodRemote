@@ -1340,6 +1340,11 @@ pub struct Settings {
     /// github.com al arrancar, como mucho una al día).
     #[serde(rename = "avisar_versiones")]
     pub check_updates: bool,
+    /// Descargar la versión nueva en cuanto se sepa de ella e instalarla al
+    /// cerrar GodRemote (véase [`crate::updater`]). Es de cada máquina: no se
+    /// sincroniza.
+    #[serde(rename = "instalar_versiones")]
+    pub install_updates: bool,
     /// Idioma de la interfaz (de fábrica, el del sistema).
     #[serde(rename = "idioma")]
     pub language: crate::i18n::Language,
@@ -1493,6 +1498,7 @@ impl Default for Settings {
             confirm_paste: true,
             confirm_close: true,
             check_updates: true,
+            install_updates: true,
             language: Default::default(),
             dashboard: Default::default(),
             agent: Default::default(),
@@ -1858,6 +1864,7 @@ mod tests {
             confirm_paste: false,
             confirm_close: false,
             check_updates: false,
+            install_updates: false,
             language: crate::i18n::Language::English,
             dashboard: crate::dashboard::DashboardSettings {
                 interval: 30,
