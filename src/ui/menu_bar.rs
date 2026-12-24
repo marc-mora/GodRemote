@@ -68,6 +68,7 @@ impl ActionInfo {
             Command::PreviousPrompt => keymap::Action::PreviousPrompt,
             Command::NextPrompt => keymap::Action::NextPrompt,
             Command::Browser => keymap::Action::Browser,
+            Command::Console => keymap::Action::Console,
             Command::Presentation => keymap::Action::Presentation,
             Command::Activity => keymap::Action::Activity,
             _ => return None,
@@ -77,13 +78,14 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 53] = [
+const COMMANDS: [Command; 54] = [
     Command::NewSession,
     Command::TempConnect,
     Command::NewFolder,
     Command::NewInventory,
     Command::RefreshInventories,
     Command::LocalTerminal,
+    Command::Console,
     Command::CloseTab,
     Command::ReopenTab,
     Command::NextTab,
@@ -304,6 +306,11 @@ fn command_info(command: Command) -> (&'static str, &'static str, &'static str) 
             keymap::Action::Browser.id(),
             "🌐",
             mark!("Navegador del equipo de este terminal"),
+        ),
+        Command::Console => (
+            keymap::Action::Console.id(),
+            "🗗",
+            mark!("Otra consola aquí"),
         ),
     }
 }
@@ -690,6 +697,7 @@ impl App {
             Command::XServer => self.settings.x_server.embedded,
             Command::RecordSnippet => self.connected_terminal(),
             Command::Containers => self.active_tab_has_containers(),
+            Command::Console => self.active_tab_offers_console(),
             Command::VaultPassword => self.vault.is_some(),
             Command::VaultCreate => {
                 self.vault.is_none() && !Vault::exists(&crate::paths::vault_file())
@@ -702,6 +710,12 @@ impl App {
     fn connected_terminal(&self) -> bool {
         self.active_terminal_view()
             .is_some_and(|t| t.is_connected())
+    }
+
+    /// La pestaña activa puede abrir otra consola por su conexión.
+    fn active_tab_offers_console(&self) -> bool {
+        let tab = self.tabs.get(self.active);
+        tab.is_some_and(super::tab_strip::offers_console)
     }
 
     /// Se está grabando un snippet en el terminal activo.
@@ -737,6 +751,12 @@ impl App {
         if self.active_tab_has_browser() {
             add(Command::Browser, tr("todo su tráfico por el servidor"));
         }
+        if self.active_tab_offers_console() {
+            add(
+                Command::Console,
+                &keymap::current().label(keymap::Action::Console),
+            );
+        }
         add(Command::RecordingsFolder, "asciicast, .cast");
         if self.vault.is_some() {
             add(Command::VaultPassword, "");
@@ -764,6 +784,7 @@ impl App {
                 }
             }
             Command::Browser => self.open_browser_for_active_tab(),
+            Command::Console => self.open_console_from_tab(self.active),
             Command::LocalContainers => self.open_local_containers(),
             Command::Containers => self.open_containers_for_active_tab(),
             Command::RecordingsFolder => {

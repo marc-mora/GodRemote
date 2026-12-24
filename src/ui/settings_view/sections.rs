@@ -5,8 +5,8 @@ use super::{ProxyVault, SettingsRequest};
 use crate::highlight::{Highlight, HlColor, MAX_RULES, Rule};
 use crate::i18n::tr;
 use crate::theme::{Rgb, Settings};
-use crate::trf;
 use crate::ui::number::Number;
+use crate::{mark, trf};
 
 /// Los campos de un proxy de salida: tipo, servidor, puerto, usuario,
 /// contraseña (que va al baúl) y excepciones. Los usan el proxy general de
@@ -272,13 +272,31 @@ pub(super) fn x_server_section(
     ));
 }
 
-/// Palabras resaltadas y enlaces del terminal.
-pub(super) fn highlight_section(ui: &mut egui::Ui, highlight: &mut Highlight) {
+/// La casilla de cómo se abren los enlaces.
+pub(super) const LINK_CLICK: &str = if cfg!(target_os = "macos") {
+    mark!("Abrir los enlaces con un clic (si no, con Cmd+clic)")
+} else {
+    mark!("Abrir los enlaces con un clic (si no, con Ctrl+clic)")
+};
+
+/// Palabras resaltadas y enlaces del terminal. `link_click`: abrirlos con un
+/// clic.
+pub(super) fn highlight_section(
+    ui: &mut egui::Ui,
+    highlight: &mut Highlight,
+    link_click: &mut bool,
+) {
     ui.strong(tr("Terminal: enlaces y palabras resaltadas"));
-    ui.checkbox(
-        &mut highlight.links,
-        tr("Reconocer las direcciones web (se abren con Ctrl+clic o con el botón derecho)"),
-    );
+    ui.checkbox(&mut highlight.links, tr("Reconocer las direcciones web"))
+        .on_hover_text(tr("También se abren y se copian con el botón derecho"));
+    ui.add_enabled(
+        highlight.links,
+        egui::Checkbox::new(link_click, tr(LINK_CLICK)),
+    )
+    .on_hover_text(tr(
+        "El doble clic elige la palabra y arrastrar selecciona, también desde un enlace. Si la \
+         aplicación del servidor usa el ratón, los enlaces se abren con Mayús + clic",
+    ));
     ui.checkbox(
         &mut highlight.enabled,
         tr("Resaltar estas palabras con su color"),

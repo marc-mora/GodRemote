@@ -467,7 +467,9 @@ impl SettingsWindow {
             Item::Images => {
                 super::term_integration_view::images_section(ui, &mut settings.term_images);
             }
-            Item::Highlight => sections::highlight_section(ui, &mut settings.highlight),
+            Item::Highlight => {
+                sections::highlight_section(ui, &mut settings.highlight, &mut settings.link_click);
+            }
             Item::Keyboard => {
                 self.keymap.ui(ui, settings);
                 super::option_key_view::option_key_ui(ui, settings);

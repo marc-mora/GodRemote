@@ -10,6 +10,7 @@ pub mod cast_view;
 mod changed_key_view;
 pub(crate) mod chrome;
 mod connect_all_view;
+mod console_view;
 mod containers_view;
 pub mod copy_tasks_view;
 mod crash_view;
@@ -34,6 +35,7 @@ pub mod keepass_view;
 mod keymap_view;
 pub mod keys_view;
 mod launch_view;
+mod links_view;
 pub mod macros_view;
 pub mod main_window;
 mod menu_bar;
@@ -177,6 +179,8 @@ struct PendingClose {
 enum TabAction {
     Rename(usize),
     Duplicate(usize),
+    /// Abrir otra consola por su misma conexión (véase `console_view`).
+    Console(usize),
     MoveFirst(usize),
     MoveLast(usize),
     Close(usize),
@@ -544,6 +548,8 @@ pub struct App {
     inventory: inventory_view::InventoryUi,
     /// Ventanas de contenedores y las pestañas abiertas dentro de ellos.
     containers: containers_view::ContainersUi,
+    /// Las consolas que comparten conexión (véase `console_view`).
+    families: console_view::Families,
     /// Espacios de trabajo: conjuntos de pestañas con nombre.
     workspaces: workspaces_view::WorkspacesUi,
     /// Diagnósticos de conexión abiertos.
@@ -692,6 +698,7 @@ impl App {
             theme.apply(&cc.egui_ctx);
         }
         crate::highlight::set(&settings.highlight);
+        crate::terminal::set_link_click(settings.link_click);
         crate::terminal::set_paste_guard(settings.confirm_paste);
         crate::terminal::set_integration(&settings.term_integration);
         crate::terminal::set_images(settings.term_images);
@@ -843,6 +850,7 @@ impl App {
             greeting: greeting_view::GreetingView::new(crate::paths::greeting_file()),
             inventory: inventory_view::InventoryUi::new(),
             containers: Default::default(),
+            families: Default::default(),
             workspaces: workspaces_view::WorkspacesUi::load(),
             diagnostics: Default::default(),
             main_window: main_window::MainWindow::open(cc),
@@ -995,8 +1003,16 @@ impl App {
     /// Crea el terminal de una sesión según su protocolo.
     fn new_terminal(&self, session: &Session) -> Result<TerminalView, String> {
         let algorithms = Notes::default();
-        let mut view = TerminalView::new(self.terminal_backend(session, &algorithms)?);
+        let backend = self.terminal_backend(session, &algorithms)?;
+        let mut view = self.terminal_view(session, backend);
         view.algorithms = algorithms;
+        Ok(view)
+    }
+
+    /// El terminal de una sesión sobre una conexión: con su fondo, sus
+    /// órdenes al conectar y su registro.
+    fn terminal_view(&self, session: &Session, backend: TermBackend) -> TerminalView {
+        let mut view = TerminalView::new(backend);
         view.set_backdrop(session.backdrop.as_ref());
         // Órdenes al conectar: solo por SSH (en Telnet o serie se
         // escribirían en la pregunta del usuario o de la contraseña).
@@ -1004,7 +1020,7 @@ impl App {
             view.set_on_connect(on_connect_bytes(session));
         }
         view.log = self.automatic_log(&session.display_name(), &session.target());
-        Ok(view)
+        view
     }
 
     /// Abre la conexión de un terminal según el protocolo de la sesión. En
@@ -1050,6 +1066,7 @@ impl App {
         if let Some(TabKind::Terminal(term)) = self.tabs.get(index).map(|t| &t.kind) {
             term.tmux.resume(&mut session);
         }
+        self.share_tunnels(index, &mut session);
         let algorithms = Notes::default();
         let backend = self.terminal_backend(&session, &algorithms)?;
         if let Some(TabKind::Terminal(term)) = self.tabs.get_mut(index).map(|t| &mut t.kind) {
@@ -1839,6 +1856,7 @@ impl App {
         self.applied_theme = None;
         self.sync_theme(ctx);
         crate::highlight::set(&self.settings.highlight);
+        crate::terminal::set_link_click(self.settings.link_click);
         crate::terminal::set_paste_guard(self.settings.confirm_paste);
         crate::terminal::set_integration(&self.settings.term_integration);
         crate::terminal::set_images(self.settings.term_images);
@@ -2544,6 +2562,7 @@ impl App {
                                 self.tab_drag = Some(tab.id);
                             }
                             let mut detach_chosen = false;
+                            let mut console_chosen = false;
                             resp.context_menu(|ui| {
                                 // (Sin contar las sueltas, que no están en la
                                 // barra.)
@@ -2559,6 +2578,9 @@ impl App {
                                 item(ui, tr("✏ Renombrar…"), TabAction::Rename(i));
                                 if tab_strip::offers_duplicate(tab) {
                                     item(ui, tr("Duplicar"), TabAction::Duplicate(i));
+                                }
+                                if tab_strip::offers_console(tab) {
+                                    console_chosen = crate::terminal::another::menu_entry(ui);
                                 }
                                 if tab_strip::offers_stop_follow(tab) {
                                     item(ui, tr("Dejar de seguir"), TabAction::StopFollow(i));
@@ -2595,6 +2617,9 @@ impl App {
                             });
                             if detach_chosen {
                                 action = Some(TabAction::Detach(i));
+                            }
+                            if console_chosen {
+                                action = Some(TabAction::Console(i));
                             }
                             if resp.middle_clicked()
                                 || chrome::close_button(ui)
@@ -2740,6 +2765,7 @@ impl App {
                     ) => {}
                 }
             }
+            TabAction::Console(i) => self.open_console_from_tab(i),
             TabAction::MoveFirst(i) => self.move_tab(i, 0),
             TabAction::MoveLast(i) => self.move_tab(i, self.tabs.len().saturating_sub(1)),
             TabAction::Close(i) => self.request_close(&[i]),
@@ -3140,6 +3166,7 @@ impl App {
             | Command::LocalContainers
             | Command::Containers
             | Command::Browser
+            | Command::Console
             | Command::RecordingsFolder
             | Command::VaultPassword
             | Command::VaultCreate => self.run_bar_command(command),
@@ -3644,6 +3671,13 @@ impl App {
             .filter(|t| matches!(t.kind, TabKind::Terminal(_)) && self.broadcast.includes(t.id))
             .count();
         let accent = ui.visuals().selection.bg_fill;
+        // El activo acaba de pedir el teclado (una pestaña recién abierta):
+        // quien lo tenga todavía no vuelve a ser el activo. Si no, un diálogo
+        // que saliera en ese instante lo dejaría así.
+        let handing_over = matches!(
+            self.tabs.get(self.active).map(|t| &t.kind),
+            Some(TabKind::Terminal(term)) if term.awaits_focus()
+        );
         let mut mirrored: Option<(u64, Vec<TermInput>)> = None;
         let mut focused = None;
         let mut maximize = None;
@@ -3752,7 +3786,7 @@ impl App {
                     if let Some(inputs) = term.mirror.take().filter(|i| !i.is_empty()) {
                         mirrored = Some((tab_id, inputs));
                     }
-                    if term.has_focus && !is_active {
+                    if term.has_focus && !is_active && !handing_over {
                         focused = Some(index);
                     }
                     // Marco: el de aviso si se escribe para varios; si no,
@@ -4504,16 +4538,6 @@ impl App {
                             &target,
                         );
                     }
-                }
-                // «📂 Abrir SFTP» del menú del terminal: como el botón.
-                if term.take_sftp_request()
-                    && let Some(s) = &tab.session
-                {
-                    open_sftp = Some((s.clone(), term.ssh.clone()));
-                }
-                // Y «🌐 Navegador», igual.
-                if term.take_browser_request() {
-                    browser = Some(browser_view::BrowserRequest::Open);
                 }
                 mirrored = term.mirror.take().unwrap_or_default();
                 if sending {
@@ -5753,6 +5777,7 @@ impl eframe::App for App {
         }
         self.poll_tunnels(ui.ctx(), &mut secrets);
         self.poll_browsers(ui.ctx(), &mut secrets);
+        self.serve_terminals(ui.ctx());
         if let Some(run) = self.fleet_window.as_mut().and_then(|w| w.run.as_mut()) {
             run.poll();
             secrets.append(&mut run.secrets_to_save);
@@ -5953,6 +5978,7 @@ impl eframe::App for App {
             if changed {
                 self.settings.highlight.sanitize();
                 crate::highlight::set(&self.settings.highlight);
+                crate::terminal::set_link_click(self.settings.link_click);
                 crate::terminal::set_paste_guard(self.settings.confirm_paste);
                 crate::terminal::set_integration(&self.settings.term_integration);
                 crate::terminal::set_images(self.settings.term_images);

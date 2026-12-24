@@ -1676,20 +1676,20 @@ async fn run_terminal(
     mut size: (u16, u16),
     emit: Arc<dyn Fn(TermEvent) + Send + Sync>,
 ) -> Result<()> {
-    let opened = match shared.filter(|handle| !handle.is_closed()) {
-        Some(handle) => match handle.channel_open_session().await {
-            Ok(channel) => Some((handle, channel)),
-            Err(_) => None,
-        },
-        None => None,
+    let status = {
+        let emit = emit.clone();
+        move |text: String| emit(TermEvent::Status(text))
     };
+    let mut opened = None;
+    if let Some(handle) = shared.filter(|handle| !handle.is_closed()) {
+        match crate::console::join(crate::console::Link::Open(handle)).await {
+            Ok(joined) => opened = Some(joined),
+            Err(reason) => status(tr(reason).into()),
+        }
+    }
     let (handle, channel) = match opened {
         Some(opened) => opened,
         None => {
-            let status = {
-                let emit = emit.clone();
-                move |text: String| emit(TermEvent::Status(text))
-            };
             let connecting = crate::ssh::connect_endpoint(endpoint, prompter, &status);
             let Some(connected) = while_open(&mut cmd_rx, &mut size, connecting).await else {
                 return Ok(());
@@ -1708,7 +1708,11 @@ async fn run_terminal(
     while let Ok(cmd) = cmd_rx.try_recv() {
         match cmd {
             TermCmd::Resize { cols: c, rows: r } => (cols, rows) = (c, r),
-            TermCmd::Close => return Ok(()),
+            TermCmd::Close => {
+                // (La conexión puede seguir, con otras pestañas.)
+                let _ = channel.close().await;
+                return Ok(());
+            }
             TermCmd::Input(_) => {}
         }
     }
@@ -1717,7 +1721,9 @@ async fn run_terminal(
         .await?;
     channel.exec(true, line.as_bytes()).await?;
     // (Sin la conexión: así ni la barra de información ni SFTP se abren
-    // sobre ella, que son del equipo y no del contenedor.)
+    // sobre ella, que son del equipo y no del contenedor. «Otra consola
+    // aquí» sí va por ella, y es otra shell en el mismo contenedor.)
+    emit(TermEvent::Carrier(Arc::downgrade(&handle)));
     emit(TermEvent::Connected(None));
 
     let mut exit_status = None;

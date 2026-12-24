@@ -483,11 +483,19 @@ impl App {
             }
         }
         let before = self.term_tools.players.len();
-        self.term_tools
-            .players
-            .retain_mut(|player| player.show(ctx));
+        let mut links = vec![];
+        self.term_tools.players.retain_mut(|player| {
+            let open = player.show(ctx);
+            links.append(&mut player.take_links());
+            open
+        });
         if self.term_tools.players.len() != before {
             self.focus_active_terminal();
+        }
+        // De una grabación ya no hay ningún servidor detrás: sus enlaces se
+        // abren siempre con el navegador del sistema.
+        for url in links {
+            self.open_with_system(&url);
         }
         if std::mem::take(&mut self.term_tools.open_history) {
             self.open_history_window();

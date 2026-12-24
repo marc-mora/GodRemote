@@ -85,9 +85,9 @@ pub(super) const T: super::Table = &[
     // --- src/ui/keymap_view.rs ---
     (
         "Desactivados, esas combinaciones llegan al terminal o al escritorio remoto. Los atajos \
-         del terminal (buscar, indicadores, copiar y pegar) no dependen de esto",
+         del terminal (buscar, indicadores, copiar y pegar, otra consola) no dependen de esto",
         "When off, those combinations go to the terminal or the remote desktop. The terminal's \
-         shortcuts (search, prompts, copy and paste) do not depend on this",
+         shortcuts (search, prompts, copy and paste, another console) do not depend on this",
     ),
     ("Atajos de teclado", "Keyboard shortcuts"),
     (

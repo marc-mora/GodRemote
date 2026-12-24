@@ -1160,10 +1160,6 @@ pub(super) const T: super::Table = &[
     ("Pegar", "Paste"),
     ("Cancelar", "Cancel"),
     ("Intro pega · Esc cancela", "Enter pastes · Esc cancels"),
-    (
-        "{url}\nCtrl+clic para abrirlo",
-        "{url}\nCtrl+click to open it",
-    ),
     ("🔗 Abrir enlace", "🔗 Open link"),
     ("Copiar enlace", "Copy link"),
     ("Copiar", "Copy"),

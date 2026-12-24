@@ -92,6 +92,13 @@ pub(super) fn offers_duplicate(tab: &Tab) -> bool {
     )
 }
 
+/// La pestaña es un terminal conectado por SSH: su menú ofrece también abrir
+/// otra consola por esa misma conexión (véase `console_view`). Al revés que
+/// «Duplicar», que abre una aparte.
+pub(super) fn offers_console(tab: &Tab) -> bool {
+    matches!(&tab.kind, TabKind::Terminal(term) if term.offers_console())
+}
+
 /// La pestaña es un fichero que se está siguiendo: su menú ofrece dejar de
 /// seguirlo sin cerrarla (lo recibido se queda a la vista).
 pub(super) fn offers_stop_follow(tab: &Tab) -> bool {

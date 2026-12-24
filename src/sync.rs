@@ -1563,7 +1563,7 @@ fn field_label(field: &str) -> &str {
 
 /// Los ajustes que se sincronizan, como se le nombran al usuario (su clave
 /// de `settings.json` sin guiones bajos), para poder traducirlos.
-const SETTING_LABELS: [&str; 31] = [
+const SETTING_LABELS: [&str; 32] = [
     mark!("tema"),
     mark!("tema automatico"),
     mark!("tema claro"),
@@ -1576,6 +1576,7 @@ const SETTING_LABELS: [&str; 31] = [
     mark!("avisar actividad"),
     mark!("avisos sistema"),
     mark!("resaltado"),
+    mark!("enlaces con un clic"),
     mark!("bloqueo baul"),
     mark!("atajos"),
     mark!("confirmar pegado"),

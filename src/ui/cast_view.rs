@@ -84,6 +84,12 @@ impl PlayerWindow {
         &self.path
     }
 
+    /// Los enlaces que se han pulsado en la grabación.
+    pub fn take_links(&mut self) -> Vec<String> {
+        let requests = self.view.take_link_requests();
+        requests.into_iter().map(|request| request.url).collect()
+    }
+
     fn seek(&mut self, position: f64) {
         self.reset |= self.player.seek(position);
     }

@@ -42,6 +42,7 @@ impl App {
         self.serve_follow_requests();
         self.serve_compare_requests();
         self.serve_watch_requests();
+        self.serve_console_requests();
     }
 
     /// Guarda los marcadores que haya cambiado alguna pestaña.

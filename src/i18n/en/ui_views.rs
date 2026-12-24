@@ -171,10 +171,6 @@ pub(super) const T: super::Table = &[
         "Terminal: links and highlighted words",
     ),
     (
-        "Reconocer las direcciones web (se abren con Ctrl+clic o con el botón derecho)",
-        "Recognize web addresses (they open with Ctrl+click or with the right button)",
-    ),
-    (
         "Resaltar estas palabras con su color",
         "Highlight these words in their color",
     ),

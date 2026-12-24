@@ -31,6 +31,8 @@ struct ShellSpec {
     argv: Vec<String>,
     sudo: bool,
     title: String,
+    /// Es su registro y no una shell.
+    logs: bool,
 }
 
 /// Las ventanas de contenedores abiertas y las pestañas que salieron de
@@ -53,7 +55,13 @@ impl ContainersUi {
 /// Lo que la ventana pide a la aplicación.
 enum Request {
     /// Abrir una pestaña con esta orden.
-    Open { argv: Vec<String>, title: String },
+    Open {
+        argv: Vec<String>,
+        title: String,
+        logs: bool,
+    },
+    /// Abrir en un navegador un puerto que publica un contenedor.
+    Link(String),
     /// Guardar en la ficha del equipo la opción de sudo.
     SaveSudo(bool),
 }
@@ -320,8 +328,9 @@ impl ContainersWindow {
                     format!("{name} @ {}", self.host_name)
                 };
                 self.message = Some((trf!("Abierta la pestaña «{titulo}»", titulo = title), false));
-                requests.push(Request::Open { argv, title });
+                requests.push(Request::Open { argv, title, logs });
             }
+            Some(Chosen::Link(url)) => requests.push(Request::Link(url)),
             Some(Chosen::Ask(pending)) => {
                 self.confirm = Some(pending);
                 self.confirm_focused = false;
@@ -405,6 +414,7 @@ enum Chosen {
         name: String,
         logs: bool,
     },
+    Link(String),
     Ask(Pending),
     Scope(KubeScope),
 }
@@ -458,6 +468,32 @@ fn cell(ui: &mut egui::Ui, text: &str, max: usize, strong: bool) -> egui::Respon
     } else {
         response
     }
+}
+
+/// Los puertos de un contenedor. Los que publica en su equipo, si está en
+/// marcha, se pueden pulsar.
+fn ports_cell(ui: &mut egui::Ui, container: &Container, chosen: &mut Option<Chosen>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let mut room = 56;
+        for port in container.ports.split(", ") {
+            let width = port.chars().count();
+            if width > room {
+                ui.label("…").on_hover_text(&container.ports);
+                break;
+            }
+            room -= width;
+            let url = crate::links::published(port).filter(|_| container.state.is_running());
+            let Some(url) = url else {
+                ui.add(egui::Label::new(port).extend());
+                continue;
+            };
+            let link = ui.add(egui::Link::new(port));
+            if link.on_hover_text(&*crate::mask::names(&url)).clicked() {
+                *chosen = Some(Chosen::Link(url));
+            }
+        }
+    });
 }
 
 /// Los dos botones de abrir: shell y registro.
@@ -586,7 +622,7 @@ fn container_row(
     cell(ui, &container.image, 48, false);
     ui.colored_label(state_color(ui, &container.state), container.state.label())
         .on_hover_text(&container.status);
-    cell(ui, &container.ports, 56, false);
+    ports_cell(ui, container, chosen);
     ui.label(
         container
             .created
@@ -921,19 +957,24 @@ impl App {
         let mut windows = std::mem::take(&mut self.containers.windows);
         let mut secrets = vec![];
         let mut opens = vec![];
+        let mut links = vec![];
         for window in &mut windows {
             secrets.append(&mut window.poll());
             for request in window.show(ctx) {
                 match request {
-                    Request::Open { argv, title } => opens.push((
+                    Request::Open { argv, title, logs } => opens.push((
                         ShellSpec {
                             host: window.session.clone(),
                             argv,
                             sudo: window.query.sudo,
                             title,
+                            logs,
                         },
                         window.handle.clone(),
                     )),
+                    Request::Link(url) => {
+                        links.push((window.session.clone(), window.handle.clone(), url));
+                    }
                     Request::SaveSudo(on) => {
                         if let Some(session) = &mut window.session {
                             session.containers_sudo = on;
@@ -956,6 +997,9 @@ impl App {
         self.store_secrets(secrets);
         for (spec, handle) in opens {
             self.open_container_tab(spec, handle);
+        }
+        for (session, handle, url) in links {
+            self.open_host_port(session, handle, url);
         }
         let open: HashSet<u64> = self.tabs.iter().map(|t| t.id).collect();
         self.containers.shells.retain(|id, _| open.contains(id));
@@ -1043,6 +1087,9 @@ impl App {
                 if let Some(host) = &spec.host {
                     view.set_backdrop(host.backdrop.as_ref());
                 }
+                if !spec.logs {
+                    view.set_container_shell();
+                }
                 let target = spec.host.as_ref().map(Session::target).unwrap_or_default();
                 view.log = self.automatic_log(&spec.title, &target);
                 self.push_tab(
@@ -1091,5 +1138,88 @@ impl App {
         let shared = self.live_container_handle(spec.host.as_ref());
         self.open_container_tab(spec, shared);
         true
+    }
+
+    /// «Otra consola aquí» en la shell de un contenedor: otra en el mismo,
+    /// por la conexión de esa pestaña aunque su ventana ya no esté.
+    pub(super) fn open_container_console(&mut self, tab: u64, handle: SshHandle) {
+        if let Some(spec) = self.containers.shells.get(&tab).cloned() {
+            self.open_container_tab(spec, Some(handle));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pinta la celda de los puertos y pulsa en `text`, si está. Devuelve la
+    /// dirección que se ha pedido abrir.
+    fn press(ports: &str, state: RunState, text: &str) -> Option<String> {
+        let container = Container {
+            engine: containers::Engine::Docker,
+            id: None,
+            name: "web".into(),
+            image: "nginx".into(),
+            state,
+            status: String::new(),
+            ports: ports.into(),
+            created: None,
+            running_for: String::new(),
+        };
+        let ctx = egui::Context::default();
+        let mut chosen = None;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| ports_cell(ui, &container, &mut chosen));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == text => {
+                        Some(shape.galley.rect.translate(shape.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+        };
+        let pos = frame(vec![]).unwrap_or_else(|| panic!("no se ve {text:?}"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        match chosen {
+            Some(Chosen::Link(url)) => Some(url),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_published_port_opens_in_the_browser() {
+        const PORTS: &str = "0.0.0.0:8080->80/tcp, [::]:8443->443/tcp, 9000/tcp";
+        let click = |text| press(PORTS, RunState::Running, text);
+        assert_eq!(
+            click("0.0.0.0:8080->80/tcp").as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(
+            click("[::]:8443->443/tcp").as_deref(),
+            Some("https://localhost:8443")
+        );
+        // Lo que no se publica en el equipo no lleva a ningún sitio; y con
+        // el contenedor parado, nada.
+        assert_eq!(click("9000/tcp"), None);
+        assert_eq!(press(PORTS, RunState::Exited, "0.0.0.0:8080->80/tcp"), None);
+        // Una lista larga se corta.
+        let many = ["0.0.0.0:8080->80/tcp"; 5].join(", ");
+        assert_eq!(press(&many, RunState::Running, "…"), None);
     }
 }

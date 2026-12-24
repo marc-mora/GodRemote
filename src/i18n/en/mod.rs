@@ -13,6 +13,7 @@ mod browser;
 mod changed_key;
 mod checks;
 mod connect_all;
+mod console;
 mod containers;
 mod credentials;
 mod detach;
@@ -23,6 +24,7 @@ mod hosts_bulk;
 mod images;
 mod inventory;
 mod launch;
+mod links;
 mod menu_editor;
 mod net_profiles;
 mod notes;
@@ -83,6 +85,7 @@ pub(super) fn tables() -> &'static [Table] {
         changed_key::T,
         checks::T,
         connect_all::T,
+        console::T,
         containers::T,
         credentials::T,
         detach::T,
@@ -93,6 +96,7 @@ pub(super) fn tables() -> &'static [Table] {
         images::T,
         inventory::T,
         launch::T,
+        links::T,
         menu_editor::T,
         net_profiles::T,
         old_algorithms::T,

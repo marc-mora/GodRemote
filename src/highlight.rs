@@ -130,7 +130,7 @@ pub struct Highlight {
     /// Pintar las palabras de las reglas.
     #[serde(rename = "activo")]
     pub enabled: bool,
-    /// Reconocer las direcciones web para abrirlas con Ctrl+clic.
+    /// Reconocer las direcciones web, para abrirlas con el ratón.
     #[serde(rename = "enlaces")]
     pub links: bool,
     #[serde(rename = "reglas")]
@@ -313,6 +313,15 @@ fn starts_with_ignore_case(line: &[char], prefix: &str) -> bool {
         .all(|p| chars.next().is_some_and(|c| c.to_ascii_lowercase() == p))
 }
 
+/// Empieza por una dirección IPv6 entre corchetes (`[::1]:3000/…`).
+fn starts_with_ipv6(text: &[char]) -> bool {
+    let Some(('[', rest)) = text.split_first() else {
+        return false;
+    };
+    let ip: String = rest.iter().take_while(|c| **c != ']').collect();
+    rest.len() > ip.len() && ip.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
 /// Direcciones web que aparecen en `line`: su posición (en caracteres) y la
 /// dirección completa, lista para abrir. Solo http, https y ftp.
 pub fn find_links(line: &[char]) -> Vec<(Range<usize>, String)> {
@@ -353,7 +362,8 @@ pub fn find_links(line: &[char]) -> Vec<(Range<usize>, String)> {
             }
         }
         let body = i + prefix.len();
-        let has_host = end > body && line[body].is_alphanumeric();
+        let has_host =
+            end > body && (line[body].is_alphanumeric() || starts_with_ipv6(&line[body..end]));
         // «www.» a secas necesita al menos otro punto (www.ejemplo.com).
         let plausible = has_host
             && (*prefix != "www."
@@ -435,6 +445,15 @@ mod tests {
             ["https://www.ejemplo.com/x"]
         );
         assert_eq!(links("HTTPS://EJEMPLO.COM"), ["HTTPS://EJEMPLO.COM"]);
+        // El equipo puede ser una dirección IPv6, entre corchetes.
+        assert_eq!(
+            links("Serving on http://[::1]:3000/ and (http://[fe80::1]:80), http://[::]:8000."),
+            [
+                "http://[::1]:3000/",
+                "http://[fe80::1]:80",
+                "http://[::]:8000"
+            ]
+        );
         // Las posiciones son las del texto original.
         let found = find_links(&chars("→ http://a.b/c│"));
         assert_eq!(found[0].0, 2..14);
@@ -447,6 +466,7 @@ mod tests {
         assert!(links("www. www.sinpunto xhttp://a.b awww.a.b").is_empty());
         assert!(links("file:///etc/passwd javascript:alert(1) ssh://a.b").is_empty());
         assert!(links("https://-opcion").is_empty());
+        assert!(links("http://[ http://[] http://[::1 http://[web]/ http://[::1").is_empty());
     }
 
     #[test]

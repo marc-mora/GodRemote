@@ -129,6 +129,10 @@ name = "old_algorithms"
 path = "../tests/old_algorithms.rs"
 
 [[test]]
+name = "console"
+path = "../tests/console.rs"
+
+[[test]]
 name = "terminal_root"
 path = "../tests/terminal_root.rs"
 

@@ -53,7 +53,7 @@ impl FileRef {
 
 impl SftpView {
     /// El fichero `name` de la carpeta que ve ese panel.
-    fn file_ref(&self, place: Place, name: &str) -> Option<FileRef> {
+    pub(super) fn file_ref(&self, place: Place, name: &str) -> Option<FileRef> {
         match place {
             Place::Local => Some(FileRef::Local(self.local_path.join(name))),
             Place::Right => Some(FileRef::Tab(join_remote(&self.remote.path, name))),

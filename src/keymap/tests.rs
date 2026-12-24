@@ -43,6 +43,7 @@ fn factory_shortcuts_are_the_ones_of_before() {
         ("Ctrl+Insert", Action::Copy),
         ("Ctrl+Shift+V", Action::Paste),
         ("Shift+Insert", Action::Paste),
+        ("Ctrl+Shift+N", Action::Console),
     ] {
         assert_eq!(keymap.action(&s(text)), Some(action), "{text}");
     }
@@ -264,6 +265,19 @@ fn snippets_cannot_take_assigned_shortcuts() {
     let e = keymap.reserved(&s("Ctrl+W")).unwrap();
     assert!(e.contains("cerrar la pestaña"), "{e}");
     assert_eq!(keymap.reserved(&s("Ctrl+Shift+W")), None);
+}
+
+/// Una acción nueva no le quita su combinación a la que el usuario ya
+/// hubiera elegido con ella.
+#[test]
+fn a_new_factory_shortcut_respects_the_chosen_ones() {
+    for action in Action::ALL.into_iter().filter(|a| *a != Action::Console) {
+        let mut settings = KeyboardSettings::default();
+        settings.set(action, vec![s("Ctrl+Shift+N")]);
+        let keymap = Keymap::new(&settings);
+        assert_eq!(keymap.action(&s("Ctrl+Shift+N")), Some(action));
+        assert_eq!(keymap.first(Action::Console), "", "{action:?}");
+    }
 }
 
 #[test]
