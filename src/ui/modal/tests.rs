@@ -253,3 +253,60 @@ fn nothing_behind_takes_the_keyboard() {
     w.write("2");
     assert_eq!(w.value("clave"), "clave12");
 }
+
+// --- Lo que no es una pregunta y mira las teclas -----------------------------
+
+/// Pulsa `key` en una ventana que no es una pregunta (`show`, que la pinta), con
+/// una pregunta encima o sin ella, y da lo que contesta.
+pub(in crate::ui) fn press<T>(key: Key, question: bool, mut show: impl FnMut(&Context) -> T) -> T {
+    let ctx = Context::default();
+    let mut frame = |events: Vec<Event>| {
+        let input = egui::RawInput {
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut answer = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            answer = Some(show(ui.ctx()));
+            if question {
+                let modal = egui::Modal::new(Id::unique("question"));
+                modal.show(ui.ctx(), |ui| ui.label("¿Seguir?"));
+            }
+        });
+        output.textures_delta.clear();
+        answer.unwrap()
+    };
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    frame(vec![Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }])
+}
+
+/// La ficha de una carpeta se guarda con el Intro que no sea de ningún campo:
+/// tampoco lo es el de la pregunta que tenga encima.
+#[test]
+fn enter_on_a_question_does_not_save_the_folder_behind() {
+    use crate::model::{Node, Tree};
+    use crate::ui::folder_editor::{FolderEditor, FolderResult};
+    let saves = |question| {
+        let mut tree = Tree::default();
+        let id = tree.add_folder(None, "Clientes");
+        let Some(Node::Folder(folder)) = tree.find(id) else {
+            panic!("no es una carpeta");
+        };
+        let mut editor = FolderEditor::edit(folder, None);
+        let result = press(Key::Enter, question, |ctx| {
+            editor.show(ctx, &mut tree, &mut None)
+        });
+        matches!(result, FolderResult::Saved(_))
+    };
+    assert!(saves(false));
+    assert!(!saves(true));
+}

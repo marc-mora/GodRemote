@@ -336,11 +336,12 @@ impl Picker {
         let mut result = Picked::Open;
         let mut open = true;
         let mut retry = None;
+        let id = egui::Id::unique("keepass_picker");
         egui::Window::new(trf!(
             "Entradas de «{base}»",
             base = mask::names(&reference.file_name())
         ))
-        .id(egui::Id::unique("keepass_picker"))
+        .id(id)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -449,7 +450,9 @@ impl Picker {
         if let Some((master, save)) = retry {
             self.state = PickerState::Opening(open_in_background(reference, master, save, ctx));
         }
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // (Con una pregunta encima, Escape es para ella.)
+        let ours = !super::modal::another(ctx, id);
+        if !open || ours && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             return Picked::Closed;
         }
         result
@@ -703,6 +706,28 @@ impl KeePassField {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::modal::tests::press;
+
+    /// La contraseña maestra a medio escribir no se pierde al cancelar la
+    /// pregunta de otra conexión.
+    #[test]
+    fn escape_is_for_the_question_on_top() {
+        let closes = |question| {
+            let mut picker = Picker {
+                master: "a medias".into(),
+                save: false,
+                focus: true,
+                filter: String::new(),
+                state: PickerState::Locked(None),
+            };
+            let picked = press(egui::Key::Escape, question, |ctx| {
+                picker.show(ctx, &KeePassRef::default(), false)
+            });
+            matches!(picked, Picked::Closed)
+        };
+        assert!(closes(false));
+        assert!(!closes(true));
+    }
 
     #[test]
     fn the_reference_is_dropped_where_it_makes_no_sense() {

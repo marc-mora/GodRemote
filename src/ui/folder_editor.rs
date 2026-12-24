@@ -207,7 +207,9 @@ impl FolderEditor {
                     ui.colored_label(ui.visuals().error_fg_color, mask::message(error));
                 }
                 ui.separator();
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+                // (Con una pregunta encima, Intro es para ella.)
+                let enter = !super::modal::covered(ui)
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && ui.memory(|m| m.focused().is_none());
                 ui.horizontal(|ui| {
                     if ui.button(tr("Guardar")).clicked() || enter {

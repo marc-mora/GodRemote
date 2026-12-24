@@ -139,4 +139,4 @@ fn shown_key(ctx: &Context) -> Id {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

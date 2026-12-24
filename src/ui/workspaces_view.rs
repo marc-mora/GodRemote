@@ -1383,7 +1383,9 @@ impl ManagerWindow {
                         }
                         let enter =
                             field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        // (Con una pregunta encima, Escape es para ella.)
+                        let escape =
+                            !modal::covered(ui) && ui.input(|i| i.key_pressed(egui::Key::Escape));
                         if ui.button(tr("Guardar")).clicked() || enter {
                             let name = renaming.name.trim().to_string();
                             if name.is_empty() {

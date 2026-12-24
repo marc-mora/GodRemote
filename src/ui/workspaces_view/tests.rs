@@ -267,6 +267,29 @@ fn the_manager_names_each_kind_of_tab() {
     assert_eq!(line("pizarra", false), "web-01 (pizarra)");
 }
 
+/// El gestor, con la pregunta de una conexión encima.
+struct Covered(Manager);
+
+impl Scene for Covered {
+    fn show(&mut self, ui: &mut egui::Ui) {
+        self.0.show(ui);
+        egui::Modal::new(egui::Id::unique("question")).show(ui.ctx(), |ui| ui.label("¿Seguir?"));
+    }
+}
+
+/// Cancelar la pregunta de encima no deja a medias el nombre que se escribía.
+#[test]
+fn escape_is_for_the_question_on_top() {
+    let (mut h, _, _) = manager();
+    h.click_nth("✏ Renombrar", 0);
+    let mut h = Harness::new(Covered(h.scene));
+    h.key(egui::Key::Escape);
+    assert!(h.scene.0.window.renaming.is_some());
+    let mut h = Harness::new(h.scene.0);
+    h.key(egui::Key::Escape);
+    assert!(h.scene.window.renaming.is_none());
+}
+
 #[test]
 fn renaming_and_deleting_ask_before_doing_anything() {
     let (mut h, guardia, desarrollo) = manager();
