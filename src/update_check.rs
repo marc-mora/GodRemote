@@ -194,9 +194,10 @@ struct Record {
     /// Cuándo se consultó bien por última vez (segundos desde 1970).
     #[serde(rename = "consultado")]
     checked: u64,
-    /// La versión publicada más alta que se ha visto. Nunca baja: una
-    /// instancia que preguntó antes de publicarse una versión no borra lo
-    /// que vio otra después.
+    /// La versión publicada más alta que se ha visto. Solo baja si se ha
+    /// preguntado bastante después de verla ([`latest_of`]): es que se ha
+    /// retirado. Una instancia que preguntó justo antes de publicarse una
+    /// versión no borra lo que vio otra después.
     #[serde(rename = "ultima")]
     latest: String,
     /// Cuándo falló la última consulta (si es posterior a `checked`).
@@ -217,6 +218,18 @@ fn max_version(a: &str, b: &str) -> String {
         (Some(_), _) => a.trim().to_string(),
         (None, Some(_)) => b.trim().to_string(),
         (None, None) => String::new(),
+    }
+}
+
+/// La última versión, de dos consultas (cuándo y qué se vio en cada una). Si
+/// son casi a la vez, la mayor; si no, la de después, aunque sea menor: es que
+/// la otra se ha retirado.
+fn latest_of(before: (u64, &str), after: (u64, &str)) -> String {
+    let later = after.0.saturating_sub(before.0) > CLOCK_SLACK;
+    if later && parse_version(after.1).is_some() {
+        after.1.trim().to_string()
+    } else {
+        max_version(before.1, after.1)
     }
 }
 
@@ -272,7 +285,13 @@ impl Record {
     /// otra instancia). Devuelve si ha cambiado algo.
     fn merge(&mut self, other: &Record) -> bool {
         let before = self.clone();
-        self.latest = max_version(&self.latest, &other.latest);
+        let mine = (self.checked, self.latest.as_str());
+        let theirs = (other.checked, other.latest.as_str());
+        self.latest = if mine.0 <= theirs.0 {
+            latest_of(mine, theirs)
+        } else {
+            latest_of(theirs, mine)
+        };
         self.checked = self.checked.max(other.checked);
         if other.failed > self.failed {
             self.failed = other.failed;
@@ -284,8 +303,8 @@ impl Record {
 
     /// Anota una consulta correcta.
     fn note_success(&mut self, now: u64, version: &str) {
+        self.latest = latest_of((self.checked, &self.latest), (now, version));
         self.checked = now;
-        self.latest = max_version(&self.latest, version);
         self.failed = 0;
         self.failures = 0;
         self.reason.clear();

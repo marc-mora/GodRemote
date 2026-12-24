@@ -207,7 +207,7 @@ fn a_clock_that_went_back_asks_once_and_then_waits() {
 }
 
 #[test]
-fn the_latest_seen_never_goes_down() {
+fn a_late_answer_does_not_bring_the_latest_seen_down() {
     let mut record = Record::default();
     record.note_success(T0, "0.11.0");
     // Una instancia que preguntó justo antes de publicarse la 0.11.0 (o una
@@ -244,6 +244,34 @@ fn the_latest_seen_never_goes_down() {
     record.note_success(T0 + 40, "0.11.0");
     record.merge(&failed);
     assert_eq!(record.failure(), None);
+}
+
+#[test]
+fn a_version_that_is_withdrawn_is_forgotten() {
+    let mut record = Record::default();
+    record.note_success(T0, "0.17.1");
+    // Al día siguiente ya no está: la última vuelve a ser la de antes.
+    record.note_success(T0 + INTERVAL, "0.17.0");
+    assert_eq!(record.latest, "0.17.0");
+    // Las demás ventanas, que aún la recuerdan, hacen caso a quien preguntó
+    // después; y al guardar lo suyo no la devuelven.
+    let old = Record {
+        checked: T0 + 60,
+        latest: "0.17.1".into(),
+        ..Record::default()
+    };
+    let mut window = old.clone();
+    assert!(window.merge(&record));
+    assert_eq!(window.latest, "0.17.0");
+    record.merge(&old);
+    assert_eq!(record.latest, "0.17.0");
+    // Si el reloj iba adelantado, no se sabe cuál se vio después: la mayor.
+    for (seen, expected) in [("0.17.0", "0.17.1"), ("0.17.2", "0.17.2")] {
+        let mut record = Record::default();
+        record.note_success(T0 + INTERVAL, "0.17.1");
+        record.note_success(T0, seen);
+        assert_eq!(record.latest, expected);
+    }
 }
 
 #[test]
@@ -460,20 +488,18 @@ fn an_open_instance_learns_what_another_one_saw() {
     assert_eq!(check.notice(false), None);
     assert_eq!(check.notice(true).as_deref(), Some("99.0.0"));
 
-    // Si luego otra escribe una versión menor, no se pierde el aviso.
-    h.set_time(T0 + 3 * HOUR);
-    std::fs::write(
-        h.path(),
-        format!(
-            r#"{{"consultado": {}, "ultima": "{running}"}}"#,
-            T0 + 3 * HOUR
-        ),
-    )
-    .unwrap();
-    wait_until("lo leído", || {
-        check.status().checked == Some(T0 + 3 * HOUR)
-    });
-    assert_eq!(check.notice(true).as_deref(), Some("99.0.0"));
+    // Si otra que preguntó casi a la vez escribe una versión menor, no se
+    // pierde el aviso. Si preguntó bastante después, es que se ha retirado.
+    for (at, expected) in [(T0 + 2 * HOUR + 60, Some("99.0.0")), (T0 + 3 * HOUR, None)] {
+        h.set_time(at);
+        std::fs::write(
+            h.path(),
+            format!(r#"{{"consultado": {at}, "ultima": "{running}"}}"#),
+        )
+        .unwrap();
+        wait_until("lo leído", || check.status().checked == Some(at));
+        assert_eq!(check.notice(true).as_deref(), expected);
+    }
     assert_eq!(h.asked(), 0);
 }
 
