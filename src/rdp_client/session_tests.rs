@@ -53,6 +53,7 @@ use ironrdp_svc::{
 use tokio::io::DuplexStream;
 
 use super::*;
+use crate::desktop::typing::{KEY_PAUSE, TypedText, TypingEvent};
 use crate::desktop::{DesktopCursor, KeyCode};
 
 /// Canales MCS de la sesión de pega.
@@ -1391,5 +1392,218 @@ async fn files_offered_from_here_are_pasted_through_the_session() {
         }
         assert!(&got == want, "{name}");
     }
+    close_cleanly(rig).await;
+}
+
+/// Las teclas de cada carácter de `text`, con la distribución de la sesión de
+/// pega: lo que debe llegar en cada envío al teclearlo.
+fn typed(text: &str) -> Vec<Vec<FastPathInputEvent>> {
+    let encoder = InputEncoder::new(
+        DesktopSize {
+            width: 800,
+            height: 600,
+        },
+        InputFlags::SCANCODES | InputFlags::FASTPATH_INPUT | InputFlags::UNICODE,
+        Some(&keyboard::US),
+    );
+    text.chars().map(|c| encoder.type_char(c)).collect()
+}
+
+/// El siguiente aviso de cómo va lo que se teclea.
+async fn next_typing(events: &std::sync::mpsc::Receiver<DesktopEvent>) -> TypingEvent {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        match events.try_recv() {
+            Ok(DesktopEvent::Typing(event)) => return event,
+            Ok(_) => continue,
+            Err(_) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "la sesión no dice cómo va lo que teclea"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_text_is_typed_key_by_key_and_without_haste() {
+    let sync = FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK);
+    let mut rig = start_session((800, 600), false, None);
+    assert_eq!(rig.server.recv_input().await, [sync]);
+    // Con letras, Mayús, un signo, un salto de línea y dos caracteres que no
+    // tienen tecla en la distribución (van como Unicode).
+    let text = "aB!\nñ€ 9";
+    let sent = std::time::Instant::now();
+    rig.input
+        .send(DesktopInput::Type(TypedText::from_clipboard(text)))
+        .unwrap();
+    // Primero, el teclado del servidor limpio: sin nada pulsado ni Bloq Mayús.
+    assert_eq!(rig.server.recv_input().await, [sync]);
+    // Y cada carácter en su envío, entero.
+    let expected = typed(text);
+    for (c, keys) in text.chars().zip(&expected) {
+        assert_eq!(&rig.server.recv_input().await, keys, "{c}");
+    }
+    let before: usize = expected[..expected.len() - 1].iter().map(Vec::len).sum();
+    let took = sent.elapsed();
+    assert!(took >= KEY_PAUSE * before as u32, "{took:?}");
+    let total = expected.len();
+    assert_eq!(
+        next_typing(&rig.events).await,
+        TypingEvent::Progress { done: 1, total }
+    );
+    loop {
+        if let TypingEvent::Finished { missing } = next_typing(&rig.events).await {
+            assert!(!missing);
+            break;
+        }
+    }
+    // Al acabar no se pulsa nada más: ni Intro.
+    if let Some(more) = rig.server.recv_within(KEY_PAUSE * 20).await {
+        panic!("ha llegado algo más: {more:?}");
+    }
+    close_cleanly(rig).await;
+}
+
+#[tokio::test]
+async fn typing_stops_between_two_characters() {
+    let mut rig = start_session((800, 600), false, None);
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    let text = "ABCDEFGH".repeat(50);
+    let expected = typed(&text);
+    rig.input
+        .send(DesktopInput::Type(TypedText::password(&text)))
+        .unwrap();
+    server.recv_input().await;
+    let mut received = 0;
+    while received < 5 {
+        assert_eq!(server.recv_input().await, expected[received]);
+        received += 1;
+    }
+    rig.input.send(DesktopInput::StopTyping).unwrap();
+    rig.input.send(DesktopInput::Text("z".into())).unwrap();
+    // Lo que ya estuviera enviado son caracteres enteros, y detrás va lo que
+    // se teclee a mano.
+    let z = typed("z").remove(0);
+    loop {
+        let keys = server.recv_input().await;
+        if keys == z {
+            break;
+        }
+        assert_eq!(keys, expected[received]);
+        received += 1;
+    }
+    assert!(received < expected.len() / 2, "no se ha parado");
+    loop {
+        if let TypingEvent::Finished { .. } = next_typing(&rig.events).await {
+            break;
+        }
+    }
+    if let Some(more) = server.recv_within(KEY_PAUSE * 20).await {
+        panic!("sigue tecleando: {more:?}");
+    }
+
+    // Cerrar a media escritura también la deja donde esté.
+    rig.input
+        .send(DesktopInput::Type(TypedText::password(&text)))
+        .unwrap();
+    server.recv_input().await;
+    server.recv_input().await;
+    close_cleanly(rig).await;
+}
+
+#[tokio::test]
+async fn the_desktop_is_not_resized_while_typing() {
+    // Con la secuencia de cambio de tamaño, el servidor tira la entrada que
+    // le llega: faltarían letras. Se pide al acabar.
+    let mut rig = start_session((1024, 768), true, None);
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    let hello = server.drdynvc.start().unwrap();
+    server.send_dynamic(hello).await;
+    server
+        .serve_until("el canal de «Display Control»", |s| {
+            s.display_channel().is_some()
+        })
+        .await;
+
+    // Bastante más largo que lo que tarda en asentarse un tamaño.
+    let text = "abcdefghij".repeat(6);
+    let expected = typed(&text);
+    assert!(KEY_PAUSE * 2 * 60 > resize::SETTLE * 3);
+    rig.input
+        .send(DesktopInput::Type(TypedText::from_clipboard(&text)))
+        .unwrap();
+    rig.input
+        .send(DesktopInput::Resize {
+            width: 1280,
+            height: 800,
+        })
+        .unwrap();
+    server.recv_input().await;
+    for keys in &expected {
+        assert_eq!(&server.recv_input().await, keys);
+        assert!(server.layouts.lock().unwrap().is_empty());
+    }
+    server
+        .serve_until("la petición, ya al acabar", |s| {
+            !s.layouts.lock().unwrap().is_empty()
+        })
+        .await;
+    assert_eq!(*server.layouts.lock().unwrap(), [(1280, 800)]);
+    close_cleanly(rig).await;
+}
+
+#[tokio::test]
+async fn typing_waits_for_the_session_to_reactivate() {
+    // Si el servidor renegocia por su cuenta a mitad, se espera a que esté
+    // listo y se sigue por donde iba.
+    let mut rig = start_session((800, 600), false, None);
+    let server = &mut rig.server;
+    assert!(matches!(server.recv().await, FromClient::Input(_)));
+    let text = "abcdefghij".repeat(4);
+    let expected = typed(&text);
+    rig.input
+        .send(DesktopInput::Type(TypedText::from_clipboard(&text)))
+        .unwrap();
+    server.recv_input().await;
+    let mut received = vec![];
+    for _ in 0..5 {
+        received.push(server.recv_input().await);
+    }
+    server
+        .send_share(ShareControlPdu::ServerDeactivateAll(ServerDeactivateAll))
+        .await;
+    server.demand_active(800, 600, false).await;
+    // (Lo que ya venía de camino.)
+    loop {
+        match server.recv().await {
+            FromClient::Input(keys) => received.push(keys),
+            FromClient::Share(pdu) => {
+                assert!(matches!(*pdu, ShareControlPdu::ClientConfirmActive(_)));
+                break;
+            }
+            other => panic!("se esperaba Confirm Active, no {other:?}"),
+        }
+    }
+    server.finalize().await;
+    if let Some(early) = server.recv_within(KEY_PAUSE * 10).await {
+        panic!("ha tecleado sin la sesión lista: {early:?}");
+    }
+    server
+        .send_data(ShareDataPdu::FontMap(FontPdu::default()))
+        .await;
+    // Primero, el estado del teclado; después, el resto.
+    assert!(matches!(
+        server.recv_input().await[0],
+        FastPathInputEvent::SyncEvent(_)
+    ));
+    while received.len() < expected.len() {
+        received.push(server.recv_input().await);
+    }
+    assert_eq!(received, expected);
     close_cleanly(rig).await;
 }

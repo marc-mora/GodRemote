@@ -1,15 +1,18 @@
 //! Cliente VNC contra un servidor real (`x11vnc` compartiendo un `Xvfb`):
-//! autenticación, imagen con cada codificación, ratón, teclado y portapapeles.
+//! autenticación, imagen con cada codificación, ratón, teclado, portapapeles
+//! y teclear un texto a su ritmo.
 //!
 //! Se omite si falta alguno de los programas necesarios.
 #![cfg(unix)]
 
 mod common;
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Killed, answers, find_program, free_port, prompter, wait_port};
+use common::{Killed, answers, find_program, free_port, prompter, wait_port, wait_typing};
+use godremote::desktop::typing::{TypedText, TypingEvent};
 use godremote::desktop::{DesktopBackend, DesktopEvent, DesktopInput, KeyCode, MouseButton};
 use godremote::model::{Protocol, Session};
 use godremote::vnc;
@@ -73,6 +76,25 @@ fn close(backend: DesktopBackend) {
     }
 }
 
+/// Comparte por VNC la pantalla `display`, con la contraseña `secreto1` y
+/// estas opciones. Devuelve el proceso y el puerto.
+fn start_x11vnc(display: &str, options: &[&str]) -> (Killed, u16) {
+    let port = free_port();
+    let server = Killed(
+        Command::new("x11vnc")
+            .args(["-display", display])
+            .args(["-rfbport", &port.to_string(), "-localhost"])
+            .args(["-passwd", "secreto1", "-forever", "-shared", "-quiet"])
+            .args(options)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_port(port);
+    (server, port)
+}
+
 fn x(display: u32, program: &str, args: &[&str]) -> String {
     let out = Command::new(program)
         .env("DISPLAY", format!(":{display}"))
@@ -80,6 +102,155 @@ fn x(display: u32, program: &str, args: &[&str]) -> String {
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// Teclear un texto carácter a carácter: llega tal cual, sin Intro al final;
+/// y al parar a medias se queda donde esté, sin nada pulsado. `layout` es el
+/// teclado del servidor: con el español los signos están en otras teclas y
+/// con otros modificadores que en el estadounidense. Con `only_keys` el
+/// servidor pulsa la tecla que le digan y nada más, como la consola de una
+/// máquina virtual: las mayúsculas y los signos dependen de la Mayús que
+/// mande el cliente, y lo que no tenga tecla no se puede escribir.
+fn typing_a_text(rt: &tokio::runtime::Runtime, layout: &str, only_keys: bool, dir: &Path) {
+    let xvfb = common::start_xvfb(common::free_display(), "640x480x24", &[]);
+    let display = xvfb.name();
+    if layout != "us"
+        && !Command::new("setxkbmap")
+            .args(["-display", &display, layout])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        eprintln!("AVISO: no se pudo poner el teclado «{layout}» en Xvfb; se omite");
+        return;
+    }
+    let name = format!("{layout}{}", if only_keys { "-teclas" } else { "" });
+    let file = dir.join(format!("a-su-ritmo-{name}.txt"));
+    let _xterm = common::start_xterm(
+        &display,
+        &[
+            "-u8",
+            "-geometry",
+            "80x24+0+0",
+            "-e",
+            "sh",
+            "-c",
+            &format!("cat > {}", file.display()),
+        ],
+        &dir.join(format!("xterm-{name}.log")),
+    );
+    let options: &[&str] = if only_keys { &["-nomodtweak"] } else { &[] };
+    let (_vnc, port) = start_x11vnc(&display, options);
+    let session = Session {
+        protocol: Protocol::Vnc,
+        host: "127.0.0.1".into(),
+        port,
+        ..Default::default()
+    };
+    let backend = vnc::spawn(
+        rt.handle(),
+        session,
+        Some("secreto1".into()),
+        prompter(answers(false, &[])),
+    );
+    wait_connected(&backend).unwrap();
+    let send = |input: DesktopInput| backend.input.send(input).unwrap();
+    let enter = || {
+        for pressed in [true, false] {
+            let key = KeyCode::Enter;
+            send(DesktopInput::Key { key, pressed });
+        }
+    };
+    let typed = || std::fs::read_to_string(&file).unwrap_or_default();
+    let wait_text = |expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while typed() != expected {
+            assert!(
+                Instant::now() < deadline,
+                "teclado {name}, tecleado:\n{}\nse esperaba:\n{expected}",
+                typed()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let finished = |event| matches!(event, TypingEvent::Finished { .. });
+    // El foco del teclado va con el puntero: sobre el xterm.
+    send(DesktopInput::PointerMove { x: 123, y: 77 });
+    std::thread::sleep(Duration::from_millis(300));
+
+    // (Con pocos caracteres distintos de los que no están en un teclado
+    // estadounidense: para cada uno x11vnc ocupa una tecla libre, y Xvfb no
+    // tiene ni veinte.)
+    let text = "Contraseña: Ñandú 5€ ¿Qué? ¡NO! Pingüino en Ávila, ça 1ª\n\
+                ~!@#$%^&*()_+{}|:\"<>?`-=[]\\;',./ 0123456789 aZ";
+    let text = if only_keys {
+        // (Ni «<»: el teclado de Xvfb tiene, además de la suya, la tecla
+        // «<>» de los europeos, y es la que x11vnc elige para él.)
+        text.replace(|c: char| !c.is_ascii() || c == '<', "")
+    } else {
+        text.to_string()
+    };
+    let started = Instant::now();
+    let order = TypedText::from_clipboard(&text);
+    let at_least = order.duration() * 9 / 10;
+    send(DesktopInput::Type(order));
+    let end = wait_typing(&backend, finished);
+    assert_eq!(end, TypingEvent::Finished { missing: false });
+    assert!(started.elapsed() >= at_least, "{:?}", started.elapsed());
+    // Sin Intro al final: el terminal aún no ha entregado la última línea.
+    // Con uno a mano, sale tal cual.
+    let (first, _) = text.split_once('\n').unwrap();
+    wait_text(&format!("{first}\n"));
+    std::thread::sleep(Duration::from_millis(200));
+    wait_text(&format!("{first}\n"));
+    enter();
+    let mut expected = format!("{text}\n");
+    wait_text(&expected);
+    if only_keys {
+        eprintln!("tecleado solo con teclas ({name}): exacto");
+        return close(backend);
+    }
+
+    // Uno largo, con mayúsculas y saltos de línea: ni falta ni sobra nada.
+    let long: String = (0..10)
+        .map(|n| format!("Línea {n:02}: El veloz murciélago hindú\n"))
+        .collect();
+    send(DesktopInput::Type(TypedText::from_clipboard(&long)));
+    let mut reports = 0;
+    wait_typing(&backend, |event| {
+        reports += 1;
+        finished(event)
+    });
+    assert!(reports > 20, "{reports} avisos de cómo iba");
+    enter();
+    expected += &long;
+    wait_text(&expected);
+
+    // Y parar a medias: lo tecleado hasta ahí, y nada más.
+    let endless = "Abcdefghij".repeat(100);
+    send(DesktopInput::Type(TypedText::from_clipboard(&endless)));
+    wait_typing(
+        &backend,
+        |event| matches!(event, TypingEvent::Progress { done, .. } if done >= 25),
+    );
+    send(DesktopInput::StopTyping);
+    wait_typing(&backend, finished);
+    enter();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rest = loop {
+        match typed().strip_prefix(&expected) {
+            Some(rest) if rest.ends_with('\n') => break rest.trim_end().to_string(),
+            _ => assert!(Instant::now() < deadline, "tecleado: {:?}", typed()),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(endless.starts_with(&rest), "{rest:?}");
+    assert!((25..200).contains(&rest.len()), "{}", rest.len());
+    // Sin Mayús pulsada: lo siguiente llega en minúsculas.
+    send(DesktopInput::Text("y sigue".into()));
+    enter();
+    wait_text(&format!("{expected}{rest}\ny sigue\n"));
+    close(backend);
+    eprintln!("tecleado con el teclado «{layout}»: exacto");
 }
 
 #[test]
@@ -91,7 +262,11 @@ fn vnc_against_x11vnc() {
     }
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: único test de este binario; aún no hay otros hilos.
-    unsafe { std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts")) };
+    unsafe {
+        std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts"));
+        // (Para que el xterm entregue la ñ y el € tal cual.)
+        std::env::set_var("LC_CTYPE", "C.UTF-8");
+    }
     let xvfb = common::start_xvfb(common::free_display(), "640x480x24", &[]);
     let display = xvfb.number;
     // Un xterm de color conocido que guarda en un fichero lo que se teclea.
@@ -112,18 +287,7 @@ fn vnc_against_x11vnc() {
         ],
         &dir.path().join("xterm.log"),
     );
-    let port = free_port();
-    let _vnc = Killed(
-        Command::new("x11vnc")
-            .args(["-display", &format!(":{display}")])
-            .args(["-rfbport", &port.to_string(), "-localhost"])
-            .args(["-passwd", "secreto1", "-forever", "-shared", "-quiet"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    wait_port(port);
+    let (_vnc, port) = start_x11vnc(&xvfb.name(), &[]);
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     let session = Session {
@@ -272,6 +436,11 @@ fn vnc_against_x11vnc() {
 
     // --- Cierre limpio ---------------------------------------------------------
     close(backend);
+
+    // --- Teclear a su ritmo ------------------------------------------------------
+    for (layout, only_keys) in [("us", false), ("es", false), ("us", true)] {
+        typing_a_text(&rt, layout, only_keys, dir.path());
+    }
 
     // --- A través de un salto SSH ------------------------------------------------
     if find_program("sshd").is_some() && common::is_root() {

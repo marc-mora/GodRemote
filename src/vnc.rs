@@ -10,8 +10,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use crate::desktop::typing::{Typist, needs_shift};
 use crate::desktop::{
-    DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, MouseButton, SharedFrame, char_keysym,
+    DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, KeyCode, MouseButton, SharedFrame,
+    char_keysym,
 };
 use crate::i18n::tr;
 use crate::model::Session;
@@ -262,6 +264,28 @@ fn latin1(text: &str) -> Vec<u8> {
     text.chars()
         .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
         .collect()
+}
+
+/// Lo que se pulsa y se suelta para teclear un carácter de
+/// [`DesktopInput::Type`]: *keysym* y si es pulsar o soltar.
+///
+/// Las mayúsculas y los signos que la llevan van con Mayús. A muchos
+/// servidores les basta el *keysym*, porque ponen ellos los modificadores que
+/// falten; pero las consolas de máquinas virtuales (QEMU) y otros solo miran
+/// qué tecla es, y sin Mayús escribirían «1» por «!». A los primeros no les
+/// estorba: si con su teclado el signo no lleva Mayús, la sueltan un momento.
+fn typed_keys(c: char) -> Vec<(bool, u32)> {
+    let keysym = match c {
+        '\n' => KeyCode::Enter.keysym(),
+        '\t' => KeyCode::Tab.keysym(),
+        c => char_keysym(c),
+    };
+    let tap = [(true, keysym), (false, keysym)];
+    if !needs_shift(c) {
+        return tap.to_vec();
+    }
+    let shift = KeyCode::Shift.keysym();
+    [&[(true, shift)][..], &tap, &[(false, shift)]].concat()
 }
 
 /// Abre una sesión VNC en segundo plano.
@@ -619,6 +643,8 @@ where
         [4, down as u8, 0, 0, k[0], k[1], k[2], k[3]]
     };
     let mut kind = [0u8; 1];
+    // Lo que se está tecleando, a su ritmo (véase `desktop::typing`).
+    let mut typist = Typist::default();
     loop {
         tokio::select! {
             input = input_rx.recv() => match input {
@@ -673,10 +699,36 @@ where
                         wr.write_all(&m).await?;
                     }
                 }
+                Some(DesktopInput::Type(text)) => {
+                    if let Some(event) = typist.start(text, std::time::Instant::now()) {
+                        emit(DesktopEvent::Typing(event));
+                    }
+                }
+                Some(DesktopInput::StopTyping) => {
+                    if let Some(event) = typist.stop() {
+                        emit(DesktopEvent::Typing(event));
+                    }
+                }
                 // El tamaño lo decide el servidor VNC (la imagen se escala) y
                 // VNC no pasa ficheros por el portapapeles.
                 Some(DesktopInput::Resize { .. } | DesktopInput::Files(_)) => {}
             },
+            () = typist.wait() => {
+                let now = std::time::Instant::now();
+                if let Some(c) = typist.next(now) {
+                    // El carácter entero de una vez: si la conexión se corta,
+                    // no queda nada pulsado.
+                    let keys = typed_keys(c);
+                    let mut msg = Vec::with_capacity(keys.len() * 8);
+                    for &(down, keysym) in &keys {
+                        msg.extend_from_slice(&key_msg(down, keysym));
+                    }
+                    wr.write_all(&msg).await?;
+                    if let Some(event) = typist.typed(keys.len(), now) {
+                        emit(DesktopEvent::Typing(event));
+                    }
+                }
+            }
             n = rd.read(&mut kind) => {
                 if n? == 0 {
                     break;
@@ -798,6 +850,9 @@ where
     let _ = wr.shutdown().await;
     Ok(())
 }
+
+#[cfg(test)]
+mod typing_tests;
 
 #[cfg(test)]
 mod tests {

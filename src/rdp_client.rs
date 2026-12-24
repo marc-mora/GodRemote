@@ -53,6 +53,7 @@ use tokio_rustls::client::TlsStream;
 
 use crate::desktop::{
     CursorShape, DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, SharedFrame,
+    typing::Typist,
 };
 use crate::i18n::tr;
 use crate::model::Session;
@@ -1287,6 +1288,9 @@ where
     let mut backlog: VecDeque<Vec<u8>> = VecDeque::new();
     // Entrada pendiente de enviar, a su ritmo (véase `pacing`).
     let mut pacer = InputPacer::new();
+    // Lo que se está tecleando, carácter a carácter (véase
+    // `desktop::typing`).
+    let mut typist = Typist::default();
     // El puntero que pide el servidor (véase `cursor`).
     let mut pointer = RemotePointer::default();
 
@@ -1308,16 +1312,25 @@ where
             // Hasta cuándo se espera al servidor tras pedir el cierre.
             let grace = wait_until(closing);
             // Cuándo llevará quieto lo suficiente el tamaño de la pestaña.
+            // (Mientras se teclea un texto no se pide otro: al cambiar de
+            // tamaño el servidor tira la entrada que le llega.)
             let settled = wait_until(
                 resize
                     .deadline(std::time::Instant::now())
-                    .filter(|_| closing.is_none())
+                    .filter(|_| closing.is_none() && typist.deadline().is_none())
                     .map(tokio::time::Instant::from_std),
             );
             // Cuándo toca enviar más entrada de la que espera en cola.
             let input_due = wait_until(
                 pacer
                     .deadline(std::time::Instant::now())
+                    .map(tokio::time::Instant::from_std),
+            );
+            // Cuándo toca teclear otro carácter, enviado ya lo anterior.
+            let typing_due = wait_until(
+                typist
+                    .deadline()
+                    .filter(|_| pacer.is_idle())
                     .map(tokio::time::Instant::from_std),
             );
             tokio::select! {
@@ -1406,6 +1419,17 @@ where
                                     );
                                 }
                             }
+                            Some(DesktopInput::Type(text)) => {
+                                encoder.before_typing(&mut events);
+                                if let Some(event) = typist.start(text, std::time::Instant::now()) {
+                                    emit.emit(DesktopEvent::Typing(event));
+                                }
+                            }
+                            Some(DesktopInput::StopTyping) => {
+                                if let Some(event) = typist.stop() {
+                                    emit.emit(DesktopEvent::Typing(event));
+                                }
+                            }
                             Some(other) => encoder.push(other, &mut events),
                         }
                         if events.len() >= MAX_INPUT_BATCH {
@@ -1426,6 +1450,7 @@ where
                         closing = Some(tokio::time::Instant::now() + CLOSE_GRACE);
                         // Lo que quede de entrada ya no importa.
                         pacer.clear();
+                        typist.stop();
                         outputs.extend(stage.graceful_shutdown().map_err(session_error)?);
                     }
                     outputs
@@ -1440,6 +1465,7 @@ where
                 _ = ticker.tick() => with_cliprdr(&mut stage, |cliprdr| cliprdr.drive_timeouts().ok()),
                 () = settled => Vec::new(),
                 () = input_due => Vec::new(),
+                () = typing_due => Vec::new(),
                 () = grace => return Ok(()),
             }
         };
@@ -1452,6 +1478,19 @@ where
             .any(|output| matches!(output, ActiveStageOutput::DeactivateAll))
         {
             pacer.set_active(false);
+        }
+        // El siguiente carácter de lo que se esté tecleando, si le toca. Va
+        // entero en un mismo envío (cabe de sobra en un `pacing::CHUNK`): o
+        // llega con su Mayús y soltado, o no llega.
+        let now = std::time::Instant::now();
+        if pacer.is_idle()
+            && let Some(c) = typist.next(now)
+        {
+            let keys = encoder.type_char(c);
+            if let Some(event) = typist.typed(keys.len(), now) {
+                emit.emit(DesktopEvent::Typing(event));
+            }
+            pacer.push(keys);
         }
         // La entrada que toque enviar ya va antes que lo demás (así, lo que
         // se tecleó antes de un anuncio del portapapeles llega antes que él).
@@ -1580,7 +1619,7 @@ where
         }
 
         // ¿Toca pedir otro tamaño de escritorio?
-        if closing.is_none() {
+        if closing.is_none() && typist.deadline().is_none() {
             let ready = stage.display_control_ready() == Some(true);
             if ready && !display_control_traced {
                 display_control_traced = true;

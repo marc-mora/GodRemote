@@ -50,6 +50,7 @@ mod terminal_select;
 mod terminal_zoom;
 mod tmux;
 mod tree_look;
+mod typing;
 mod ui_main;
 mod ui_tools;
 mod ui_views;
@@ -111,6 +112,7 @@ pub(super) fn tables() -> &'static [Table] {
         terminal_zoom::T,
         tmux::T,
         tree_look::T,
+        typing::T,
         ui_main::T,
         ui_tools::T,
         ui_views::T,

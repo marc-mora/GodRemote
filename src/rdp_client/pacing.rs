@@ -111,6 +111,12 @@ impl InputPacer {
         self.queue.clear();
     }
 
+    /// La sesión está activa y no espera nada en la cola: lo que se añada
+    /// ahora es lo siguiente que sale.
+    pub(super) fn is_idle(&self) -> bool {
+        self.active && self.queue.is_empty()
+    }
+
     /// ¿Bloquea esto lo que viene detrás?
     fn blocks(&self, item: &Item, now: Instant) -> bool {
         matches!(item, Item::Barrier { list, until } if *list > self.answered && now < *until)
@@ -201,8 +207,10 @@ mod tests {
         assert_eq!(pacer.next(now), None);
         pacer.push(keys(0..2));
         assert_eq!(pacer.deadline(now), Some(now));
+        assert!(!pacer.is_idle());
         assert_eq!(pacer.next(now), Some(keys(0..2)));
         assert_eq!(pacer.deadline(now), None);
+        assert!(pacer.is_idle());
         // Otra tecla un poco después tampoco espera.
         let later = now + GAP;
         pacer.push(keys(2..4));
@@ -246,6 +254,7 @@ mod tests {
         pacer.set_active(false);
         assert_eq!(pacer.deadline(now), None);
         assert_eq!(pacer.next(now), None);
+        assert!(!pacer.is_idle());
         pacer.push(keys(2..4));
         assert_eq!(pacer.next(now), None);
         // Al reactivarse sale todo, y lo que pone al día al servidor va

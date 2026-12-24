@@ -12,9 +12,12 @@ use crate::i18n::tr;
 use crate::trf;
 
 mod files;
+mod header;
 mod keyboard;
+mod typing;
 
 pub use keyboard::{keyboard_row, keyboard_setting};
+pub use typing::KnownPassword;
 
 /// Con `GODREMOTE_RDP_TRACE`, anota en la salida de errores lo que hace la
 /// interfaz con el portapapeles y los ficheros de un escritorio remoto (sin
@@ -753,6 +756,10 @@ pub struct DesktopView {
     /// Distribución de teclado anunciada al equipo remoto (abreviada y
     /// entera), si la sesión la ha dicho (hoy, RDP).
     keyboard: Option<(String, String)>,
+    /// El portapapeles o la contraseña que se está tecleando.
+    typing: typing::Typing,
+    /// Medidas de la cabecera de la pestaña.
+    header: header::Header,
 }
 
 impl DesktopView {
@@ -780,11 +787,18 @@ impl DesktopView {
             cursor: CursorPainter::default(),
             files: files::FileTransfers::default(),
             keyboard: None,
+            typing: typing::Typing::default(),
+            header: header::Header::default(),
         }
     }
 
     pub fn request_focus(&mut self) {
         self.want_focus = true;
+    }
+
+    /// ¿Hay un diálogo encima? Mientras lo haya, el teclado es suyo.
+    fn is_covered(ui: &egui::Ui) -> bool {
+        !ui.memory(|m| m.allows_interaction(ui.layer_id()))
     }
 
     pub fn close(&mut self) {
@@ -877,8 +891,10 @@ impl DesktopView {
                         .on_event(crate::desktop::files::FileEvent::Notice { text, error });
                 }
                 DesktopEvent::Keyboard { short, name } => self.keyboard = Some((short, name)),
+                DesktopEvent::Typing(event) => self.on_typing(event),
                 DesktopEvent::Closed(err) => {
                     self.files.closed();
+                    self.typing_closed();
                     self.keys.clear();
                     self.buttons = [false; 3];
                     self.state = DesktopState::Closed(err);
@@ -949,6 +965,7 @@ impl DesktopView {
             DesktopState::Connected => {}
         }
 
+        self.typing_ui(ui);
         self.update_texture(ui.ctx());
         if let Some(text) = self.remote_clipboard.take() {
             ui.ctx().copy_text(text);
@@ -997,7 +1014,9 @@ impl DesktopView {
         };
 
         // --- Foco -----------------------------------------------------------
-        if self.want_focus || response.clicked() || response.drag_started() {
+        // (Con un diálogo encima no se puede tener: se espera a que se quite.)
+        let wanted = self.want_focus && !Self::is_covered(ui);
+        if wanted || response.clicked() || response.drag_started() {
             response.request_focus();
             self.want_focus = false;
         }
@@ -1027,6 +1046,9 @@ impl DesktopView {
         // --- Eventos de ratón y teclado ----------------------------------------
         let over = response.contains_pointer();
         for event in ui.input(|i| i.events.clone()) {
+            if self.holds_back(&event) {
+                continue;
+            }
             match event {
                 Event::PointerMoved(pos) => {
                     if over || self.buttons.iter().any(|b| *b) {
@@ -1111,7 +1133,8 @@ impl DesktopView {
                 _ => {}
             }
         }
-        if has_focus {
+        let typing = self.is_typing();
+        if has_focus && !typing {
             let mut send = self.sender();
             let modifiers = self.keys.remote_modifiers(modifiers);
             self.keys.sync_modifiers(modifiers, &mut send);
@@ -1124,7 +1147,12 @@ impl DesktopView {
         let on_image = ui
             .input(|i| i.pointer.latest_pos())
             .filter(|pos| (over && rect.contains(*pos)) || self.buttons.iter().any(|b| *b));
-        self.cursor.show(ui.ctx(), on_image, scale);
+        if typing && on_image.is_some() {
+            // El ratón no llega al equipo remoto hasta que se acabe.
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+        }
+        self.cursor
+            .show(ui.ctx(), on_image.filter(|_| !typing), scale);
         // Al volver a esta pestaña (o a la ventana) el portapapeles local
         // puede haber cambiado: se pide para entregarlo.
         let window_back = ui.input(|i| {

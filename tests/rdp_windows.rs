@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 
 use common::{Answers, answers, prompter};
 use godremote::desktop::files::{FileEvent, FileOrder, RemoteFiles};
+use godremote::desktop::typing::{TypedText, TypingEvent};
 use godremote::desktop::{
     DesktopBackend, DesktopEvent, DesktopInput, KeyCode, MouseButton, SharedFrame,
 };
@@ -279,6 +280,8 @@ struct Watch {
     clipboard: Vec<String>,
     /// Avisos de ficheros por el portapapeles.
     files: Vec<FileEvent>,
+    /// Textos de «Teclear» que ha terminado de teclear.
+    typed: usize,
     connected: bool,
     /// `Some(error)` cuando la sesión ha terminado.
     closed: Option<Option<String>>,
@@ -299,6 +302,7 @@ impl Watch {
             saved: vec![],
             clipboard: vec![],
             files: vec![],
+            typed: 0,
             connected: false,
             closed: None,
             _shot,
@@ -339,6 +343,15 @@ impl Watch {
                     say(format!("[{}] ficheros: {event:?}", self.name));
                 }
                 self.files.push(event);
+            }
+            DesktopEvent::Typing(event) => {
+                if let TypingEvent::Finished { missing } = event {
+                    say(format!(
+                        "[{}] ha terminado de teclear (le ha faltado algo: {missing})",
+                        self.name
+                    ));
+                    self.typed += 1;
+                }
             }
             _ => say(format!("[{}] (otro aviso de la sesión)", self.name)),
         }
@@ -1854,6 +1867,19 @@ fn rdp_embedded_client_against_windows() {
         });
         extras.record(
             "teclado español: ñ, AltGr y los signos llegan tal cual",
+            ok,
+            detail,
+        );
+        // Lo mismo con «Teclear», que va tecla a tecla y más despacio, y con
+        // vocales con tilde (que no tienen tecla propia y van como Unicode).
+        let text = "godremote-teclear Ñandú 5€ @#[]{}\\|ç¿¡/-=? áÉü";
+        let (ok, detail) = copy_from_run_box(&mut fifth, 2, "teclear", text, |w| {
+            let already = w.typed;
+            w.send(DesktopInput::Type(TypedText::from_clipboard(text)));
+            w.wait(PATIENCE, |w| w.closed.is_some() || w.typed > already);
+        });
+        extras.record(
+            "«Teclear»: el texto llega entero a su ritmo, con tildes, ñ, € y signos",
             ok,
             detail,
         );

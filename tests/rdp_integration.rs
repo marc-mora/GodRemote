@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use common::{Answers, answers, prompter};
 use godremote::desktop::{
     DesktopBackend, DesktopCursor, DesktopEvent, DesktopInput, KeyCode, MouseButton,
+    typing::{TypedText, TypingEvent},
 };
 use godremote::model::{Protocol, Session};
 use godremote::{paths, rdp_client, trust};
@@ -257,6 +258,7 @@ fn wait_outcome(backend: &DesktopBackend) -> Seen {
             | DesktopEvent::Cursor(_)
             | DesktopEvent::Files(_)
             | DesktopEvent::Keyboard { .. }
+            | DesktopEvent::Typing(_)
             | DesktopEvent::Notice { .. } => {}
         }
     }
@@ -354,6 +356,8 @@ fn rdp_embedded_client_end_to_end() {
         std::env::set_var("GODREMOTE_HOME", dir.path().join("godremote"));
         std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.path().join("known_hosts"));
         std::env::set_var("GODREMOTE_RDP_SONIDO_WAV", &sound);
+        // (Para que el xterm entregue la ñ y el € tal cual.)
+        std::env::set_var("LC_CTYPE", "C.UTF-8");
     }
     let known = paths::tls_known_hosts_file();
 
@@ -545,6 +549,57 @@ fn rdp_embedded_client_end_to_end() {
     eventually("texto con Mayús pulsada", || {
         typed_text().contains("Mayus suelta\n")
     });
+
+    // 6 bis. Un texto carácter a carácter («Teclear»): llega tal cual y sin
+    //    Intro al final, que en el terminal es que la última línea no sale
+    //    hasta que se pulsa uno a mano.
+    let type_text = |backend: &DesktopBackend, text: &str| {
+        let order = DesktopInput::Type(TypedText::from_clipboard(text));
+        backend.input.send(order).unwrap();
+    };
+    let finished = |event| matches!(event, TypingEvent::Finished { .. });
+    let start = typed_text().len();
+    let since = |start: usize| typed_text().get(start..).unwrap_or_default().to_string();
+    let lines: String = (0..8)
+        .map(|n| format!("Linea {n}: (aBc) ~!@#$%^&*+={{}}[];'\\|\n"))
+        .collect();
+    // Con Mayús olvidada: no cambia lo que se teclea.
+    key(KeyCode::Shift, true);
+    type_text(&backend, &format!("{lines}Sin Intro\n"));
+    let mut reports = 0;
+    let end = common::wait_typing(&backend, |event| {
+        reports += 1;
+        finished(event)
+    });
+    assert_eq!(end, TypingEvent::Finished { missing: false });
+    assert!(reports > 20, "{reports} avisos de cómo iba");
+    eventually("texto largo tecleado a su ritmo", || since(start) == lines);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(since(start), lines);
+    tap(KeyCode::Enter);
+    eventually("la última línea, tras el Intro", || {
+        since(start) == format!("{lines}Sin Intro\n")
+    });
+    //    Y si se para a medias, se queda ahí, sin nada pulsado.
+    let start = typed_text().len();
+    let endless = "Abcdefghij".repeat(100);
+    type_text(&backend, &endless);
+    common::wait_typing(
+        &backend,
+        |event| matches!(event, TypingEvent::Progress { done, .. } if done >= 25),
+    );
+    backend.input.send(DesktopInput::StopTyping).unwrap();
+    common::wait_typing(&backend, finished);
+    backend
+        .input
+        .send(DesktopInput::Text("|y sigue\n".into()))
+        .unwrap();
+    eventually("lo tecleado hasta parar", || since(start).ends_with('\n'));
+    let rest = since(start);
+    let rest = rest.strip_suffix("|y sigue\n").expect(&rest);
+    assert!(endless.starts_with(rest), "{rest:?}");
+    assert!((25..200).contains(&rest.len()), "{}", rest.len());
+
     //    El resto viaja como eventos de teclado Unicode (pulsar y soltar por
     //    cada unidad UTF-16; «😀» ocupa dos). El servidor de escritorio
     //    compartido de FreeRDP los recibe pero no sabe inyectarlos en X
@@ -725,6 +780,25 @@ fn rdp_embedded_client_end_to_end() {
             "{:?}",
             String::from_utf8_lossy(new)
         );
+        // Y carácter a carácter: con la eñe, el € y los signos de AltGr.
+        let start = typed_text().len();
+        let text = "¡Contraseña Ñ! çÇ 5€ ¿1ª o 2º? @#|\\[]{}·";
+        type_text(&backend, text);
+        let end = common::wait_typing(&backend, finished);
+        assert_eq!(end, TypingEvent::Finished { missing: false });
+        backend.input.send(DesktopInput::Text("\n".into())).unwrap();
+        eventually("texto a su ritmo con la distribución española", || {
+            since(start) == format!("{text}\n")
+        });
+        // Las tildes no tienen tecla propia (son dos seguidas): van como
+        // caracteres Unicode, que este servidor recibe y no sabe inyectar.
+        let before = unicode_events();
+        type_text(&backend, "áÉü");
+        let end = common::wait_typing(&backend, finished);
+        assert_eq!(end, TypingEvent::Finished { missing: false });
+        eventually("tildes tecleadas como Unicode", || {
+            unicode_events() == before + 2 * 3
+        });
         close(&backend);
         let _ = Command::new("setxkbmap")
             .args(["-display", &display, "us"])

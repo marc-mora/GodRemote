@@ -1,9 +1,10 @@
 //! Teclado de un escritorio remoto en la interfaz: la elección de la
 //! distribución del RDP integrado (en ⚙ Ajustes y en la ficha de cada
 //! equipo) y los botones de la cabecera que envían lo que el sistema local
-//! no deja capturar (Ctrl+Alt+Supr, la tecla Windows).
+//! no deja capturar (Ctrl+Alt+Supr, la tecla Windows), con el de teclear lo
+//! que no se puede pegar (véase `typing`).
 
-use super::{DesktopView, KeyRelay};
+use super::{DesktopView, KeyRelay, KnownPassword};
 use crate::desktop::KeyCode;
 use crate::i18n::tr;
 use crate::rdp::keyboard::{self, AUTO, LAYOUTS};
@@ -87,9 +88,14 @@ pub fn keyboard_row(ui: &mut egui::Ui, choice: &mut String) {
 
 impl DesktopView {
     /// Botones de la cabecera para lo que el sistema local no deja enviar:
-    /// Ctrl+Alt+Supr y la tecla Windows. Y la distribución de teclado
-    /// anunciada, si la sesión la ha dicho.
-    pub fn key_buttons(&mut self, ui: &mut egui::Ui) {
+    /// Ctrl+Alt+Supr y la tecla Windows. Y «Teclear» y la distribución de
+    /// teclado anunciada, si la sesión la ha dicho. `password` dice si hay
+    /// una contraseña de este equipo; devuelve si se ha pedido teclearla.
+    pub fn key_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        password: impl FnOnce() -> KnownPassword,
+    ) -> bool {
         let mut help = tr("Envía Ctrl+Alt+Supr al equipo remoto").to_string();
         if self.keys.ctrl_alt_end {
             help.push_str("\n\n");
@@ -97,25 +103,36 @@ impl DesktopView {
                 "Dentro de la sesión, también con Ctrl+Alt+Fin (como en el cliente de Windows).",
             ));
         }
-        if ui.button(tr("Ctrl+Alt+Supr")).on_hover_text(help).clicked() {
+        // (Mientras se teclea un texto, nada más llega al equipo remoto.)
+        let idle = !self.is_typing();
+        if ui
+            .add_enabled(idle, egui::Button::new(tr("Ctrl+Alt+Supr")))
+            .on_hover_text(help)
+            .clicked()
+        {
             self.send_combo(&[KeyCode::Control, KeyCode::Alt, KeyCode::Delete]);
             self.request_focus();
         }
         if ui
-            .button("⊞ Win")
+            .add_enabled(idle, egui::Button::new("⊞ Win"))
             .on_hover_text(tr("Pulsa la tecla Windows en el equipo remoto"))
             .clicked()
         {
             self.send_combo(&[KeyCode::Meta]);
             self.request_focus();
         }
-        if let Some((short, name)) = &self.keyboard {
+        let type_password = self.typing_buttons(ui, password);
+        // (Mientras teclea, su sitio es para el progreso.)
+        if let Some((short, name)) = &self.keyboard
+            && idle
+        {
             ui.weak(format!("⌨ {short}")).on_hover_text(trf!(
                 "Distribución de teclado anunciada al equipo remoto: {name}. Se cambia en ⚙ \
                  Ajustes o en la ficha del equipo.",
                 name
             ));
         }
+        type_password
     }
 
     /// Ctrl+Alt+Fin envía Ctrl+Alt+Supr (en RDP, como el cliente de
