@@ -1208,7 +1208,6 @@ mod tests {
                 local: Recents::default(),
                 editor: None,
                 confirm_delete: None,
-                problem: None,
                 restoring: false,
             };
             let state = (organizer, sample(), vec![]);
