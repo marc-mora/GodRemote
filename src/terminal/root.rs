@@ -14,16 +14,22 @@
 //! - si no hace falta (sudo sin contraseña, o con la que ya tenía
 //!   guardada), la shell de root se abre sin más.
 //!
+//! La contraseña solo se escribe mientras sudo la espera. Si se tarda en
+//! contestar más de lo que espera él (`passwd_timeout`), quien lee ya es otra
+//! vez la shell: iría a la pantalla, al historial de órdenes y al registro.
+//! Por eso, si sudo dice algo con la pregunta abierta, la pregunta se quita y
+//! no se manda nada.
+//!
 //! Para saber de verdad si la shell es de root no se adivina leyendo el
 //! indicador: se le pregunta con `id -u`, cuya respuesta solo puede ser un
 //! número. Las dos marcas ([`ASK_MARK`] y [`WHO_MARK`]) van partidas en
 //! trozos entrecomillados dentro de la orden, para que el eco de la propia
 //! línea que se teclea no se confunda con lo que escriben sudo y `printf`.
 
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::RichText;
+use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 
 use super::{ConnState, TerminalView};
 use crate::i18n::tr;
@@ -224,7 +230,15 @@ impl TerminalView {
                 .unwrap_or(self.root.seen.len());
             self.root.seen = self.root.seen.split_off(keep);
         }
-        if self.root.seen.contains(ASK_MARK) {
+        if matches!(self.root.state, State::Needed | State::Asking(_)) {
+            if let Some(why) = gave_up(&self.root.seen) {
+                self.root_reset();
+                self.notices.push(trf!(
+                    "sudo ha dejado de esperar la contraseña: {detalle}",
+                    detalle = why
+                ));
+            }
+        } else if self.root.seen.contains(ASK_MARK) {
             self.asked_for_a_password();
         } else if let State::Checking { .. } = self.root.state
             && let Some(uid) = uid_told(&self.root.seen)
@@ -281,7 +295,7 @@ impl TerminalView {
     /// Lo que hay que hacer en cada fotograma mientras se eleva.
     pub(super) fn root_tick(&mut self) {
         let now = Instant::now();
-        match &self.root.state {
+        match &mut self.root.state {
             State::Off | State::On | State::Needed => {}
             State::Starting { since, .. } => {
                 // Cuando el servidor se calla (o ya ha tardado bastante),
@@ -309,7 +323,7 @@ impl TerminalView {
                 Ok(Some(password)) => self.send_sudo_password(password),
                 // Ha cancelado (o la pregunta se ha perdido): se deja el
                 // terminal como estaba.
-                Ok(None) | Err(TryRecvError::Disconnected) => {
+                Ok(None) | Err(TryRecvError::Closed) => {
                     self.abort();
                     self.extras.info(tr("Cancelado").to_string());
                 }
@@ -424,6 +438,15 @@ fn uid_told(seen: &str) -> Option<u32> {
         return None;
     }
     digits.parse().ok()
+}
+
+/// La línea con la que sudo dice que ya no espera la contraseña, si lo ha
+/// dicho. (Mientras la espera no escribe nada; lo que llegue de otros, como la
+/// barra de tmux o un aviso a todos los terminales, no cuenta.)
+fn gave_up(seen: &str) -> Option<String> {
+    let mut whole = seen.split_inclusive('\n').filter(|l| l.ends_with('\n'));
+    let said = whole.find(|line| line.trim_start().starts_with("sudo: "))?;
+    Some(crate::containers::shown(said.trim(), 200))
 }
 
 /// La línea con la que sudo ha explicado el fallo, si ha dicho algo. Es

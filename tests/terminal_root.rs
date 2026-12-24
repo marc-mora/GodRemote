@@ -73,8 +73,20 @@ impl TestUser {
         } else {
             format!("{} ALL=(ALL:ALL) NOPASSWD: ALL\n", self.name)
         };
+        self.write_rules(&rule);
+    }
+
+    /// Sudo pide la contraseña y la espera esos minutos.
+    fn sudo_waits(&self, minutes: &str) {
+        let name = &self.name;
+        self.write_rules(&format!(
+            "{name} ALL=(ALL:ALL) ALL\nDefaults:{name} passwd_timeout={minutes}\n"
+        ));
+    }
+
+    fn write_rules(&self, rules: &str) {
         let path = self.sudoers();
-        std::fs::write(&path, rule).unwrap();
+        std::fs::write(&path, rules).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
     }
 
@@ -189,7 +201,7 @@ fn answer_password(view: &mut TerminalView, password: Option<&str>) {
     wait(view, "que sudo pida la contraseña", |v| {
         v.root_needs_password()
     });
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     tx.send(password.map(|p| p.to_string())).unwrap();
     view.root_asking(rx);
 }
@@ -258,6 +270,39 @@ fn cancelling_leaves_the_terminal_as_it_was() {
     view.elevate_to_root();
     answer_password(&mut view, None);
     assert_eq!(settled(&mut view), Shown::Off);
+}
+
+/// Se tarda en contestar más de lo que espera sudo: quien lee ya es la shell, y
+/// lo que se escribiera se vería. La pregunta se quita y no se manda nada.
+#[test]
+fn a_password_that_comes_too_late_is_not_typed_into_the_shell() {
+    let Some(env) = Env::start() else { return };
+    // (En minutos: tres segundos.)
+    env.user.sudo_waits("0.05");
+    let mut view = env.terminal();
+    view.elevate_to_root();
+    wait(&mut view, "que sudo pida la contraseña", |v| {
+        v.root_needs_password()
+    });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    view.root_asking(rx);
+    wait(&mut view, "que sudo deje de esperar", |v| !v.is_elevating());
+    assert!(tx.is_closed(), "la pregunta sigue en pantalla");
+    let _ = tx.send(Some(PASSWORD.to_string()));
+    let said = view.notices.join(" ");
+    assert!(said.contains("sudo ha dejado de esperar"), "{said}");
+    // La shell sigue como estaba.
+    view.apply_input(&TermInput::Bytes(b"echo si$((1))gue\r".to_vec()));
+    wait(&mut view, "que la shell conteste", |v| {
+        v.contents().contains("si1gue")
+    });
+    assert!(!view.contents().contains(PASSWORD), "{}", view.contents());
+    assert_eq!(view.root_shown(), Shown::Off);
+    // Y se puede volver a pedir.
+    view.notices.clear();
+    view.elevate_to_root();
+    answer_password(&mut view, Some(PASSWORD));
+    assert_eq!(settled(&mut view), Shown::Root, "{}", view.contents());
 }
 
 #[test]

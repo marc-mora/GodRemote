@@ -12,6 +12,7 @@ mod bitwarden;
 mod browser;
 mod changed_key;
 mod checks;
+mod conexiones;
 mod connect_all;
 mod console;
 mod containers;
@@ -90,6 +91,7 @@ pub(super) fn tables() -> &'static [Table] {
         browser::T,
         changed_key::T,
         checks::T,
+        conexiones::T,
         connect_all::T,
         console::T,
         containers::T,

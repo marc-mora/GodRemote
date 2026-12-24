@@ -4381,7 +4381,7 @@ impl App {
     /// explorador. La respuesta llega al terminal por un canal y no se
     /// guarda en ningún sitio: se usa y se olvida.
     fn ask_root_password(&mut self, tab: u64) {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
         let prompter = self.prompter.clone();
         let title = tr("Contraseña de sudo").to_string();
         let message = tr(
@@ -4390,7 +4390,11 @@ impl App {
         )
         .to_string();
         self.rt.handle().spawn(async move {
-            let answer = prompter.secret(&title, &message, false, false).await;
+            let answer = tokio::select! {
+                answer = prompter.secret(&title, &message, false, false) => answer,
+                // El terminal ya no la quiere: la pregunta se quita.
+                () = tx.closed() => return,
+            };
             let _ = tx.send(answer.map(|answer| answer.value));
         });
         if let Some(TabKind::Terminal(term)) = self
