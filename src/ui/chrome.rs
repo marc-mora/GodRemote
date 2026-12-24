@@ -212,6 +212,8 @@ pub(super) fn bar_frame(style: &egui::Style) -> egui::Frame {
 /// El nombre de una cabecera, tal como quedó en el último fotograma.
 #[derive(Clone, Copy)]
 struct HeaderName {
+    /// Cuándo se pintó: si ya no se pinta, lo que ocupaba no cuenta.
+    pass: u64,
     width: f32,
     /// Dónde acaba la cabecera.
     end: f32,
@@ -221,24 +223,27 @@ struct HeaderName {
     room: Option<f32>,
 }
 
+/// A lo que se queda, como mucho, el nombre de una cabecera: lo justo para
+/// reconocerlo.
+const LEAST_NAME: f32 = 60.0;
+
 /// El nombre de un equipo en la cabecera `id`, que tiene botones a los dos
 /// lados. Si en la fila no cabe todo, cede él su sitio: si no, los botones de
 /// la izquierda quedan debajo de los de la derecha. Lo pinta `add`, que lo
 /// corta si no le cabe, y lo que le cabe lo dice [`header_room`].
 pub(super) fn header_name(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> Response) -> Response {
-    // Lo justo para reconocerlo.
-    const LEAST: f32 = 60.0;
     let had = ui
         .data(|d| d.get_temp::<HeaderName>(id))
         .and_then(|name| name.room);
     let end = ui.max_rect().right();
     let name = ui.scope(|ui| {
         if let Some(room) = had {
-            ui.set_max_width(room.max(LEAST));
+            ui.set_max_width(room.max(LEAST_NAME));
         }
         add(ui)
     });
     let painted = HeaderName {
+        pass: ui.ctx().cumulative_pass_nr(),
         width: name.inner.rect.width(),
         end,
         had,
@@ -253,10 +258,16 @@ pub(super) fn header_name(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> Resp
 /// para el fotograma siguiente, lo que dejan al nombre de [`header_name`].
 /// `start`: dónde acabaron los de la izquierda.
 pub(super) fn header_room(ui: &Ui, id: Id, start: f32) {
-    let Some(name) = ui.data(|d| d.get_temp::<HeaderName>(id)) else {
+    leave_room(ui, id, start, ui.min_rect().width());
+}
+
+/// Lo que deja al nombre de [`header_name`] lo que hay a la derecha, que
+/// ocupa `right`.
+fn leave_room(ui: &Ui, id: Id, start: f32, right: f32) {
+    let Some(name) = painted_name(ui, id) else {
         return;
     };
-    let room = name.width + name.end - start - ui.min_rect().width();
+    let room = name.width + name.end - start - right;
     if name.had.is_none_or(|had| (room - had).abs() > 0.5) {
         ui.ctx().request_repaint();
     }
@@ -264,11 +275,21 @@ pub(super) fn header_room(ui: &Ui, id: Id, start: f32) {
     ui.data_mut(|d| d.insert_temp(id, HeaderName { room, ..name }));
 }
 
+/// El nombre de la cabecera `id`, si se ha pintado en este fotograma.
+fn painted_name(ui: &Ui, id: Id) -> Option<HeaderName> {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data(|d| d.get_temp::<HeaderName>(id))
+        .filter(|name| name.pass == pass)
+}
+
 /// Una fila con algo a la izquierda y algo a la derecha, las dos cosas con el
 /// mismo estado `state`. Si no caben juntas, lo de la derecha baja a otra
 /// fila: si no, se pintaría encima de lo de la izquierda. Lo que ocupan
 /// depende del tema y del idioma, así que se mira lo que ocuparon en el
 /// fotograma anterior, que se guarda con `id`.
+///
+/// Si a la izquierda está el nombre de un equipo ([`header_name`], con ese
+/// mismo `id`), primero cede él su sitio, hasta quedarse en lo justo.
 pub(super) fn two_sides<S: ?Sized>(
     ui: &mut Ui,
     id: Id,
@@ -280,6 +301,14 @@ pub(super) fn two_sides<S: ?Sized>(
     let before = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     let gap = ui.spacing().item_spacing.x;
     let fits = |width: f32| width <= available;
+    // Pinta lo de la izquierda y dice cuánto ocupa, con el nombre en lo
+    // justo, y dónde acaba.
+    let left = |ui: &mut Ui, state: &mut S| {
+        left(ui, state);
+        let name = painted_name(ui, id).map_or(0.0, |name| name.width);
+        let spare = (name - LEAST_NAME).max(0.0);
+        (ui.min_rect().width() - spare, ui.next_widget_position().x)
+    };
     // Pinta lo de la derecha y dice cuánto ocupa.
     let right = |ui: &mut Ui, state: &mut S| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -290,13 +319,19 @@ pub(super) fn two_sides<S: ?Sized>(
     };
     let width = if fits(before) {
         ui.horizontal(|ui| {
-            left(ui, state);
-            ui.min_rect().width() + gap + right(ui, state)
+            let (width, start) = left(ui, state);
+            let other = right(ui, state);
+            leave_room(ui, id, start, other);
+            width + gap + other
         })
         .inner
     } else {
-        let row = ui.horizontal(|ui| left(ui, state)).response.rect;
-        row.width() + gap + ui.horizontal(|ui| right(ui, state)).inner
+        let row = ui.horizontal(|ui| {
+            let (width, start) = left(ui, state);
+            leave_room(ui, id, start, 0.0);
+            width
+        });
+        row.inner + gap + ui.horizontal(|ui| right(ui, state)).inner
     };
     if (width - before).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, width));
@@ -417,6 +452,76 @@ mod tests {
         screen.state = false;
         screen.settle();
         assert!(same_row(&screen));
+    }
+
+    /// Con el nombre de un equipo a la izquierda, primero se corta él; cuando
+    /// ya está en lo justo, lo de la derecha baja a otra fila, y ahí vuelve a
+    /// verse todo lo que quepa.
+    #[test]
+    fn the_name_gives_way_before_the_buttons_go_to_another_row() {
+        use crate::ui::host_combo::tests::Screen;
+
+        const NAME: &str = "administrador@servidor-de-la-tienda.example.org:2222";
+        // (El estado: si ha salido otro botón a la izquierda.)
+        let header = |width: f32| {
+            Screen::sized(vec2(width, 200.0), false, |more, ui| {
+                let id = Id::unique("header");
+                two_sides(
+                    ui,
+                    id,
+                    more,
+                    |ui, more| {
+                        ui.label("Conectado");
+                        header_name(ui, id, |ui| ui.add(egui::Label::new(NAME).truncate()));
+                        let _ = ui.button("Izquierda");
+                        if *more {
+                            let _ = ui.button("Otro más");
+                        }
+                    },
+                    |ui, _| {
+                        let _ = ui.button("Último");
+                        let _ = ui.button("Derecha");
+                    },
+                );
+            })
+        };
+        let whole = header(1000.0).rect_of(NAME).width();
+        let mut rows = vec![];
+        for width in (300..=1000).rev().step_by(20) {
+            for more in [false, true] {
+                let mut screen = header(width as f32);
+                screen.state = more;
+                screen.settle();
+                let last = screen.rect_of(if more { "Otro más" } else { "Izquierda" });
+                let (name, right) = (screen.rect_of(NAME), screen.rect_of("Derecha"));
+                let apart = last.bottom() <= right.top();
+                assert!(
+                    apart || last.right() < right.left(),
+                    "{width}: {last} {right}"
+                );
+                assert!(last.right() <= width as f32, "{width}: {last}");
+                // Solo baja de fila si el nombre ya no podía ceder más.
+                let used = last.right() - name.width() + LEAST_NAME + right.width();
+                assert!(!apart || used > width as f32 - 100.0, "{width}: {used}");
+                if !more {
+                    rows.push(apart);
+                }
+                assert!(name.width() <= whole + 1.0);
+            }
+        }
+        // De una fila a dos, una sola vez al estrechar.
+        assert!(!rows[0] && rows.is_sorted(), "{rows:?}");
+        // Y vuelve a la de antes en cuanto cabe.
+        let mut screen = header(320.0);
+        let one = |screen: &Screen<bool>| {
+            screen.rect_of("Izquierda").bottom() > screen.rect_of("Derecha").top()
+        };
+        let before = one(&screen);
+        screen.state = true;
+        screen.settle();
+        screen.state = false;
+        screen.settle();
+        assert_eq!(one(&screen), before);
     }
 
     /// Si en una cabecera no cabe todo, se corta el nombre: los botones de un
