@@ -1,6 +1,7 @@
 //! Lo que no queda en este equipo de una conexión temporal, con la aplicación
 //! entera funcionando sin ventana, un `sshd` de verdad y un navegador y un
-//! `docker` de mentira: por dónde se ha navegado.
+//! `docker` de mentira: por dónde se ha navegado y los ficheros que se ha
+//! querido vigilar.
 //!
 //! Se omite si falta `sshd` o no se ejecuta como root.
 #![cfg(unix)]
@@ -137,8 +138,15 @@ fn nothing_is_left_of_a_temporary_connection() {
     s.click("🌐 Navegador");
     let first = wait_opened(&mut s, 1);
 
+    // Un fichero suyo no se puede vigilar: no habría con qué volver a
+    // conectar, y apuntarlo dejaría dónde se ha estado.
     s.click("📂 SFTP");
     s.wait("la carpeta", |s| s.sees("uno.txt"));
+    s.right_click("📄 uno.txt");
+    s.click("👁 Vigilar los cambios…");
+    s.wait("el aviso", |s| s.sees("ficheros de un equipo guardado"));
+    assert!(!s.sees("Ficheros vigilados"), "{:?}", s.all_texts());
+    assert!(!dir.join("perfil/vigilados.json").exists());
     s.right_click("⌛ 📂 root@127.0.0.1");
     s.click("Cerrar");
     assert!(alive(&first), "queda la otra pestaña");

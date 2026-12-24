@@ -680,25 +680,20 @@ impl App {
     /// los vigilados, para elegir cada cuánto se mira y cómo avisa.
     fn watch_that_file(&mut self, tab: u64, file: FileRef) {
         let host = match &file {
-            FileRef::Local(_) => {
-                return self.notify(
-                    tr("Solo se pueden vigilar ficheros de un equipo guardado"),
-                    true,
-                );
-            }
+            FileRef::Local(_) => None,
             FileRef::Tab(_) => match self.tabs.iter().find(|other| other.id == tab) {
-                Some(tab) => match &tab.session {
-                    Some(session) => session.id,
-                    None => {
-                        return self.notify(
-                            tr("Solo se pueden vigilar ficheros de un equipo guardado"),
-                            true,
-                        );
-                    }
-                },
+                Some(tab) => tab.session.as_ref().map(|session| session.id),
                 None => return,
             },
-            FileRef::Host { id, .. } => *id,
+            FileRef::Host { id, .. } => Some(*id),
+        };
+        // (El de una conexión rápida o temporal no está en el árbol: no habría
+        // con qué volver a conectar para mirarlo.)
+        let Some(host) = host.filter(|id| self.tree.session(*id).is_some()) else {
+            return self.notify(
+                tr("Solo se pueden vigilar ficheros de un equipo guardado"),
+                true,
+            );
         };
         let path = file.path();
         // Si ya se vigila, se abre el que ya hay en vez de repetirlo.
