@@ -1072,7 +1072,8 @@ siguiente. A un equipo que acepta la conexión y se queda callado se le espera
 un minuto; después cuenta con los que no han entrado y se sigue con los demás
 (su pestaña lo sigue intentando). Con el baúl bloqueado, se pide una vez antes
 de empezar. Lo que pregunta cada equipo (contraseña, huella, código) sale de
-uno en uno, como siempre.
+uno en uno, como siempre; si varios pasan por el mismo salto nuevo, su clave
+se pregunta una vez.
 
 **Se puede parar** en cualquier momento: en **⏱ Actividad**, donde se ve
 cuántos van, y en la propia pregunta mientras haya una en pantalla. Los que ya
@@ -1464,12 +1465,14 @@ administra el servidor; si no esperabas el cambio, cancela.
   vigilados, los túneles y las pestañas que se abren al arrancar, los
   inventarios y la orden en varios equipos no preguntan: fallan, dicen por qué
   y no insisten. Conéctate a ese equipo a mano y decide ahí.
-- **En `known_hosts` solo cambia la clave de ese servidor.** Es el fichero que
+- **En `known_hosts` solo cambia lo de ese servidor.** Es el fichero que
   también usa el `ssh` del sistema: el resto queda igual, y antes se guarda
-  una copia al lado, `known_hosts.old`, como hace `ssh-keygen -R`. Si la línea
-  llevaba varios nombres (`web1,10.0.0.5 …`), la clave nueva se apunta solo
-  para el nombre con el que te has conectado; los demás conservan la suya,
-  porque de ellos no se ha comprobado nada.
+  una copia al lado, `known_hosts.old`. De ese servidor dejan de valer **todas
+  las claves que hubiera**, también las de otros tipos, como con
+  `ssh-keygen -R`: quien se quedara con una vieja podría seguir haciéndose
+  pasar por él. Si la línea llevaba varios nombres (`web1,10.0.0.5 …`), el
+  cambio es solo para el nombre con el que te has conectado; los demás
+  conservan la suya, porque de ellos no se ha comprobado nada.
 - Si el fichero no se puede escribir, lo dice y no conecta. Una clave marcada
   como `@revoked` no se puede aceptar.
 - En **RDP integrado** y **FTPS** (edición completa) la pregunta es la misma,
@@ -4475,10 +4478,17 @@ recuperar; el resto de la configuración sigue intacta.
     `DOCKER_HOST` no llegan a docker.
 - **Seguir al terminal**: depende de que la shell anuncie su carpeta; en
   `zsh`, `fish` o shells mínimas puede hacer falta configurarlo.
-- **Edición remota con el editor de este equipo** (**📝 Editar**): para saber
-  si el fichero ha cambiado en el servidor se miran su fecha y su tamaño; un
-  cambio que deje los dos iguales no se nota. En FTP depende de lo que dé el
-  servidor.
+- **Edición remota con el editor de este equipo** (**📝 Editar**):
+  - Para saber si el fichero ha cambiado en el servidor se miran su fecha y su
+    tamaño; un cambio que deje los dos iguales no se nota. En FTP depende de
+    lo que dé el servidor.
+  - En Windows, los ficheros que se ejecutan con un doble clic (`.bat`, `.js`,
+    `.ps1`, `.py`, `.sh`…) se abren con el Bloc de notas, para que un guion
+    del servidor no se ejecute en tu ordenador. Si tienen asociado un editor
+    conocido (VS Code, Notepad++…), con ese; y si has puesto uno en
+    **⚙ Ajustes → Ficheros y registros**, siempre con él. En macOS, los que
+    lanzan algo (`.command`, `.terminal`…) van al editor de texto. Solo está
+    comprobado con pruebas automáticas.
 - **Editor de ficheros remotos**:
   - Como mucho 4 MB por fichero y 20 000 bytes por línea. Las líneas de más
     de 4000 bytes se ven sin resaltar.
@@ -4949,8 +4959,9 @@ recuperar; el resto de la configuración sigue intacta.
   que no esté abierto en un panel no lo usa. La contraseña no se guarda: al
   volver a encenderlo se pregunta otra vez. Los atributos de un fichero de
   root se copian con el `cp` de GNU: donde no lo hay (BusyBox, BSD), o si en
-  su carpeta puede escribir alguien más que root, se guarda igual sin ellos, y
-  se avisa si el equipo usa SELinux (no se ha probado en uno que lo tenga de
+  su carpeta puede escribir alguien más que root, se guarda igual sin ellos
+  (con las ACL que esa carpeta dé a lo que se crea dentro, si reparte alguna),
+  y se avisa si el equipo usa SELinux (no se ha probado en uno que lo tenga de
   verdad). Las banderas de `chattr` y los enlaces duros se pierden, y un
   fichero montado en su sitio (como `/etc/hosts` en un contenedor) no se puede
   guardar: se dice y queda como estaba. **👁 Vigilar** y la comparación de
@@ -5565,8 +5576,9 @@ con la edición «SSH reforzada», es decir, contra russh 0.65.4.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
   shell y SFTP contra un `sshd` real.
 - `tests/changed_key.rs`: un `sshd` real que cambia de clave: cancelar lo deja
-  todo igual, sustituir cambia una línea y conecta, y el `ssh` del sistema
-  entra después sin quejarse; líneas con varios nombres, comodines y hash;
+  todo igual, sustituir cambia solo lo suyo y conecta, y el `ssh` del sistema
+  entra después sin quejarse; ninguna de las claves de antes, sea del tipo que
+  sea, vuelve a valer; líneas con varios nombres, comodines y hash;
   saltos; dos conexiones a la vez; otra clave con la pregunta abierta; clave
   revocada; fichero de solo lectura; reconexiones y ficheros seguidos, que no
   preguntan; y cerrar el terminal con la pregunta abierta.
@@ -5950,7 +5962,7 @@ src/
   console.rs      otra consola por una conexión ya abierta, y en qué carpeta
                   empieza
   known_hosts.rs  las claves de los servidores: leer known_hosts como ssh y
-                  cambiar solo la de uno
+                  cambiar solo las de uno
   changed_key.rs  servidor que ha cambiado de clave o de certificado: a quién
                   se le pregunta (la ventana, en ui/changed_key_view.rs)
   keepalive.rs    keepalive de las conexiones (el de SSH y el de TCP)

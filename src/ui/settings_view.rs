@@ -528,7 +528,9 @@ impl SettingsWindow {
                     .on_hover_text(tr(
                         "Programa con el que se abren los ficheros remotos al pulsar «Editar» en \
                          SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. Vacío, \
-                         se usa el que el sistema tenga asociado a cada tipo de fichero",
+                         se usa el que el sistema tenga asociado a cada tipo de fichero; los que \
+                         se ejecutarían al abrirlos, como un guion en Windows, van a un editor de \
+                         texto",
                     ));
                 });
             }

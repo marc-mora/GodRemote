@@ -58,8 +58,8 @@ pub(super) const T: super::Table = &[
     ("Editor de los ficheros remotos", "Editor for remote files"),
     ("el del sistema", "system default"),
     (
-        "Programa con el que se abren los ficheros remotos al pulsar «Editar» en SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. Vacío, se usa el que el sistema tenga asociado a cada tipo de fichero",
-        "Program used to open remote files when you press “Edit” in SFTP: for example “notepad”, “code -w” or the path to a program. Empty, the one the system associates with each file type is used",
+        "Programa con el que se abren los ficheros remotos al pulsar «Editar» en SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. Vacío, se usa el que el sistema tenga asociado a cada tipo de fichero; los que se ejecutarían al abrirlos, como un guion en Windows, van a un editor de texto",
+        "Program used to open remote files when you press “Edit” in SFTP: for example “notepad”, “code -w” or the path to a program. Empty, the one the system associates with each file type is used; the ones that would run when opened, such as a script on Windows, go to a text editor",
     ),
     ("Importar y copias de seguridad", "Import and backups"),
     (

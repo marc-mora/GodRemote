@@ -1079,7 +1079,8 @@ fails. A host that accepts the connection and then says nothing is given a
 minute; after that it counts as one that did not get in and the rest go on
 (its tab keeps trying). If the vault is locked, you are asked for it once
 before starting. Whatever each host asks (password, fingerprint, code) comes
-up one at a time, as always.
+up one at a time, as always; if several go through the same new jump host, you
+are asked about its key once.
 
 **You can stop it** at any moment: in **⏱ Activity**, which shows how many
 are done, and in the question itself while there is one on screen. The ones
@@ -1469,11 +1470,13 @@ with whoever manages the server; if you did not expect the change, cancel.
   tunnels and tabs opened at startup, inventories and running a command on
   several hosts do not ask: they fail, say why and do not retry. Connect to
   that host by hand and decide there.
-- **In `known_hosts` only that server's key changes.** It is the file the
-  system's `ssh` also uses: the rest stays the same, and a copy is saved
-  next to it first, `known_hosts.old`, as `ssh-keygen -R` does. If the line
-  had several names (`web1,10.0.0.5 …`), the new key is saved only for the
-  name you connected with; the others keep theirs, because nothing was
+- **In `known_hosts` only what belongs to that server changes.** It is the
+  file the system's `ssh` also uses: the rest stays the same, and a copy is
+  saved next to it first, `known_hosts.old`. For that server, **every key
+  there was** stops being valid, the ones of other types too, as with
+  `ssh-keygen -R`: anyone who kept an old one could go on impersonating it.
+  If the line had several names (`web1,10.0.0.5 …`), the change is only for
+  the name you connected with; the others keep theirs, because nothing was
   checked about them.
 - If the file cannot be written, it says so and does not connect. A key
   marked as `@revoked` cannot be accepted.
@@ -4493,10 +4496,17 @@ recovered; the rest of the configuration remains intact.
     `DOCKER_HOST` do not reach docker.
 - **Follow the terminal**: it depends on the shell announcing its folder; in
   `zsh`, `fish` or minimal shells it may need to be configured.
-- **Remote editing with this computer's editor** (**📝 Edit**): to tell
-  whether the file has changed on the server, its date and size are
-  compared; a change that leaves both the same goes unnoticed. In FTP it
-  depends on what the server reports.
+- **Remote editing with this computer's editor** (**📝 Edit**):
+  - To tell whether the file has changed on the server, its date and size are
+    compared; a change that leaves both the same goes unnoticed. In FTP it
+    depends on what the server reports.
+  - On Windows, the files that run on a double click (`.bat`, `.js`, `.ps1`,
+    `.py`, `.sh`…) open in Notepad, so that a script from the server does not
+    run on your computer. If a known editor is associated with them (VS Code,
+    Notepad++…), in that one; and if you have set one in **⚙ Settings → Files
+    and logs**, always in it. On macOS, the ones that launch something
+    (`.command`, `.terminal`…) go to the text editor. This has only been
+    checked with automatic tests.
 - **Remote file editor**:
   - At most 4 MB per file and 20,000 bytes per line. Lines over 4000 bytes
     are shown without highlighting.
@@ -4962,8 +4972,10 @@ recovered; the rest of the configuration remains intact.
   server not open in a pane does not use it. The password is not stored: on
   turning it on again it is asked for. A root file's attributes are copied
   with GNU `cp`: where it is missing (BusyBox, BSD), or if someone other
-  than root can write to its folder, the file is saved without them, and you
-  are told if the host uses SELinux (not tried on one that really has it).
+  than root can write to its folder, the file is saved without them (with the
+  ACLs that folder gives to what is created in it, if it hands out any), and
+  you are told if the host uses SELinux (not tried on one that really has
+  it).
   `chattr` flags and hard links are lost, and a file mounted in place (such
   as `/etc/hosts` in a container) cannot be saved: you are told and it stays
   as it was. **👁 Watched files** and comparing folders by content always run
@@ -5570,8 +5582,9 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
   and SFTP against a real `sshd`.
 - `tests/changed_key.rs`: a real `sshd` that changes its key: cancelling
-  leaves everything as it was, replacing changes one line and connects, and
-  the system's `ssh` gets in afterwards without complaint; lines with
+  leaves everything as it was, replacing changes only what belongs to it and
+  connects, and the system's `ssh` gets in afterwards without complaint; none
+  of the previous keys, whatever their type, is valid again; lines with
   several names, wildcards and hashes; jump hosts; two connections at once;
   another key while the question is open; a revoked key; a read-only file;
   reconnections and followed files, which do not ask; and closing the
