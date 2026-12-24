@@ -264,6 +264,48 @@ pub(super) fn header_room(ui: &Ui, id: Id, start: f32) {
     ui.data_mut(|d| d.insert_temp(id, HeaderName { room, ..name }));
 }
 
+/// Una fila con algo a la izquierda y algo a la derecha, las dos cosas con el
+/// mismo estado `state`. Si no caben juntas, lo de la derecha baja a otra
+/// fila: si no, se pintaría encima de lo de la izquierda. Lo que ocupan
+/// depende del tema y del idioma, así que se mira lo que ocuparon en el
+/// fotograma anterior, que se guarda con `id`.
+pub(super) fn two_sides<S: ?Sized>(
+    ui: &mut Ui,
+    id: Id,
+    state: &mut S,
+    left: impl FnOnce(&mut Ui, &mut S),
+    right: impl FnOnce(&mut Ui, &mut S),
+) {
+    let available = ui.available_width();
+    let before = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let gap = ui.spacing().item_spacing.x;
+    let fits = |width: f32| width <= available;
+    // Pinta lo de la derecha y dice cuánto ocupa.
+    let right = |ui: &mut Ui, state: &mut S| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            right(ui, state);
+            ui.min_rect().width()
+        })
+        .inner
+    };
+    let width = if fits(before) {
+        ui.horizontal(|ui| {
+            left(ui, state);
+            ui.min_rect().width() + gap + right(ui, state)
+        })
+        .inner
+    } else {
+        let row = ui.horizontal(|ui| left(ui, state)).response.rect;
+        row.width() + gap + ui.horizontal(|ui| right(ui, state)).inner
+    };
+    if (width - before).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, width));
+        if fits(width) != fits(before) {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// Luminancia relativa de un color (WCAG 2).
 fn luminance(color: Color32) -> f32 {
     let channel = |c: u8| {
@@ -331,6 +373,50 @@ mod tests {
         // Un azul oscuro sobre oscuro se aclara.
         assert!(contrast(visible_on(blue, dark), dark) >= 3.0);
         assert_eq!(visible_on(blue, light), blue);
+    }
+
+    /// Lo de un lado de una fila no se pinta encima de lo del otro: si no
+    /// caben, son dos filas, y con sitio vuelven a ser una.
+    #[test]
+    fn the_two_sides_of_a_row_never_overlap() {
+        use crate::ui::host_combo::tests::Screen;
+
+        // (El estado: si ha salido algo más a la derecha.)
+        let row = |width: f32| {
+            Screen::sized(vec2(width, 200.0), false, |more, ui| {
+                two_sides(
+                    ui,
+                    Id::unique("row"),
+                    more,
+                    |ui, _| {
+                        ui.label("Lín. 12, col. 4");
+                        ui.label("UTF-8");
+                    },
+                    |ui, more| {
+                        let _ = ui.button("Último");
+                        if *more {
+                            let _ = ui.button("Otro botón que ocupa lo suyo");
+                        }
+                    },
+                );
+            })
+        };
+        let same_row = |screen: &Screen<bool>| {
+            let (left, right) = (screen.rect_of("UTF-8"), screen.rect_of("Último"));
+            let apart = left.bottom() <= right.top();
+            assert!(apart || left.right() < right.left(), "{left} {right}");
+            !apart
+        };
+        assert!(same_row(&row(600.0)));
+        assert!(!same_row(&row(150.0)));
+        let mut screen = row(300.0);
+        assert!(same_row(&screen));
+        screen.state = true;
+        screen.settle();
+        assert!(!same_row(&screen));
+        screen.state = false;
+        screen.settle();
+        assert!(same_row(&screen));
     }
 
     /// Si en una cabecera no cabe todo, se corta el nombre: los botones de un

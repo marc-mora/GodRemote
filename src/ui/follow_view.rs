@@ -243,10 +243,9 @@ impl FollowView {
             if self.is_root() {
                 root_files::badge(ui);
             }
-            // (El equipo, tapado con el modo presentación; la ruta del
-            // fichero, no: véase `crate::mask`.)
-            let detail = crate::mask::names(&self.detail).into_owned();
-            ui.add(egui::Label::new(RichText::new(detail).monospace().strong()).truncate());
+            // Primero los botones; lo que dejen, para el nombre, que se corta
+            // si no cabe. (El equipo, tapado con el modo presentación; la ruta
+            // del fichero, no: véase `crate::mask`.)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.is_root() && !self.is_following() {
                     if ui
@@ -259,9 +258,7 @@ impl FollowView {
                         self.resume = true;
                         ui.ctx().request_repaint();
                     }
-                    return;
-                }
-                if ui
+                } else if ui
                     .add_enabled(
                         self.is_following(),
                         egui::Button::new(tr("✖ Dejar de seguir")),
@@ -274,6 +271,10 @@ impl FollowView {
                 if self.is_following() {
                     super::old_algorithms_view::badge(ui, &self.algorithms);
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let detail = crate::mask::names(&self.detail);
+                    ui.add(egui::Label::new(RichText::new(detail).monospace().strong()).truncate());
+                });
             });
         });
         if stop {
@@ -915,6 +916,25 @@ mod tests {
             assert_eq!(out[0].len(), 3);
             assert!(searched && !left);
         });
+    }
+
+    /// Una ruta larga se corta donde empiezan los botones de su cabecera, que
+    /// se ven enteros.
+    #[test]
+    fn a_long_path_gives_way_to_the_button() {
+        use crate::ui::host_combo::tests::Screen;
+        const PATH: &str = "web-01 · /var/lib/docker/containers/3f1c2a9d/registro-de-la-tienda.log";
+        for (width, whole) in [(1200.0, true), (420.0, false)] {
+            let view = FollowView::without_task(PATH, PATH);
+            let palette = crate::theme::terminal_palette();
+            let screen = Screen::sized(egui::vec2(width, 300.0), view, move |view, ui| {
+                view.ui(ui, &palette);
+            });
+            let (path, button) = (screen.rect_of(PATH), screen.rect_of("✖ Dejar de seguir"));
+            assert!(path.right() < button.left(), "{width}: {path} {button}");
+            assert!(button.right() < width, "{width}: {button}");
+            assert_eq!(path.width() > 400.0, whole, "{width}: {path}");
+        }
     }
 
     /// Uno de root se reabre parado, y así se guarda; las versiones de antes,

@@ -16,7 +16,7 @@ use egui::{Color32, FontId, Key, Modifiers, RichText};
 
 use super::sftp_view::FileRef;
 use super::text_highlight::{Carry, Span, Token};
-use super::{App, TabKind, root_files};
+use super::{App, TabKind, chrome, root_files};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::remote_edit::{
@@ -1348,66 +1348,72 @@ impl TextEditorView {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let (line, column) = self.cursor;
-            ui.label(trf!("Lín. {line}, col. {column}", line, column));
-            ui.separator();
-            let lines = self.buffer.lines().count();
-            ui.weak(match lines {
-                1 => tr("1 línea").to_string(),
-                n => trf!("{n} líneas", n),
-            });
-            // Lo que ocupará guardado: con su BOM y sus `\r`.
-            let mut size = self.buffer.text.len();
-            if self.format.bom {
-                size += 3;
-            }
-            if self.format.eol == LineEnding::Crlf {
-                size += lines - 1;
-            }
-            ui.weak(human_size(size as u64));
-            ui.separator();
-            ui.weak(if self.format.bom {
-                tr("UTF-8 con BOM")
-            } else {
-                "UTF-8"
-            });
-            let eol = ui.weak(self.format.eol.label());
-            if self.format.eol == LineEnding::Mixed {
-                eol.on_hover_text(tr(
-                    "Los finales de línea se conservan como están; las líneas nuevas llevan LF",
-                ));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let before = self.syntax;
-                egui::ComboBox::from_id_salt("remote_editor_syntax")
-                    .selected_text(tr(self.syntax.label()))
-                    .show_ui(ui, |ui| {
-                        for syntax in Syntax::ALL {
-                            ui.selectable_value(&mut self.syntax, syntax, tr(syntax.label()));
-                        }
-                    });
-                if self.syntax != before {
-                    self.syntax_chosen = true;
-                }
-                ui.weak(tr("Resaltado:"));
-                egui::ComboBox::from_id_salt("remote_editor_indent")
-                    .selected_text(self.buffer.indent.label())
-                    .show_ui(ui, |ui| {
-                        for indent in [
-                            Indent::Tabs,
-                            Indent::Spaces(2),
-                            Indent::Spaces(4),
-                            Indent::Spaces(8),
-                        ] {
-                            ui.selectable_value(&mut self.buffer.indent, indent, indent.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text(tr("Lo que inserta la tecla Tab"));
-                ui.weak(tr("Sangría:"));
-            });
+        let id = ui.id().with("status_bar");
+        chrome::two_sides(ui, id, self, Self::about_text, Self::text_options);
+    }
+
+    /// Dónde está el cursor y cómo es el fichero.
+    fn about_text(ui: &mut egui::Ui, view: &mut Self) {
+        let (line, column) = view.cursor;
+        ui.label(trf!("Lín. {line}, col. {column}", line, column));
+        ui.separator();
+        let lines = view.buffer.lines().count();
+        ui.weak(match lines {
+            1 => tr("1 línea").to_string(),
+            n => trf!("{n} líneas", n),
         });
+        // Lo que ocupará guardado: con su BOM y sus `\r`.
+        let mut size = view.buffer.text.len();
+        if view.format.bom {
+            size += 3;
+        }
+        if view.format.eol == LineEnding::Crlf {
+            size += lines - 1;
+        }
+        ui.weak(human_size(size as u64));
+        ui.separator();
+        ui.weak(if view.format.bom {
+            tr("UTF-8 con BOM")
+        } else {
+            "UTF-8"
+        });
+        let eol = ui.weak(view.format.eol.label());
+        if view.format.eol == LineEnding::Mixed {
+            eol.on_hover_text(tr(
+                "Los finales de línea se conservan como están; las líneas nuevas llevan LF",
+            ));
+        }
+    }
+
+    /// La sangría y el resaltado, de derecha a izquierda.
+    fn text_options(ui: &mut egui::Ui, view: &mut Self) {
+        let before = view.syntax;
+        egui::ComboBox::from_id_salt("remote_editor_syntax")
+            .selected_text(tr(view.syntax.label()))
+            .show_ui(ui, |ui| {
+                for syntax in Syntax::ALL {
+                    ui.selectable_value(&mut view.syntax, syntax, tr(syntax.label()));
+                }
+            });
+        if view.syntax != before {
+            view.syntax_chosen = true;
+        }
+        ui.weak(tr("Resaltado:"));
+        egui::ComboBox::from_id_salt("remote_editor_indent")
+            .selected_text(view.buffer.indent.label())
+            .show_ui(ui, |ui| {
+                for indent in [
+                    Indent::Tabs,
+                    Indent::Spaces(2),
+                    Indent::Spaces(4),
+                    Indent::Spaces(8),
+                ] {
+                    ui.selectable_value(&mut view.buffer.indent, indent, indent.label());
+                }
+            })
+            .response
+            .on_hover_text(tr("Lo que inserta la tecla Tab"));
+        ui.weak(tr("Sangría:"));
     }
 
     fn text_area(&mut self, ui: &mut egui::Ui) {
