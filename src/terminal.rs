@@ -1300,6 +1300,11 @@ impl TerminalView {
         self.want_focus = false;
     }
 
+    /// Aún no se ha enseñado nunca (se reabrió sin ser la pestaña activa).
+    pub fn is_unseen(&self) -> bool {
+        self.decor.is_none()
+    }
+
     /// Ha pedido el teclado y aún no se ha pintado para tomarlo.
     pub fn awaits_focus(&self) -> bool {
         self.want_focus

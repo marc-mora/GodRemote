@@ -3934,6 +3934,10 @@ impl App {
                     // teclado anota lo que se escribe para los demás.
                     let sending = self.broadcast.includes(tab_id) && receivers > 1;
                     term.mirror = sending.then(Vec::new);
+                    if !is_active && term.is_unseen() {
+                        // Lo pide desde que se abrió, y ya se está usando otro.
+                        term.yield_focus();
+                    }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(term_rect), |ui| term.ui(ui));
                     if let Some(inputs) = term.mirror.take().filter(|i| !i.is_empty()) {
                         mirrored = Some((tab_id, inputs));

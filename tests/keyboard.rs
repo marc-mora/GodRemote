@@ -207,8 +207,8 @@ fn the_bars_give_the_keyboard_back() {
     assert!(field && !desk.screen.sees("cerradobuscado"));
 }
 
-/// En el mosaico, la pestaña que se elige en la paleta se queda con el
-/// teclado, esté donde esté.
+/// Al salir el mosaico, el teclado sigue en la pestaña que se estaba usando; y
+/// la que se elige en la paleta se queda con él, esté donde esté.
 #[test]
 fn the_palette_hands_the_keyboard_over_in_the_mosaic() {
     let mut desk = Desk::open(&[Some("uno"), Some("dos")]);
@@ -226,14 +226,15 @@ fn the_palette_hands_the_keyboard_over_in_the_mosaic() {
         desk.screen.key(Key::Enter, Modifiers::NONE);
         in_the_right(desk.typed(text))
     };
-    // (El mosaico empieza con el teclado en el de la derecha.)
+    // («dos», que aún no se había enseñado, no se lo quita a «uno».)
+    assert!(!in_the_right(desk.typed("empieza")), "sigue en «uno»");
     for round in ["primera", "segunda"] {
-        assert!(!choose(&mut desk, "uno", &format!("a{round}")), "a «uno»");
-        assert!(choose(&mut desk, "dos", &format!("b{round}")), "a «dos»");
+        assert!(choose(&mut desk, "dos", &format!("a{round}")), "a «dos»");
+        assert!(!choose(&mut desk, "uno", &format!("b{round}")), "a «uno»");
     }
     // También con un menú abierto, que se cierra.
     desk.screen.click("⊞ Dividida");
-    assert!(!choose(&mut desk, "uno", "menu"));
+    assert!(choose(&mut desk, "dos", "menu"));
     // Al cerrar uno, sigue el otro.
     desk.screen.click("×");
     desk.typed("queda");

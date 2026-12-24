@@ -329,6 +329,10 @@ no longer be needed.
   - `Ctrl+V`, `Ctrl+Shift+V` and `Shift+Insert` paste, with the multi-line
     paste warning.
   - On macOS, `Cmd+C` and `Cmd+V` instead of `Ctrl+C` and `Ctrl+V`.
+  - After using a button or a menu on the bars (**A+**, **🎬 Record**,
+    **📡 Broadcast**…), the keyboard goes back to the terminal by itself,
+    unless something to type in was opened. While a menu is open nothing
+    reaches the shell, not even the `Esc` that closes it.
   - **Double-click** selects a word: a path, `user@server:/path`, an IP or a
     web address come out whole. **Triple-click** selects the whole line,
     even if it is wrapped over several rows. Dragging afterwards extends the
@@ -599,7 +603,8 @@ and without reconnecting:
 - Everything in the tab works inside: keyboard, clipboard, shortcuts and
   snippets, the right-click menu, search, the server bar, broadcast,
   recording and logging. When the window is resized, the terminal and the
-  remote desktop adapt.
+  remote desktop adapt. Detaching a terminal keeps its columns, so that
+  nothing already written is cut.
 - The title is the tab's, with 🔔 or ❗ if there is a notice, and the folder's
   or host's color goes under its bar. If the integrated title bar is on,
   they use it too.
@@ -2194,7 +2199,8 @@ on the top bar (**⚙ Settings → Menu**).
 **⊞ Split**, to the left of the tabs, tiles the terminals: all the open ones
 or only the ones you choose, with as many columns as you like. A click on a
 terminal gives it the keyboard (it is marked with a frame); a double-click
-on its title, or its enlarge button, makes it full screen. With split view
+on its title, or its enlarge button, makes it full screen. Its **×** closes
+the tab, with the usual question if the session is connected. With split view
 on, the **📡 Broadcast** button moves to the tab bar: it is the convenient
 way to type on several servers while seeing what each one answers.
 **🔌 Connect to all** can open the hosts in a folder already laid out like
@@ -4397,10 +4403,12 @@ recovered; the rest of the configuration remains intact.
   with the main one, so with many open everything is somewhat slower. A
   detached tab cannot be renamed or duplicated (put it back first).
   Questions that are not the tab's (unsaved files, link warnings,
-  diagnostics) appear in the main window, which is brought to the front.
-  **Paste**, in the right-click menu, does nothing in a detached window:
-  paste there with `Ctrl+V`. On Wayland the system places the windows its
-  own way. Only tested on Linux with X11.
+  diagnostics) appear in the main window, which is brought to the front. On
+  Wayland the system places the windows its own way and only their size is
+  remembered. Only tested on Linux with X11.
+- **Narrower terminal**: when a terminal is left with fewer columns (a
+  smaller window, larger letters, split view), the end of the lines already
+  written is cut, and it does not come back when it is widened again.
 - **Top bar menu**: the other shells under the "Local terminal" arrow and
   the latest recordings under "Tools" have no palette command: if those
   menus are hidden, they have to be shown again. Up to 4 levels of groups,

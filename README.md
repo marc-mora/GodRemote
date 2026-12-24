@@ -320,6 +320,10 @@ segunda edición.
   - `Ctrl+V`, `Ctrl+Mayús+V` y `Mayús+Insert` pegan, con el aviso de pegado
     de varias líneas.
   - En macOS, `Cmd+C` y `Cmd+V` en lugar de `Ctrl+C` y `Ctrl+V`.
+  - Tras usar un botón o un menú de las barras (**A+**, **🎬 Grabar**,
+    **📡 Difusión**…), el teclado vuelve solo al terminal, salvo que se haya
+    abierto algo donde escribir. Con un menú abierto no llega nada a la
+    shell, tampoco el `Esc` que lo cierra.
   - **Doble clic** selecciona una palabra: una ruta, `usuario@servidor:/ruta`,
     una IP o una dirección web salen enteras. **Triple clic** selecciona la
     línea entera, aunque esté partida en varias filas. Si se arrastra
@@ -592,7 +596,8 @@ sistema, con la misma conexión y sin reconectar:
 - Dentro funciona todo lo de la pestaña: teclado, portapapeles, atajos y
   snippets, menú del botón derecho, búsqueda, barra del servidor, difusión,
   grabar y registrar. Al cambiar el tamaño de la ventana, el terminal y el
-  escritorio remoto se adaptan.
+  escritorio remoto se adaptan. Al desacoplar un terminal se conservan sus
+  columnas, para no cortar lo ya escrito.
 - El título es el de la pestaña, con 🔔 o ❗ si hay un aviso, y debajo de su
   barra va el color de la carpeta o del equipo. Si la barra de título
   integrada está activada, también la usan.
@@ -2192,6 +2197,8 @@ de su pestaña, en la paleta de órdenes y, si se quiere, en la barra de arriba
 mosaico: todos los abiertos o solo los que elijas, con las columnas que
 quieras. Un clic en un terminal le da el teclado (se marca con un marco);
 doble clic en su título, o su botón de ampliar, lo deja a pantalla completa.
+Su **×** cierra la pestaña, con la pregunta de siempre si la sesión está
+conectada.
 Con la vista dividida activa, el botón **📡 Difusión** pasa a la barra de
 pestañas: es la forma cómoda de escribir en varios servidores viendo lo que
 responde cada uno. **🔌 Conectar con todos** puede abrir así, de una vez, los
@@ -4373,10 +4380,12 @@ recuperar; el resto de la configuración sigue intacta.
   la principal, así que con muchas abiertas todo va algo más despacio. Una
   pestaña suelta no se renombra ni se duplica (hay que devolverla antes).
   Las preguntas que no son de la pestaña (ficheros sin guardar, avisos de
-  enlaces, diagnóstico) salen en la principal, que se trae al frente.
-  **Pegar**, en el menú del botón derecho, no hace nada en una ventana suelta:
-  ahí se pega con `Ctrl+V`. En Wayland el sistema coloca las ventanas a su
-  manera. Solo se ha probado en Linux con X11.
+  enlaces, diagnóstico) salen en la principal, que se trae al frente. En
+  Wayland el sistema coloca las ventanas a su manera y solo se recuerda su
+  tamaño. Solo se ha probado en Linux con X11.
+- **Terminal más estrecho**: cuando un terminal se queda con menos columnas
+  (la ventana más pequeña, la letra más grande, el mosaico), se corta el final
+  de las líneas ya escritas, y no vuelve al ensancharlo.
 - **Menú de la barra superior**: las otras shells de la flecha de «Terminal
   local» y las últimas grabaciones de «Herramientas» no tienen orden en la
   paleta: si se ocultan esos menús, hay que volver a mostrarlos. Hasta 4
