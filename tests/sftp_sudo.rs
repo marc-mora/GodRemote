@@ -148,7 +148,8 @@ impl Env {
 
 /// Enciende o apaga el modo sudo y espera la respuesta.
 fn set_sudo(client: &SftpClient, on: bool) -> Result<(), String> {
-    client.cmd.send(SftpCmd::Sudo(on)).unwrap();
+    let host = "web-01".to_string();
+    client.cmd.send(SftpCmd::Sudo { on, host }).unwrap();
     let error = wait(client, |ev| match ev {
         SftpEvent::Sudo { on: got, error } => {
             assert_eq!(got, on && error.is_none());
@@ -378,8 +379,8 @@ fn sudo_asks_for_the_password_and_says_when_it_cannot() {
             .lock()
             .unwrap()
             .iter()
-            .any(|m| m.contains("sudo")),
-        "la pregunta no habla de sudo"
+            .any(|m| m.contains("sudo") && m.contains("web-01")),
+        "la pregunta no dice que es de sudo, o de qué equipo"
     );
     assert_eq!(
         list(&client, &secret).expect("listar con sudo"),

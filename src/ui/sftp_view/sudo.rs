@@ -70,11 +70,12 @@ impl SftpView {
 
     /// Pide encender o apagar el modo.
     fn set_sudo(&mut self, place: Place, on: bool) {
+        let host = self.place_name(place);
         let Some(pane) = self.pane_mut(place) else {
             return;
         };
         pane.sudo = if on { Sudo::Starting } else { Sudo::Off };
-        let _ = pane.client.cmd.send(SftpCmd::Sudo(on));
+        let _ = pane.client.cmd.send(SftpCmd::Sudo { on, host });
     }
 
     /// Ha contestado la tarea: queda encendido o apagado, y si no se ha

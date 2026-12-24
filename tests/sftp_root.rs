@@ -275,7 +275,8 @@ struct Explorer {
 impl Explorer {
     /// Enciende o apaga el modo sudo, como su botón.
     fn sudo(&self, on: bool) {
-        self.client.cmd.send(SftpCmd::Sudo(on)).unwrap();
+        let host = "web-01".to_string();
+        self.client.cmd.send(SftpCmd::Sudo { on, host }).unwrap();
         wait(&self.client, |ev| match ev {
             SftpEvent::Sudo { on: got, error } => {
                 assert_eq!((got, error), (on, None));

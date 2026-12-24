@@ -234,8 +234,13 @@ pub enum SftpCmd {
         items: Vec<SyncItem>,
     },
     Cancel(u64),
-    /// Enciende o apaga el modo sudo del explorador (véase [`sudo`]).
-    Sudo(bool),
+    /// Enciende o apaga el modo sudo del explorador (véase [`sudo`]). `host`
+    /// es el equipo, tal como se le nombra al usuario: se dice al pedir la
+    /// contraseña.
+    Sudo {
+        on: bool,
+        host: String,
+    },
     /// Entrega la conexión SSH sobre la que va esta sesión, para quien
     /// quiera abrir otro canal sobre ella (el editor de ficheros).
     Share(oneshot::Sender<SshHandle>),
@@ -1148,12 +1153,12 @@ pub(crate) async fn serve<F: RemoteFs>(
                     flag.store(true, Ordering::Relaxed);
                 }
             }
-            SftpCmd::Sudo(on) => {
+            SftpCmd::Sudo { on, host } => {
                 // Hace falta el canal de órdenes de SSH y, por tanto, una
                 // conexión SFTP: en FTP ni se ofrece.
                 match (fs.sudo(), &ssh) {
                     (Some(sudo), Some(ssh)) if on => {
-                        let result = sudo.turn_on(&ssh.handle, &ssh.prompter).await;
+                        let result = sudo.turn_on(&ssh.handle, &ssh.prompter, host).await;
                         emit(SftpEvent::Sudo {
                             on: result.is_ok(),
                             error: result.err().map(|e| told(&e)),

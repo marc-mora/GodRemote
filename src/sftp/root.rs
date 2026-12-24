@@ -112,7 +112,10 @@ impl RootAccess {
         Self {
             pane,
             endpoint,
-            what: What { path, host },
+            what: What {
+                path: Some(path),
+                host,
+            },
         }
     }
 
@@ -145,7 +148,7 @@ impl RootAccess {
         status(tr("Abriendo como root…").into());
         // (Con la sesión en marcha, la conexión dura lo que dure ella.)
         let handle = connected.handle;
-        match start(&handle, prompter, Some(&self.what)).await {
+        match start(&handle, prompter, &self.what).await {
             Ok(root) => Ok(Arc::new(root)),
             Err(e) => {
                 let e = refusal(e, handle.is_closed());

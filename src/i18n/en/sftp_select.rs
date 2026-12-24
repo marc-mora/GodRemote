@@ -41,9 +41,9 @@ pub(super) const T: super::Table = &[
         "The sudo password is not valid: {detalle}",
     ),
     (
-        "sudo pide la contraseña para abrir el servidor con permisos de root. No se guarda: se \
+        "sudo pide la contraseña para abrir {host} con permisos de root. No se guarda: se \
          usa para abrir la sesión y se olvida.",
-        "sudo asks for the password to open the server with root permissions. It is not saved: \
+        "sudo asks for the password to open {host} with root permissions. It is not saved: \
          it is used to open the session and then forgotten.",
     ),
     (

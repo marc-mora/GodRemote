@@ -159,8 +159,15 @@ impl Sudo {
     }
 
     /// Enciende el modo: arranca el `sftp-server` con sudo y lo deja puesto.
-    pub async fn turn_on(&self, handle: &SshHandle, prompter: &Prompter) -> Result<()> {
-        let session = Arc::new(start(handle, prompter, None).await?);
+    /// `host` es el equipo, tal como se le nombra al usuario.
+    pub async fn turn_on(
+        &self,
+        handle: &SshHandle,
+        prompter: &Prompter,
+        host: String,
+    ) -> Result<()> {
+        let what = What { path: None, host };
+        let session = Arc::new(start(handle, prompter, &what).await?);
         if let Some(old) = self.set(Some(session)) {
             old.dismiss().await;
         }
@@ -186,7 +193,7 @@ impl Sudo {
         if let Some(root) = self.root().filter(|root| root.is_open()) {
             return Ok(root);
         }
-        let root = Arc::new(start(handle, prompter, Some(what)).await?);
+        let root = Arc::new(start(handle, prompter, what).await?);
         if let Ok(mut apart) = self.apart.lock() {
             apart.retain(|other| other.strong_count() > 0);
             apart.push(Arc::downgrade(&root));
@@ -209,11 +216,11 @@ impl Sudo {
     }
 }
 
-/// El fichero para el que se abre una sesión de root, y su equipo: se dicen al
-/// pedir la contraseña.
+/// Para qué se abre una sesión de root: se dice al pedir la contraseña.
 #[derive(Debug, Clone)]
 pub(super) struct What {
-    pub(super) path: String,
+    /// El fichero; sin él, es para todo el explorador.
+    pub(super) path: Option<String>,
     pub(super) host: String,
 }
 
@@ -297,15 +304,15 @@ fn needs_password(stderr: &str) -> bool {
 }
 
 /// Con qué se pide la contraseña: para todo el explorador o para un fichero.
-fn question(what: Option<&What>) -> String {
-    let Some(What { path, host }) = what else {
-        return tr(
-            "sudo pide la contraseña para abrir el servidor con permisos de root. \
-             No se guarda: se usa para abrir la sesión y se olvida.",
-        )
-        .to_string();
-    };
+fn question(What { path, host }: &What) -> String {
     // (Sale tal cual en la pantalla: con el modo presentación, tapado.)
+    let Some(path) = path else {
+        return trf!(
+            "sudo pide la contraseña para abrir {host} con permisos de root. No se guarda: se \
+             usa para abrir la sesión y se olvida.",
+            host = crate::mask::names(host)
+        );
+    };
     trf!(
         "sudo pide la contraseña para abrir como root {path}, en {host}. No se guarda: se usa \
          para abrir la sesión y se olvida.",
@@ -318,7 +325,7 @@ fn question(what: Option<&What>) -> String {
 pub(super) async fn start(
     handle: &SshHandle,
     prompter: &Prompter,
-    what: Option<&What>,
+    what: &What,
 ) -> Result<RootSession> {
     // 1. ¿Deja sudo hacerlo sin contraseña? (Como en los contenedores.)
     let probe = run(handle, &line_for(&["sudo", "-n", "--", "true"])?, None).await?;
