@@ -167,6 +167,14 @@ fn reaches(updater: &Updater, expected: Phase) -> Status {
     }
 }
 
+/// Espera a que algo haya salido mal, y da qué ha sido. (Antes de empezar a
+/// descargar también está ofrecida.)
+fn fails(updater: &Updater) -> Problem {
+    let problem = || updater.status().and_then(|status| status.problem);
+    until("falla", || problem().is_some());
+    problem().unwrap()
+}
+
 /// Deja pasar un rato para lo que **no** tiene que pasar.
 fn a_while() {
     std::thread::sleep(Duration::from_millis(150));
@@ -317,8 +325,7 @@ fn a_version_that_never_gets_its_packages_is_only_offered() {
         })
         .unwrap();
     let updater = bench.told(true);
-    let status = reaches(&updater, Phase::Offered);
-    let problem = status.problem.unwrap();
+    let problem = fails(&updater);
     assert_eq!(problem.failure.trouble, Trouble::Missing);
     assert!(!problem.installing);
     // Por si acaso, se vuelve a mirar más tarde.
@@ -331,8 +338,7 @@ fn what_is_not_well_signed_is_never_kept() {
     let manifest = manifest();
     bench.world.set(&url(SIGNATURE), sized(&sign(2, &manifest)));
     let updater = bench.told(true);
-    let status = reaches(&updater, Phase::Offered);
-    let failure = status.problem.unwrap().failure;
+    let failure = fails(&updater).failure;
     assert_eq!(failure.trouble, Trouble::Refused(Refused::Signature));
     assert_eq!(bench.asked(), 2, "el paquete ni se pide");
     assert_eq!(bench.folder(), Vec::<String>::new());
@@ -487,8 +493,7 @@ fn a_download_that_is_cut_is_told_and_leaves_nothing() {
     cut.extend_from_slice(&PACKAGE[..7]);
     bench.world.set(&url(FILE), Reply::Bytes(cut));
     let updater = bench.told(true);
-    let problem = reaches(&updater, Phase::Offered).problem.unwrap();
-    assert_eq!(problem.failure.trouble, Trouble::Cut);
+    assert_eq!(fails(&updater).failure.trouble, Trouble::Cut);
     assert_eq!(bench.folder(), Vec::<String>::new());
 }
 
@@ -736,8 +741,7 @@ fn after_two_failed_attempts_it_only_warns() {
     bench.store().update(|record| record.ready = None).unwrap();
     attempts(2, false);
     let updater = bench.told(true);
-    let status = reaches(&updater, Phase::Offered);
-    assert_eq!(status.problem.unwrap().failure.trouble, Trouble::Program);
+    assert_eq!(fails(&updater).failure.trouble, Trouble::Program);
     a_while();
     assert_eq!(phase(&updater), Some(Phase::Offered));
     updater.leave(None);
