@@ -337,6 +337,7 @@ impl Bench {
             support: &self.support,
             keys: &Keys::parse(&public_key()),
             running: CURRENT,
+            auto: true,
             blocked,
         }
         .finish(std::process::id())

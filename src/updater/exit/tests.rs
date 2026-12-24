@@ -91,6 +91,7 @@ mod with_scripts {
         store: Store,
         keys: Keys,
         support: Support,
+        auto: bool,
         blocked: bool,
     }
 
@@ -106,6 +107,7 @@ mod with_scripts {
                 store,
                 keys: keys(&[1]),
                 support: Support::Full(Origin::Portable(System::Linux)),
+                auto: true,
                 blocked: false,
             };
             let data = tar(&[entry(&format!("./{PROGRAM}"), b'0', new_program.as_bytes())]);
@@ -157,6 +159,7 @@ mod with_scripts {
                 support: &self.support,
                 keys: &self.keys,
                 running: "0.16.0",
+                auto: self.auto,
                 blocked: &|_| self.blocked,
             }
             .finish(pid)
@@ -220,6 +223,25 @@ mod with_scripts {
         assert_eq!(bench.close(true, false), End::Nothing);
         assert_eq!(bench.version(), "0.16.0");
         assert_eq!(bench.store.record().attempt, None);
+    }
+
+    #[test]
+    fn with_the_setting_off_only_what_was_asked_for_is_installed() {
+        // La ventana que se cierra aún lo tenía encendido.
+        let mut bench = Bench::new(&program("0.17.0", 0));
+        bench.auto = false;
+        assert_eq!(bench.close(true, false), End::Nothing);
+        assert_eq!(bench.version(), "0.16.0");
+        let record = bench.store.record();
+        assert_eq!(record.attempt, None);
+        assert!(record.ready.is_some(), "por si se vuelve a encender");
+        // Lo que se ha pedido, sí: ahora, o al descargarla.
+        assert_eq!(bench.close(true, true), End::Installed);
+        let mut bench = Bench::new(&program("0.17.0", 0));
+        bench.auto = false;
+        bench.is_ready(true);
+        assert_eq!(bench.close(true, false), End::Installed);
+        assert_eq!(bench.version(), "0.17.0");
     }
 
     #[test]

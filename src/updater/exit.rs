@@ -87,11 +87,15 @@ pub fn finish(pid: u32) -> End {
         return End::Postponed;
     }
     let keys = Keys::built_in();
+    // El ajuste, del disco: ha podido apagarse en otra ventana, y esta no se
+    // entera mientras está abierta.
+    let settings = crate::theme::Settings::load(&crate::paths::settings_file());
     let place = Place {
         support: &detect(Some(store.program()), !keys.is_empty()),
         store: &store,
         keys: &keys,
         running: env!("CARGO_PKG_VERSION"),
+        auto: settings.check_updates && settings.install_updates,
         blocked: &blocked,
     };
     place.finish(pid)
@@ -123,6 +127,8 @@ pub struct Place<'a> {
     pub support: &'a Support,
     pub keys: &'a Keys,
     pub running: &'a str,
+    /// El ajuste: instalar lo que nadie ha pedido.
+    pub auto: bool,
     /// ¿Hay que dejarlo para otro momento?
     pub blocked: &'a dyn Fn(&Origin) -> bool,
 }
@@ -166,12 +172,15 @@ impl Place<'_> {
         // que se cierren a la vez) y el intento se cuenta también antes: si
         // algo lo corta, la próxima vez se sabe que lo hubo.
         let taken = self.store.update(|record| {
+            let asked = reopen || record.ready.as_ref().is_some_and(|r| r.requested);
+            if !asked && !self.auto {
+                return None;
+            }
             // (Lo que se ha saltado no se instala, tampoco si otra ventana
             // acabó de bajarlo después.)
             let ready = record.ready.take().filter(|ready| {
                 is_newer(&ready.version, self.running) && ready.version != record.skipped
             })?;
-            let requested = reopen || ready.requested;
             let before = record
                 .attempt
                 .take()
@@ -180,8 +189,8 @@ impl Place<'_> {
             let attempt = Attempt {
                 version: ready.version.clone(),
                 from: self.running.to_string(),
-                automatic: before + u32::from(!requested),
-                requested,
+                automatic: before + u32::from(!asked),
+                requested: asked,
                 at: now(),
                 installer: *origin == Origin::Installer,
                 ..Attempt::default()
