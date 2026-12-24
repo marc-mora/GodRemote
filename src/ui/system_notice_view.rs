@@ -36,11 +36,17 @@ impl App {
             return;
         };
         // Se ha pulsado un aviso: GodRemote al frente y, si se sabe de qué
-        // pestaña era, a esa pestaña (en su ventana, si va suelta).
-        super::bring_to_front(ctx);
-        if let Some(id) = activation.tab
-            && let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
-        {
+        // pestaña era, a esa pestaña. Si va suelta basta con su ventana, que la
+        // principal taparía; pero con todo minimizado hay que empezar por esta,
+        // porque las sueltas se traen al pintarla.
+        let index = activation
+            .tab
+            .and_then(|id| self.tabs.iter().position(|tab| tab.id == id));
+        let loose = index.is_some_and(|index| self.detach.has(self.tabs[index].id));
+        if !(shown && loose) {
+            super::bring_to_front(ctx);
+        }
+        if let Some(index) = index {
             self.show_tab(index);
         }
     }

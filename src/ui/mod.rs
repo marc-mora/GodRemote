@@ -246,10 +246,14 @@ fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_secs(RECONNECT_DELAYS[(attempt as usize).min(RECONNECT_DELAYS.len() - 1)])
 }
 
-/// Trae la ventana al frente. (A una minimizada, el foco solo no la trae.)
+/// Trae la ventana al frente. A una minimizada, el foco solo no la trae. Y en
+/// Wayland, donde ni se sabe ni se puede, al menos pide atención.
 fn bring_to_front(ctx: &egui::Context) {
-    if ctx.input(|i| i.viewport().minimized) == Some(true) {
+    if ctx.input(|i| i.viewport().minimized) != Some(false) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
@@ -3819,29 +3823,28 @@ impl App {
 
     /// Al pedir el cierre de la ventana con sesiones vivas, o con ficheros
     /// editados sin guardar o sin subir, no se cierra: queda puesta la
-    /// pregunta, y devuelve `true`.
-    fn hold_quit(&mut self, ctx: &egui::Context) -> bool {
-        if self.unsaved_quit_guard(ctx) {
-            return true;
-        }
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            return false;
-        }
-        if !self.quit_confirmed {
+    /// pregunta, con la ventana delante.
+    fn hold_quit(&mut self, ctx: &egui::Context) {
+        let mut held = self.unsaved_quit_guard(ctx);
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing && !held && !self.quit_confirmed {
             let (sessions, tunnels) = self.live_counts();
             let live = self.settings.confirm_close && sessions + tunnels > 0;
             if live || !Self::unsent_edits(&self.tabs, true).is_empty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.pending_quit.get_or_insert(false);
-                return true;
+                held = true;
             }
         }
-        // Al salir de verdad, los navegadores tunelizados se cierran con su
-        // túnel. (No se deja a lo que haga la librería de ventanas al
-        // terminar: la ventana del navegador es un programa aparte.)
-        self.discard_temporary_browsers();
-        self.browsers.clear();
-        false
+        if held {
+            bring_to_front(ctx);
+        } else if closing {
+            // Al salir de verdad, los navegadores tunelizados se cierran con
+            // su túnel. (No se deja a lo que haga la librería de ventanas al
+            // terminar: la ventana del navegador es un programa aparte.)
+            self.discard_temporary_browsers();
+            self.browsers.clear();
+        }
     }
 
     /// Eso mismo, con su pregunta.
@@ -5963,8 +5966,8 @@ impl eframe::App for App {
         // También con la ventana minimizada u oculta, que no se pinta.
         self.main_window_tick(ctx, frame);
         // (A la vista, de cerrarla se encarga `ui`.)
-        if self.unpainted(ctx) && self.hold_quit(ctx) {
-            bring_to_front(ctx);
+        if self.unpainted(ctx) {
+            self.hold_quit(ctx);
         }
         self.connections_tick(ctx);
         self.sync_tick(ctx);
