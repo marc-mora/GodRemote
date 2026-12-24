@@ -10,7 +10,8 @@
 //! si lo pulsado no ha abierto nada ni se lo ha quedado un campo de texto.
 //!
 //! Es una regla para todas, y no una línea en cada botón, para que valga
-//! también para los que vengan.
+//! también para los que vengan. La usa igual la paleta de órdenes, que se cierra
+//! al elegir una ([`unless_something_opens`]).
 
 use std::collections::HashSet;
 
@@ -62,6 +63,16 @@ pub(super) fn bar(ui: &Ui, rect: Rect, tab: Option<u64>) {
     if ctx.layer_id_at(pos) != Some(ui.layer_id()) {
         return;
     }
+    wait(ctx, tab);
+}
+
+/// Se ha elegido una orden en la paleta, que se cierra: el teclado vuelve a la
+/// pestaña activa, si la orden no abre nada.
+pub(super) fn unless_something_opens(ctx: &Context) {
+    wait(ctx, None);
+}
+
+fn wait(ctx: &Context, tab: Option<u64>) {
     let pending = Pending {
         tab,
         before: layers(ctx),

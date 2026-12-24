@@ -3021,7 +3021,7 @@ impl App {
                 Command::EditRemoteFile,
             );
         }
-        command(tr("Nuevo equipo…"), "", Command::NewSession);
+        command(tr("Nuevo equipo…"), tr("nueva sesión"), Command::NewSession);
         command(
             tr("Conexión temporal (no se guarda)…"),
             tr("conecta sin añadir nada al árbol"),
@@ -3208,10 +3208,23 @@ impl App {
             PaletteResult::Closed => self.focus_active_terminal(),
             PaletteResult::Chosen(action) => {
                 let before = self.tabs.get(self.active).map(|tab| tab.id);
+                // Lo que lleva a una pestaña le da el teclado sin esperar. Lo
+                // demás puede abrir una ventana o preguntar algo: entonces lo
+                // que se teclee es para ella, y no para la shell de detrás.
+                let to_a_tab = matches!(
+                    action,
+                    PaletteAction::SwitchTab(_)
+                        | PaletteAction::Connect(_)
+                        | PaletteAction::TypeCommand(_)
+                );
                 self.run_palette_action(action);
                 // Después de la acción: si también lo pidiera la de antes, en
                 // el mosaico se lo quedaría la última en pintarse.
-                self.focus_active_terminal();
+                if to_a_tab {
+                    self.focus_active_terminal();
+                } else {
+                    refocus::unless_something_opens(ctx);
+                }
                 // (La de una ventana suelta tiene el suyo aparte: lo recupera
                 // aunque se haya elegido otra pestaña.)
                 if let Some(id) = before.filter(|id| self.detach.has(*id)) {

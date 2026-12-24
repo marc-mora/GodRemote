@@ -318,6 +318,7 @@ pub(super) const T: super::Table = &[
         "Split view: several terminals at once",
     ),
     ("Nuevo equipo…", "New host…"),
+    ("nueva sesión", "new session"),
     ("Nueva carpeta…", "New folder…"),
     (
         "Ejecutar una orden en los equipos de una carpeta…",

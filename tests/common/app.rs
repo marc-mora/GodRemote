@@ -356,7 +356,10 @@ impl Screen {
 
     fn press(&mut self, text: &str, button: egui::PointerButton) {
         self.settle();
-        let pos = self.rect_of(text).center();
+        self.press_at(self.rect_of(text).center(), button);
+    }
+
+    fn press_at(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
         self.ahead += 1.0;
         let press = move |pressed| egui::Event::PointerButton {
             pos,
@@ -372,6 +375,11 @@ impl Screen {
 
     pub fn click(&mut self, text: &str) {
         self.press(text, egui::PointerButton::Primary);
+    }
+
+    /// Pulsa en un punto (el centro de un texto puede quedar debajo de algo).
+    pub fn click_at(&mut self, pos: egui::Pos2) {
+        self.press_at(pos, egui::PointerButton::Primary);
     }
 
     pub fn right_click(&mut self, text: &str) {

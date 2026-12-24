@@ -2351,17 +2351,22 @@ async fn run_shell(
 /// el resultado no depende del idioma en uso. Una prueba, junto a la tabla
 /// de traducciones (`i18n/en/backend.rs`), vigila que cada mensaje se
 /// clasifique igual en todos.
+///
+/// Los nombres de los equipos no cuentan: uno llamado `keycloak-01` o
+/// `agente-3` se tiene que reconectar como los demás.
 pub fn worth_retrying(error: &str) -> bool {
+    // Palabras enteras, o su plural. Con un guion detrás, el principio de una:
+    // «rechazó», «rechazada», «rejected»…
     const PERMANENT: [&str; 17] = [
         // En español…
         "autenticación",
-        "cancelad",
+        "cancelad-",
         "contraseña",
         "clave",
         "agente",
         "certificado",
         "known_hosts",
-        "rechaz",
+        "rechaz-",
         "algoritmo",
         // …y en inglés.
         "authentication",
@@ -2370,11 +2375,52 @@ pub fn worth_retrying(error: &str) -> bool {
         "key",
         "agent",
         "certificate",
-        "reject",
+        "reject-",
         "algorithm",
     ];
-    let error = error.to_lowercase();
-    !PERMANENT.iter().any(|word| error.contains(word))
+    let error = without_jump_names(&error.to_lowercase());
+    !PERMANENT.iter().any(|word| says(&error, word))
+}
+
+/// El mensaje sin los nombres que el usuario ha dado a los saltos, que pueden
+/// decir cualquier cosa: «en el salto Servidor de claves: …».
+fn without_jump_names(error: &str) -> String {
+    let mut text = error.to_string();
+    for before in ["en el salto ", "at the jump host "] {
+        let mut parts = text.split(before);
+        let mut rest = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            rest += part.split_once(": ").map_or("", |(_, cause)| cause);
+        }
+        text = rest;
+    }
+    text
+}
+
+/// ¿Dice `text` esta palabra (véase `PERMANENT`) por su cuenta, y no como
+/// parte del nombre de un equipo (`keycloak-01`, `agente:22`, `key.example`)?
+fn says(text: &str, word: &str) -> bool {
+    let stem = word.trim_end_matches('-');
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(stem).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + stem.len()..]);
+        let end = after.find(|c| !letter(c)).unwrap_or(after.len());
+        let (ending, next) = after.split_at(end);
+        let whole = if stem == word {
+            matches!(ending, "" | "s")
+        } else {
+            ending.chars().count() <= 4
+        };
+        let mut next = next.chars();
+        let in_name = match (next.next(), next.next()) {
+            (Some('-' | '@' | '\\'), _) => true,
+            (Some('.'), Some(c)) => letter(c),
+            (Some(':'), Some(c)) => c.is_ascii_digit(),
+            _ => false,
+        };
+        let joined = |c: char| letter(c) || matches!(c, '-' | '.' | '@' | '\\');
+        whole && !in_name && !before.ends_with(joined)
+    })
 }
 
 #[cfg(test)]
@@ -2397,6 +2443,15 @@ mod tests {
              30 s). Puede estar saturado, o no haber un servidor SSH en ese puerto",
             "The server accepts the connection but does not answer the SSH greeting (waited \
              30 s). It may be overloaded, or there may be no SSH server on that port",
+            // Lo que se llame el equipo, o su salto, no cuenta.
+            "No se pudo conectar a keycloak-01:22: Connection refused (os error 111)",
+            "Timed out connecting to monkey.example.org:22",
+            "Tiempo de espera agotado conectando a agente-3.example.org:2222",
+            "No se pudo conectar a agente:22: No route to host (os error 113)",
+            "Could not connect to key:22: Connection refused (os error 111)",
+            "El último salto no pudo abrir la conexión con web.clave.example:22: refused",
+            "en el salto Servidor de claves: No se pudo conectar a 10.0.0.1:22: refused",
+            "at the jump host Key vault: Timed out connecting to 10.0.0.1:22",
         ] {
             assert!(worth_retrying(error), "{error}");
         }
@@ -2414,6 +2469,12 @@ mod tests {
             "The server accepted none of the agent's keys",
             "error leyendo known_hosts: permiso denegado",
             "The server presented no TLS certificate",
+            // También en palabras que las llevan dentro o pegadas a un signo.
+            "en el salto Agentes: Autenticación fallida: contraseña incorrecta",
+            "at the jump host web: Authentication failed: the server rejected the password",
+            "Las claves del servidor no valen.",
+            "The server rejects the algorithms (ssh-rsa)",
+            "¿La contraseña?",
         ] {
             assert!(!worth_retrying(error), "{error}");
         }

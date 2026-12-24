@@ -388,9 +388,12 @@ impl TunnelsWindow {
 
         let view = self.selected.and_then(|id| states.get(&id));
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal_top(|ui| {
+            ui.add_space(1.0);
             super::status_dot(ui, state_color(ui, view));
-            match view {
+            // En su propia columna: en una fila que se parte, la línea que
+            // empieza por una palabra larga (una ruta) se sale por la izquierda.
+            ui.vertical(|ui| match view {
                 Some(TunnelView {
                     retry: Some(retry), ..
                 }) => ui.colored_label(warn_color(), mask::foreign(retry)),
@@ -411,7 +414,7 @@ impl TunnelsWindow {
                     RunState::Stopped => ui.weak(tr("Detenido")),
                 },
                 None => ui.weak(tr("Detenido")),
-            };
+            });
         });
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };

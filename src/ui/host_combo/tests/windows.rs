@@ -11,7 +11,7 @@ use crate::ui::editor::jump_list_ui;
 use crate::ui::folder_editor::{FolderEditor, FolderResult};
 use crate::ui::history_view::{HistoryRequest, HistoryWindow, Hosts};
 use crate::ui::triggers_view::TriggersWindow;
-use crate::ui::tunnels_view::TunnelsWindow;
+use crate::ui::tunnels_view::{TunnelView, TunnelsWindow};
 
 fn folder(tree: &Tree, path: &str) -> Uuid {
     let folders = tree.folder_paths();
@@ -297,6 +297,31 @@ fn a_tunnel_says_if_its_host_is_gone() {
         screen.click("➕ Nuevo túnel");
         assert!(screen.sees("Elige un equipo…"));
     });
+}
+
+/// El error de un túnel, por larga que sea la ruta que lleve, no se sale de su
+/// columna.
+#[test]
+fn a_long_tunnel_error_stays_in_its_column() {
+    use crate::tunnel_manager::RunState;
+
+    let mut store = TunnelStore::default();
+    store.tunnels.push(SavedTunnel::default());
+    let path = "/home/ana/proyectos/servidores/claves/2026/diciembre/tienda-de-la-esquina-ed25519";
+    let view = TunnelView {
+        state: RunState::Failed(format!("El servidor rechazó la clave {path}")),
+        retry: None,
+    };
+    let states = std::collections::HashMap::from([(store.tunnels[0].id, view)]);
+    let window = TunnelsWindow::new(&store);
+    let mut screen = Screen::new((window, store), move |(window, store), ui| {
+        window.show(ui.ctx(), store, &Tree::default(), &states, &[]);
+    });
+    screen.settle();
+    let error = screen.rect_of("El servidor rechazó la clave");
+    let column = screen.rect_of("Nombre").left();
+    assert!(error.left() > column, "{error:?} {column}");
+    assert!(error.right() < column + 490.0, "{error:?} {column}");
 }
 
 // --- Los disparadores ------------------------------------------------------

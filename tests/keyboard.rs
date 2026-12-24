@@ -240,6 +240,43 @@ fn the_palette_hands_the_keyboard_over_in_the_mosaic() {
     desk.typed("queda");
 }
 
+/// Con una ventana abierta desde la paleta, lo que se teclea es para ella: a la
+/// shell que hay detrás no le llega nada. Lo que no abre ninguna devuelve el
+/// teclado al terminal.
+#[test]
+fn a_window_opened_from_the_palette_keeps_the_keyboard() {
+    for (command, window) in [
+        ("ajustes", "Apariencia"),
+        ("disparadores", "Disparadores"),
+        ("conexión temporal", "Conexión temporal"),
+        // (Con el nombre del botón, y no solo con el de la orden.)
+        ("nueva sesión", "Nueva sesión"),
+        ("vista dividida", "⊞ Dividida"),
+    ] {
+        let mut desk = Desk::open(&[Some("uno")]);
+        desk.typed("zz");
+        desk.screen.key(Key::P, CTRL_SHIFT);
+        desk.type_text(command);
+        desk.screen.settle();
+        desk.screen.key(Key::Enter, Modifiers::NONE);
+        desk.screen.settle();
+        let texts = desk.screen.all_texts();
+        assert!(desk.screen.sees(window), "{command}: {texts:?}");
+        if command == "vista dividida" {
+            desk.typed("orden");
+            assert!(desk.screen.sees("zzorden"));
+            continue;
+        }
+        desk.type_text("secreto");
+        // De vuelta en el terminal (por donde asoma, a la derecha), lo que se
+        // teclea va justo detrás.
+        let line = desk.screen.rect_of("zz");
+        desk.screen.click_at(line.right_center() - vec2(8.0, 0.0));
+        desk.typed("fin");
+        assert!(desk.screen.sees("zzfin"), "{command}");
+    }
+}
+
 /// Las filas y las columnas que ha dicho cada vez el terminal.
 fn sizes(texts: &[(String, Rect)]) -> Vec<(u32, u32)> {
     let said = texts.iter().filter_map(|(text, _)| {
