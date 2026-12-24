@@ -468,13 +468,17 @@ impl App {
     }
 
     /// Mira los ficheros a los que les toca. Nunca dos miradas del mismo a
-    /// la vez.
+    /// la vez, ni al arrancar antes de que se conteste al baúl: las que usan
+    /// una contraseña guardada fallarían, y ese fallo contaría como mirada.
     fn start_due_looks(&mut self, ctx: &egui::Context) {
         if self.watched.files.iter().all(|file| !file.enabled) {
             return;
         }
         // Sin actividad no habría otro fotograma en el que mirarlo.
         ctx.request_repaint_after(Duration::from_secs(30));
+        if !self.startup_opened() {
+            return;
+        }
         let running: BTreeSet<Uuid> = self.watch_runs.values().map(|run| run.file).collect();
         let now = Local::now().timestamp();
         for id in watch::due_now(&self.watched.files, &running, now) {

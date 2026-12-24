@@ -509,13 +509,18 @@ impl App {
         }
     }
 
-    /// Lanza las copias a las que les toca. Nunca dos de la misma a la vez.
+    /// Lanza las copias a las que les toca. Nunca dos de la misma a la vez,
+    /// ni al arrancar antes de que se conteste al baúl: las que usan una
+    /// contraseña guardada fallarían, y ese fallo contaría como su pasada.
     fn start_due_copies(&mut self, ctx: &egui::Context) {
         if self.settings.copy_tasks.iter().all(|task| !task.enabled) {
             return;
         }
         // Sin actividad no habría otro fotograma en el que mirarlo.
         ctx.request_repaint_after(Duration::from_secs(30));
+        if !self.startup_opened() {
+            return;
+        }
         let running: BTreeSet<Uuid> = self.copy_runs.values().map(|run| run.task).collect();
         let now = Local::now().timestamp();
         for id in schedule::due_now(&self.settings.copy_tasks, &running, now) {

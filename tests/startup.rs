@@ -4,8 +4,11 @@
 //! - Las novedades de la versión salen una vez, después de contestar al baúl
 //!   y de reabrir las pestañas; por delante de ellas, pero detrás de lo que
 //!   se haya pedido en la línea de órdenes. No se guardan con las pestañas.
+//! - Las copias programadas y los ficheros vigilados esperan al baúl: usan
+//!   lo que hay dentro. (Con el sshd de pruebas.)
 //!
-//! Se omiten solas si faltan Xvfb o xdotool.
+//! Se omiten solas si faltan Xvfb o xdotool y, las de sshd, si falta o no se
+//! ejecutan como root.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -16,10 +19,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use godremote::sftp::schedule::CopyTask;
+use godremote::sftp::watch::{Watched, Watchlist};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use common::{Killed, find_program};
+use common::{Killed, find_program, is_root, start_sshd};
 
 const PASSWORD: &str = "clave-de-prueba";
 
@@ -366,4 +371,92 @@ fn a_new_installation_has_no_news() {
         f.seen().as_deref() == RUNNING
     });
     assert!(!f.file("vault.json").exists());
+}
+
+/// Las que usan una clave con la passphrase en el baúl fallaban al arrancar,
+/// y su fallo contaba como su pasada.
+#[test]
+fn copies_and_watched_files_wait_for_the_vault() {
+    let Some(f) = Fixture::new() else { return };
+    if find_program("sshd").is_none() || !is_root() {
+        eprintln!("OMITIDA: el sshd de pruebas necesita sshd y root");
+        return;
+    }
+    let passphrase = "frase de la clave";
+    let dir = tempfile::tempdir().unwrap();
+    let key = godremote::keys::generate(
+        dir.path(),
+        "id",
+        godremote::keys::KeyAlgorithm::Ed25519,
+        "",
+        Some(passphrase),
+    )
+    .unwrap();
+    let authorized = dir.path().join("authorized_keys");
+    std::fs::write(&authorized, format!("{}\n", key.public_openssh)).unwrap();
+    let (_sshd, port, _log) = start_sshd(dir.path(), &authorized, "Subsystem sftp internal-sftp");
+    let host_key = std::fs::read_to_string(dir.path().join("host_key.pub")).unwrap();
+    let host_key: Vec<&str> = host_key.split_whitespace().take(2).collect();
+    std::fs::write(
+        f.aside.path().join("conocidos"),
+        format!("[127.0.0.1]:{port} {}\n", host_key.join(" ")),
+    )
+    .unwrap();
+    let user = Command::new("id").arg("-un").output().unwrap().stdout;
+
+    // Lo que hay en el servidor, y dónde se copia.
+    let (origin, copied) = (dir.path().join("origen"), dir.path().join("destino"));
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(&copied).unwrap();
+    std::fs::write(origin.join("informe.txt"), "hola").unwrap();
+
+    let id = Uuid::new_v4();
+    let host = json!({
+        "type": "session", "id": id, "name": "servidor", "protocol": "Ssh",
+        "host": "127.0.0.1", "port": port, "username": String::from_utf8_lossy(&user).trim(),
+        "auth": "Key", "key_path": key.path.display().to_string(),
+    });
+    std::fs::write(
+        f.file("sessions.json"),
+        json!({"nodes": [&host]}).to_string(),
+    )
+    .unwrap();
+    let task = CopyTask {
+        name: "Copia".into(),
+        host: Some(id),
+        remote: origin.display().to_string(),
+        local: copied.display().to_string(),
+        ..CopyTask::new()
+    };
+    let mut vault = f.used(json!({"copias_programadas": [task]}));
+    let session: godremote::model::Session = serde_json::from_value(host).unwrap();
+    vault.set(&session.passphrase_key(), passphrase).unwrap();
+    drop(vault);
+    Watchlist {
+        files: vec![Watched::new(
+            Some(id),
+            origin.join("informe.txt").display().to_string(),
+        )],
+    }
+    .save(&f.file("vigilados.json"))
+    .unwrap();
+    godremote::whats_new::mark_seen(f.home.path()).unwrap();
+
+    let task = || read_json(&f.file("settings.json"))["copias_programadas"][0].clone();
+    let watched = || Watchlist::load(&f.file("vigilados.json")).files.remove(0);
+
+    let _window = f.start(&[]);
+    pause(4000);
+    assert_eq!(task()["ultima"], Value::Null, "{}", task());
+    assert_eq!(watched().last, None, "{:?}", watched());
+
+    f.unlock("las dos pasadas", || {
+        !task()["ultima"].is_null() && watched().last.is_some()
+    });
+    assert_eq!(task()["ultimo_resultado"]["bien"], true, "{}", task());
+    let copy = std::fs::read_to_string(copied.join("informe.txt")).unwrap();
+    assert_eq!(copy, "hola");
+    let watched = watched();
+    assert_eq!(watched.trouble, None);
+    assert_eq!(watched.seen.map(|seen| seen.size), Some(4));
 }
