@@ -124,7 +124,7 @@ impl App {
             let folder = console.folder.path();
             let session = match console.folder {
                 // El servidor del panel izquierdo.
-                FileRef::Host { id, .. } => self.tree.resolved_session(id).map(|mut session| {
+                FileRef::Host { id, .. } => self.left_host(from, id).map(|mut session| {
                     crate::net_profile::fill(&mut session);
                     session
                 }),

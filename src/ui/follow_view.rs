@@ -522,7 +522,7 @@ impl App {
                 },
                 None => return,
             },
-            FileRef::Host { id, .. } => match self.tree.resolved_session(*id) {
+            FileRef::Host { id, .. } => match self.left_host(tab, *id) {
                 Some(session) => Some(session),
                 None => return self.notify(tr("Ese equipo ya no está en el árbol"), true),
             },

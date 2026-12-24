@@ -756,8 +756,7 @@ impl App {
                     })?,
             ),
             FileRef::Host { id, .. } => Some(
-                self.tree
-                    .resolved_session(*id)
+                self.left_host(tab, *id)
                     .ok_or_else(|| tr("Ese equipo ya no está en el árbol").to_string())?,
             ),
         };

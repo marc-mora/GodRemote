@@ -19,6 +19,16 @@ fn shared_note() -> String {
     .to_string()
 }
 
+/// Lo que la pestaña de `own` permite solo en ella (los algoritmos antiguos),
+/// también para otro equipo que se abre desde ella.
+pub(super) fn allow_as_in(session: &mut Session, own: Option<&Session>) {
+    if let Some(own) = own {
+        session
+            .old_algorithms_here
+            .clone_from(&own.old_algorithms_here);
+    }
+}
+
 /// Cómo se abre un equipo en el explorador de ficheros; `None` si no se
 /// puede (no es SSH ni FTP, o es FTP y esta edición no lo tiene).
 pub(super) fn pane_protocol(session: &Session) -> Option<&'static str> {
@@ -30,6 +40,16 @@ pub(super) fn pane_protocol(session: &Session) -> Option<&'static str> {
 }
 
 impl App {
+    /// El equipo del panel izquierdo de la pestaña `tab`, para abrir otra
+    /// conexión con él (comparar, seguir, una consola) igual que ese panel.
+    /// `None` si ya no está en el árbol.
+    pub(super) fn left_host(&self, tab: u64, id: uuid::Uuid) -> Option<Session> {
+        let mut session = self.tree.resolved_session(id)?;
+        let own = self.tabs.iter().find(|open| open.id == tab);
+        allow_as_in(&mut session, own.and_then(|open| open.session.as_ref()));
+        Some(session)
+    }
+
     /// Atiende a las pestañas SFTP (una vez por fotograma).
     pub(super) fn serve_sftp_tabs(&mut self) {
         self.save_sftp_bookmarks();
@@ -188,12 +208,7 @@ impl App {
     fn connect_left(&mut self, index: usize, id: uuid::Uuid) {
         let opened = match self.tree.resolved_session(id) {
             Some(mut session) => {
-                // (Lo que la pestaña permite solo en ella, también aquí.)
-                if let Some(tab) = &self.tabs[index].session {
-                    session
-                        .old_algorithms_here
-                        .clone_from(&tab.old_algorithms_here);
-                }
+                allow_as_in(&mut session, self.tabs[index].session.as_ref());
                 let path = self
                     .tree
                     .session_paths()
@@ -311,5 +326,34 @@ impl App {
                 view.bookmarks.local = self.settings.local_bookmarks.clone();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Tree;
+
+    /// Comparar, seguir o abrir una consola en el equipo del panel izquierdo
+    /// es otra conexión con él: vale lo que se le permitió en la pestaña.
+    #[test]
+    fn what_the_tab_allows_is_also_for_what_it_opens() {
+        let mut tree = Tree::default();
+        let old = Session {
+            name: "sw-1".into(),
+            ..Session::default()
+        };
+        tree.upsert_session(None, old.clone());
+        let mut tab = Session::default();
+        let opened = |tab: Option<&Session>| {
+            let mut session = tree.resolved_session(old.id).unwrap();
+            allow_as_in(&mut session, tab);
+            tree.old_algorithms(&session)
+        };
+        assert_eq!(opened(Some(&tab)), None);
+        tab.old_algorithms_here = vec![old.id];
+        assert_eq!(opened(Some(&tab)), Some(true));
+        // (Si la pestaña ya no está, lo que diga su ficha.)
+        assert_eq!(opened(None), None);
     }
 }
