@@ -1801,13 +1801,15 @@ impl SftpView {
     }
 
     /// `Ctrl+A` (marcar todo) y Escape (desmarcar) para la lista del panel
-    /// en el que se esté trabajando. No se tocan si hay un diálogo delante,
+    /// en el que se esté trabajando. No se tocan si hay un diálogo delante
+    /// (también si es de otro: a su campo, Escape ya le ha quitado el foco),
     /// si se está comparando o si lo que se está escribiendo es texto (el
     /// filtro, la ruta): allí significan otra cosa.
     fn read_keys(&self, ui: &egui::Ui) -> Keys {
         let busy = self.dialog.is_some()
             || !self.conflicts.is_empty()
             || self.compare.is_some()
+            || modal::covered(ui)
             || ui.ctx().memory(|m| m.focused().is_some());
         if busy {
             return Keys::default();
@@ -3289,6 +3291,8 @@ mod tests {
         time: f64,
         /// Hay otra ventana de la aplicación abierta encima de la vista.
         other_window: bool,
+        /// Hay una pregunta encima (la contraseña de otra conexión).
+        question: bool,
     }
 
     fn entry(name: &str, is_dir: bool, is_symlink: bool, permissions: u32) -> RemoteEntry {
@@ -3321,6 +3325,7 @@ mod tests {
                 size: egui::vec2(1200.0, 800.0),
                 time: 0.0,
                 other_window: false,
+                question: false,
             }
         }
 
@@ -3356,10 +3361,15 @@ mod tests {
             };
             edit(&mut input);
             let (view, other_window) = (&mut self.view, self.other_window);
+            let question = self.question;
             let mut output = self.ctx.run_ui(input, |ui| {
                 view.ui(ui);
                 if other_window {
                     egui::Window::new("Otra ventana").show(ui.ctx(), |ui| ui.label("…"));
+                }
+                if question {
+                    let modal = egui::Modal::new(egui::Id::unique("question"));
+                    modal.show(ui.ctx(), |ui| ui.text_edit_singleline(&mut String::new()));
                 }
             });
             output.textures_delta.clear();
@@ -4866,6 +4876,21 @@ mod tests {
             "{:?}",
             h.all_texts()
         );
+    }
+
+    /// Cancelar con Escape la pregunta de otra conexión no quita lo marcado.
+    #[test]
+    fn escape_is_for_the_question_on_top() {
+        let mut h = Harness::new();
+        h.click("📄 script-remoto.sh");
+        h.question = true;
+        h.settle();
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(h.view.remote.sel.names(), ["script-remoto.sh"]);
+        h.question = false;
+        h.settle();
+        h.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(h.view.remote.sel.names().is_empty());
     }
 
     #[test]

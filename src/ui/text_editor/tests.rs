@@ -32,6 +32,8 @@ struct Harness {
     time: f64,
     /// Lo ancha que es la ventana.
     width: f32,
+    /// Hay una pregunta encima, y si le ha llegado un Escape.
+    question: Option<bool>,
 }
 
 impl Harness {
@@ -49,6 +51,7 @@ impl Harness {
             copied: vec![],
             time: 0.0,
             width: 1200.0,
+            question: None,
         }
     }
 
@@ -92,8 +95,16 @@ impl Harness {
             events,
             ..Default::default()
         };
-        let view = &mut self.view;
-        let mut output = self.ctx.run_ui(input, |ui| view.ui(ui));
+        let (view, question) = (&mut self.view, &mut self.question);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            view.ui(ui);
+            if let Some(escaped) = question {
+                let modal = egui::Modal::new(egui::Id::unique("question"));
+                modal.show(ui.ctx(), |ui| {
+                    *escaped |= modal::pressed(ui, Key::Escape);
+                });
+            }
+        });
         output.textures_delta.clear();
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
@@ -1565,4 +1576,20 @@ fn editor_speed_with_the_largest_file() {
             rss_mb() - before
         );
     }
+}
+
+/// Con la barra de buscar abierta, el Escape de la pregunta de otra conexión es
+/// de la pregunta: ni se lo queda el editor ni cierra la barra.
+#[test]
+fn escape_is_for_the_question_on_top() {
+    let mut h = Harness::open("/etc/motd", b"uno\ndos\n");
+    h.key(Key::F, Modifiers::COMMAND);
+    h.question = Some(false);
+    h.settle();
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.question.take(), Some(true));
+    assert!(h.view.search.open);
+    h.settle();
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.view.search.open);
 }

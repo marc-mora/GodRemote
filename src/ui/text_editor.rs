@@ -957,7 +957,9 @@ impl TextEditorView {
             EditorState::Ready => {}
         }
 
-        let asking = self.has_conflict() || self.ask_reload;
+        // (Con una pregunta encima, sea de quien sea, las teclas son suyas:
+        // con la barra de buscar abierta se quedaría con su Escape.)
+        let asking = self.has_conflict() || self.ask_reload || modal::covered(ui);
         let mut action = if asking { None } else { self.keys(ui) };
         egui::Panel::top("remote_editor_header").show(ui, |ui| {
             ui.add_space(2.0);
