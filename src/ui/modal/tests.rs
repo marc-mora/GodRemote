@@ -41,6 +41,8 @@ struct Window {
     terminal_asks: bool,
     /// Se está escribiendo en la ficha de un equipo, que es una ventana.
     form: Option<String>,
+    /// Su campo acaba de salir y pide el teclado.
+    form_asks: bool,
     viewport: ViewportId,
 }
 
@@ -55,6 +57,7 @@ impl Window {
             answers: vec![],
             terminal_asks: false,
             form: None,
+            form_asks: false,
             viewport: ViewportId::ROOT,
         };
         window.settle();
@@ -97,6 +100,7 @@ impl Window {
         };
         let (asks, seen, answers) = (&mut self.asks, &mut self.seen, &mut self.answers);
         let (form, terminal_asks) = (&mut self.form, &mut self.terminal_asks);
+        let form_asks = &mut self.form_asks;
         let mut output = self.ctx.run_ui(input, |ui| {
             seen.clear();
             let ctx = ui.ctx().clone();
@@ -107,7 +111,8 @@ impl Window {
             }
             if let Some(text) = form {
                 egui::Window::new("ficha").show(&ctx, |ui| {
-                    ui.add(egui::TextEdit::singleline(text).id(Id::unique("form")));
+                    let field = ui.add(egui::TextEdit::singleline(text).id(Id::unique("form")));
+                    ask_keyboard(ui, &field, form_asks);
                 });
             }
             asks.retain_mut(|ask| {
@@ -316,6 +321,28 @@ fn one_that_goes_by_itself_takes_the_rest_of_the_password_with_it() {
     w.rest();
     assert_eq!((&w.seen[..], w.value("otra")), (&["otra"][..], ""));
     assert_eq!(w.form.as_deref(), Some("ficha"));
+}
+
+/// Un campo que sale debajo de la pregunta tiene el teclado cuando ella se va,
+/// pero tampoco se lleva lo que falta de la contraseña.
+#[test]
+fn a_field_that_comes_up_behind_waits_for_the_keyboard() {
+    for answered in [true, false] {
+        let mut w = Window::new(vec![Ask::alone("una")]);
+        (w.form, w.form_asks) = (Some(String::new()), true);
+        w.write("cla");
+        assert_eq!((w.value("una"), w.form.as_deref()), ("cla", Some("")));
+        if answered {
+            w.key(Key::Enter);
+            w.settle();
+        } else {
+            w.asks.clear();
+            w.write("ve secreta");
+            w.rest();
+        }
+        w.write("web");
+        assert_eq!(w.form.as_deref(), Some("web"), "{answered}");
+    }
 }
 
 /// Dos que salen en el mismo fotograma: una, y luego la otra.

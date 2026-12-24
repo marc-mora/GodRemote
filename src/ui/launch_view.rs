@@ -262,7 +262,8 @@ impl App {
             // (Con el modo presentación, tapada: véase `crate::mask`. Lo que se
             // abre es `confirm.address`. Mientras se escribe el usuario no se
             // apunta, que sería cada trozo: lo apunta su campo al dejarlo.)
-            shown.user = if ui.ctx().text_edit_focused() {
+            let writing = confirm.focused && confirm.user.is_some() && ui.ctx().text_edit_focused();
+            shown.user = if writing {
                 mask::names(&shown.user)
             } else {
                 mask::user(&shown.user)

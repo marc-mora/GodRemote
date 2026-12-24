@@ -223,9 +223,10 @@ pub(super) fn stay(ui: &Ui) {
 }
 
 /// Un campo que acaba de salir pide el teclado, si `wants`. Con una pregunta
-/// encima no se lo daría nadie: se queda pedido hasta que se vaya.
+/// encima no se lo daría nadie: se queda pedido hasta que se vaya. Y si se va
+/// sola, hasta que se deje de escribir: lo que falta no es para él.
 pub(super) fn ask_keyboard(ui: &Ui, field: &egui::Response, wants: &mut bool) {
-    if *wants && covered(ui) {
+    if *wants && (covered(ui) || typing(ui.ctx()).is_some()) {
         ui.ctx().request_repaint_after(LOOK_EVERY);
     } else if std::mem::take(wants) {
         field.request_focus();
