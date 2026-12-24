@@ -34,6 +34,15 @@ pub(super) const T: super::Table = &[
         "Temporary connection: it is not in the tree or the recent list, and the password you \
          typed is forgotten when the tab is closed",
     ),
+    // --- Al conectar ------------------------------------------------------
+    (
+        "La contraseña que escribiste fue rechazada",
+        "The password you typed was rejected",
+    ),
+    (
+        "La contraseña que escribiste o el código de verificación fueron rechazados",
+        "The password you typed or the verification code was rejected",
+    ),
     // --- El diagnóstico ---------------------------------------------------
     (
         "Contraseña: escrita en la ficha (sin guardar)",

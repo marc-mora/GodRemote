@@ -1198,6 +1198,24 @@ fn asks_for_code(prompt: &str) -> bool {
         && !prompt.contains("contraseña")
 }
 
+/// Lo que se dice cuando no vale la contraseña que se ha mandado sin
+/// preguntar: la del baúl o, en una conexión temporal, la que se escribió en
+/// su ficha. `code`: el servidor pidió también un código.
+fn rejected(session: &Session, code: bool) -> &'static str {
+    let typed = session
+        .secrets
+        .as_ref()
+        .is_some_and(|secrets| !secrets.password.is_empty());
+    match (typed, code) {
+        (true, false) => tr("La contraseña que escribiste fue rechazada"),
+        (true, true) => {
+            tr("La contraseña que escribiste o el código de verificación fueron rechazados")
+        }
+        (false, false) => tr("La contraseña guardada fue rechazada"),
+        (false, true) => tr("La contraseña guardada o el código de verificación fueron rechazados"),
+    }
+}
+
 async fn auth_password(
     handle: &mut client::Handle<ClientHandler>,
     asker: &mut Asker<'_>,
@@ -1263,14 +1281,7 @@ async fn auth_password(
             return Ok(outcome);
         }
         if from_vault {
-            (asker.status)(
-                if code_involved {
-                    tr("La contraseña guardada o el código de verificación fueron rechazados")
-                } else {
-                    tr("La contraseña guardada fue rechazada")
-                }
-                .into(),
-            );
+            (asker.status)(rejected(session, code_involved).into());
         }
     }
     if code_involved {
@@ -2572,6 +2583,33 @@ mod tests {
         let error = format!("{:#}", error.err().expect("se ha dicho que no"));
         assert!(error.contains("Clave de host rechazada"), "{error}");
         answered.join().unwrap().unwrap();
+    }
+
+    /// En una conexión temporal no hay nada guardado, salvo que use una
+    /// credencial del baúl.
+    #[test]
+    fn a_rejected_password_is_called_what_it_is() {
+        let mut session = Session::default();
+        assert_eq!(
+            rejected(&session, false),
+            "La contraseña guardada fue rechazada"
+        );
+        assert!(rejected(&session, true).contains("guardada o el código"));
+        let secrets = |password: &str| {
+            let mut secrets = crate::temporary::Secrets::default();
+            secrets.password = password.into();
+            secrets.passphrase = "otra".into();
+            secrets.held()
+        };
+        session.temporary = true;
+        session.secrets = secrets("mala");
+        assert_eq!(
+            rejected(&session, false),
+            "La contraseña que escribiste fue rechazada"
+        );
+        assert!(rejected(&session, true).contains("escribiste o el código"));
+        session.secrets = secrets("");
+        assert!(rejected(&session, false).contains("guardada"));
     }
 
     #[test]

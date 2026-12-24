@@ -202,53 +202,53 @@ impl ConnectAllWindow {
         }
     }
 
-    /// Qué hacer con los terminales que se abran.
+    /// Qué hacer con los terminales que se abran. Lo que hay que saber de cada
+    /// opción va a su lado: debajo, al marcarla se moverían los botones.
     fn options(&mut self, ui: &mut egui::Ui) {
         let terminals = self.terminals();
         let several = terminals > 1;
         let few = tr("Hacen falta dos terminales o más");
-        ui.add_enabled(
-            several,
-            egui::Checkbox::new(&mut self.mosaic, tr("Ponerlos en mosaico")),
-        )
-        .on_hover_text(tr(
-            "Los terminales se ven a la vez en la vista dividida. Los escritorios y los \
-             exploradores de ficheros se quedan en su pestaña",
-        ))
-        .on_disabled_hover_text(few);
-        if several && self.mosaic && terminals > MAX_TILES {
-            ui.indent("connect_all_mosaic", |ui| {
-                ui.colored_label(
-                    warn_color(),
-                    match terminals - MAX_TILES {
-                        1 => trf!(
-                            "Caben {max} a la vez: el otro se queda en su pestaña.",
-                            max = MAX_TILES
-                        ),
-                        more => trf!(
-                            "Caben {max} a la vez: los otros {n} se quedan en su pestaña.",
-                            max = MAX_TILES,
-                            n = more
-                        ),
-                    },
-                );
-            });
-        }
-        ui.add_enabled(
-            several,
-            egui::Checkbox::new(&mut self.broadcast, tr("Escribir en todos a la vez")),
-        )
-        .on_hover_text(tr(
-            "Lo que teclees en uno de estos terminales va a todos ellos. Se apaga en «📡 Difusión»",
-        ))
-        .on_disabled_hover_text(few);
-        if several && self.broadcast {
-            ui.indent("connect_all_broadcast", |ui| {
-                ui.weak(tr(
-                    "Se activa cuando acaben de conectar, y solo en los que hayan entrado.",
-                ));
-            });
-        }
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                several,
+                egui::Checkbox::new(&mut self.mosaic, tr("Ponerlos en mosaico")),
+            )
+            .on_hover_text(tr(
+                "Los terminales se ven a la vez en la vista dividida. Los escritorios y los \
+                 exploradores de ficheros se quedan en su pestaña",
+            ))
+            .on_disabled_hover_text(few);
+            if several && self.mosaic && terminals > MAX_TILES {
+                let note = match terminals - MAX_TILES {
+                    1 => trf!(
+                        "Caben {max} a la vez: el otro se queda en su pestaña.",
+                        max = MAX_TILES
+                    ),
+                    more => trf!(
+                        "Caben {max} a la vez: los otros {n} se quedan en su pestaña.",
+                        max = MAX_TILES,
+                        n = more
+                    ),
+                };
+                ui.add(egui::Label::new(RichText::new(note).color(warn_color())).truncate());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                several,
+                egui::Checkbox::new(&mut self.broadcast, tr("Escribir en todos a la vez")),
+            )
+            .on_hover_text(tr(
+                "Lo que teclees en uno de estos terminales va a todos ellos. Se apaga en \
+                 «📡 Difusión»",
+            ))
+            .on_disabled_hover_text(few);
+            if several && self.broadcast {
+                let note =
+                    tr("Se activa cuando acaben de conectar, y solo en los que hayan entrado.");
+                ui.add(egui::Label::new(RichText::new(note).weak()).truncate());
+            }
+        });
     }
 
     fn buttons(&mut self, ui: &mut egui::Ui, busy: Option<(usize, usize)>) -> Decision {

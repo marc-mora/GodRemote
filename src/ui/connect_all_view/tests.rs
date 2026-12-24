@@ -333,6 +333,44 @@ fn tiles_and_typing_in_all_are_only_for_two_terminals_or_more() {
     });
 }
 
+/// Lo que se dice de cada opción cabe a su lado, y los botones no se mueven
+/// al marcarla.
+#[test]
+fn ticking_an_option_does_not_move_the_buttons() {
+    const OPTIONS: [(&str, &str); 2] = [
+        (
+            "Ponerlos en mosaico",
+            "Caben 16 a la vez: los otros 4 se quedan en su pestaña.",
+        ),
+        (
+            "Escribir en todos a la vez",
+            "Se activa cuando acaben de conectar, y solo en los que hayan entrado.",
+        ),
+    ];
+    plain_mode(|| {
+        let mut h = Harness::new(list(terminals(MAX_TILES + 4), false));
+        let before = h.rect_of("Cancelar");
+        for (option, note) in OPTIONS {
+            assert!(!h.sees(note));
+            h.click(option);
+            assert_eq!(h.rect_of("Cancelar"), before, "{option}");
+            let (option, note) = (h.rect_of(option), h.rect_of(note));
+            assert!((option.center().y - note.center().y).abs() < 2.0);
+            assert!(option.right() < note.left());
+        }
+        // En inglés también cabe todo en la fila.
+        let width = |text: &str| {
+            let text = crate::i18n::translate(crate::i18n::Lang::En, text).to_string();
+            let layout = |f: &mut egui::epaint::FontsView<'_>| {
+                f.layout_no_wrap(text, egui::FontId::proportional(14.0), egui::Color32::WHITE)
+            };
+            h.ctx.fonts_mut(layout).size().x
+        };
+        let (_, broadcast) = OPTIONS[1];
+        assert!(width("Escribir en todos a la vez") + width(broadcast) + 40.0 < WIDTH);
+    });
+}
+
 #[test]
 fn who_is_in_the_view_only_for_its_notes_says_so() {
     plain_mode(|| {
