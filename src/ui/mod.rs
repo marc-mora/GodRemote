@@ -246,14 +246,11 @@ fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_secs(RECONNECT_DELAYS[(attempt as usize).min(RECONNECT_DELAYS.len() - 1)])
 }
 
-/// Trae la ventana al frente. A una minimizada, el foco solo no la trae. Y en
-/// Wayland, donde ni se sabe ni se puede, al menos pide atención.
+/// Trae la ventana al frente. A una minimizada, el foco solo no la trae. (En
+/// Wayland no se puede ninguna de las dos cosas.)
 fn bring_to_front(ctx: &egui::Context) {
-    if ctx.input(|i| i.viewport().minimized) != Some(false) {
+    if ctx.input(|i| i.viewport().minimized) == Some(true) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-            egui::UserAttentionType::Informational,
-        ));
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }

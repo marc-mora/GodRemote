@@ -223,26 +223,24 @@ pub(super) fn stay(ui: &Ui) {
 }
 
 /// Un campo que acaba de salir pide el teclado, si `wants`. Con una pregunta
-/// encima no se lo daría nadie: se queda pedido hasta que se vaya. Y si se va
-/// sola, hasta que se deje de escribir: lo que falta no es para él.
+/// encima no se lo daría nadie: se queda pedido hasta que se vaya. Y tampoco se
+/// lo quita a quien está escribiendo en otro sitio (en el terminal, en una
+/// pregunta que se acaba de ir sola): espera a que pare.
 pub(super) fn ask_keyboard(ui: &Ui, field: &egui::Response, wants: &mut bool) {
-    if !*wants {
-        return;
+    if *wants && (covered(ui) || typing(ui.ctx()).is_some()) {
+        ui.ctx().request_repaint_after(LOOK_EVERY);
+    } else if std::mem::take(wants) {
+        field.request_focus();
+        // (Si no pasa nada más, no habría otro fotograma en el que se viera.)
+        ui.ctx().request_repaint();
     }
-    let (ctx, pass) = (ui.ctx(), ui.ctx().cumulative_pass_nr());
-    // (Lo que se teclea sin haber tenido ninguna encima sí es para él.)
-    let key = Id::unique("modal_waits").with(field.id);
-    let waiting = ctx.data(|d| d.get_temp::<u64>(key));
-    let waiting = waiting.is_some_and(|last| last + 1 >= pass);
-    if covered(ui) || (waiting && typing(ctx).is_some()) {
-        ctx.data_mut(|d| d.insert_temp(key, pass));
-        ctx.request_repaint_after(LOOK_EVERY);
-        return;
-    }
-    *wants = false;
-    field.request_focus();
-    // (Si no pasa nada más, no habría otro fotograma en el que se viera.)
-    ctx.request_repaint();
+}
+
+/// Se acaba de pulsar un botón que abre una ventana con un campo: con la barra
+/// espaciadora también, eso no era estar escribiendo, y lo que venga es para él.
+pub(super) fn done_typing(ctx: &Context) {
+    let key = typed_key(ctx);
+    ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, None));
 }
 
 /// Se ha pulsado `key` y es para la pregunta que se está pintando. Ni la que

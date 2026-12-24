@@ -3488,13 +3488,14 @@ reason is noted and it carries on. If the server rejects the saved password, it
 is not sent again on every look, as that could lock the account: it is tried
 again when you change it or with **▶ Look now** (the one from KeePass or
 Bitwarden, only that way: nothing shows from outside that you have corrected
-it). If it is not certain that it is wrong (it went with a one-time code, which
-may have been used up somewhere else, or the server hung up on receiving it, as
-it does while under maintenance), it is tried once more and then about once an
-hour. When GodRemote opens, the ones that are due wait until you answer the
-vault. The list lives in `vigilados.json`, in the data folder and only for your
-user: it is **not synchronized and does not travel in shared folders**, so a
-folder someone else shares with you can never slip in a watched path.
+it). If it went with a one-time code, which may have been used up somewhere
+else, it is tried once more before stopping. And if the server does not answer
+that it is wrong but closes the connection on receiving it, as it does while
+under maintenance, it is tried again on its own about once an hour. When
+GodRemote opens, the ones that are due wait until you answer the vault. The
+list lives in `vigilados.json`, in the data folder and only for your user: it
+is **not synchronized and does not travel in shared folders**, so a folder
+someone else shares with you can never slip in a watched path.
 
 ### Scheduled folder copies
 

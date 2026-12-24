@@ -228,8 +228,8 @@ async fn password_and_keyboard_interactive() {
 
     // --- Sin nadie que conteste (un fichero vigilado, una copia) ----------
     // Solo cuenta como rechazado lo guardado que se ha enviado y no ha valido;
-    // que falte una contraseña o un código, no. Si se corta al enviarlo, quizá:
-    // es lo que hace un servidor al pasarse de intentos.
+    // que falte una contraseña o un código, no. Y si se corta al enviarlo, no se
+    // sabe: lo hace también un servidor en mantenimiento.
     let plain = session(start(&[MethodKind::Password]).await);
     let key = keys::generate(dir.path(), "id", KeyAlgorithm::Ed25519, "", None).unwrap();
     let with_key = Session {
@@ -240,12 +240,12 @@ async fn password_and_keyboard_interactive() {
     for (server, password, code, asked, refusal) in [
         (&plain, Some("antigua"), &[][..], 1, Refusal::Yes),
         (&plain, None, &[], 1, Refusal::No),
-        (&plain, Some(CUT), &[], 0, Refusal::Maybe),
+        (&plain, Some(CUT), &[], 0, Refusal::Cut),
         (&s, Some(PASSWORD), &[], 1, Refusal::No),
         (&s, None, &[], 1, Refusal::No),
-        (&s, Some(CUT_LATER), &[OTP], 1, Refusal::Maybe),
+        (&s, Some(CUT_LATER), &[OTP], 1, Refusal::Cut),
         (&with_key, Some("antigua"), &[], 1, Refusal::Yes),
-        (&with_key, Some(CUT), &[], 1, Refusal::Maybe),
+        (&with_key, Some(CUT), &[], 1, Refusal::Cut),
     ] {
         let a = answers(true, code);
         let alone = prompter(a.clone());

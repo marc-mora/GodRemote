@@ -46,10 +46,12 @@ pub(super) const T: super::Table = &[
          ask for it by hand",
     ),
     (
-        "no se ha podido entrar con lo guardado: el servidor no ha aceptado la contraseña o el \
-         código, o ha cortado al recibirlos. Se vuelve a probar más tarde, o cuando lo pidas a mano",
-        "could not get in with what is saved: the server did not accept the password or the \
-         code, or hung up on receiving them. It is tried again later, or when you ask for it by hand",
+        "el servidor ha cortado la conexión al recibir la contraseña guardada. Puede que ya no \
+         valga, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o cuando lo \
+         pidas a mano",
+        "the server closed the connection on receiving the saved password. It may no longer be \
+         valid, or the server may be under maintenance: it is tried again later, or when you ask \
+         for it by hand",
     ),
     // --- El saludo SSH (`src/ssh.rs`) ---------------------------------------
     (

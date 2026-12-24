@@ -355,12 +355,29 @@ fn a_field_that_comes_up_behind_waits_for_the_keyboard() {
     }
 }
 
-/// Sin ninguna pregunta de por medio lo tiene en el acto, aunque la ventana se
-/// haya abierto con el teclado: lo que se escribe a continuación es para él.
+/// Sale un campo (el buscador de Bitwarden, cuando `bw` contesta) mientras se
+/// teclea una contraseña en el terminal: ni una letra es para él.
 #[test]
-fn a_field_nothing_has_covered_does_not_wait() {
+fn a_field_that_comes_up_does_not_take_what_is_typed_elsewhere() {
+    let mut w = Window::new(vec![]);
+    w.terminal_asks = true;
+    w.write("cla");
+    (w.form, w.form_asks) = (Some(String::new()), true);
+    w.write("ve");
+    assert_eq!(w.form.as_deref(), Some(""));
+    assert!(w.terminal_has_keyboard());
+    w.rest();
+    w.write("web");
+    assert_eq!(w.form.as_deref(), Some("web"));
+}
+
+/// Pero si la ventana la abre quien está al teclado, con la barra espaciadora en
+/// su botón, lo que escribe a continuación sí.
+#[test]
+fn what_is_typed_after_opening_a_window_is_for_its_field() {
     let mut w = Window::new(vec![]);
     w.write(" ");
+    done_typing(&w.ctx);
     (w.form, w.form_asks) = (Some(String::new()), true);
     w.frame(vec![]);
     w.write("maestra");

@@ -4,8 +4,8 @@
 //! se conectan solos cada poco. Volver a enviar en cada vuelta una contraseña
 //! que el servidor acaba de rechazar no sirve de nada y puede bloquear la
 //! cuenta: no se repite hasta que cambia lo guardado, o hasta que se pide a mano
-//! y sale bien. Si no es seguro que no valga, se vuelve a probar de tarde en
-//! tarde.
+//! y sale bien. Si el servidor corta en vez de contestar, que es lo que hace uno
+//! en mantenimiento aunque valga, se vuelve a probar de tarde en tarde.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -21,18 +21,21 @@ const REFUSED: &str = mark!(
      corrígela y pídelo a mano"
 );
 
-/// Lo que se dice cuando quizá sí valga: un código que se ha gastado en otro
-/// sitio, un servidor en mantenimiento, que corta al recibir la contraseña buena…
-const UNSURE: &str = mark!(
-    "no se ha podido entrar con lo guardado: el servidor no ha aceptado la contraseña o el \
-     código, o ha cortado al recibirlos. Se vuelve a probar más tarde, o cuando lo pidas a mano"
+/// Lo que se dice cuando se va a probar otra vez.
+const ONCE: &str = mark!("La contraseña guardada o el código de verificación fueron rechazados");
+
+/// Lo que se dice cuando el servidor corta.
+const CUT: &str = mark!(
+    "el servidor ha cortado la conexión al recibir la contraseña guardada. Puede que ya no \
+     valga, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o cuando lo \
+     pidas a mano"
 );
 
 /// Veces seguidas que se prueba lo que quizá valga.
 const TRIES: u8 = 2;
 
-/// Lo que se espera después para probarlo otra vez. (Algo menos de una hora: a lo
-/// que va cada hora le toca justo entonces.)
+/// Lo que se espera, después de cortar las dos, para volver a probar. (Algo menos
+/// de una hora: a lo que va cada hora le toca justo entonces.)
 const LATER: Duration = Duration::from_secs(50 * 60);
 
 /// La huella de lo que se enviaría al conectar.
@@ -42,7 +45,7 @@ pub(super) type Mark = u64;
 #[derive(Clone, Copy)]
 struct Failed {
     times: u8,
-    /// Cuándo se puede volver a probar, si no es seguro que no valga.
+    /// Desde cuándo se puede volver a probar; `None`, si es que no vale.
     again: Option<Instant>,
 }
 
@@ -82,25 +85,17 @@ impl Refused {
         saved.then(|| self.key.hash_one(&route))
     }
 
-    /// Si con eso mismo ya no se pudo entrar y aún no toca volver a probarlo, lo
-    /// que hay que decir.
-    pub(super) fn holds(&mut self, mark: Option<Mark>) -> Option<&'static str> {
+    /// Si con eso mismo ya no se pudo entrar y no toca volver a probarlo, lo que
+    /// hay que decir.
+    pub(super) fn holds(&self, mark: Option<Mark>) -> Option<&'static str> {
         self.holds_at(mark, Instant::now())
     }
 
-    fn holds_at(&mut self, mark: Option<Mark>, now: Instant) -> Option<&'static str> {
-        let failed = self.failed.get_mut(&mark?)?;
-        if failed.times < TRIES {
-            return None;
-        }
-        match &mut failed.again {
+    fn holds_at(&self, mark: Option<Mark>, now: Instant) -> Option<&'static str> {
+        match self.failed.get(&mark?)?.again {
+            Some(again) if again <= now => None,
+            Some(_) => Some(CUT),
             None => Some(REFUSED),
-            Some(again) if now < *again => Some(UNSURE),
-            // Se prueba con este. Los demás que van con lo mismo, a ver cómo le va.
-            Some(again) => {
-                *again = now + LATER;
-                None
-            }
         }
     }
 
@@ -127,25 +122,21 @@ impl Refused {
             self.failed.remove(&mark);
             return None;
         }
-        let before = self.failed.get_mut(&mark);
         if refusal == Refusal::No {
-            // (No se ha llegado a probar, porque no hay red o el servidor está
-            // apagado: lo que iba a probarse se prueba a la próxima.)
-            if let Some(Failed { again, .. }) = before {
-                *again = again.map(|_| now);
-            }
             return None;
         }
-        let sure = refusal == Refusal::Yes || before.as_ref().is_some_and(|b| b.again.is_none());
-        let failed = Failed {
-            times: match sure {
-                true => TRIES,
-                false => before.map_or(1, |before| before.times.saturating_add(1)),
-            },
-            again: (!sure).then(|| now + LATER),
+        let before = self.failed.get(&mark);
+        let times = before.map_or(1, |before| before.times.saturating_add(1));
+        // (Lo que es seguro que no vale no deja de serlo porque luego corte.)
+        let sure = before.is_some_and(|before| before.again.is_none());
+        let (again, why) = match refusal {
+            Refusal::Cut if !sure && times < TRIES => (Some(now), CUT),
+            Refusal::Cut if !sure => (Some(now + LATER), CUT),
+            Refusal::Maybe if !sure && times < TRIES => (Some(now), ONCE),
+            _ => (None, REFUSED),
         };
-        self.failed.insert(mark, failed);
-        Some(if sure { REFUSED } else { UNSURE })
+        self.failed.insert(mark, Failed { times, again });
+        Some(why)
     }
 }
 
@@ -199,46 +190,52 @@ mod tests {
         assert_eq!(refused.holds(old), None);
     }
 
-    /// Un código de un solo uso puede haberse gastado en otro sitio, y un servidor
-    /// en mantenimiento corta al recibir la contraseña buena: se prueba una vez
-    /// más, y luego de tarde en tarde.
+    /// Un código de un solo uso puede haberse gastado en otro sitio: se prueba
+    /// una vez más, y solo una.
     #[test]
-    fn what_may_still_be_good_is_tried_again_later() {
+    fn with_a_code_it_is_tried_once_more() {
         let mut refused = Refused::default();
         let mark = refused.mark(&to("db", Some("suya")));
-        let start = Instant::now();
-        let maybe = |refused: &mut Refused, at| {
-            assert_eq!(
-                refused.note_at(mark, Refusal::Maybe, false, at),
-                Some(UNSURE)
-            );
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
+        assert_eq!(refused.holds(mark), None);
+        refused.note(mark, Refusal::No, true);
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(REFUSED));
+        let much_later = Instant::now() + LATER * 100;
+        assert_eq!(refused.holds_at(mark, much_later), Some(REFUSED));
+    }
+
+    /// Un servidor en mantenimiento corta al recibir la contraseña buena: se
+    /// prueba una vez más y, si sigue cortando, de tarde en tarde.
+    #[test]
+    fn after_a_cut_it_is_tried_again_later() {
+        let mut refused = Refused::default();
+        let mark = refused.mark(&to("db", Some("suya")));
+        let mut now = Instant::now();
+        let cut = |refused: &mut Refused, at| {
+            assert_eq!(refused.note_at(mark, Refusal::Cut, false, at), Some(CUT));
         };
-        maybe(&mut refused, start);
-        assert_eq!(refused.holds_at(mark, start), None);
-        // (Si se entra, se empieza a contar de nuevo.)
-        refused.note_at(mark, Refusal::No, true, start);
-        for _ in 0..2 {
-            assert_eq!(refused.holds_at(mark, start), None);
-            maybe(&mut refused, start);
+        cut(&mut refused, now);
+        assert_eq!(refused.holds_at(mark, now), None);
+        for _ in 0..3 {
+            cut(&mut refused, now);
+            let soon = now + LATER - Duration::from_secs(1);
+            assert_eq!(refused.holds_at(mark, soon), Some(CUT));
+            now += LATER;
+            assert_eq!(refused.holds_at(mark, now), None);
+            // (Sin red no se ha llegado a probar: sigue tocando.)
+            assert_eq!(refused.note_at(mark, Refusal::No, false, now), None);
+            assert_eq!(refused.holds_at(mark, now), None);
         }
-        let soon = start + LATER - Duration::from_secs(1);
-        assert_eq!(refused.holds_at(mark, soon), Some(UNSURE));
-        // Al cabo de un rato prueba uno; otro que va con lo mismo, no.
-        let then = start + LATER;
-        assert_eq!(refused.holds_at(mark, then), None);
-        assert_eq!(refused.holds_at(mark, then), Some(UNSURE));
-        // Si no había red, a la próxima, y si sigue igual, otro rato.
-        assert_eq!(refused.note_at(mark, Refusal::No, false, then), None);
-        assert_eq!(refused.holds_at(mark, then), None);
-        maybe(&mut refused, then);
-        assert_eq!(refused.holds_at(mark, then), Some(UNSURE));
-        assert_eq!(refused.holds_at(mark, then + LATER), None);
-        // Cuando es seguro que no vale, ya no, diga lo que diga después.
-        refused.note_at(mark, Refusal::Yes, false, then);
-        for refusal in [Refusal::Maybe, Refusal::No] {
-            refused.note_at(mark, refusal, false, then);
-            let much_later = then + LATER * 100;
-            assert_eq!(refused.holds_at(mark, much_later), Some(REFUSED));
+        // En cuanto se entra, se empieza de nuevo.
+        refused.note_at(mark, Refusal::No, true, now);
+        cut(&mut refused, now);
+        assert_eq!(refused.holds_at(mark, now), None);
+        // Y si contesta que no vale, ya no, aunque después corte.
+        for refusal in [Refusal::Yes, Refusal::Cut] {
+            let why = refused.note_at(mark, refusal, false, now);
+            assert_eq!(why, Some(REFUSED));
+            assert_eq!(refused.holds_at(mark, now + LATER * 100), Some(REFUSED));
         }
     }
 
