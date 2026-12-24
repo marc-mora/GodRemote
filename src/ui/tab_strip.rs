@@ -277,7 +277,8 @@ impl App {
         let Some(pending) = &mut self.pending_reconnect else {
             return;
         };
-        let title = pending.title.clone();
+        // (Con el modo presentación, tapado: `crate::mask`.)
+        let title = crate::mask::names(&pending.title).into_owned();
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("reconnect_confirm")).show(ctx, |ui| {
             ui.set_width(400.0);

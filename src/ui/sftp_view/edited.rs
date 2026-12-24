@@ -384,7 +384,7 @@ impl SftpView {
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                ui.colored_label(color, &edited.status);
+                ui.colored_label(color, crate::mask::message(&edited.status));
                 if edited.clash.is_some()
                     && ui
                         .add_enabled(ready, egui::Button::new(tr("Decidir…")).small())

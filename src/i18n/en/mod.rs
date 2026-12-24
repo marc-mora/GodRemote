@@ -25,6 +25,7 @@ mod images;
 mod inventory;
 mod launch;
 mod links;
+mod masked;
 mod menu_editor;
 mod net_profiles;
 mod notes;
@@ -102,6 +103,7 @@ pub(super) fn tables() -> &'static [Table] {
         inventory::T,
         launch::T,
         links::T,
+        masked::T,
         menu_editor::T,
         net_profiles::T,
         old_algorithms::T,

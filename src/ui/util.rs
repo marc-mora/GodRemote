@@ -56,6 +56,36 @@ pub fn tab_color_ui(ui: &mut egui::Ui, label: &str, color: &mut Option<crate::th
     changed
 }
 
+/// Un campo con un dato de los que tapa el modo presentación (véase
+/// [`crate::mask`]). Con él puesto, mientras no se escribe en el campo sale
+/// lo que diga `hide`; al pulsarlo sale el de verdad, que es el que se edita.
+/// `look` le da su aspecto (el ancho, el ejemplo…).
+pub fn masked_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hide: impl FnOnce(&str) -> std::borrow::Cow<'_, str>,
+    look: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+) -> egui::Response {
+    let id = ui.next_auto_id();
+    let mut hidden;
+    let text = if crate::mask::on() && !ui.memory(|m| m.has_focus(id)) {
+        hidden = hide(text).into_owned();
+        &mut hidden
+    } else {
+        text
+    };
+    ui.add(look(egui::TextEdit::singleline(text)).id(id))
+}
+
+/// El campo con la ruta de una carpeta, que ocupa todo el ancho (una ruta
+/// lleva dentro el nombre del usuario: `/home/ana`).
+pub fn path_field(ui: &mut egui::Ui, path: &mut String) -> egui::Response {
+    let width = ui.available_width();
+    masked_field(ui, path, crate::mask::names, |field| {
+        field.desired_width(width)
+    })
+}
+
 /// La leyenda de un campo de texto: sale al pasar el ratón, pero no mientras
 /// se escribe en él, que taparía lo que se está buscando.
 pub fn hover_unless_typing(field: egui::Response, text: &str) -> egui::Response {

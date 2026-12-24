@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Node, Tree};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::vault::Vault;
@@ -179,9 +180,9 @@ impl VaultWindow {
                             .show(ui, |ui| {
                                 for entry in &entries {
                                     if entry.orphan {
-                                        ui.colored_label(warn_color(), &entry.owner);
+                                        ui.colored_label(warn_color(), mask::names(&entry.owner));
                                     } else {
-                                        ui.label(&entry.owner);
+                                        ui.label(mask::names(&entry.owner));
                                     }
                                     ui.weak(tr(entry.kind));
                                     let shown = self.revealed.contains(&entry.key);
@@ -261,7 +262,7 @@ impl VaultWindow {
                 }
                 if let Some((message, is_error)) = &self.message {
                     let color = if *is_error { error_color() } else { ok_color() };
-                    ui.colored_label(color, message);
+                    ui.colored_label(color, mask::message(message));
                 }
             });
         for key in remove {

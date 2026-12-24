@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use egui::RichText;
 
+use super::util::masked_field;
 use super::{App, VaultDialog};
 use crate::damaged;
 use crate::i18n::tr;
 use crate::macros::MacroStore;
+use crate::mask;
 use crate::model::Tree;
 use crate::sync::{
     self, Applied, Conflict, Expect, Keyring, Remote, SYNC_FILE, SealError, Side, Snapshot, Stamp,
@@ -860,11 +862,11 @@ impl App {
                     .show(ui, |ui| {
                         ui.label(tr("Carpeta"));
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut window.folder)
+                            masked_field(ui, &mut window.folder, mask::names, |field| {
+                                field
                                     .hint_text(tr("carpeta que ya se replica entre tus equipos"))
-                                    .desired_width(400.0),
-                            );
+                                    .desired_width(400.0)
+                            });
                             if ui.button(tr("Elegir…")).clicked()
                                 && let Some(folder) = rfd::FileDialog::new()
                                     .set_title(tr("Carpeta de sincronización"))
@@ -876,11 +878,11 @@ impl App {
                         ui.end_row();
                         ui.label(tr("Este equipo"));
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut window.name)
+                            masked_field(ui, &mut window.name, mask::host, |field| {
+                                field
                                     .hint_text(tr("nombre con el que lo verán los demás"))
-                                    .desired_width(220.0),
-                            );
+                                    .desired_width(220.0)
+                            });
                             ui.label(tr("Cada"));
                             ui.add(
                                 Number::new(&mut sync.config.minutes)
@@ -979,7 +981,8 @@ impl App {
                         }
                     };
                     ui.strong(tr("Estado:"));
-                    ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+                    let text = RichText::new(mask::message(&text)).color(color);
+                    ui.add(egui::Label::new(text).wrap());
                 });
                 ui.horizontal(|ui| {
                     if ui
@@ -1037,7 +1040,8 @@ impl App {
                     let list = devices
                         .iter()
                         .map(|(id, d)| {
-                            let (nombre, revision, visto) = (&d.name, d.revision, clock(d.seen));
+                            let nombre = mask::host(&d.name);
+                            let (revision, visto) = (d.revision, clock(d.seen));
                             if **id == sync.config.device {
                                 trf!(
                                     "{nombre} · este (revisión {revision}, {visto})",
@@ -1063,15 +1067,19 @@ impl App {
                 }
                 if !sync.copies.is_empty() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(
+                        let label = ui.colored_label(
                             warn_color(),
                             trf!(
                                 "El servicio que replica la carpeta ha dejado {n} copia(s) «en \
-                                 conflicto». No hacen falta: cada equipo vuelve a enviar lo suyo.",
+                    conflicto». No hacen falta: cada equipo vuelve a enviar lo suyo.",
                                 n = sync.copies.len()
                             ),
-                        )
-                        .on_hover_text(sync.copies.join("\n"));
+                        );
+                        // (Esos servicios ponen en el nombre del fichero el de un
+                        // equipo o el de una persona.)
+                        if !mask::on() {
+                            label.on_hover_text(sync.copies.join("\n"));
+                        }
                         if ui.button(tr("Borrarlas")).clicked() {
                             remove_copies = true;
                         }
@@ -1114,7 +1122,7 @@ impl App {
                                     ui.set_width(ui.available_width());
                                     // Redactados ahora: el idioma puede no ser el de
                                     // cuando se creó el conflicto.
-                                    let (title, detail) = conflict.texts();
+                                    let (title, detail) = conflict.shown();
                                     ui.strong(title);
                                     ui.label(detail);
                                     if conflict.is_vault() {
@@ -1149,7 +1157,7 @@ impl App {
                 if let Some((message, is_error)) = &window.message {
                     ui.separator();
                     let color = if *is_error { error_color() } else { ok_color() };
-                    ui.colored_label(color, message);
+                    ui.colored_label(color, mask::message(message));
                 }
                 if !sync.log.is_empty() {
                     ui.separator();
@@ -1162,7 +1170,7 @@ impl App {
                                 .max_height(110.0)
                                 .show(ui, |ui| {
                                     for (at, message, is_error) in &sync.log {
-                                        let text = format!("{at}  {message}");
+                                        let text = format!("{at}  {}", mask::message(message));
                                         if *is_error {
                                             ui.colored_label(error_color(), text);
                                         } else {
@@ -1338,7 +1346,7 @@ fn vault_conflict_ui(
                     warn_color(),
                     trf!(
                         "Con valores distintos en los dos: {lista}",
-                        lista = clashes.join(", ")
+                        lista = mask::names(&clashes.join(", "))
                     ),
                 );
                 ui.horizontal_wrapped(|ui| {
@@ -1355,7 +1363,7 @@ fn vault_conflict_ui(
             }
         }
         Some(Err(e)) => {
-            ui.colored_label(warn_color(), e);
+            ui.colored_label(warn_color(), mask::message(e));
             ui.horizontal(|ui| {
                 ui.label(tr("Contraseña maestra del baúl de la carpeta:"));
                 ui.add(

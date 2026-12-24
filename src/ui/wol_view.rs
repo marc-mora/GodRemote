@@ -23,8 +23,10 @@ const PROBE_FOR: Duration = Duration::from_secs(180);
 pub(super) fn host_section(ui: &mut egui::Ui, wol: &mut Option<Wol>, width: f32) {
     let configured = wol.as_ref().is_some_and(|w| !w.is_empty());
     let header = match wol.as_ref().filter(|w| !w.mac.trim().is_empty()) {
-        Some(w) => trf!("Encendido (Wake-on-LAN): {mac}", mac = w.mac.clone()),
-        None => tr("Encendido (Wake-on-LAN)").to_string(),
+        Some(w) if !crate::mask::on() => {
+            trf!("Encendido (Wake-on-LAN): {mac}", mac = w.mac.clone())
+        }
+        _ => tr("Encendido (Wake-on-LAN)").to_string(),
     };
     egui::CollapsingHeader::new(header)
         .id_salt("session_wol")
@@ -72,7 +74,10 @@ pub(super) fn host_section(ui: &mut egui::Ui, wol: &mut Option<Wol>, width: f32)
             if !value.mac.trim().is_empty() {
                 match value.validate() {
                     Ok(()) => {
-                        ui.weak(trf!("Se mandará a {target}", target = value.target()));
+                        ui.weak(trf!(
+                            "Se mandará a {target}",
+                            target = crate::mask::names(&value.target())
+                        ));
                     }
                     Err(e) => {
                         ui.colored_label(error_color(), e);

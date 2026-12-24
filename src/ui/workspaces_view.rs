@@ -13,6 +13,7 @@ use super::{App, TabKind};
 use crate::damaged;
 use crate::i18n::tr;
 use crate::launch::{Request, Target};
+use crate::mask;
 use crate::model::Node;
 use crate::theme::{Settings, warn_color};
 use crate::workspaces::{
@@ -94,11 +95,12 @@ fn read(file: &std::path::Path) -> (WorkspaceStore, Option<String>) {
     }
 }
 
-/// El nombre de un espacio, para enseñarlo.
+/// El nombre de un espacio, para enseñarlo (con el modo presentación,
+/// tapado: `crate::mask`).
 fn shown_name(workspace: &Workspace) -> String {
     match workspace.name.trim() {
         "" => tr("(sin nombre)").to_string(),
-        name => name.to_string(),
+        name => mask::workspace(name).into_owned(),
     }
 }
 
@@ -487,14 +489,14 @@ impl App {
     fn open_panel_label(&self) -> Option<String> {
         let (folder, view) = self.dashboard_window.as_ref()?.watches();
         Some(match (view, folder) {
-            (Some(view), _) => view.title().to_string(),
+            (Some(view), _) => mask::view(view.title()).into_owned(),
             (None, None) => tr("todos los equipos").to_string(),
             (None, Some(id)) => self
                 .tree
                 .folder_paths()
                 .into_iter()
                 .find(|(known, _)| *known == id)
-                .map(|(_, path)| path)
+                .map(|(_, path)| mask::names(&path).into_owned())
                 .unwrap_or_else(|| tr("(sin nombre)").to_string()),
         })
     }
@@ -516,14 +518,15 @@ impl App {
         }
     }
 
-    /// Lo que se guardaría ahora, para enseñarlo en el diálogo.
+    /// Lo que se guardaría ahora, para enseñarlo en el diálogo (con el modo
+    /// presentación, ya tapado).
     fn save_context(&self) -> SaveContext {
         let (snapshot, ids) = self.tabs_snapshot_with_ids();
         let title = |id: &u64| {
             self.tabs
                 .iter()
                 .find(|t| t.id == *id)
-                .map(|t| t.title.clone())
+                .map(|t| mask::names(&t.title).into_owned())
                 .unwrap_or_default()
         };
         // (Las sueltas se reabren en su propia ventana: se dice.)
@@ -570,13 +573,16 @@ impl App {
             .filter(|tab| !ids.contains(&tab.id))
             // (Las novedades no se echan en falta.)
             .filter(|tab| !matches!(tab.kind, TabKind::WhatsNew(_)))
-            .map(|tab| (tab.title.clone(), self.unsaved_reason(tab)))
+            .map(|tab| {
+                let title = mask::names(&tab.title).into_owned();
+                (title, self.unsaved_reason(tab))
+            })
             .collect();
         let tunnels = self
             .running_tunnels()
             .into_iter()
             .filter_map(|id| self.tunnel_store.get(id))
-            .map(|t| t.display_name())
+            .map(|t| mask::names(&t.display_name()).into_owned())
             .collect();
         let panel = self.open_panel_label();
         SaveContext {
@@ -724,9 +730,9 @@ impl App {
                 .session
                 .is_some_and(|session| self.tree.resolved_session(session).is_none());
             let name = match (&tab.tab.title, tab.label.trim()) {
-                (Some(title), _) => title.clone(),
+                (Some(title), _) => mask::tab(title).into_owned(),
                 (None, "") => tr("(sin nombre)").to_string(),
-                (None, label) => label.to_string(),
+                (None, label) => mask::tab(label).into_owned(),
             };
             if missing {
                 skipped.push(trf!("«{nombre}»: el equipo ya no existe", nombre = name));
@@ -850,21 +856,22 @@ impl App {
     }
 
     /// Cómo se llama una pestaña de un espacio ahora: su nombre puesto a
-    /// mano, el de su equipo o, si ya no existe, el que tenía al guardarla.
+    /// mano, el de su equipo o, si ya no existe, el que tenía al guardarla
+    /// (con el modo presentación, tapado: `crate::mask`).
     fn workspace_tab_name(&self, tab: &WorkspaceTab) -> (String, bool) {
         if let Some(title) = &tab.tab.title {
             let missing = tab
                 .tab
                 .session
                 .is_some_and(|id| self.tree.session(id).is_none());
-            return (title.clone(), missing);
+            return (mask::tab(title).into_owned(), missing);
         }
         match tab.tab.session {
             None => (tr("Terminal local").to_string(), false),
             Some(id) => match self.tree.session(id) {
-                Some(session) => (session.display_name(), false),
+                Some(session) => (mask::names(&session.display_name()).into_owned(), false),
                 None if tab.label.trim().is_empty() => (tr("(sin nombre)").to_string(), true),
-                None => (tab.label.clone(), true),
+                None => (mask::tab(&tab.label).into_owned(), true),
             },
         }
     }
@@ -907,14 +914,13 @@ impl App {
                         if gone {
                             missing += 1;
                         }
-                        // (Con el modo presentación, tapado: `crate::mask`.)
-                        let name = crate::mask::names(&name).into_owned();
                         tab_line(&tab.tab.kind, name, gone)
                     })
                     .collect();
                 Row {
                     id: workspace.id,
-                    name: shown_name(workspace),
+                    name: workspace.name.clone(),
+                    shown: shown_name(workspace),
                     summary: self.workspace_summary(workspace),
                     tabs,
                     missing,
@@ -1205,7 +1211,10 @@ impl SaveDialog {
 /// Un espacio, ya descrito, para la ventana de gestión.
 pub(super) struct Row {
     id: Uuid,
+    /// El de verdad, para rebautizarlo.
     name: String,
+    /// Y el que se enseña (véase [`shown_name`]).
+    shown: String,
     summary: String,
     /// Sus pestañas, por su nombre de ahora.
     tabs: Vec<String>,
@@ -1385,7 +1394,7 @@ impl ManagerWindow {
                         } else {
                             row.tabs.join("\n")
                         };
-                        ui.label(RichText::new(&row.name).strong())
+                        ui.label(RichText::new(&row.shown).strong())
                             .on_hover_text(tabs);
                         ui.weak(&row.summary);
                     }
@@ -1456,7 +1465,7 @@ impl ManagerWindow {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(trf!(
                         "¿Borrar «{nombre}»? Lo que tenga abierto no se cierra.",
-                        nombre = row.name
+                        nombre = row.shown
                     ));
                     if ui.button(tr("Borrar")).clicked() {
                         requests.push(ManagerRequest::Delete(row.id));

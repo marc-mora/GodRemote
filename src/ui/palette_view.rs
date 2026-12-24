@@ -3,7 +3,9 @@
 
 use uuid::Uuid;
 
+use super::tags_view::without_palette_suffix;
 use crate::i18n::tr;
+use crate::mask;
 
 /// Acciones de la aplicación que se pueden lanzar desde la paleta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +195,18 @@ impl Palette {
                     }
                     for (row, index) in matches.iter().enumerate() {
                         let item = &items[*index];
+                        // Con el modo presentación, los nombres de los equipos
+                        // salen tapados; se sigue buscando por los de verdad,
+                        // que es lo que teclea quien está delante (`mask`).
+                        let label = match &item.action {
+                            PaletteAction::TypeCommand(_) => mask::foreign(&item.label),
+                            _ => mask::names(&item.label),
+                        };
+                        let detail = if mask::on() {
+                            mask::names(without_palette_suffix(&item.detail))
+                        } else {
+                            item.detail.as_str().into()
+                        };
                         let response = ui
                             .horizontal(|ui| {
                                 ui.add_sized(
@@ -201,25 +215,11 @@ impl Palette {
                                         egui::RichText::new(tr(item.kind)).weak().small(),
                                     ),
                                 );
-                                // Con el modo presentación, los nombres de
-                                // los equipos salen tapados; se sigue
-                                // buscando por los de verdad, que es lo que
-                                // teclea quien está delante (`crate::mask`).
-                                let label = ui.selectable_label(
-                                    row == self.selected,
-                                    egui::RichText::new(
-                                        crate::mask::names(&item.label).into_owned(),
-                                    ),
-                                );
-                                if !item.detail.is_empty() {
+                                let label = ui.selectable_label(row == self.selected, label);
+                                if !detail.is_empty() {
                                     ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(
-                                                crate::mask::names(&item.detail).into_owned(),
-                                            )
-                                            .weak(),
-                                        )
-                                        .truncate(),
+                                        egui::Label::new(egui::RichText::new(detail).weak())
+                                            .truncate(),
                                     );
                                 }
                                 label

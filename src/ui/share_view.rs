@@ -16,9 +16,11 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::sync_view::clock;
+use super::util::masked_field;
 use super::{App, TreeAction};
 use crate::damaged;
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{AuthMethod, Tree};
 use crate::share::{
     self, Export, FILE_SUFFIX, Fetched, Publication, ShareError, ShareStore, Subscription,
@@ -809,33 +811,32 @@ impl App {
                             ui.group(|ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.strong(format!("👥 {}", sub.name()));
+                                    ui.strong(format!("👥 {}", mask::folder(sub.name())));
                                     ui.weak(trf!(
                                         "de {autor} · revisión {revision} · publicada el {fecha}",
                                         autor = if sub.publisher.is_empty() {
-                                            tr("(sin nombre)")
+                                            tr("(sin nombre)").into()
                                         } else {
-                                            &sub.publisher
+                                            // (El nombre del equipo de quien la publica.)
+                                            mask::host(&sub.publisher)
                                         },
                                         revision = sub.revision,
                                         fecha = clock(sub.published_at)
                                     ));
                                 });
-                                ui.add(
-                                    egui::Label::new(RichText::new(&sub.path).weak()).truncate(),
-                                );
+                                let path = RichText::new(mask::names(&sub.path)).weak();
+                                ui.add(egui::Label::new(path).truncate());
                                 if let Some((text, is_error)) = shares.status.get(&sub.id) {
                                     let color = if *is_error { error_color() } else { ok_color() };
-                                    ui.add(
-                                        egui::Label::new(RichText::new(text).color(color)).wrap(),
-                                    );
+                                    let text = RichText::new(mask::message(text)).color(color);
+                                    ui.add(egui::Label::new(text).wrap());
                                 }
                                 // Redactados ahora: el idioma puede no ser el de
                                 // cuando se leyó el fichero.
                                 for warning in sub.notices() {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("• {warning}"))
+                                            RichText::new(format!("• {}", mask::message(&warning)))
                                                 .color(warn_color()),
                                         )
                                         .wrap(),
@@ -860,11 +861,9 @@ impl App {
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(tr("Mi usuario"));
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut entry.0)
-                                            .hint_text(tr("el publicado"))
-                                            .desired_width(110.0),
-                                    );
+                                    masked_field(ui, &mut entry.0, mask::user, |field| {
+                                        field.hint_text(tr("el publicado")).desired_width(110.0)
+                                    });
                                     ui.label(tr("Mi autenticación"));
                                     egui::ComboBox::from_id_salt(("share_auth", sub.id))
                                         .selected_text(match entry.1 {
@@ -890,11 +889,11 @@ impl App {
                                             );
                                         });
                                     if entry.1 == Some(AuthMethod::Key) {
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut entry.2)
+                                        masked_field(ui, &mut entry.2, mask::names, |field| {
+                                            field
                                                 .hint_text("~/.ssh/id_ed25519")
-                                                .desired_width(150.0),
-                                        );
+                                                .desired_width(150.0)
+                                        });
                                     }
                                     let current = (
                                         sub.my_username.clone(),
@@ -951,11 +950,11 @@ impl App {
                         }
                         ui.horizontal(|ui| {
                             ui.label(tr("Seguir otra:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut window.path)
+                            masked_field(ui, &mut window.path, mask::names, |field| {
+                                field
                                     .hint_text(tr("fichero publicado por un compañero"))
-                                    .desired_width(250.0),
-                            );
+                                    .desired_width(250.0)
+                            });
                             if ui.button(tr("Elegir…")).clicked()
                                 && let Some(file) = rfd::FileDialog::new()
                                     .set_title(tr("Fichero de la carpeta compartida"))
@@ -1002,7 +1001,9 @@ impl App {
                                     .map(|(_, path)| path.as_str());
                                 ui.horizontal_wrapped(|ui| {
                                     match name {
-                                        Some(name) => ui.strong(format!("📁 {name}")),
+                                        Some(name) => {
+                                            ui.strong(format!("📁 {}", mask::names(name)))
+                                        }
                                         None => ui.colored_label(
                                             error_color(),
                                             tr("(la carpeta ya no existe en este equipo)"),
@@ -1016,15 +1017,12 @@ impl App {
                                         ));
                                     }
                                 });
-                                ui.add(
-                                    egui::Label::new(RichText::new(&publication.path).weak())
-                                        .truncate(),
-                                );
+                                let path = RichText::new(mask::names(&publication.path)).weak();
+                                ui.add(egui::Label::new(path).truncate());
                                 if let Some((text, is_error)) = shares.status.get(&publication.id) {
                                     let color = if *is_error { error_color() } else { ok_color() };
-                                    ui.add(
-                                        egui::Label::new(RichText::new(text).color(color)).wrap(),
-                                    );
+                                    let text = RichText::new(mask::message(text)).color(color);
+                                    ui.add(egui::Label::new(text).wrap());
                                 }
                                 let has_key = shares.keys.contains_key(&publication.id);
                                 if !has_key {
@@ -1080,27 +1078,27 @@ impl App {
                                     .map(|(_, path)| path.clone())
                                     .unwrap_or_else(|| tr("(elige una)").to_string());
                                 egui::ComboBox::from_id_salt("share_folder")
-                                    .selected_text(current)
+                                    .selected_text(mask::names(&current))
                                     .width(320.0)
                                     .show_ui(ui, |ui| {
                                         for (id, path) in &folders {
                                             ui.selectable_value(
                                                 &mut window.folder,
                                                 Some(*id),
-                                                path,
+                                                mask::names(path),
                                             );
                                         }
                                     });
                                 ui.end_row();
                                 ui.label(tr("Fichero"));
                                 ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut window.target)
+                                    masked_field(ui, &mut window.target, mask::names, |field| {
+                                        field
                                             .hint_text(tr(
                                                 "en una carpeta a la que lleguen tus compañeros",
                                             ))
-                                            .desired_width(400.0),
-                                    );
+                                            .desired_width(400.0)
+                                    });
                                     if ui.button(tr("Elegir…")).clicked() {
                                         let name = window
                                             .folder
@@ -1165,7 +1163,8 @@ impl App {
                         if let Some((message, is_error)) = &window.message {
                             ui.separator();
                             let color = if *is_error { error_color() } else { ok_color() };
-                            ui.add(egui::Label::new(RichText::new(message).color(color)).wrap());
+                            let text = RichText::new(mask::message(message)).color(color);
+                            ui.add(egui::Label::new(text).wrap());
                         }
                         ui.separator();
                         ui.weak(tr(

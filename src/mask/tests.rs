@@ -269,3 +269,211 @@ fn known_values_are_recognized_whole() {
     assert_eq!(known.at("sub", "weblog", false), None);
     assert_eq!(known.at("", "weblog", false), None);
 }
+
+/// Un árbol con una carpeta por cada nombre, sin equipos.
+fn folders(names: &[&str]) -> Tree {
+    Tree {
+        nodes: names
+            .iter()
+            .map(|name| {
+                Node::Folder(Folder {
+                    id: uuid::Uuid::new_v4(),
+                    name: name.to_string(),
+                    defaults: Default::default(),
+                    inventory: None,
+                    children: vec![],
+                })
+            })
+            .collect(),
+    }
+}
+
+/// «GRANADA» y «Granada» son dos carpetas; que una ya se conozca no puede
+/// dejar a la otra a la vista.
+#[test]
+fn two_names_that_only_differ_in_case_are_both_hidden() {
+    presenting(|| {
+        learn_tree(&folders(&["GRANADA", "Granada", "CORUÑA", "Coruña"]));
+        learn_session(&host("", "10.4.4.4", "Lucía"));
+        learn_session(&host("", "10.4.4.5", "LUCÍA"));
+        let row = names("Granada / GRANADA / Coruña / CORUÑA / Lucía / LUCÍA");
+        assert!(!row.to_lowercase().contains("granada"), "{row}");
+        assert!(!row.to_lowercase().contains("coruña"), "{row}");
+        assert!(!row.to_lowercase().contains("lucía"), "{row}");
+        // Dos carpetas, dos marcadores, y los mismos que en el árbol.
+        let (big, small) = (folder("GRANADA").into_owned(), folder("Granada"));
+        assert_ne!(big, small);
+        assert_eq!(names("Granada / GRANADA"), format!("{small} / {big}"));
+        // Y escrito de otra forma, tampoco se ve.
+        assert!(!names("granada").contains("granada"));
+        assert!(!names("lucía · ficheros").contains("lucía"));
+    });
+}
+
+/// El nombre de un equipo y el de una carpeta pueden coincidir: el marcador
+/// no puede depender de por dónde se empiece a mirar.
+#[test]
+fn a_folder_with_the_name_of_a_host_does_not_change_its_placeholder() {
+    presenting(|| {
+        learn_session(&host("Teruel", "10.4.5.1", ""));
+        let before = host_of("Teruel");
+        learn_tree(&folders(&["Teruel"]));
+        assert_eq!(host_of("Teruel"), before);
+        assert_eq!(names("Teruel · ficheros"), format!("{before} · ficheros"));
+    });
+}
+
+/// En inglés los nombres van entre “…” (o "…"), no entre «…».
+#[test]
+fn a_quoted_name_is_hidden_in_both_languages() {
+    presenting(|| {
+        learn_tree(&folders(&["Albacete"]));
+        learn_session(&host("Badajoz", "10.4.6.1", ""));
+        for text in [
+            "No se pudo abrir «albacete»",
+            "Could not open “albacete”",
+            "Could not open \"albacete\"",
+            "“the folder albacete” is not there",
+            "\"badajoz\": connection lost",
+        ] {
+            let hidden = message(text);
+            assert!(!hidden.contains("albacete"), "{hidden}");
+            assert!(!hidden.contains("badajoz"), "{hidden}");
+        }
+        // Cerradas las comillas, lo de después vuelve a ser texto.
+        let after = message("“albacete” y albacete");
+        assert!(after.ends_with(" y albacete"), "{after}");
+    });
+}
+
+/// Los avisos y los errores nombran al equipo y al usuario sin comillas
+/// («No se pudo conectar a oficina:22»).
+#[test]
+fn a_sentence_does_not_leave_a_name_in_sight() {
+    presenting(|| {
+        learn_session(&host("Zamora", "palencia", "matilde"));
+        for text in [
+            "No se pudo conectar a palencia:22: conexión rechazada",
+            "No se ha podido entrar en palencia como matilde: no",
+            "Contraseña para matilde@palencia:22",
+            "en el salto Zamora: tiempo agotado",
+            "Autenticando como matilde…",
+            "Conectando a ZAMORA:22…",
+        ] {
+            let hidden = message(text).to_lowercase();
+            for name in ["zamora", "palencia", "matilde"] {
+                assert!(!hidden.contains(name), "{hidden}");
+            }
+        }
+        // Una palabra del texto que se escribe igual salvo por la mayúscula
+        // se queda.
+        let sentence = "La provincia de zamora no responde";
+        assert_eq!(message(sentence), sentence);
+    });
+}
+
+/// Uno muy corto se tapa donde se ve que es un nombre, y no se come las
+/// palabras del texto.
+#[test]
+fn a_very_short_name_is_hidden_where_it_stands_alone() {
+    presenting(|| {
+        learn_tree(&folders(&["QZ"]));
+        learn_session(&host("qx", "10.4.7.1", "qj"));
+        for text in [
+            "QZ / Correo",
+            "Correo / QZ / Copias",
+            "qx · ficheros",
+            "qx (2)",
+            "nginx.conf · qx",
+            "qj@qx:22",
+            "Carpeta QZ del cliente",
+        ] {
+            let hidden = names(text);
+            for name in ["QZ", "qx", "qj"] {
+                assert!(!hidden.contains(name), "{hidden}");
+            }
+        }
+        assert_eq!(names("abrir qx ahora"), "abrir qx ahora");
+        assert_eq!(names("qxs · qxx"), "qxs · qxx");
+    });
+}
+
+/// Una orden del historial o un enlace pueden nombrar a un equipo que no
+/// está en el árbol: se reconoce por la forma del destino.
+#[test]
+fn a_foreign_text_hides_the_hosts_it_names_too() {
+    presenting(|| {
+        learn_session(&host("", "10.4.8.1", "eladia"));
+        for (text, kept) in [
+            ("ssh eladia@pozuelo.lan", "ssh "),
+            ("scp a.txt remedios@pozuelo:/srv/datos", ":/srv/datos"),
+            (
+                "curl https://pozuelo.lan:8443/estado?a=1",
+                ":8443/estado?a=1",
+            ),
+            ("curl https://remedios:clave@pozuelo.lan/x", "/x"),
+            ("ftp://remedios@[2001:db8::7]:21/", ":21/"),
+            ("mailto:remedios@pozuelo.lan", "mailto:"),
+        ] {
+            let hidden = foreign(text);
+            for name in ["eladia", "remedios", "pozuelo", "clave", "2001:db8"] {
+                assert!(!hidden.contains(name), "{hidden}");
+            }
+            assert!(hidden.contains(kept), "{hidden}");
+        }
+        // Lo que no es un destino se queda igual.
+        for text in [
+            "echo 'a @ b'",
+            "npm i caja@1.2.3",
+            "curl http://localhost:3000/",
+        ] {
+            assert_eq!(foreign(text), text);
+        }
+    });
+    plain_mode(|| assert_eq!(foreign("ssh ana@srv.lan"), "ssh ana@srv.lan"));
+}
+
+/// Un registro lleva en su nombre el de la sesión, con los espacios
+/// cambiados: del fichero solo se enseña la fecha.
+#[test]
+fn the_file_of_a_session_does_not_name_it() {
+    let log = Path::new("/home/ana/registros/Web_de_Lugo_20260131-101500-2.log");
+    let renamed = Path::new("/tmp/demo para_Lugo.cast");
+    presenting(|| {
+        learn(&[(Kind::User, "ana".into())]);
+        let shown = session_file(log);
+        assert!(!shown.contains("Lugo") && !shown.contains("ana"), "{shown}");
+        assert!(shown.ends_with("…_20260131-101500-2.log"), "{shown}");
+        assert_eq!(session_file(renamed), "/tmp/….cast");
+    });
+    plain_mode(|| assert_eq!(session_file(log), log.display().to_string()));
+}
+
+/// Un usuario de Windows también se nombra por partes, y puede llevar
+/// espacios.
+#[test]
+fn a_windows_user_is_hidden_with_its_domain() {
+    presenting(|| {
+        learn_session(&host("", "10.4.9.1", "SEGOVIA\\Fermín"));
+        learn_session(&host("", "10.4.9.2", "fermina@segovia.lan"));
+        for text in [
+            "SEGOVIA\\Fermín",
+            "dominio SEGOVIA",
+            "usuario Fermín",
+            "fermina · segovia.lan",
+        ] {
+            let hidden = names(text).to_lowercase();
+            assert!(
+                !hidden.contains("segovia") && !hidden.contains("fermí"),
+                "{hidden}"
+            );
+            assert!(!hidden.contains("fermina"), "{hidden}");
+        }
+        let hidden = target("Fulgencio Pérez@10.4.9.3:3389");
+        assert!(
+            !hidden.contains("Pérez") && !hidden.contains("Fulgencio"),
+            "{hidden}"
+        );
+        assert!(hidden.ends_with(":3389"), "{hidden}");
+    });
+}

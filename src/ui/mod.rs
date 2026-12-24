@@ -2655,10 +2655,14 @@ impl App {
                             };
                             let sftp_hint =
                                 sftp_hint.map(|hint| crate::mask::names(&hint).into_owned());
+                            let alert = tab
+                                .alert
+                                .as_ref()
+                                .map(|alert| crate::mask::names(&alert.text).into_owned());
                             let hover = if in_group {
                                 tr("Recibe lo que se escriba con la difusión activa")
-                            } else if let Some(alert) = &tab.alert {
-                                alert.text.as_str()
+                            } else if let Some(alert) = &alert {
+                                alert.as_str()
                             } else if tab.rang {
                                 tr("Ha sonado la campana en este terminal")
                             } else if tab.unseen {
@@ -3055,6 +3059,12 @@ impl App {
         command(tr("Claves SSH"), "", Command::Keys);
         command(tr("Temas"), tr("aspecto, colores y letra"), Command::Themes);
         command(tr("Ajustes"), tr("preferencias"), Command::Settings);
+        // (Se pone con la pantalla ya compartida: que se llegue sin ratón.)
+        command(
+            tr("🕶 Modo presentación"),
+            &keymap.label(Action::Presentation),
+            Command::Presentation,
+        );
         command(
             tr("ℹ Acerca de"),
             tr("versión, licencia y buscar actualizaciones"),
@@ -3327,6 +3337,28 @@ impl App {
             Command::DetachTab | Command::AttachTab => self.detach_command(command),
             Command::Presentation => self.toggle_presentation(),
         }
+    }
+
+    /// Con el modo presentación, apunta los nombres que no están en el árbol
+    /// ni en las pestañas: así se reconocen también a mitad de un aviso o de
+    /// un error (véase [`crate::mask`]).
+    fn learn_other_names(&self) {
+        use crate::mask::{self, Kind};
+        if !mask::on() {
+            return;
+        }
+        for tunnel in &self.tunnel_store.tunnels {
+            mask::learn_name(Kind::Host, &tunnel.tunnel.listen_host);
+            mask::learn_name(Kind::Host, &tunnel.tunnel.target_host);
+        }
+        // Un título puesto a mano puede decir cualquier cosa.
+        for tab in self.tabs.iter().filter(|tab| tab.renamed) {
+            mask::learn_name(Kind::Tab, &tab.title);
+        }
+        if let Some(prompt) = &self.rdp_prompt {
+            mask::learn_session(&prompt.session);
+        }
+        self.org.learn_names();
     }
 
     /// Pone o quita el modo presentación y lo avisa en la barra de estado
@@ -4282,7 +4314,7 @@ impl App {
                 n = count
             ));
             ui.add_space(4.0);
-            ui.label(RichText::new(home.clone()).strong());
+            ui.label(RichText::new(crate::mask::names(&home)).strong());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(tr("Subir a la carpeta de inicio")).clicked() {
@@ -4524,7 +4556,7 @@ impl App {
                                     total = term.tunnels.len()
                                 ),
                             )
-                            .on_hover_text(details.join("\n"));
+                            .on_hover_text(crate::mask::names(&details.join("\n")));
                         }
                     }
                     if term.is_recording() {
@@ -4583,7 +4615,7 @@ impl App {
                                 trf!(
                                     "Guardando lo que muestra este terminal en\n{ruta}\n\
                                      Pulsa para dejar de registrar.",
-                                    ruta = log.path().display()
+                                    ruta = crate::mask::session_file(log.path())
                                 ),
                             ),
                             None => (
@@ -4598,7 +4630,7 @@ impl App {
                                     notice = Some((
                                         trf!(
                                             "Registro guardado en {ruta}",
-                                            ruta = log.path().display()
+                                            ruta = crate::mask::session_file(log.path())
                                         ),
                                         false,
                                     ));
@@ -4619,7 +4651,7 @@ impl App {
                                             notice = Some((
                                                 trf!(
                                                     "Registrando en {ruta}",
-                                                    ruta = log.path().display()
+                                                    ruta = crate::mask::session_file(log.path())
                                                 ),
                                                 false,
                                             ));
@@ -5156,8 +5188,8 @@ impl App {
                     ui.heading(tr("Host desconocido"));
                     ui.label(trf!(
                         "No se puede verificar la autenticidad de {host}:{port}. \
-                         Es la primera vez que te conectas a este servidor.",
-                        host,
+                    Es la primera vez que te conectas a este servidor.",
+                        host = crate::mask::host(host),
                         port
                     ));
                     ui.add_space(4.0);
@@ -5165,6 +5197,7 @@ impl App {
                     // tras un salto de línea puede venir por qué no se confía.)
                     let is_certificate = algorithm.starts_with("certificado");
                     if let Some((_, reason)) = algorithm.split_once('\n') {
+                        let reason = crate::mask::foreign(reason);
                         ui.colored_label(crate::theme::warn_color(), reason);
                     }
                     if is_certificate {
@@ -5214,8 +5247,10 @@ impl App {
                     focused,
                     reply,
                 } => {
-                    ui.heading(title.as_str());
-                    ui.label(message.as_str());
+                    // (Lo que dice puede venir del servidor, que nombra a
+                    // quien quiere.)
+                    ui.heading(crate::mask::foreign(title));
+                    ui.label(crate::mask::foreign(message));
                     let resp = ui.add(
                         egui::TextEdit::singleline(value)
                             .password(!*echo)
@@ -5286,7 +5321,7 @@ impl App {
             self.confirm_delete = None;
             return;
         };
-        let name = node.name();
+        let name = crate::mask::names(&node.name()).into_owned();
         let session_ids = Tree::session_ids(node);
         let is_folder = matches!(node, Node::Folder(_));
         let mut close = false;
@@ -5354,11 +5389,11 @@ impl App {
             ui.label(trf!(
                 "Contraseña de {user} en {host}",
                 user = if prompt.session.username.is_empty() {
-                    tr("(usuario)")
+                    tr("(usuario)").into()
                 } else {
-                    &prompt.session.username
+                    crate::mask::user(&prompt.session.username)
                 },
-                host = prompt.session.host
+                host = crate::mask::host(&prompt.session.host)
             ));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut prompt.password)
@@ -5806,17 +5841,7 @@ impl eframe::App for App {
         for session in self.tabs.iter().filter_map(|tab| tab.session.as_ref()) {
             crate::mask::learn_session(session);
         }
-        if crate::mask::on() {
-            // Los destinos de los túneles no están en el árbol.
-            let hosts: Vec<(crate::mask::Kind, String)> = self
-                .tunnel_store
-                .tunnels
-                .iter()
-                .flat_map(|t| [&t.tunnel.listen_host, &t.tunnel.target_host])
-                .map(|host| (crate::mask::Kind::Host, host.clone()))
-                .collect();
-            crate::mask::learn(&hosts);
-        }
+        self.learn_other_names();
         if let Some(probe) = &mut self.probe {
             probe.tick(ui.ctx());
         }

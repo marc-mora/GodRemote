@@ -31,8 +31,9 @@ use std::path::{Path, PathBuf};
 
 use egui::RichText;
 
-use super::util::{format_size, format_time};
+use super::util::{format_size, format_time, path_field};
 use crate::i18n::tr;
+use crate::mask;
 use crate::sftp::bookmarks::Bookmark;
 use crate::sftp::{
     Conflict, ConflictAnswer, ConflictChoice, ConflictMemory, Features, OnConflict, SftpClient,
@@ -1513,7 +1514,10 @@ impl SftpView {
         // Una ruta larga se parte en varias líneas en vez de salirse.
         let color = visuals.strong_text_color();
         let galley = painter.layout(
-            trf!("⬆ Suelta para subir a {path}", path = self.remote.path),
+            trf!(
+                "⬆ Suelta para subir a {path}",
+                path = mask::names(&self.remote.path)
+            ),
             egui::FontId::proportional(20.0),
             color,
             rect.width() - 60.0,
@@ -1740,7 +1744,7 @@ impl SftpView {
                     } else {
                         ui.visuals().weak_text_color()
                     };
-                    let text = crate::mask::message(&notice.text);
+                    let text = mask::message(&notice.text);
                     let text = RichText::new(text).color(color);
                     if notice.issues.is_empty() {
                         ui.label(text);
@@ -1894,7 +1898,7 @@ impl SftpView {
             many => trf!("{n} elementos", n = many.len()),
         };
         let text = match &self.drop_dest {
-            Some(dest) => format!("📄 {text} ➡ 📂 {dest}"),
+            Some(dest) => format!("📄 {text} ➡ 📂 {}", mask::names(dest)),
             None => format!("📄 {text}"),
         };
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -1994,9 +1998,7 @@ impl SftpView {
                 if let Some(path) = self.bookmark_buttons(ui, Place::Local) {
                     self.go_local(crate::paths::expand_tilde(&path));
                 }
-                let edit = egui::TextEdit::singleline(&mut self.local_edit)
-                    .desired_width(ui.available_width());
-                let resp = ui.add(edit);
+                let resp = path_field(ui, &mut self.local_edit);
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.go_local(crate::paths::expand_tilde(&self.local_edit));
                 }
@@ -2004,7 +2006,7 @@ impl SftpView {
         });
         ui.separator();
         if let Some(err) = &self.local_error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
+            ui.colored_label(ui.visuals().error_fg_color, mask::message(err));
         }
         list_header(ui, &mut self.views[Place::Local as usize]);
         let view = self.views[Place::Local as usize].clone();
@@ -2097,7 +2099,7 @@ impl SftpView {
                 trf!(
                     "Copiar la selección a la carpeta que se ve en {host}, a la izquierda: \
                      los datos pasan por este equipo sin guardarse en el disco",
-                    host = self.place_name(Place::Left)
+                    host = mask::names(&self.place_name(Place::Left))
                 ),
             ),
             _ => (
@@ -2105,7 +2107,7 @@ impl SftpView {
                 trf!(
                     "Copiar la selección a la carpeta que se ve en {host}, a la derecha: los \
                      datos pasan por este equipo sin guardarse en el disco",
-                    host = self.place_name(Place::Right)
+                    host = mask::names(&self.place_name(Place::Right))
                 ),
             ),
         };
@@ -2132,10 +2134,10 @@ impl SftpView {
                     // (El nombre del servidor y su destino, tapados con el
                     // modo presentación; los ficheros, no: véase
                     // `crate::mask`.)
-                    let host = RichText::new(format!("🖧 {}", crate::mask::names(&self.host)));
+                    let host = RichText::new(format!("🖧 {}", mask::names(&self.host)));
                     let host = egui::Label::new(host.strong()).truncate();
                     crate::ui::chrome::header_name(ui, header, |ui| ui.add(host))
-                        .on_hover_text(crate::mask::target(&self.host_detail).into_owned());
+                        .on_hover_text(mask::target(&self.host_detail).into_owned());
                     crate::ui::notes_view::tab_button(ui, self.right_session);
                 }
             } else {
@@ -2263,9 +2265,7 @@ impl SftpView {
                     pane.list(pane.expand_home(&path));
                 }
                 if let Some(pane) = self.pane_mut(place) {
-                    let edit = egui::TextEdit::singleline(&mut pane.edit)
-                        .desired_width(ui.available_width());
-                    let resp = ui.add(edit);
+                    let resp = path_field(ui, &mut pane.edit);
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         pane.list(pane.edit.trim().to_string());
                     }
@@ -2392,7 +2392,9 @@ impl SftpView {
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_min_width(200.0);
-                                ui.add(egui::Label::new(&t.label).truncate());
+                                // (Lleva el nombre del otro servidor o una ruta:
+                                // con el modo presentación, tapado.)
+                                ui.add(egui::Label::new(mask::names(&t.label)).truncate());
                             },
                         );
                         match &t.state {
@@ -2408,9 +2410,8 @@ impl SftpView {
                                 if ui.small_button(tr("Cancelar")).clicked() {
                                     cancel = Some(t.id);
                                 }
-                                ui.add(
-                                    egui::Label::new(RichText::new(&t.current).weak()).truncate(),
-                                );
+                                let current = RichText::new(mask::names(&t.current)).weak();
+                                ui.add(egui::Label::new(current).truncate());
                             }
                             TransferState::Done(stats) => {
                                 let color = if stats.failed > 0 {
@@ -2421,7 +2422,7 @@ impl SftpView {
                                 let issues = t.failures(stats);
                                 let text =
                                     finished_text(t.kind, t.done, stats, issues.only_reason());
-                                let text = RichText::new(text).color(color);
+                                let text = RichText::new(mask::message(&text)).color(color);
                                 // Con fallos, el resultado se puede pulsar
                                 // para ver cada fichero y su motivo.
                                 if issues.is_empty() {
@@ -2433,7 +2434,7 @@ impl SftpView {
                             TransferState::Failed(e) => {
                                 ui.colored_label(
                                     ui.visuals().error_fg_color,
-                                    trf!("Error: {error}", error = e),
+                                    trf!("Error: {error}", error = mask::message(e)),
                                 );
                                 if t.repeatable().is_some()
                                     && ui
@@ -2487,7 +2488,8 @@ impl SftpView {
             } else {
                 tr("En el equipo local:")
             });
-            ui.add(egui::Label::new(RichText::new(&conflict.path).monospace()).wrap());
+            let path = RichText::new(mask::names(&conflict.path)).monospace();
+            ui.add(egui::Label::new(path).wrap());
             ui.label(trf!(
                 "Origen: {source}   ·   Destino: {dest}",
                 source = format_size(conflict.source_size),
@@ -2545,7 +2547,7 @@ impl SftpView {
         };
         let mut close = false;
         let mut after: Option<AfterDialog> = None;
-        let host = |place: Place| self.place_name(place);
+        let host = |place: Place| mask::names(&self.place_name(place)).into_owned();
         egui::Modal::new(egui::Id::unique("sftp_dialog")).show(ctx, |ui| {
             ui.set_width(match &dialog {
                 Dialog::Sync(_) => 600.0,
@@ -2778,20 +2780,24 @@ impl SftpView {
                         .show(ui, |ui| {
                             ui.label(tr("Local:"));
                             let local = sync.local.display().to_string();
-                            ui.add(egui::Label::new(RichText::new(local).monospace()).truncate());
+                            let path = |path: &str| {
+                                let shown = RichText::new(mask::names(path)).monospace();
+                                egui::Label::new(shown).truncate()
+                            };
+                            ui.add(path(&local));
                             ui.end_row();
                             ui.label(tr("Remoto:"));
-                            ui.add(
-                                egui::Label::new(RichText::new(&sync.remote).monospace())
-                                    .truncate(),
-                            );
+                            ui.add(path(&sync.remote));
                             ui.end_row();
                         });
                     ui.separator();
                     if let Some(error) = &sync.error {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
-                            trf!("No se pudieron comparar las carpetas: {error}", error),
+                            trf!(
+                                "No se pudieron comparar las carpetas: {error}",
+                                error = mask::message(error)
+                            ),
                         );
                         if ui.button(tr("Cerrar")).clicked() {
                             close = true;
@@ -2801,7 +2807,8 @@ impl SftpView {
                             ui.spinner();
                             ui.label(tr("Comparando las dos carpetas…"));
                         });
-                        ui.add(egui::Label::new(RichText::new(&sync.current).weak()).truncate());
+                        let current = RichText::new(mask::names(&sync.current)).weak();
+                        ui.add(egui::Label::new(current).truncate());
                         if ui.button(tr("Cancelar")).clicked() {
                             close = true;
                         }
@@ -4988,7 +4995,7 @@ mod tests {
     /// Con la búsqueda del árbol: las etiquetas también cuentan.
     #[test]
     fn the_left_pane_finds_servers_like_the_tree() {
-        crate::mask::plain_mode(|| {
+        mask::plain_mode(|| {
             let mut h = Harness::new();
             h.click("🖥 Este equipo");
             h.view.offer_hosts(hosts());
@@ -5029,7 +5036,7 @@ mod tests {
     /// Un servidor también se encuentra por sus notas, y se dice.
     #[test]
     fn the_left_pane_finds_servers_by_their_notes() {
-        crate::mask::plain_mode(|| {
+        mask::plain_mode(|| {
             let mut h = Harness::new();
             publish_notes(&h, &[(1, "Copias de antes de la mudanza"), (2, "Rack 14")]);
             h.click("🖥 Este equipo");
@@ -5054,7 +5061,7 @@ mod tests {
     fn each_pane_shows_the_notes_of_its_server() {
         const LEFT: &str = "Rack 9, el de la copia nocturna";
         const RIGHT: &str = "Rack 14, avisar antes";
-        crate::mask::plain_mode(|| {
+        mask::plain_mode(|| {
             let mut h = Harness::new();
             h.view.host = "datos".into();
             h.view.right_session = Some(uuid::Uuid::from_u128(203));
@@ -5112,7 +5119,7 @@ mod tests {
                 assert!(icon.right() + 16.0 < next.left(), "{linked}: {icon} {next}");
             }
         });
-        crate::mask::presenting(|| {
+        mask::presenting(|| {
             let mut h = Harness::new();
             h.view.host = "datos".into();
             h.view.right_session = Some(uuid::Uuid::from_u128(203));
@@ -5128,9 +5135,9 @@ mod tests {
     /// etiquetas, y se busca por los de verdad.
     #[test]
     fn the_left_pane_hides_the_tags_while_presenting() {
-        crate::mask::presenting(|| {
+        mask::presenting(|| {
             use crate::mask::Kind;
-            crate::mask::learn(&[
+            mask::learn(&[
                 (Kind::Host, "web-02".into()),
                 (Kind::User, "deploy".into()),
                 (Kind::Folder, "Producción".into()),

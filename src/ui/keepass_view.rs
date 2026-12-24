@@ -11,6 +11,7 @@ use super::tags_view::completions_ui;
 use super::{App, RdpPrompt};
 use crate::i18n::tr;
 use crate::keepass::{self, Database, KeePassRef, OpenError};
+use crate::mask;
 use crate::model::{AuthMethod, Protocol, Session, Tree};
 use crate::tags;
 use crate::theme::{error_color, ok_color, warn_color};
@@ -190,14 +191,13 @@ impl KeePassField {
                     if reference.entry.is_nil() {
                         ui.weak(tr("(entrada sin elegir)"));
                     } else {
-                        ui.add(
-                            egui::Label::new(format!("🔑 {}", reference.entry_label())).truncate(),
-                        )
-                        .on_hover_text(trf!(
-                            "Entrada {uuid}. Se localiza por este identificador: puedes \
+                        let label = reference.entry_label();
+                        ui.add(egui::Label::new(format!("🔑 {}", mask::entry(&label))).truncate())
+                            .on_hover_text(trf!(
+                                "Entrada {uuid}. Se localiza por este identificador: puedes \
                              renombrarla o moverla de grupo en KeePass",
-                            uuid = reference.entry
-                        ));
+                                uuid = reference.entry
+                            ));
                     }
                 });
             },
@@ -336,114 +336,116 @@ impl Picker {
         let mut result = Picked::Open;
         let mut open = true;
         let mut retry = None;
-        egui::Window::new(trf!("Entradas de «{base}»", base = reference.file_name()))
-            .id(egui::Id::unique("keepass_picker"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                match &self.state {
-                    PickerState::Opening(_) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(tr("Abriendo la base de KeePass…"));
-                        });
-                    }
-                    PickerState::Failed(problem) => {
-                        ui.colored_label(error_color(), problem);
-                        if ui.button(tr("Reintentar")).clicked() {
-                            retry = Some((None, false));
-                        }
-                    }
-                    PickerState::Locked(problem) => {
-                        ui.label(tr("Contraseña maestra de la base de KeePass"));
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut self.master)
-                                .password(true)
-                                .hint_text(tr("contraseña maestra"))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if self.focus {
-                            field.request_focus();
-                            self.focus = false;
-                        }
-                        if let Some(problem) = problem {
-                            ui.colored_label(warn_color(), problem);
-                        }
-                        if vault_open {
-                            ui.checkbox(&mut self.save, tr("Guardarla en el baúl de GodRemote"))
-                                .on_hover_text(tr(
-                                    "Con el baúl de GodRemote abierto no se volverá a preguntar. \
-                                     Sin marcarla se recuerda solo mientras GodRemote siga \
-                                     abierto y el baúl no se bloquee",
-                                ));
-                        } else {
-                            ui.weak(tr(
-                                "Se recordará mientras GodRemote siga abierto (con el baúl \
-                                 bloqueado no se puede guardar).",
-                            ));
-                        }
-                        let enter =
-                            field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button(tr("Abrir")).clicked() || enter {
-                            let master = std::mem::take(&mut self.master);
-                            retry = Some((Some(master), self.save && vault_open));
-                        }
-                    }
-                    PickerState::Ready(database) => {
-                        let search = ui.add(
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text(tr("🔍 Título, grupo, usuario o #etiqueta…"))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if self.focus {
-                            search.request_focus();
-                            self.focus = false;
-                        }
-                        completions_ui(ui, search.id, &mut self.filter, || {
-                            let tags = database.entries().flat_map(|entry| &entry.tags);
-                            tags::distinct(tags.map(String::as_str))
-                        });
-                        let found: Vec<&keepass::Entry> = database.search(&self.filter).collect();
-                        egui::ScrollArea::vertical()
-                            .max_height(300.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                if found.is_empty() {
-                                    ui.weak(if database.is_empty() {
-                                        tr("La base no tiene entradas.")
-                                    } else {
-                                        tr("Ninguna entrada coincide.")
-                                    });
-                                }
-                                // (Más filas no se podrían recorrer a ojo.)
-                                for entry in found.iter().take(MAX_ROWS) {
-                                    if entry_row(ui, entry, entry.uuid == reference.entry) {
-                                        result = Picked::Entry(entry.uuid, entry.path());
-                                    }
-                                }
-                            });
-                        ui.separator();
-                        let shown = found.len().min(MAX_ROWS);
-                        let mut summary = if shown < found.len() {
-                            trf!(
-                                "Se muestran {shown} de {total} entradas: afina la búsqueda",
-                                shown,
-                                total = found.len()
-                            )
-                        } else {
-                            trf!("{n} entrada(s)", n = found.len())
-                        };
-                        if database.truncated {
-                            summary.push_str(tr(" · la base es enorme: no se ha leído entera"));
-                        }
-                        ui.weak(summary);
+        egui::Window::new(trf!(
+            "Entradas de «{base}»",
+            base = mask::names(&reference.file_name())
+        ))
+        .id(egui::Id::unique("keepass_picker"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_width(460.0);
+            match &self.state {
+                PickerState::Opening(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(tr("Abriendo la base de KeePass…"));
+                    });
+                }
+                PickerState::Failed(problem) => {
+                    ui.colored_label(error_color(), mask::message(problem));
+                    if ui.button(tr("Reintentar")).clicked() {
+                        retry = Some((None, false));
                     }
                 }
-            });
+                PickerState::Locked(problem) => {
+                    ui.label(tr("Contraseña maestra de la base de KeePass"));
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.master)
+                            .password(true)
+                            .hint_text(tr("contraseña maestra"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if self.focus {
+                        field.request_focus();
+                        self.focus = false;
+                    }
+                    if let Some(problem) = problem {
+                        ui.colored_label(warn_color(), problem);
+                    }
+                    if vault_open {
+                        ui.checkbox(&mut self.save, tr("Guardarla en el baúl de GodRemote"))
+                            .on_hover_text(tr(
+                                "Con el baúl de GodRemote abierto no se volverá a preguntar. \
+                                     Sin marcarla se recuerda solo mientras GodRemote siga \
+                                     abierto y el baúl no se bloquee",
+                            ));
+                    } else {
+                        ui.weak(tr(
+                            "Se recordará mientras GodRemote siga abierto (con el baúl \
+                                 bloqueado no se puede guardar).",
+                        ));
+                    }
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if ui.button(tr("Abrir")).clicked() || enter {
+                        let master = std::mem::take(&mut self.master);
+                        retry = Some((Some(master), self.save && vault_open));
+                    }
+                }
+                PickerState::Ready(database) => {
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.filter)
+                            .hint_text(tr("🔍 Título, grupo, usuario o #etiqueta…"))
+                            .desired_width(f32::INFINITY),
+                    );
+                    if self.focus {
+                        search.request_focus();
+                        self.focus = false;
+                    }
+                    completions_ui(ui, search.id, &mut self.filter, || {
+                        let tags = database.entries().flat_map(|entry| &entry.tags);
+                        tags::distinct(tags.map(String::as_str))
+                    });
+                    let found: Vec<&keepass::Entry> = database.search(&self.filter).collect();
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if found.is_empty() {
+                                ui.weak(if database.is_empty() {
+                                    tr("La base no tiene entradas.")
+                                } else {
+                                    tr("Ninguna entrada coincide.")
+                                });
+                            }
+                            // (Más filas no se podrían recorrer a ojo.)
+                            for entry in found.iter().take(MAX_ROWS) {
+                                if entry_row(ui, entry, entry.uuid == reference.entry) {
+                                    result = Picked::Entry(entry.uuid, entry.path());
+                                }
+                            }
+                        });
+                    ui.separator();
+                    let shown = found.len().min(MAX_ROWS);
+                    let mut summary = if shown < found.len() {
+                        trf!(
+                            "Se muestran {shown} de {total} entradas: afina la búsqueda",
+                            shown,
+                            total = found.len()
+                        )
+                    } else {
+                        trf!("{n} entrada(s)", n = found.len())
+                    };
+                    if database.truncated {
+                        summary.push_str(tr(" · la base es enorme: no se ha leído entera"));
+                    }
+                    ui.weak(summary);
+                }
+            }
+        });
         if let Some((master, save)) = retry {
             self.state = PickerState::Opening(open_in_background(reference, master, save, ctx));
         }
@@ -480,17 +482,25 @@ fn entry_row(ui: &mut egui::Ui, entry: &keepass::Entry, current: bool) -> bool {
         color: style.visuals.weak_text_color(),
         ..Default::default()
     };
-    if !entry.group.is_empty() {
-        text.append(&format!("{} / ", entry.group), 0.0, weak.clone());
-    }
-    let title = if entry.title.is_empty() {
-        tr("(sin título)")
+    let path = entry.path();
+    if mask::on() {
+        // Con el modo presentación sale como en la ficha, «entrada-3»: el
+        // grupo y las etiquetas suelen ser el nombre de un cliente.
+        text.append(&mask::entry(&path), 0.0, strong);
     } else {
-        &entry.title
-    };
-    text.append(title, 0.0, strong);
+        if !entry.group.is_empty() {
+            text.append(&format!("{} / ", entry.group), 0.0, weak.clone());
+        }
+        let title = if entry.title.is_empty() {
+            tr("(sin título)")
+        } else {
+            &entry.title
+        };
+        text.append(title, 0.0, strong);
+    }
     if !entry.username.is_empty() {
-        text.append(&format!("   {}", entry.username), 0.0, weak.clone());
+        let user = mask::user(&entry.username);
+        text.append(&format!("   {user}"), 0.0, weak.clone());
     }
     if entry.totp().is_some() {
         text.append("   TOTP", 0.0, weak.clone());
@@ -498,7 +508,7 @@ fn entry_row(ui: &mut egui::Ui, entry: &keepass::Entry, current: bool) -> bool {
     if !entry.has_password() {
         text.append(tr("   (sin contraseña)"), 0.0, weak.clone());
     }
-    if !entry.tags.is_empty() {
+    if !entry.tags.is_empty() && !mask::on() {
         text.append(&format!("   {}", tags::label(&entry.tags)), 0.0, weak);
     }
     // Una sola línea, recortada, y alineada a la izquierda en todo el ancho.

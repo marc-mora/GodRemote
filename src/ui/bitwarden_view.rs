@@ -16,6 +16,7 @@ use super::keepass_view::{KeePassField, Purpose};
 use crate::bitwarden::{self, BitwardenRef, BwError, Item, Listing, Status, VaultState};
 use crate::i18n::tr;
 use crate::keepass::KeePassRef;
+use crate::mask;
 use crate::model::Session;
 use crate::theme::{Settings, error_color, ok_color, warn_color};
 use crate::trf;
@@ -211,7 +212,8 @@ impl BitwardenField {
                     if reference.item.is_nil() {
                         ui.weak(tr("(entrada sin elegir)"));
                     } else {
-                        ui.add(egui::Label::new(format!("🔑 {}", reference.label())).truncate())
+                        let label = reference.label();
+                        ui.add(egui::Label::new(format!("🔑 {}", mask::entry(&label))).truncate())
                             .on_hover_text(trf!(
                                 "Entrada {id} de Bitwarden. Se localiza por este identificador: \
                                  puedes renombrarla o moverla de carpeta en Bitwarden",
@@ -479,7 +481,7 @@ impl Picker {
                         });
                     }
                     Step::Failed(problem) => {
-                        ui.colored_label(error_color(), problem);
+                        ui.colored_label(error_color(), mask::foreign(problem));
                         if ui.button(tr("Reintentar")).clicked() {
                             next = Some(check(ctx));
                         }
@@ -493,7 +495,10 @@ impl Picker {
                              https://tu-servidor».",
                         ));
                         if !server.is_empty() {
-                            ui.weak(trf!("Servidor configurado: {server}", server));
+                            ui.weak(trf!(
+                                "Servidor configurado: {server}",
+                                server = mask::foreign(server)
+                            ));
                         }
                         ui.horizontal(|ui| {
                             if ui
@@ -516,7 +521,10 @@ impl Picker {
                         ui.label(if email.is_empty() {
                             tr("Contraseña maestra de Bitwarden").to_string()
                         } else {
-                            trf!("Contraseña maestra de Bitwarden ({cuenta})", cuenta = email)
+                            trf!(
+                                "Contraseña maestra de Bitwarden ({cuenta})",
+                                cuenta = mask::user(&email)
+                            )
                         });
                         let field = ui.add(
                             egui::TextEdit::singleline(&mut *self.master)
@@ -529,7 +537,7 @@ impl Picker {
                             self.focus = false;
                         }
                         if let Some(problem) = problem {
-                            ui.colored_label(warn_color(), problem);
+                            ui.colored_label(warn_color(), mask::foreign(problem));
                         }
                         ui.weak(tr(
                             "No se guarda en ningún sitio. GodRemote vuelve a bloquear Bitwarden \
@@ -617,7 +625,7 @@ impl Picker {
         }
         if let Some((notice, is_error)) = &self.notice {
             let color = if *is_error { warn_color() } else { ok_color() };
-            ui.colored_label(color, notice);
+            ui.colored_label(color, mask::foreign(notice));
         }
         let Some((term, listing)) = &self.listing else {
             return None;
@@ -625,7 +633,7 @@ impl Picker {
         let listing = match listing {
             Ok(listing) => listing,
             Err(problem) => {
-                ui.colored_label(error_color(), problem);
+                ui.colored_label(error_color(), mask::foreign(problem));
                 return None;
             }
         };
@@ -686,11 +694,15 @@ fn item_row(ui: &mut egui::Ui, item: &Item, current: bool) -> bool {
     } else {
         &item.name
     };
-    text.append(name, 0.0, strong);
+    text.append(&mask::entry(name), 0.0, strong);
     if !item.username.is_empty() {
-        text.append(&format!("   {}", item.username), 0.0, weak.clone());
+        let user = mask::user(&item.username);
+        text.append(&format!("   {user}"), 0.0, weak.clone());
     }
-    if let Some(uri) = item.uris.first() {
+    // (Las direcciones web dicen de quién es la entrada: con el modo
+    // presentación, no salen.)
+    let uris: &[String] = if mask::on() { &[] } else { &item.uris };
+    if let Some(uri) = uris.first() {
         text.append(&format!("   {uri}"), 0.0, weak.clone());
     }
     if item.totp {
@@ -709,10 +721,10 @@ fn item_row(ui: &mut egui::Ui, item: &Item, current: bool) -> bool {
             ui.add(egui::Button::selectable(current, text))
         })
         .inner;
-    let response = if item.uris.is_empty() {
+    let response = if uris.is_empty() {
         response
     } else {
-        response.on_hover_text(item.uris.join("\n"))
+        response.on_hover_text(uris.join("\n"))
     };
     response.clicked()
 }
@@ -798,29 +810,27 @@ impl SettingsPart {
         if let Some(checked) = &self.checked {
             match (&checked.version, &checked.status) {
                 (Err(problem), _) | (_, Err(problem)) => {
-                    ui.colored_label(error_color(), problem);
+                    ui.colored_label(error_color(), mask::foreign(problem));
                 }
                 (Ok(version), Ok(status)) => {
                     let server = if status.server.is_empty() {
                         tr("servidor de Bitwarden").to_string()
                     } else {
-                        status.server.clone()
+                        mask::foreign(&status.server).into_owned()
                     };
+                    let account = mask::user(&status.email);
                     let state = match status.state {
                         VaultState::Unauthenticated => tr("sin sesión iniciada").to_string(),
                         VaultState::Locked => {
-                            trf!("{cuenta}, bloqueado", cuenta = status.email)
+                            trf!("{cuenta}, bloqueado", cuenta = account)
                         }
                         VaultState::Unlocked if bitwarden::store().is_unlocked() => {
-                            trf!(
-                                "{cuenta}, desbloqueado por GodRemote",
-                                cuenta = status.email
-                            )
+                            trf!("{cuenta}, desbloqueado por GodRemote", cuenta = account)
                         }
                         // (`bw` desbloqueado por su cuenta, sin llave de
                         // GodRemote: no lo bloquea GodRemote.)
                         VaultState::Unlocked => {
-                            trf!("{cuenta}, desbloqueado", cuenta = status.email)
+                            trf!("{cuenta}, desbloqueado", cuenta = account)
                         }
                     };
                     let color = match status.state {

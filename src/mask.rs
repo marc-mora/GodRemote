@@ -30,11 +30,15 @@
 //! mismo número, así que `equipo-3` conecta a `10.0.0.3`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::bitwarden::BitwardenRef;
+use crate::keepass::KeePassRef;
 use crate::model::{Node, Session, Tree};
 use crate::trf;
 
@@ -85,6 +89,16 @@ pub enum Kind {
     Path,
     /// El nombre de una entrada de KeePass o de Bitwarden.
     Entry,
+    /// Lo que sigue son nombres que se inventa el usuario para sus cosas, y
+    /// que pueden llevar el de un cliente que no esté en el árbol: una
+    /// credencial del baúl…
+    Credential,
+    /// …una vista guardada (o la búsqueda que hace de nombre)…
+    View,
+    /// …un espacio de trabajo…
+    Workspace,
+    /// …y una pestaña rebautizada.
+    Tab,
 }
 
 /// Cómo se nombra lo tapado.
@@ -107,6 +121,10 @@ impl Kind {
             Kind::Folder => trf!("carpeta-{n}", n),
             Kind::Path => trf!("ruta-{n}", n),
             Kind::Entry => trf!("entrada-{n}", n),
+            Kind::Credential => trf!("credencial-{n}", n),
+            Kind::View => trf!("vista-{n}", n),
+            Kind::Workspace => trf!("espacio-{n}", n),
+            Kind::Tab => trf!("pestaña-{n}", n),
         }
     }
 }
@@ -122,7 +140,7 @@ fn fake_ip(n: usize, v6: bool) -> String {
 }
 
 /// Valores más cortos que esto solo se tapan donde se ve que son un nombre
-/// (`a@`, `@b`, `b:22`): si no, se comerían palabras del texto.
+/// (`a@`, `@b`, `b:22`, `b · c`): si no, se comerían palabras del texto.
 const SHORT: usize = 3;
 
 /// El marcador de cada valor: siempre el mismo, y nunca dos valores
@@ -147,7 +165,7 @@ impl Names {
     /// mayúsculas.
     fn key(kind: Kind, value: &str) -> (Kind, String) {
         match kind {
-            Kind::Host | Kind::Ip => (kind, value.to_lowercase()),
+            Kind::Host | Kind::Ip => (kind, fold(value)),
             _ => (kind, value.to_string()),
         }
     }
@@ -200,13 +218,26 @@ pub fn nothing_to_hide(value: &str) -> bool {
         || parse_ip(value).is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
+/// Un valor conocido.
+struct Value {
+    /// En minúsculas (véase [`fold`]): los nombres se reconocen se escriban
+    /// como se escriban.
+    folded: String,
+    /// Su primera letra, para descartar deprisa los demás.
+    first: char,
+    kind: Kind,
+}
+
 /// Los valores que hay que tapar, del más largo al más corto: así
 /// «web.ejemplo.com» se reconoce entero antes que «web».
 #[derive(Default)]
 pub struct Known {
-    values: Vec<(String, Kind)>,
+    values: Vec<Value>,
     /// Lo mismo, en minúsculas, para preguntar por uno suelto.
     kinds: HashMap<String, Kind>,
+    /// Y como están escritos: «ACME» y «Acme» son dos carpetas distintas,
+    /// aunque en `values` solo haga falta una.
+    written: HashSet<String>,
 }
 
 impl Known {
@@ -218,72 +249,192 @@ impl Known {
         known
     }
 
-    /// Añade un valor. Devuelve `true` si no estaba.
+    /// Añade un valor. Devuelve `true` si no estaba (escrito así).
     pub fn add(&mut self, kind: Kind, value: &str) -> bool {
         let value = value.trim();
-        if value.is_empty() {
+        // Se pregunta en cada fotograma por todo el árbol: lo ya sabido no
+        // puede costar más que esta búsqueda.
+        if value.is_empty() || self.written.contains(value) {
             return false;
         }
+        self.written.insert(value.to_string());
+        let folded = fold(value);
+        let Some(first) = folded.chars().next() else {
+            return false;
+        };
         // Un nombre de equipo que es una dirección se tapa como dirección.
         let kind = match kind {
             Kind::Host if parse_ip(value).is_some() => Kind::Ip,
             other => other,
         };
-        if self.kinds.insert(value.to_lowercase(), kind).is_some() {
-            return false;
+        // Manda el primero que lo dijo: si no, un equipo y una carpeta que
+        // se llamen igual saldrían cada vez con el marcador de uno.
+        if let Entry::Vacant(entry) = self.kinds.entry(folded.clone()) {
+            entry.insert(kind);
+            let at = self
+                .values
+                .partition_point(|known| known.folded.len() > folded.len());
+            self.values.insert(
+                at,
+                Value {
+                    folded,
+                    first,
+                    kind,
+                },
+            );
         }
-        let at = self
-            .values
-            .partition_point(|(known, _)| known.len() > value.len());
-        self.values.insert(at, (value.to_string(), kind));
         true
     }
 
     /// Qué se sabe de un valor, si se conoce.
     pub fn kind_of(&self, value: &str) -> Option<Kind> {
-        self.kinds.get(&value.to_lowercase()).copied()
+        self.kinds.get(&fold(value)).copied()
     }
 
     /// Un valor conocido que empieza aquí (tras `prefix`), entero: no dentro
     /// de una palabra. Con `only_addresses` (fuera de un dato marcado), solo
     /// los que no pueden ser una palabra del texto.
     pub fn at(&self, prefix: &str, rest: &str, only_addresses: bool) -> Option<(usize, Kind)> {
-        let prefix = prefix.trim_end_matches([OPEN, CLOSE]);
-        let before = prefix.chars().next_back();
-        if before.is_some_and(is_word_char) {
+        self.find(prefix, rest, is_word_char, |written, around| {
+            (!only_addresses || looks_like_an_address(written))
+                && (is_long(written) || around.is_named())
+        })
+    }
+
+    /// Igual, para lo que se ve en la pantalla. En un texto hecho de nombres
+    /// (`all`) se tapa todo lo conocido. En una frase, lo que no puede ser
+    /// una palabra, lo que está donde solo puede ir un nombre («a@b:22»,
+    /// «b») y lo que está escrito tal cual en el árbol: que una frase diga
+    /// «el equipo-3» donde ponía «el servidor» se entiende igual; que se vea
+    /// el nombre de un cliente, no tiene arreglo.
+    ///
+    /// Aquí un guion separa: con una carpeta «ACME», de un «acme-web-07» que
+    /// no está en el árbol se tapa al menos de quién es.
+    fn on_screen(&self, prefix: &str, rest: &str, all: bool) -> Option<(usize, Kind)> {
+        self.find(prefix, rest, char::is_alphanumeric, |written, around| {
+            let is_long = is_long(written);
+            if around.is_certain() {
+                true
+            } else if all {
+                is_long
+                    || around.is_named()
+                    || around.is_apart()
+                    || (written.chars().any(char::is_uppercase) && self.written.contains(written))
+            } else {
+                (looks_like_an_address(written) && (is_long || around.is_named()))
+                    || (is_long && self.written.contains(written))
+            }
+        })
+    }
+
+    /// El valor más largo que empieza aquí, entero, y que se da por bueno
+    /// (`accept` recibe lo que pone en el texto y lo que tiene alrededor):
+    /// cuánto ocupa en el texto, y qué es. `joins` dice con qué letras a los
+    /// lados sería solo un trozo de otra palabra.
+    fn find(
+        &self,
+        prefix: &str,
+        rest: &str,
+        joins: impl Fn(char) -> bool,
+        accept: impl Fn(&str, &Around) -> bool,
+    ) -> Option<(usize, Kind)> {
+        let before = prefix.trim_end_matches([OPEN, CLOSE]);
+        if before.chars().next_back().is_some_and(&joins) {
             return None;
         }
-        for (value, kind) in &self.values {
-            if only_addresses && !looks_like_an_address(value) {
-                continue;
-            }
-            let len = value.len();
-            let Some(candidate) = rest.get(..len) else {
+        let first = rest.chars().next()?.to_lowercase().next()?;
+        for value in self.values.iter().filter(|value| value.first == first) {
+            let Some(len) = folded_prefix(rest, &value.folded) else {
                 continue;
             };
-            let same = match kind {
-                Kind::Host | Kind::Ip => candidate.eq_ignore_ascii_case(value),
-                _ => candidate == value,
+            let after = rest[len..].trim_start_matches([OPEN, CLOSE]);
+            if after.chars().next().is_some_and(&joins) {
+                continue;
+            }
+            let around = Around {
+                before,
+                after,
+                marked: prefix.ends_with(OPEN) || rest[len..].starts_with(CLOSE),
             };
-            if !same {
-                continue;
+            if accept(&rest[..len], &around) {
+                return Some((len, value.kind));
             }
-            let after = rest[len..].trim_start_matches([OPEN, CLOSE]).chars().next();
-            if after.is_some_and(is_word_char) {
-                continue;
-            }
-            // Uno corto, solo donde se ve que es un nombre: «a@», «@b»,
-            // «b:22», ««b»», «Usuario: b» o al final del texto.
-            let named = prefix.ends_with(['@', '«'])
-                || prefix.ends_with(": ")
-                || matches!(after, None | Some(':' | '@' | '»'));
-            if value.chars().count() < SHORT && !named {
-                continue;
-            }
-            return Some((len, *kind));
         }
         None
     }
+}
+
+/// Lo que un valor tiene a los lados en un texto: por ahí se sabe si es un
+/// nombre o una palabra que se escribe igual.
+struct Around<'a> {
+    before: &'a str,
+    after: &'a str,
+    /// Va pegado a una marca de dato variable.
+    marked: bool,
+}
+
+impl Around<'_> {
+    /// Ahí solo puede ir un nombre: «a@», «@b», «b:22», ««b»», «“b”».
+    fn is_certain(&self) -> bool {
+        self.marked
+            || self.before.ends_with(['@', '«', '“', '"'])
+            || self.after.starts_with(['@', '»', '”', '"'])
+            || self
+                .after
+                .strip_prefix(':')
+                .is_some_and(|port| port.starts_with(|c: char| c.is_ascii_digit()))
+    }
+
+    /// Ahí suele ir un nombre: lo de antes, «Usuario: b», «b: …» o al final
+    /// del texto.
+    fn is_named(&self) -> bool {
+        self.is_certain()
+            || self.before.ends_with(": ")
+            || self.after.is_empty()
+            || self.after.starts_with(':')
+    }
+
+    /// Va solo entre separadores, como en «b · ficheros», «HP / Correo» o
+    /// «b (2)».
+    fn is_apart(&self) -> bool {
+        const MARKS: [char; 14] = [
+            '·', '/', '\\', '|', '—', '–', '-', '›', '▸', '→', '…', ',', '(', ')',
+        ];
+        let before = self.before.trim_end();
+        let after = self.after.trim_start();
+        (before.is_empty() || before.ends_with(MARKS))
+            && (after.is_empty() || after.starts_with(MARKS))
+    }
+}
+
+fn is_long(value: &str) -> bool {
+    value.chars().count() >= SHORT
+}
+
+/// Un texto en minúsculas, letra a letra. No es `to_lowercase`, que mira
+/// también las de al lado (la sigma griega): [`folded_prefix`] tiene que
+/// poder comparar sin saber qué viene después.
+fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Lo que ocupa al principio de `text` un valor ya en minúsculas, esté ahí
+/// escrito como esté (puede no medir lo mismo que en minúsculas).
+fn folded_prefix(text: &str, folded: &str) -> Option<usize> {
+    let mut wanted = folded.chars();
+    let mut len = 0;
+    for c in text.chars() {
+        if wanted.as_str().is_empty() {
+            break;
+        }
+        for lower in c.to_lowercase() {
+            if wanted.next() != Some(lower) {
+                return None;
+            }
+        }
+        len += c.len_utf8();
+    }
+    wanted.as_str().is_empty().then_some(len)
 }
 
 /// Un nombre que no se confunde con una palabra: lleva puntos, cifras,
@@ -373,12 +524,24 @@ fn mode<T>(with: impl FnOnce(&AtomicBool) -> T) -> T {
     ON.with(with)
 }
 
+/// Con cuánto cuidado se mira un texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Care {
+    /// Una frase: lo conocido que no se confunde con una palabra.
+    Phrase,
+    /// Un texto hecho de nombres: todo lo conocido.
+    Names,
+    /// Uno de fuera: todo lo conocido y, además, lo que por su forma es un
+    /// destino, aunque no se conozca (`ana@srv.lan`, `https://srv.lan/…`).
+    Foreign,
+}
+
 /// Lo que se sabe de los nombres de la pantalla.
 struct Screen {
     known: Known,
     names: Names,
     /// Textos ya tapados, para no recorrerlos en cada fotograma.
-    cache: HashMap<(bool, String), String>,
+    cache: HashMap<(Care, String), String>,
     /// Idioma en el que se repartieron los marcadores («equipo-1» o
     /// «host-1»).
     lang: crate::i18n::Lang,
@@ -458,11 +621,107 @@ impl Screen {
         self.names.marker(kind, value)
     }
 
+    /// El marcador de un valor que no está en ninguna lista (se ha visto en
+    /// un texto): no se apunta, que podría no ser el nombre de nada.
+    fn passing(&mut self, kind: Kind, value: &str) -> String {
+        if nothing_to_hide(value) {
+            return value.to_string();
+        }
+        let kind = match self.known.kind_of(value) {
+            Some(kind) => kind,
+            None if parse_ip(value).is_some() => Kind::Ip,
+            None => kind,
+        };
+        self.names.marker(kind, value)
+    }
+
+    /// Un destino (`ana@srv.lan`) o el principio de una dirección web
+    /// (`https://ana@srv.lan:8080`) que empieza aquí: lo que ocupa y cómo se
+    /// enseña. Lo de detrás (`/ruta`) se sigue mirando aparte.
+    fn address_at(&mut self, rest: &str, before: Option<char>) -> Option<(usize, String)> {
+        if before.is_some_and(|c| is_word_char(c) || matches!(c, '.' | '+' | '%' | '\\')) {
+            return None;
+        }
+        let end = rest
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\''
+                            | '`'
+                            | '«'
+                            | '»'
+                            | '“'
+                            | '”'
+                            | '<'
+                            | '>'
+                            | '('
+                            | ')'
+                            | '|'
+                            | ';'
+                            | ','
+                            | '…'
+                            | OPEN
+                            | CLOSE
+                    )
+            })
+            .unwrap_or(rest.len());
+        let word = &rest[..end];
+        let (scheme, place) = match word.split_once("://") {
+            Some((scheme, place)) if !scheme.is_empty() && scheme.chars().all(is_word_char) => (
+                Some(scheme),
+                &place[..place.find(['/', '?', '#']).unwrap_or(place.len())],
+            ),
+            Some(_) => return None,
+            None => (None, word),
+        };
+        let (user, host) = match place.split_once('@') {
+            Some((user, host)) => (Some(user), host),
+            None if scheme.is_some() => (None, place),
+            None => return None,
+        };
+        // El equipo acaba donde acaba el nombre: «srv:22», «srv:/ruta».
+        let bracket = host.starts_with('[').then(|| host.find(']')).flatten();
+        let host = match bracket {
+            Some(end) => &host[..=end],
+            None => {
+                let end = host
+                    .find(|c: char| !is_word_char(c) && c != '.')
+                    .unwrap_or(host.len());
+                host[..end].trim_end_matches('.')
+            }
+        };
+        let is_user = |c: char| is_word_char(c) || matches!(c, '.' | '+' | '%' | '\\' | ':');
+        if host.is_empty()
+            || user.is_some_and(|user| user.is_empty() || !user.chars().all(is_user))
+            || (scheme.is_none() && user.is_some_and(|user| user.contains(':')))
+            || (parse_ip(host).is_none() && !host.contains(char::is_alphabetic))
+        {
+            return None;
+        }
+        let mut len = 0;
+        let mut shown = String::new();
+        if let Some(scheme) = scheme {
+            len += scheme.len() + 3;
+            shown.push_str(scheme);
+            shown.push_str("://");
+        }
+        if let Some(user) = user {
+            // (`usuario:contraseña@`, en una dirección web.)
+            let name = user.split(':').next().unwrap_or_default();
+            len += user.len() + 1;
+            shown.push_str(&self.passing(Kind::User, name));
+            shown.push('@');
+        }
+        len += host.len();
+        shown.push_str(&self.passing(Kind::Host, host));
+        Some((len, shown))
+    }
+
     /// El texto con lo que hay que tapar cambiado por sus marcadores (y sin
-    /// las marcas de los datos variables). Con `all`, se tapa todo lo
-    /// conocido; si no, solo lo que no puede ser una palabra del texto.
-    fn apply(&mut self, text: &str, all: bool) -> String {
-        let key = (all, text.to_string());
+    /// las marcas de los datos variables).
+    fn apply(&mut self, text: &str, care: Care) -> String {
+        let key = (care, text.to_string());
         if let Some(done) = self.cache.get(&key) {
             return done.clone();
         }
@@ -470,9 +729,11 @@ impl Screen {
         let mut at = 0;
         // Dentro de cuántas marcas de dato variable se está.
         let mut depth = 0usize;
-        // Y de cuántas comillas «…», que en los textos de GodRemote
-        // envuelven casi siempre un nombre.
+        // Y de cuántas comillas, que en los textos de GodRemote envuelven
+        // casi siempre un nombre: «…» en español y “…” en inglés. Las rectas
+        // no dicen si abren o cierran: se van turnando.
         let mut quoted = 0usize;
+        let mut straight = false;
         while at < text.len() {
             let rest = &text[at..];
             if rest.starts_with(OPEN) {
@@ -485,22 +746,32 @@ impl Screen {
                 at += CLOSE.len_utf8();
                 continue;
             }
-            if rest.starts_with('«') {
-                quoted += 1;
-            } else if rest.starts_with('»') {
-                quoted = quoted.saturating_sub(1);
-            }
-            let only_addresses = !all && depth == 0 && quoted == 0;
-            if let Some((len, kind)) = self.known.at(&text[..at], rest, only_addresses) {
-                let marker = self.names.marker(kind, &rest[..len]);
-                out.push_str(&marker);
-                at += len;
-                continue;
+            match rest.chars().next() {
+                Some('«' | '“') => quoted += 1,
+                Some('»' | '”') => quoted = quoted.saturating_sub(1),
+                Some('"') => straight = !straight,
+                _ => {}
             }
             let before = text[..at]
                 .trim_end_matches([OPEN, CLOSE])
                 .chars()
                 .next_back();
+            // Un destino se mira antes que sus partes: conocer al usuario no
+            // puede dejar a la vista el equipo.
+            if care == Care::Foreign
+                && let Some((len, shown)) = self.address_at(rest, before)
+            {
+                out.push_str(&shown);
+                at += len;
+                continue;
+            }
+            let all = care != Care::Phrase || depth > 0 || quoted > 0 || straight;
+            if let Some((len, kind)) = self.known.on_screen(&text[..at], rest, all) {
+                let marker = self.names.marker(kind, &rest[..len]);
+                out.push_str(&marker);
+                at += len;
+                continue;
+            }
             // Una dirección de este equipo mismo (127.0.0.1, ::1, 0.0.0.0)
             // no dice quién es nadie: se deja, que tapar «localhost» solo
             // confunde.
@@ -549,6 +820,66 @@ pub fn folder(value: &str) -> Cow<'_, str> {
     value_of(Kind::Folder, value)
 }
 
+/// El nombre de una entrada de KeePass o de Bitwarden, tapado. No se apunta:
+/// una base puede tener miles, y muchas se llaman «Correo» o «Banco», que
+/// saldrían tapadas en cualquier frase. (Las que usa un equipo, sí: véase
+/// [`learn_session`].)
+pub fn entry(value: &str) -> Cow<'_, str> {
+    if !on() || value.trim().is_empty() {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(screen().passing(Kind::Entry, value.trim()))
+}
+
+/// El nombre de una credencial del baúl, tapado.
+pub fn credential(value: &str) -> Cow<'_, str> {
+    value_of(Kind::Credential, value)
+}
+
+/// El nombre de una vista guardada, tapado.
+pub fn view(value: &str) -> Cow<'_, str> {
+    value_of(Kind::View, value)
+}
+
+/// El nombre de un espacio de trabajo, tapado.
+pub fn workspace(value: &str) -> Cow<'_, str> {
+    value_of(Kind::Workspace, value)
+}
+
+/// El título de una pestaña del que no se sabe nada (uno puesto a mano, el
+/// de un equipo que ya no está en el árbol), tapado entero. El de una
+/// pestaña abierta va por [`names`], que deja lo que no es un nombre.
+pub fn tab(value: &str) -> Cow<'_, str> {
+    value_of(Kind::Tab, value)
+}
+
+/// La ruta de un registro o de una grabación, que lleva en su nombre el de
+/// la sesión (`web-01_20260131-101500.log`, véase
+/// [`crate::session_log::create_session_file`]) con los espacios cambiados,
+/// así que no se reconocería como tal: del fichero queda la fecha.
+pub fn session_file(path: &Path) -> String {
+    let shown = path.display().to_string();
+    if !on() {
+        return shown;
+    }
+    let Some(file) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return names(&shown).into_owned();
+    };
+    // Solo cifras y guiones: si el usuario lo ha rebautizado, puede poner ahí
+    // cualquier cosa.
+    let is_date = |when: &str| {
+        let name = when.split('.').next().unwrap_or_default();
+        name.len() >= 15 && name.chars().all(|c| c.is_ascii_digit() || c == '-')
+    };
+    let rest = match (file.rsplit_once('_'), path.extension()) {
+        (Some((_, when)), _) if is_date(when) => format!("_{when}"),
+        (_, Some(extension)) => format!(".{}", extension.to_string_lossy()),
+        (_, None) => String::new(),
+    };
+    let folder = shown.strip_suffix(file.as_ref()).unwrap_or_default();
+    format!("{}…{rest}", names(folder))
+}
+
 fn value_of(kind: Kind, value: &str) -> Cow<'_, str> {
     if !on() || value.trim().is_empty() || nothing_to_hide(value) {
         return Cow::Borrowed(value);
@@ -562,18 +893,30 @@ pub fn names(text: &str) -> Cow<'_, str> {
     if !on() {
         return plain(text);
     }
-    Cow::Owned(screen().apply(text, true))
+    Cow::Owned(screen().apply(text, Care::Names))
 }
 
 /// Una frase (un aviso de la barra de estado, un error, una línea del
-/// informe de diagnóstico): se tapan las direcciones y los nombres que no
-/// pueden confundirse con una palabra, y todo lo que venga marcado como
-/// dato variable (véase [`crate::diagnostics::v`]).
+/// informe de diagnóstico): se tapan las direcciones, los nombres que no se
+/// confunden con una palabra o que están escritos igual que en el árbol, y
+/// todo lo que venga entre comillas o marcado como dato variable (véase
+/// [`crate::diagnostics::v`]).
 pub fn message(text: &str) -> Cow<'_, str> {
     if !on() {
         return plain(text);
     }
-    Cow::Owned(screen().apply(text, false))
+    Cow::Owned(screen().apply(text, Care::Phrase))
+}
+
+/// Un texto que no ha escrito GodRemote (una orden del historial, un enlace
+/// del terminal, el título de una grabación): se tapa todo lo que se conoce
+/// y también los destinos que se reconocen por su forma, porque puede
+/// nombrar a equipos que no están en el árbol.
+pub fn foreign(text: &str) -> Cow<'_, str> {
+    if !on() {
+        return plain(text);
+    }
+    Cow::Owned(screen().apply(text, Care::Foreign))
 }
 
 /// Un destino `usuario@host:puerto` (o `host`, o `[::1]:22`): tapa el
@@ -582,15 +925,16 @@ pub fn target(value: &str) -> Cow<'_, str> {
     if !on() || value.trim().is_empty() {
         return Cow::Borrowed(value);
     }
-    // Lo que no tenga esa forma (un dispositivo serie, una frase) se trata
-    // como un texto de nombres.
-    if value.contains([' ', '·', ',']) {
-        return names(value);
-    }
     let (user, rest) = match value.rsplit_once('@') {
         Some((user, rest)) => (Some(user), rest),
         None => (None, value),
     };
+    // Lo que no tenga esa forma (un dispositivo serie, una frase) se trata
+    // como un texto de nombres. (El usuario sí puede llevar espacios: los de
+    // Windows.)
+    if rest.contains([' ', '·', ',']) {
+        return names(value);
+    }
     // El puerto solo se separa si no es parte de una IPv6 sin corchetes.
     let (host, port) = match rest.rsplit_once(':') {
         Some((host, port))
@@ -615,14 +959,19 @@ pub fn target(value: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Apunta los nombres de un equipo: su nombre, su dirección y su usuario.
-/// El equipo y su dirección llevan el mismo número (`equipo-3` conecta a
+/// Apunta los nombres de un equipo: su nombre, su dirección, su usuario, y
+/// los de lo que lleva dentro (sus túneles, su entrada de KeePass…). El
+/// equipo y su dirección llevan el mismo número (`equipo-3` conecta a
 /// `10.0.0.3`), que es lo que deja seguir una reunión.
 pub fn learn_session(session: &Session) {
-    if !on() {
-        return;
+    if on() {
+        let mut screen = screen();
+        learn_host(&mut screen, session);
+        learn_details(&mut screen, session);
     }
-    let mut screen = screen();
+}
+
+fn learn_host(screen: &mut Screen, session: &Session) {
     let (name, host) = (session.name.trim(), session.host.trim());
     // El número lo decide el primero de los dos que haya.
     let first = if name.is_empty() { host } else { name };
@@ -633,7 +982,44 @@ pub fn learn_session(session: &Session) {
         screen.keep(Kind::Host, name, Some(n));
         screen.keep(Kind::Host, host, Some(n));
     }
-    screen.keep(Kind::User, session.username.trim(), None);
+    learn_user(screen, &session.username);
+}
+
+fn learn_user(screen: &mut Screen, user: &str) {
+    let user = user.trim();
+    screen.keep(Kind::User, user, None);
+    // «ACME\ana» y «ana@acme.local» también se ven por partes.
+    if let Some((domain, name)) = user.split_once('\\') {
+        screen.keep(Kind::User, name, None);
+        screen.keep(Kind::User, domain, None);
+    } else if let Some((name, domain)) = user.split_once('@') {
+        screen.keep(Kind::User, name, None);
+        screen.keep(Kind::User, domain, None);
+    }
+}
+
+fn learn_details(screen: &mut Screen, session: &Session) {
+    screen.keep(Kind::User, &session.rdp.domain, None);
+    for tunnel in &session.tunnels {
+        screen.keep(Kind::Host, &tunnel.listen_host, None);
+        screen.keep(Kind::Host, &tunnel.target_host, None);
+    }
+    learn_entries(screen, &session.keepass, &session.bitwarden);
+}
+
+/// Las entradas de los gestores de contraseñas: su nombre sale en los avisos
+/// al conectar.
+fn learn_entries(
+    screen: &mut Screen,
+    keepass: &Option<KeePassRef>,
+    bitwarden: &Option<BitwardenRef>,
+) {
+    if let Some(entry) = keepass {
+        screen.keep(Kind::Entry, &entry.path, None);
+    }
+    if let Some(entry) = bitwarden {
+        screen.keep(Kind::Entry, &entry.name, None);
+    }
 }
 
 /// Apunta los nombres de todo el árbol, en su orden (así los números no
@@ -643,38 +1029,51 @@ pub fn learn_tree(tree: &Tree) {
     if !on() {
         return;
     }
-    fn go(nodes: &[Node]) {
+    fn names(screen: &mut Screen, nodes: &[Node]) {
         for node in nodes {
             match node {
-                Node::Session(s) => learn_session(s),
+                Node::Session(s) => learn_host(screen, s),
                 Node::Folder(f) => {
-                    let mut screen = screen();
-                    screen.keep(Kind::Folder, f.name.trim(), None);
-                    screen.keep(Kind::User, f.defaults.username.trim(), None);
-                    drop(screen);
-                    go(&f.children);
+                    screen.keep(Kind::Folder, &f.name, None);
+                    learn_user(screen, &f.defaults.username);
+                    names(screen, &f.children);
                 }
             }
         }
     }
-    go(&tree.nodes);
+    fn details(screen: &mut Screen, nodes: &[Node]) {
+        for node in nodes {
+            match node {
+                Node::Session(s) => learn_details(screen, s),
+                Node::Folder(f) => {
+                    learn_entries(screen, &f.defaults.keepass, &f.defaults.bitwarden);
+                    details(screen, &f.children);
+                }
+            }
+        }
+    }
+    let mut screen = screen();
+    names(&mut screen, &tree.nodes);
+    // Después de todos: el destino de un túnel lleva también número de
+    // equipo, y no puede correr los de los equipos del árbol.
+    details(&mut screen, &tree.nodes);
+}
+
+/// Apunta un valor que no está en el árbol (el equipo al que va un túnel, el
+/// título que se le ha puesto a una pestaña).
+pub fn learn_name(kind: Kind, value: &str) {
+    // Las rutas no se tapan en la pantalla: son contenido, como el nombre de
+    // un fichero del explorador (el usuario que llevan dentro sí se tapa,
+    // porque se conoce aparte).
+    if on() && kind != Kind::Path {
+        screen().keep(kind, value, None);
+    }
 }
 
 /// Apunta una lista de valores ya clasificados (los del informe de
-/// diagnóstico, que sabe cuáles son privados; los equipos a los que va un
-/// túnel, que no están en el árbol).
+/// diagnóstico, que sabe cuáles son privados).
 pub fn learn(values: &[(Kind, String)]) {
-    if !on() {
-        return;
-    }
-    let mut screen = screen();
     for (kind, value) in values {
-        // Las rutas no se tapan en la pantalla: son contenido, como el
-        // nombre de un fichero del explorador (el usuario que llevan dentro
-        // sí se tapa, porque va aparte en la lista).
-        if *kind == Kind::Path {
-            continue;
-        }
-        screen.keep(*kind, value.trim(), None);
+        learn_name(*kind, value);
     }
 }

@@ -14,6 +14,7 @@ use super::triggers_view::TriggersWindow;
 use super::{App, Tab, TabKind};
 use crate::cmd_history::{HistoryStore, LOCAL_KEY};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Session, Tree};
 use crate::session_log::LogSettings;
 use crate::shell_marks::{Finished, human_duration};
@@ -216,7 +217,7 @@ pub(super) fn header_buttons(
             trf!(
                 "Grabando esta sesión, con sus tiempos, en\n{ruta}\nPulsa para terminar la \
                  grabación.",
-                ruta = cast.path().display()
+                ruta = mask::session_file(cast.path())
             ),
         ),
         None => (
@@ -237,12 +238,15 @@ fn toggle_cast(term: &mut TerminalView, title: &str, settings: &LogSettings) -> 
         Some(path) => (
             trf!(
                 "Grabación guardada en {ruta} (se reproduce desde «Herramientas»)",
-                ruta = path.display()
+                ruta = mask::session_file(&path)
             ),
             false,
         ),
         None => match term.start_cast(&settings.dir(), title) {
-            Ok(path) => (trf!("Grabando en {ruta}", ruta = path.display()), false),
+            Ok(path) => (
+                trf!("Grabando en {ruta}", ruta = mask::session_file(&path)),
+                false,
+            ),
             Err(e) => (
                 trf!(
                     "No se pudo grabar la sesión: {error}",
@@ -817,11 +821,11 @@ impl App {
             for path in recent {
                 let name = path
                     .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
+                    .map(|n| mask::session_file(Path::new(n)))
                     .unwrap_or_default();
                 if ui
                     .add(egui::Button::new(format!("▶ {name}")).truncate())
-                    .on_hover_text(path.display().to_string())
+                    .on_hover_text(mask::session_file(path))
                     .clicked()
                 {
                     chosen = Some(Chosen::Play(path.clone()));

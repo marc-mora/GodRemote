@@ -803,7 +803,8 @@ impl App {
                     let (icon, color) = tab_badge(tab, ui.visuals());
                     ui.horizontal(|ui| {
                         status_dot(ui, color);
-                        ui.label(format!("{}{icon} {}", tab.mark(), tab.title));
+                        let title = crate::mask::names(&tab.title);
+                        ui.label(format!("{}{icon} {title}", tab.mark()));
                     });
                     if ui.button(tr("Ir a su ventana")).clicked() {
                         show = Some(index);
@@ -1098,7 +1099,9 @@ impl App {
                 });
             refocus::bar(ui, bar.response.rect, None);
             if focused && let Some(notice) = self.notices.current() {
-                let (message, is_error) = (&notice.text, notice.is_error);
+                // (Con el modo presentación, tapado: `crate::mask`.)
+                let message = crate::mask::names(&notice.text).into_owned();
+                let is_error = notice.is_error;
                 let status = egui::Panel::bottom(("detached_status", id))
                     .frame(chrome::bar_frame(ui.style()))
                     .show(ui, |ui| {
@@ -1107,7 +1110,7 @@ impl App {
                         } else {
                             ok_color()
                         };
-                        ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
+                        ui.add(egui::Label::new(RichText::new(&message).color(color)).truncate())
                             .on_hover_text(message);
                     });
                 refocus::bar(ui, status.response.rect, None);
@@ -1224,9 +1227,10 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let (icon, color) = tab_badge(tab, ui.visuals());
                     status_dot(ui, color);
+                    let title = crate::mask::names(&tab.title);
                     let label = ui.add(
                         egui::Label::new(
-                            RichText::new(format!("{}{icon} {}", tab.mark(), tab.title)).strong(),
+                            RichText::new(format!("{}{icon} {title}", tab.mark())).strong(),
                         )
                         .truncate()
                         .sense(egui::Sense::click()),

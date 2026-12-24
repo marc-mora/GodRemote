@@ -9,6 +9,7 @@
 use egui::RichText;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::trf;
 
 /// Lo que no se ha podido hacer en una operación.
@@ -55,10 +56,11 @@ impl Issues {
 
     /// La lista, para el texto emergente del aviso y para la ventana.
     pub(crate) fn list_ui(&self, ui: &mut egui::Ui, shown: usize) {
-        ui.strong(&self.title);
+        ui.strong(mask::names(&self.title));
         for (path, error) in self.items.iter().take(shown) {
-            ui.label(RichText::new(path).monospace());
-            ui.label(RichText::new(error).weak());
+            // (Copiados salen los de verdad; véase `crate::mask`.)
+            ui.label(RichText::new(mask::names(path)).monospace());
+            ui.label(RichText::new(mask::message(error)).weak());
         }
         let hidden = self.items.len().saturating_sub(shown) as u32;
         let more = self.more + hidden;

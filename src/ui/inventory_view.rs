@@ -24,6 +24,7 @@ use crate::inventory::{
     self, AddressChoice, Failure, FolderState, Harvest, Inventory, LocalState, SourceKind,
     StoppedChoice, Tools,
 };
+use crate::mask;
 use crate::model::{Folder, Node, Protocol, Session, Tree};
 use crate::sync::Stamp;
 use crate::theme::{error_color, warn_color};
@@ -773,7 +774,7 @@ pub(super) fn folder_status(ui: &mut egui::Ui, folder: &Folder, actions: &mut Ve
                 // (Lo dice todo el texto de abajo.)
                 .show_tooltip_when_elided(false),
             )
-            .on_hover_text(failure.full());
+            .on_hover_text(failure_text(failure));
         } else if let Some(at) = view.state.refreshed {
             ui.add(
                 egui::Label::new(
@@ -804,12 +805,24 @@ pub(super) fn folder_hover(header: &egui::Response, folder: &Folder) {
     header.clone().on_hover_text(describe(&view));
 }
 
+/// Todo lo que se sabe de un fallo. Con el modo presentación, sin la orden
+/// ni lo que ha contestado: llevan la cuenta de la nube, el proyecto o el
+/// nombre de las máquinas.
+fn failure_text(failure: &Failure) -> String {
+    if !mask::on() {
+        return failure.full();
+    }
+    let mut lines = vec![failure.summary()];
+    lines.extend(failure.hint());
+    lines.join("\n")
+}
+
 fn describe(view: &RootView) -> String {
     let mut lines = vec![trf!(
         "Carpeta de inventario · {source}",
         source = tr(view.kind.label())
     )];
-    if !view.command.is_empty() {
+    if !view.command.is_empty() && !mask::on() {
         lines.push(trf!("Orden: {command}", command = view.command));
     }
     lines.push(if view.every_minutes == 0 {
@@ -828,7 +841,7 @@ fn describe(view: &RootView) -> String {
         ));
     }
     if let Some(failure) = &view.state.failure {
-        lines.push(failure.full());
+        lines.push(failure_text(failure));
     }
     lines.join("\n")
 }
@@ -873,6 +886,7 @@ pub(super) fn folder_menu(
         let name = overview(ui)
             .and_then(|o| o.roots.get(&root).map(|r| r.name.clone()))
             .unwrap_or_default();
+        let name = mask::folder(&name);
         ui.weak(trf!("Grupo de la carpeta de inventario «{name}»", name));
         ui.separator();
     }
@@ -943,6 +957,7 @@ pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Tre
         .get(root)
         .map(|r| r.name.clone())
         .unwrap_or_default();
+    let name = mask::folder(&name);
     ui.weak(trf!("🗄 De la carpeta de inventario «{name}»", name));
     ui.separator();
     if ui.button(tr("Conectar")).clicked() {
@@ -1017,6 +1032,7 @@ pub(super) fn hover_state(ui: &egui::Ui, id: Uuid) -> String {
         .get(root)
         .map(|r| r.name.as_str())
         .unwrap_or_default();
+    let name = mask::folder(name);
     let mut out = format!("\n{}", trf!("De la carpeta de inventario «{name}»", name));
     if o.stopped.contains(&id) {
         out.push_str(&format!("\n{}", tr("Parada, según la fuente")));
@@ -1161,7 +1177,7 @@ impl InventoryWindow {
                     .max_height(max)
                     .show(ui, |ui| self.form(ui, tree, view));
                 if let Some(error) = &self.error {
-                    ui.colored_label(error_color(), error);
+                    ui.colored_label(error_color(), mask::message(error));
                 } else if self.saved {
                     ui.weak(tr("Guardada."));
                 }
@@ -1394,7 +1410,8 @@ impl InventoryWindow {
             ));
         } else {
             ui.weak(tr("Orden que se lanza:"));
-            ui.add(egui::Label::new(RichText::new(command).monospace()).wrap());
+            let command = RichText::new(mask::foreign(&command)).monospace();
+            ui.add(egui::Label::new(command).wrap());
         }
         ui.add(
             egui::Label::new(
@@ -1470,10 +1487,11 @@ impl InventoryWindow {
             if let Some(hint) = failure.hint() {
                 ui.label(hint);
             }
-            if !failure.command.is_empty() {
+            // (Véase `failure_text`.)
+            if !failure.command.is_empty() && !mask::on() {
                 ui.label(trf!("Orden: {command}", command = failure.command));
             }
-            if !failure.detail.is_empty() {
+            if !failure.detail.is_empty() && !mask::on() {
                 egui::ScrollArea::vertical()
                     .id_salt("inventory_failure")
                     .max_height(140.0)

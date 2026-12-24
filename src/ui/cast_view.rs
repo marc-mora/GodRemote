@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::cast::{Cast, Player, SPEEDS, Step, clock_text};
 use crate::i18n::{Lang, tr};
+use crate::mask;
 use crate::terminal::TerminalView;
 use crate::theme::warn_color;
 use crate::trf;
@@ -125,7 +126,9 @@ impl PlayerWindow {
                 .advance(now.duration_since(last).as_secs_f64().min(1.0));
         }
         let mut open = true;
-        egui::Window::new(format!("▶ {}", self.name))
+        // (Con el modo presentación, tapados: el fichero se llama como la
+        // sesión, y la grabación se titula igual.)
+        egui::Window::new(format!("▶ {}", mask::session_file(Path::new(&self.name))))
             .id(egui::Id::unique(("cast_player", self.id)))
             .open(&mut open)
             .collapsible(true)
@@ -265,7 +268,7 @@ impl PlayerWindow {
         ui.horizontal(|ui| {
             let mut parts = vec![];
             if !cast.title.is_empty() {
-                parts.push(cast.title.clone());
+                parts.push(mask::tab(&cast.title).into_owned());
             }
             if let Some(when) = cast
                 .timestamp

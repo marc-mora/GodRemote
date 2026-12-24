@@ -390,7 +390,7 @@ impl ReusePicker {
                     }
                 });
                 if let Some(error) = &choice.error {
-                    ui.colored_label(error_color(), error);
+                    ui.colored_label(error_color(), mask::message(error));
                 }
             });
             if close {
@@ -402,7 +402,7 @@ impl ReusePicker {
             ui.scope(|ui| {
                 ui.set_max_width(width);
                 let color = if *is_error { error_color() } else { ok_color() };
-                ui.colored_label(color, message);
+                ui.colored_label(color, mask::message(message));
             });
         }
     }
@@ -506,7 +506,7 @@ impl ReusePicker {
                     trf!(
                         "Copiada la de «{origin}»: esta ficha la guardará como suya \
                          (independiente) al guardarla.",
-                        origin
+                        origin = mask::names(origin)
                     ),
                 );
             });
@@ -585,7 +585,7 @@ impl ConvertPanel {
                 ui.weak(trf!(
                     "«{name}» pasará a usar la credencial y su copia propia se borrará; podrás \
                      elegirla en otros equipos, y cambiarla después la cambiará en todos.",
-                    name = choice.candidate.name
+                    name = mask::names(&choice.candidate.name)
                 ));
                 ui.horizontal(|ui| {
                     if ui.button(tr("Convertir")).clicked() {
@@ -596,7 +596,7 @@ impl ConvertPanel {
                     }
                 });
                 if let Some(error) = &choice.error {
-                    ui.colored_label(error_color(), error);
+                    ui.colored_label(error_color(), mask::message(error));
                 }
             });
             if close {
@@ -608,7 +608,7 @@ impl ConvertPanel {
         }
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::message(message));
         }
     }
 

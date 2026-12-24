@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::mask::session_file;
 use crate::trf;
 
 /// Preferencias del registro de sesiones.
@@ -278,7 +279,7 @@ pub(crate) fn create_session_file(
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_error = Some(e),
             Err(e) => {
                 return Err(e)
-                    .with_context(|| trf!("No se pudo crear {path}", path = path.display()));
+                    .with_context(|| trf!("No se pudo crear {path}", path = session_file(&path)));
             }
         }
     }
@@ -331,7 +332,7 @@ impl SessionLog {
         {
             self.error = Some(trf!(
                 "No se pudo escribir en {path}: {e}",
-                path = self.path.display(),
+                path = session_file(&self.path),
                 e
             ));
         }
@@ -352,7 +353,7 @@ impl SessionLog {
         {
             self.error = Some(trf!(
                 "No se pudo escribir en {path}: {e}",
-                path = self.path.display(),
+                path = session_file(&self.path),
                 e
             ));
         }

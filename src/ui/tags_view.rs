@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{App, TreeAction, tree_look_view};
 use crate::damaged;
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
 use crate::tags::{self, Query};
@@ -81,6 +82,13 @@ impl TagsField {
             if edit.lost_focus() {
                 // Queda escrito como se guarda.
                 self.text = tags::rewrite(&self.text, current);
+            }
+            // Con el modo presentación, ni las de los demás equipos ni las
+            // que le llegan de sus carpetas: una etiqueta puede llevar el
+            // nombre de un cliente, y no hay con qué taparla. (Las suyas
+            // están en el campo, que es para editarlas.)
+            if mask::on() {
+                return;
             }
             // Las que ya se usan: las que completan la que se está
             // escribiendo o, si no, todas las que aún no tiene (tampoco por
@@ -176,14 +184,15 @@ fn caret_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
 /// Bajo un buscador, las etiquetas que completan la que se está escribiendo
 /// tras un «#»: pulsar una la pone. `field` es el campo, `text` lo escrito y
 /// `known` las etiquetas que hay donde se busca (solo se pregunta si se está
-/// escribiendo una). Devuelve si se ha puesto alguna.
+/// escribiendo una). Devuelve si se ha puesto alguna. Con el modo
+/// presentación no se ofrecen: pueden llevar el nombre de un cliente.
 pub(super) fn completions_ui(
     ui: &mut egui::Ui,
     field: egui::Id,
     text: &mut String,
     known: impl FnOnce() -> Vec<String>,
 ) -> bool {
-    if tags::fragment(text).is_none() {
+    if mask::on() || tags::fragment(text).is_none() {
         return false;
     }
     let known = known();
@@ -282,8 +291,12 @@ fn publish_labels(ctx: &egui::Context, tree: &Tree) {
 }
 
 /// Línea con las etiquetas de un equipo para el texto que sale al pasar el
-/// ratón por su fila; vacía si no tiene.
+/// ratón por su fila; vacía si no tiene (o con el modo presentación, que no
+/// las enseña).
 pub(super) fn hover_tags(ui: &egui::Ui, id: Uuid) -> String {
+    if mask::on() {
+        return String::new();
+    }
     ui.data(|data| data.get_temp::<Labels>(labels_id()))
         .and_then(|labels| labels.get(&id).cloned())
         .map(|tags| format!("\n{}", trf!("Etiquetas: {tags}", tags)))
@@ -291,9 +304,9 @@ pub(super) fn hover_tags(ui: &egui::Ui, id: Uuid) -> String {
 }
 
 /// Al pasar el ratón por una carpeta del árbol, las etiquetas que da a sus
-/// equipos (si da alguna).
+/// equipos (si da alguna, y sin el modo presentación).
 pub(super) fn folder_hover(header: &egui::Response, folder: &crate::model::Folder) {
-    if !folder.defaults.tags.is_empty() {
+    if !folder.defaults.tags.is_empty() && !mask::on() {
         header.clone().on_hover_text(trf!(
             "Etiquetas para sus equipos: {tags}",
             tags = tags::label(&folder.defaults.tags)
@@ -313,6 +326,13 @@ pub(super) fn palette_suffix(labels: &HashMap<Uuid, String>, id: Uuid) -> String
         .get(&id)
         .map(|tags| format!(" · {tags}"))
         .unwrap_or_default()
+}
+
+/// Esa misma línea sin el remate: con el modo presentación se sigue buscando
+/// por las etiquetas, pero no se enseñan (pueden llevar el nombre de un
+/// cliente).
+pub(super) fn without_palette_suffix(detail: &str) -> &str {
+    detail.rfind(" · #").map_or(detail, |at| &detail[..at])
 }
 
 /// Entrada del menú contextual de un equipo para hacerlo favorito o dejar
@@ -404,6 +424,20 @@ impl Organizer {
         }
     }
 
+    /// Con el modo presentación, apunta los nombres que solo están aquí: los
+    /// de las vistas y los destinos de las conexiones rápidas.
+    pub(super) fn learn_names(&self) {
+        for view in &self.views.views {
+            mask::learn_name(mask::Kind::View, view.title());
+        }
+        for entry in &self.local.entries {
+            if let Recent::Quick(quick) = entry {
+                mask::learn_name(mask::Kind::Host, &quick.host);
+                mask::learn_name(mask::Kind::User, &quick.username);
+            }
+        }
+    }
+
     /// Vuelve a leer las vistas del disco (las ha cambiado la
     /// sincronización o se ha restaurado una copia de seguridad).
     pub(super) fn reload_views(&mut self) {
@@ -471,7 +505,8 @@ fn section(
 
 /// Fila de una conexión rápida reciente (no es un equipo del árbol).
 fn quick_row(ui: &mut egui::Ui, quick: &QuickHost, actions: &mut Vec<TreeAction>) {
-    let label = format!("{} {}", quick.protocol.icon(), quick.target());
+    let target = quick.target();
+    let label = format!("{} {}", quick.protocol.icon(), mask::target(&target));
     let response = ui.selectable_label(false, label).on_hover_text(trf!(
         "Conexión rápida · {protocol}",
         protocol = quick.protocol.label()
@@ -572,7 +607,7 @@ pub(super) fn sections(
             let found = tree_look_view::searched(ui.ctx(), &view.query).unwrap_or_default();
             let key = view.id.to_string();
             let open = organizer.local.is_open(&key, false);
-            let title = format!("🔎 {} ({})", view.title(), found.len());
+            let title = format!("🔎 {} ({})", mask::view(view.title()), found.len());
             let header = section(ui, &key, open, title, |ui| {
                 if found.is_empty() {
                     ui.weak(tr("Ningún equipo cumple su búsqueda."));
@@ -585,11 +620,7 @@ pub(super) fn sections(
                 changed |= organizer.local.set_open(&key, !open, false);
             }
             header
-                .on_hover_text(trf!(
-                    "Vista guardada: enseña los equipos que cumplen «{query}», estén en la \
-                     carpeta que estén",
-                    query = view.query
-                ))
+                .on_hover_text(view_hover(view))
                 .context_menu(|ui| view_menu(ui, view.id, found.len(), actions));
         }
     }
@@ -600,6 +631,24 @@ pub(super) fn sections(
     }
     if any {
         ui.separator();
+    }
+}
+
+/// Al pasar el ratón por una vista, qué es y qué busca (menos con el modo
+/// presentación: se busca por nombres y por etiquetas).
+fn view_hover(view: &View) -> String {
+    if mask::on() {
+        tr(
+            "Vista guardada: enseña los equipos que cumplen su búsqueda, estén en la carpeta \
+             que estén",
+        )
+        .to_string()
+    } else {
+        trf!(
+            "Vista guardada: enseña los equipos que cumplen «{query}», estén en la \
+             carpeta que estén",
+            query = view.query
+        )
     }
 }
 
@@ -842,7 +891,7 @@ impl App {
                         .org
                         .views
                         .get(id)
-                        .map(|view| view.title().to_string())
+                        .map(|view| mask::view(view.title()).into_owned())
                         .unwrap_or_default();
                     self.notify(trf!("Vista «{name}» guardada", name), false);
                 }
@@ -867,7 +916,7 @@ impl App {
             self.org.confirm_delete = None;
             return;
         };
-        let name = view.title().to_string();
+        let name = mask::view(view.title()).into_owned();
         let mut delete = false;
         let mut close = false;
         egui::Modal::new(egui::Id::unique("confirm_delete_view")).show(ctx, |ui| {

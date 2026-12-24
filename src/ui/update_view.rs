@@ -87,6 +87,8 @@ fn lines(status: &Status, now: u64, running: &str) -> Vec<(Tone, String)> {
                 ),
             ));
             if let Some(detail) = &failure.detail {
+                // (Puede llevar la dirección del proxy de salida.)
+                let detail = crate::mask::foreign(detail);
                 out.push((Tone::Weak, trf!("Detalle: {detail}", detail)));
             }
             let at = when(failure.at, now);

@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 
 use crate::i18n::tr;
 use crate::macros::{Macro, MacroStore};
+use crate::mask;
 use crate::model::{Folder, FolderDefaults, Node, Session, Tree};
 use crate::theme::{Settings, Theme, ThemeStore};
 use crate::tunnel_manager::{SavedTunnel, TunnelStore};
@@ -1472,6 +1473,39 @@ impl Conflict {
         (
             conflict_title(&self.key, &self.name),
             conflict_detail(&self.key, &self.difference),
+        )
+    }
+
+    /// Lo mismo, para la pantalla. Con el modo presentación, el nombre sale
+    /// tapado y los valores no salen: pueden ser los de un equipo que aún no
+    /// está en este árbol, y no se reconocerían.
+    pub fn shown(&self) -> (String, String) {
+        if !mask::on() {
+            return self.texts();
+        }
+        let name = match self.key.split('/').next() {
+            Some("s") => mask::host(&self.name),
+            Some("c") => mask::folder(&self.name),
+            Some("v") => mask::view(&self.name),
+            Some("e") => mask::workspace(&self.name),
+            _ => mask::names(&self.name),
+        };
+        let difference = match &self.difference {
+            Difference::Values(..) => Difference::Whole,
+            Difference::Fields(clashes) => Difference::Fields(
+                clashes
+                    .iter()
+                    .map(|clash| Clash {
+                        field: clash.field.clone(),
+                        values: None,
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
+        (
+            conflict_title(&self.key, &name),
+            conflict_detail(&self.key, &difference),
         )
     }
 

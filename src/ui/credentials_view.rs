@@ -20,6 +20,7 @@ use super::sftp_view::Place;
 use super::{App, VaultDialog};
 use crate::credentials::{self, Change, Credential};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Protocol, Session, Tree};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
@@ -32,15 +33,16 @@ pub use reuse::{ConvertPanel, ReuseContext, ReusePicker, Reused};
 
 /// Cómo se nombra una credencial en las listas.
 fn label(credential: &Credential) -> String {
+    let name = mask::credential(&credential.name);
     if credential.private_key {
-        trf!("{name} (clave privada)", name = credential.name)
+        trf!("{name} (clave privada)", name)
     } else if credential.username.is_empty() {
-        credential.name.clone()
+        name.into_owned()
     } else {
         trf!(
             "{name} (usuario {user})",
-            name = credential.name,
-            user = credential.username
+            name,
+            user = mask::user(&credential.username)
         )
     }
 }
@@ -355,7 +357,7 @@ impl CredentialsPanel {
             });
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::message(message));
         }
     }
 
@@ -375,7 +377,7 @@ impl CredentialsPanel {
             .flatten()
             .and_then(|text| crate::keys::inspect_text(text).ok());
         ui.horizontal(|ui| {
-            ui.label(format!("🔑 {}", credential.name));
+            ui.label(format!("🔑 {}", mask::credential(&credential.name)));
             if credential.private_key {
                 let what = match &key_info {
                     Some(info) => trf!("clave privada: {what}", what = info.describe()),
@@ -384,7 +386,10 @@ impl CredentialsPanel {
                 ui.weak(what);
             }
             if !credential.username.is_empty() {
-                ui.weak(trf!("usuario {user}", user = credential.username));
+                ui.weak(trf!(
+                    "usuario {user}",
+                    user = mask::user(&credential.username)
+                ));
             }
             let shown = self.revealed.contains(&id);
             match (shown, credentials::secret(vault, id)) {
@@ -481,10 +486,11 @@ impl CredentialsPanel {
                     ui.weak(tr("Ningún equipo ni carpeta la usa."));
                 }
                 for user in &users {
+                    let path = mask::names(&user.path);
                     if user.folder {
-                        ui.label(trf!("📁 Carpeta «{path}»", path = user.path));
+                        ui.label(trf!("📁 Carpeta «{path}»", path));
                     } else {
-                        ui.label(format!("🖥 {}", user.path));
+                        ui.label(format!("🖥 {path}"));
                     }
                 }
             });
@@ -541,7 +547,10 @@ impl CredentialsPanel {
                 if users.is_empty() {
                     ui.colored_label(
                         warn_color(),
-                        trf!("¿Borrar «{name}» del baúl?", name = credential.name),
+                        trf!(
+                            "¿Borrar «{name}» del baúl?",
+                            name = mask::credential(&credential.name)
+                        ),
                     );
                 } else {
                     let names: Vec<&str> = users.iter().map(|u| u.path.as_str()).collect();
@@ -550,7 +559,7 @@ impl CredentialsPanel {
                         trf!(
                             "La usan: {names}. Si la borras, se quedan sin ella: pedirán la \
                              contraseña al conectar hasta que les elijas otra.",
-                            names = names.join(", ")
+                            names = mask::names(&names.join(", "))
                         ),
                     );
                 }
@@ -615,7 +624,9 @@ fn key_draft_rows(ui: &mut egui::Ui, draft: &mut Draft, new: bool) {
                         super::pasted_key::weak_wrapped(ui, &info.fingerprint, 380.0);
                     }
                     if !info.comment.is_empty() {
-                        super::pasted_key::weak_wrapped(ui, &info.comment, 380.0);
+                        // (Suele ser `ana@portatil`.)
+                        let comment = mask::foreign(&info.comment);
+                        super::pasted_key::weak_wrapped(ui, &comment, 380.0);
                     }
                 }
                 Err(e) => {

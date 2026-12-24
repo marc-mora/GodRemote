@@ -16,6 +16,7 @@ use egui::RichText;
 
 use super::{SftpState, SftpView};
 use crate::i18n::tr;
+use crate::mask;
 use crate::sftp::compare::{self, Category, Checksums, CompareItem, Content};
 use crate::sftp::{SftpCmd, SyncFile, SyncItem, SyncOp, SyncScan, SyncState};
 use crate::trf;
@@ -452,17 +453,22 @@ impl CompareView {
             .show(ui, |ui| {
                 ui.label(tr("Local:"));
                 let local = self.local.display().to_string();
-                ui.add(egui::Label::new(RichText::new(local).monospace()).truncate());
+                let local = RichText::new(mask::names(&local)).monospace();
+                ui.add(egui::Label::new(local).truncate());
                 ui.end_row();
                 ui.label(tr("Remoto:"));
-                ui.add(egui::Label::new(RichText::new(&self.remote).monospace()).truncate());
+                let remote = RichText::new(mask::names(&self.remote)).monospace();
+                ui.add(egui::Label::new(remote).truncate());
                 ui.end_row();
             });
         ui.separator();
         if let Some(error) = &self.error {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                trf!("No se pudieron comparar las carpetas: {error}", error),
+                trf!(
+                    "No se pudieron comparar las carpetas: {error}",
+                    error = mask::message(error)
+                ),
             );
             return action;
         }
@@ -621,7 +627,7 @@ impl CompareView {
             } else {
                 ui.visuals().weak_text_color()
             };
-            ui.colored_label(color, note);
+            ui.colored_label(color, mask::message(note));
         }
     }
 
@@ -784,7 +790,9 @@ impl CompareView {
                         Content::NotChecked => None,
                         Content::Same => Some(tr("el mismo (SHA-256)").to_string()),
                         Content::Different => Some(tr("distinto (SHA-256)").to_string()),
-                        Content::Unknown(why) => Some(trf!("no se sabe: {why}", why)),
+                        Content::Unknown(why) => {
+                            Some(trf!("no se sabe: {why}", why = mask::message(why)))
+                        }
                     };
                     if let Some(content) = content {
                         ui.label(tr("Contenido:"));

@@ -11,6 +11,7 @@ use crate::fleet::{FleetRun, HostState};
 use crate::fleet_groups::{self, Diff, DiffLine, Group, GroupKind, Op};
 use crate::i18n::{decimal, tr};
 use crate::macros::MacroStore;
+use crate::mask;
 use crate::model::Tree;
 use crate::tags::Found;
 use crate::theme::{error_color, ok_color, warn_color};
@@ -150,12 +151,14 @@ impl FleetWindow {
                     ui.label(tr("Equipos de"));
                     let folders = tree.folder_paths();
                     let current = match (&self.view, self.folder) {
-                        (Some(view), _) => trf!("la vista «{name}»", name = view.title()),
+                        (Some(view), _) => {
+                            trf!("la vista «{name}»", name = mask::view(view.title()))
+                        }
                         (None, None) => tr("todas las carpetas").to_string(),
                         (None, Some(id)) => folders
                             .iter()
                             .find(|(fid, _)| *fid == id)
-                            .map(|(_, path)| path.clone())
+                            .map(|(_, path)| mask::names(path).into_owned())
                             .unwrap_or_else(|| tr("(carpeta eliminada)").into()),
                     };
                     ui.add_enabled_ui(!running, |ui| {
@@ -171,7 +174,11 @@ impl FleetWindow {
                                     tr("todas las carpetas"),
                                 );
                                 for (id, path) in &folders {
-                                    ui.selectable_value(&mut picked, Some(Some(*id)), path);
+                                    ui.selectable_value(
+                                        &mut picked,
+                                        Some(Some(*id)),
+                                        mask::names(path),
+                                    );
                                 }
                                 if let Some(folder) = picked
                                     && (self.view.is_some() || folder != self.folder)
@@ -272,10 +279,10 @@ impl FleetWindow {
                                 .iter()
                                 .map(|member| run.hosts[*member].name.as_str())
                                 .collect();
-                            let all = names.join(", ");
+                            let all = mask::names(&names.join(", ")).into_owned();
                             ui.horizontal(|ui| {
                                 super::status_dot(ui, group_color(ui, &group.kind));
-                                let mut title = group.title();
+                                let mut title = mask::message(&group.title()).into_owned();
                                 if group.reference && cache.groups.len() > 1 {
                                     title = trf!("{title} (mayoritario)", title);
                                 }
@@ -284,7 +291,10 @@ impl FleetWindow {
                                         egui::Button::selectable(chosen == Some(index), title)
                                             .truncate(),
                                     )
-                                    .on_hover_text(format!("{}\n{all}", group.title()));
+                                    .on_hover_text(format!(
+                                        "{}\n{all}",
+                                        mask::message(&group.title())
+                                    ));
                                 if label.clicked() {
                                     self.shown = Some(run.hosts[group.sample()].id);
                                     self.whole_output = false;
@@ -332,11 +342,14 @@ impl FleetWindow {
                                 };
                                 super::status_dot(ui, color);
                                 let label = ui
-                                    .selectable_label(self.shown == Some(host.id), &host.name)
+                                    .selectable_label(
+                                        self.shown == Some(host.id),
+                                        mask::names(&host.name),
+                                    )
                                     .on_hover_text(match &host.state {
-                                        HostState::Failed(error) => error.clone(),
-                                        HostState::Connecting(step) => step.clone(),
-                                        _ => text.clone(),
+                                        HostState::Failed(error) => mask::message(error),
+                                        HostState::Connecting(step) => mask::message(step),
+                                        _ => text.as_str().into(),
                                     });
                                 if label.clicked() {
                                     self.shown = Some(host.id);
@@ -352,7 +365,7 @@ impl FleetWindow {
                     (None, _) => {
                         for (id, path) in hosts {
                             let mut included = !self.skipped.contains(id);
-                            let mut label = egui::Atoms::new(path);
+                            let mut label = egui::Atoms::new(mask::names(path));
                             // (Está en la vista solo por sus notas: que se
                             // sepa antes de lanzarle nada.)
                             if in_view.is_some_and(|found| found.only_in_notes(*id)) {
@@ -384,7 +397,7 @@ impl FleetWindow {
             ui.add_enabled_ui(!running && !macros.macros.is_empty(), |ui| {
                 ui.menu_button(tr("Usar un snippet"), |ui| {
                     for snippet in &macros.macros {
-                        if ui.button(&snippet.name).clicked() {
+                        if ui.button(mask::names(&snippet.name)).clicked() {
                             self.command = snippet.text.trim_end().to_string();
                             ui.close();
                         }
@@ -458,7 +471,7 @@ impl FleetWindow {
         });
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::message(message));
         }
         request
     }
@@ -497,7 +510,7 @@ impl FleetWindow {
         };
         let mut save = false;
         ui.horizontal(|ui| {
-            ui.strong(&host.name);
+            ui.strong(mask::names(&host.name));
             if ui.button(tr("Copiar su salida")).clicked() {
                 ui.ctx().copy_text(host.output.clone());
             }
@@ -515,7 +528,7 @@ impl FleetWindow {
             }
         });
         if let HostState::Failed(error) = &host.state {
-            ui.colored_label(error_color(), error);
+            ui.colored_label(error_color(), mask::message(error));
         }
         egui::ScrollArea::both()
             .id_salt("fleet_output")
@@ -592,7 +605,7 @@ fn grouped_output(
     let top = ui.cursor().top();
     ui.horizontal(|ui| {
         ui.strong(match group.members.len() {
-            1 => host.name.clone(),
+            1 => mask::names(&host.name).into_owned(),
             n => trf!("{n} equipos", n),
         });
         if ui.button(tr("Copiar su salida")).clicked() {
@@ -622,11 +635,11 @@ fn grouped_output(
         .iter()
         .map(|member| run.hosts[*member].name.as_str())
         .collect();
-    let names = names.join(", ");
+    let names = mask::names(&names.join(", ")).into_owned();
     ui.add(
         egui::Label::new(trf!(
             "{estado} · {equipos}",
-            estado = group.kind.label(),
+            estado = mask::message(&group.kind.label()),
             equipos = names
         ))
         .truncate(),

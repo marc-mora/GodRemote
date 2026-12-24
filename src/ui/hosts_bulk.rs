@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{AuthMethod, Protocol, Session, Tree};
 use crate::trf;
 
@@ -107,13 +108,13 @@ impl Row {
         // presentación, el nombre y el destino salen tapados; la lista que
         // se ha pegado, no: es lo que acaba de escribir el usuario (véase
         // `crate::mask`).
-        let target = crate::mask::target(&s.target()).into_owned();
+        let target = mask::target(&s.target()).into_owned();
         if s.name.trim().is_empty() {
             format!("{} · {}", tr(s.protocol.label()), target)
         } else {
             format!(
                 "{} · {} · {}",
-                crate::mask::host(&s.name),
+                mask::host(&s.name),
                 tr(s.protocol.label()),
                 target
             )
@@ -782,12 +783,12 @@ impl BulkHosts {
                     .map(|(_, path)| path.clone())
                     .unwrap_or_else(|| tr("(raíz)").into());
                 egui::ComboBox::from_id_salt("hosts_bulk_folder")
-                    .selected_text(current)
+                    .selected_text(mask::names(&current))
                     .width(FIELD_WIDTH)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut c.parent, None, tr("(raíz)"));
                         for (id, path) in &folders {
-                            ui.selectable_value(&mut c.parent, Some(*id), path);
+                            ui.selectable_value(&mut c.parent, Some(*id), mask::names(path));
                         }
                     });
                 ui.end_row();
@@ -802,7 +803,11 @@ impl BulkHosts {
 
                 ui.label(tr("Usuario"));
                 let hint = match tree.inherited(c.parent).username {
-                    Some((folder, user)) => trf!("{user} (de la carpeta «{folder}»)", user, folder),
+                    Some((folder, user)) => trf!(
+                        "{user} (de la carpeta «{folder}»)",
+                        user = mask::user(&user),
+                        folder = mask::folder(&folder)
+                    ),
                     None => tr("para las líneas que no lo traigan").to_string(),
                 };
                 ui.add(
@@ -866,10 +871,14 @@ impl BulkHosts {
             }
         });
         for note in &self.parsed.notes {
-            ui.colored_label(crate::theme::warn_color(), note);
+            ui.colored_label(crate::theme::warn_color(), mask::message(note));
         }
         if self.parsed.rows.is_empty() {
             return;
+        }
+        // (Aún no están en el árbol, pero sus nombres salen en los avisos.)
+        for session in self.parsed.rows.iter().filter_map(|r| r.session.as_ref()) {
+            mask::learn_session(session);
         }
         egui::ScrollArea::vertical()
             .id_salt("hosts_bulk_preview")
@@ -883,7 +892,7 @@ impl BulkHosts {
                         ui.add_enabled_ui(can, |ui| {
                             // (El número de línea, para encontrarla.)
                             ui.checkbox(&mut row.create, row.line.to_string())
-                                .on_hover_text(&row.text);
+                                .on_hover_text(mask::foreign(&row.text));
                         });
                         if ui
                             .small_button("🗑")
@@ -893,20 +902,20 @@ impl BulkHosts {
                             remove = Some(row.line);
                         }
                         ui.add(egui::Label::new(row.summary()).truncate())
-                            .on_hover_text(&row.text);
+                            .on_hover_text(mask::foreign(&row.text));
                     });
                     let says =
                         row.error.is_some() || row.repeat.is_some() || !row.warnings.is_empty();
                     if says {
                         ui.indent(("hosts_bulk_row", row.line), |ui| {
                             if let Some(error) = &row.error {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
+                                ui.colored_label(ui.visuals().error_fg_color, mask::foreign(error));
                             }
                             if let Some(repeat) = &row.repeat {
-                                ui.colored_label(crate::theme::warn_color(), repeat);
+                                ui.colored_label(crate::theme::warn_color(), mask::names(repeat));
                             }
                             for warning in &row.warnings {
-                                ui.weak(format!("⚠ {warning}"));
+                                ui.weak(format!("⚠ {}", mask::foreign(warning)));
                             }
                         });
                     }

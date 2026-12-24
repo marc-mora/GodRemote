@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use egui::RichText;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::sftp::{
     Conflict, ConflictAnswer, ConflictChoice, OnConflict, SftpClient, SftpCmd, SftpEvent,
     SftpSource, join_remote,
@@ -56,7 +57,7 @@ pub fn drop_hint(ui: &egui::Ui, rect: egui::Rect, target: &Target) {
         egui::StrokeKind::Inside,
     );
     let text = match target {
-        Target::Dir(dir) => trf!("⬆ Suelta para subir a {path}", path = dir.clone()),
+        Target::Dir(dir) => trf!("⬆ Suelta para subir a {path}", path = mask::names(dir)),
         Target::Unknown => {
             tr("⬆ Suelta para subir: no se sabe en qué carpeta está el terminal y se preguntará")
                 .to_string()
@@ -422,7 +423,7 @@ impl Uploads {
                 };
                 ui.label(text).on_hover_text(trf!(
                     "A {carpeta} de este equipo",
-                    carpeta = row.dir.clone()
+                    carpeta = mask::names(&row.dir)
                 ));
                 if ui
                     .small_button("🗙")
@@ -454,7 +455,7 @@ impl Uploads {
         let mut all = upload.same_for_all;
         egui::Modal::new(egui::Id::unique("godremote_term_drop_conflict")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.heading(trf!("«{ruta}» ya existe", ruta = path.clone()));
+            ui.heading(trf!("«{ruta}» ya existe", ruta = mask::names(&path)));
             ui.label(trf!(
                 "En el servidor ocupa {destino} y lo que se sube, {origen}.",
                 destino = crate::ui::util::format_size(dest),

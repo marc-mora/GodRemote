@@ -374,13 +374,14 @@ pub(super) fn open_list(ui: &mut Ui, browsers: &[(Uuid, String, Option<u16>)]) -
             {
                 stop = Some(*id);
             }
+            let shown = crate::mask::names(name);
             match port {
                 Some(port) => {
-                    ui.colored_label(ok_color(), name);
+                    ui.colored_label(ok_color(), shown);
                     ui.weak(trf!("SOCKS5 en 127.0.0.1:{puerto}", puerto = port));
                 }
                 None => {
-                    ui.colored_label(warn_color(), name);
+                    ui.colored_label(warn_color(), shown);
                     ui.weak(tr("abriéndose…"));
                 }
             }
@@ -534,7 +535,7 @@ impl SettingsPart {
         }
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, crate::mask::message(message));
         }
     }
 
@@ -593,7 +594,7 @@ impl SettingsPart {
                             }
                             match (hosts.name)(profile.session) {
                                 Some(name) => {
-                                    ui.label(name);
+                                    ui.label(crate::mask::names(&name));
                                 }
                                 // El equipo ya no está en el árbol: es justo
                                 // el perfil que interesa limpiar.

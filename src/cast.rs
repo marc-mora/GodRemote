@@ -18,6 +18,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::i18n::tr;
+use crate::mask::session_file;
 use crate::trf;
 
 /// Extensión de las grabaciones.
@@ -92,7 +93,7 @@ impl Recorder {
         if self.written + line.len() as u64 > MAX_RECORDING_BYTES {
             self.error = Some(trf!(
                 "La grabación {path} ha llegado al tamaño máximo ({max} MB) y se ha detenido",
-                path = self.path.display(),
+                path = session_file(&self.path),
                 max = MAX_RECORDING_BYTES / (1024 * 1024)
             ));
             return;
@@ -103,7 +104,7 @@ impl Recorder {
             Err(e) => {
                 self.error = Some(trf!(
                     "No se pudo escribir en {path}: {e}",
-                    path = self.path.display(),
+                    path = session_file(&self.path),
                     e
                 ));
             }
@@ -249,10 +250,13 @@ fn read_bounded_line(
 impl Cast {
     /// Lee una grabación de un fichero.
     pub fn load(path: &Path) -> Result<Self> {
-        let could_not_open = || trf!("No se pudo abrir {path}", path = path.display());
+        let could_not_open = || trf!("No se pudo abrir {path}", path = session_file(path));
         let meta = std::fs::metadata(path).with_context(could_not_open)?;
         if !meta.is_file() {
-            bail!("{}", trf!("{path} no es un fichero", path = path.display()));
+            bail!(
+                "{}",
+                trf!("{path} no es un fichero", path = session_file(path))
+            );
         }
         if meta.len() > MAX_FILE_BYTES {
             bail!(
@@ -267,7 +271,8 @@ impl Cast {
         let file = std::fs::File::open(path).with_context(could_not_open)?;
         // Aunque el fichero crezca mientras se lee, no se pasa del límite.
         let reader = std::io::BufReader::new(file.take(MAX_FILE_BYTES));
-        Self::parse(reader).with_context(|| trf!("No se pudo leer {path}", path = path.display()))
+        Self::parse(reader)
+            .with_context(|| trf!("No se pudo leer {path}", path = session_file(path)))
     }
 
     /// Lee una grabación en formato asciicast 2 o 3.

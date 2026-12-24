@@ -208,7 +208,7 @@ fn problem_ui(ui: &mut egui::Ui, status: &Status, now: u64) {
     };
     ui.add_space(4.0);
     ui.add(egui::Label::new(RichText::new(what_failed(problem)).color(warn_color())).wrap());
-    let detail = crate::mask::message(&problem.failure.detail);
+    let detail = crate::mask::foreign(&problem.failure.detail);
     if !detail.is_empty() {
         let detail = trf!("Detalle: {detail}", detail);
         ui.add(egui::Label::new(RichText::new(detail).weak()).wrap());

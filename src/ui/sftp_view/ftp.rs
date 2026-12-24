@@ -39,7 +39,7 @@ impl SftpView {
             ui.label(trf!(
                 "La conexión con {host} no está cifrada: la contraseña y los ficheros \
                  viajarán en claro y cualquiera en la red puede leerlos o cambiarlos.",
-                host = prompt.host
+                host = crate::mask::host(&prompt.host)
             ));
             ui.add_space(4.0);
             ui.label(

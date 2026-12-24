@@ -18,6 +18,7 @@ use super::sftp_view::FileRef;
 use super::text_highlight::{Carry, Span, Token};
 use super::{App, TabKind, chrome, root_files};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::Session;
 use crate::remote_edit::{
     self, EditClient, EditCmd, EditEvent, EditSource, Failure, Indent, LineEnding, Stamp, Syntax,
@@ -446,6 +447,13 @@ impl TextEditorView {
     /// Ruta completa del fichero.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Qué fichero es y de qué equipo, para enseñarlo (con el modo
+    /// presentación, tapado: `crate::mask`).
+    fn shown_place(&self) -> String {
+        let (path, target) = (mask::names(&self.path), mask::target(&self.target));
+        format!("{path} · {target}")
     }
 
     /// Equipo y ruta de un fichero de root, para el texto al pasar el ratón por
@@ -916,8 +924,8 @@ impl TextEditorView {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
                     ui.spinner();
-                    ui.label(status);
-                    ui.weak(format!("{} · {}", self.path, self.target));
+                    ui.label(mask::names(&status));
+                    ui.weak(self.shown_place());
                     self.badge(ui);
                 });
                 return;
@@ -927,14 +935,14 @@ impl TextEditorView {
                 let mut retry = false;
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
-                    ui.heading(trf!("No se pudo abrir {path}", path = self.path));
-                    ui.weak(&self.target);
+                    ui.heading(trf!(
+                        "No se pudo abrir {path}",
+                        path = mask::names(&self.path)
+                    ));
+                    ui.weak(mask::target(&self.target));
                     self.badge(ui);
                     ui.add_space(6.0);
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        crate::mask::message(&failure.message),
-                    );
+                    ui.colored_label(ui.visuals().error_fg_color, mask::message(&failure.message));
                     ui.add_space(6.0);
                     if !failure.rejected && ui.button(tr("⟳ Reintentar")).clicked() {
                         retry = true;
@@ -1145,10 +1153,12 @@ impl TextEditorView {
                 // Lo que queda, para la ruta (recortada si no cabe).
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(format!("📝 {}", self.path)).strong())
-                            .truncate(),
+                        egui::Label::new(
+                            RichText::new(format!("📝 {}", mask::names(&self.path))).strong(),
+                        )
+                        .truncate(),
                     )
-                    .on_hover_text(format!("{} · {}", self.path, self.target));
+                    .on_hover_text(self.shown_place());
                 });
             });
         });
@@ -1311,7 +1321,7 @@ impl TextEditorView {
                     ui.visuals().error_fg_color,
                     trf!(
                         "No se pudo guardar: {error}",
-                        error = crate::mask::message(&failure.message)
+                        error = mask::message(&failure.message)
                     ),
                 );
                 if failure.connection {
@@ -1335,7 +1345,7 @@ impl TextEditorView {
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                ui.colored_label(color, text);
+                ui.colored_label(color, mask::message(text));
                 if ui.small_button("×").clicked() {
                     dismiss = true;
                 }
@@ -1519,7 +1529,7 @@ impl TextEditorView {
                 |ui| {
                     ui.set_width(460.0);
                     ui.heading(tr("El fichero ha cambiado en el servidor"));
-                    ui.label(&self.path);
+                    ui.label(mask::names(&self.path));
                     ui.add_space(4.0);
                     match remote {
                         Some(now) => {
@@ -1579,7 +1589,10 @@ impl TextEditorView {
                 ctx,
                 |ui| {
                     ui.set_width(400.0);
-                    ui.heading(trf!("¿Recargar «{name}»?", name = self.file_name()));
+                    ui.heading(trf!(
+                        "¿Recargar «{name}»?",
+                        name = mask::names(self.file_name())
+                    ));
                     ui.label(tr(
                         "Se volverá a leer del servidor y se perderán los cambios que no has \
                      guardado.",
@@ -1936,6 +1949,7 @@ impl App {
             ui.set_width(440.0);
             match closing.unsaved.as_slice() {
                 [(_, title)] => {
+                    let title = mask::names(title);
                     ui.heading(trf!("«{title}» tiene cambios sin guardar", title));
                     ui.label(tr("Si no los guardas, se perderán."));
                 }
@@ -1945,7 +1959,7 @@ impl App {
                         n = unsaved.len()
                     ));
                     for (_, title) in unsaved.iter().take(8) {
-                        ui.label(format!("  • {title}"));
+                        ui.label(format!("  • {}", mask::names(title)));
                     }
                     if unsaved.len() > 8 {
                         ui.weak(trf!("  … y {n} más", n = unsaved.len() - 8));

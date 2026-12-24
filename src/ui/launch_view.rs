@@ -10,9 +10,11 @@ use std::sync::mpsc::Receiver;
 use egui::RichText;
 use uuid::Uuid;
 
+use super::util::masked_field;
 use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::launch::{Address, Notice, Origin, Request, Startup, Target};
+use crate::mask;
 use crate::theme::{Settings, ok_color, warn_color};
 use crate::trf;
 
@@ -252,6 +254,11 @@ impl App {
             if let Some(user) = &confirm.user {
                 shown.user = user.trim().to_string();
             }
+            // (Con el modo presentación, tapada: véase `crate::mask`. Lo que se
+            // abre es `confirm.address`.)
+            shown.user = mask::user(&shown.user).into_owned();
+            shown.host = mask::host(&shown.host).into_owned();
+            shown.path = shown.path.map(|path| mask::names(&path).into_owned());
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(
@@ -278,11 +285,9 @@ impl App {
                     ui.label(tr("Usuario"));
                     match &mut confirm.user {
                         Some(user) => {
-                            let field = ui.add(
-                                egui::TextEdit::singleline(user)
-                                    .desired_width(220.0)
-                                    .hint_text(tr("usuario")),
-                            );
+                            let field = masked_field(ui, user, mask::user, |field| {
+                                field.desired_width(220.0).hint_text(tr("usuario"))
+                            });
                             // Tecleado, falta solo el usuario: se escribe y
                             // con Intro se conecta. Un enlace no: el foco va
                             // a «Cancelar».
@@ -318,7 +323,7 @@ impl App {
                     ui.label(trf!(
                         "Es el equipo guardado «{equipo}»: se usará su ficha (usuario, \
                          autenticación y saltos).",
-                        equipo = label
+                        equipo = mask::names(label)
                     ));
                 }
                 None => {
@@ -473,10 +478,10 @@ pub(super) fn links_section(ui: &mut egui::Ui, settings: &mut Settings, state: &
         });
         if let Some((message, error)) = &state.message {
             let color = if *error { warn_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::names(message));
         }
         if let Some(status) = &state.status {
-            ui.weak(status);
+            ui.weak(mask::names(status));
         }
     } else {
         ui.weak(tr(

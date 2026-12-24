@@ -8,6 +8,7 @@ use egui::RichText;
 
 use super::{Dialog, Place, SftpView};
 use crate::i18n::tr;
+use crate::mask;
 use crate::sftp::bookmarks::{self, Bookmark};
 
 /// Color de la estrella de una carpeta marcada.
@@ -88,7 +89,12 @@ impl SftpView {
             }
             for mark in &list {
                 ui.horizontal(|ui| {
-                    if ui.button(mark.label()).on_hover_text(&mark.path).clicked() {
+                    let path = mask::names(&mark.path);
+                    if ui
+                        .button(mask::names(mark.label()))
+                        .on_hover_text(path)
+                        .clicked()
+                    {
                         jump = Some(mark.path.clone());
                         ui.close();
                     }
@@ -199,7 +205,7 @@ pub(super) fn dialog_ui(
     } else {
         tr("Carpeta de este equipo:")
     });
-    ui.add(egui::Label::new(RichText::new(path).monospace()).wrap());
+    ui.add(egui::Label::new(RichText::new(mask::names(path)).monospace()).wrap());
     ui.label(tr("Nombre (opcional):"));
     let resp = ui.add(
         egui::TextEdit::singleline(name)

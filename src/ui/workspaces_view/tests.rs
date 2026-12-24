@@ -169,6 +169,7 @@ fn row(workspace: &Workspace, tabs: &[&str], missing: usize) -> Row {
     Row {
         id: workspace.id,
         name: workspace.name.clone(),
+        shown: shown_name(workspace),
         summary: format!("{} pestañas", tabs.len()),
         tabs: tabs.iter().map(|t| t.to_string()).collect(),
         missing,

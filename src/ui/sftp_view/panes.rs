@@ -313,7 +313,8 @@ impl SftpView {
         }
     }
 
-    /// Cómo se nombra lo que enseña un panel.
+    /// Cómo se nombra lo que enseña un panel (el nombre de verdad: al
+    /// pintarlo se tapa, véase [`crate::mask`]).
     pub(super) fn place_name(&self, place: Place) -> String {
         match place {
             Place::Local => tr("Este equipo").to_string(),
@@ -670,7 +671,7 @@ impl SftpView {
     ) -> Option<Option<LeftChoice>> {
         ui.heading(tr("Panel izquierdo"));
         if let Some(note) = &picker.note {
-            ui.label(RichText::new(note).strong());
+            ui.label(RichText::new(crate::mask::names(note)).strong());
         }
         ui.label(
             RichText::new(tr(
