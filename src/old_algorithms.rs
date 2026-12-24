@@ -57,6 +57,11 @@ fn is_old(name: &str) -> bool {
         || name == "ssh-rsa"
 }
 
+/// Uno de los que añade el permiso.
+fn is_added(name: &str) -> bool {
+    KEX.contains(&name) || CIPHERS.contains(&name) || MACS.contains(&name)
+}
+
 /// El nombre de uno acordado, para enseñarlo: se dice si es de los antiguos.
 pub fn label(name: &str) -> String {
     if is_old(name) {
@@ -537,6 +542,14 @@ impl Agreed {
     fn has_old(&self) -> bool {
         self.algorithms().iter().any(|(_, name)| is_old(name))
     }
+
+    /// Sin el permiso no se habrían entendido: los que añade van los últimos, y
+    /// solo se acuerda uno si no hay ninguno de los demás en común.
+    fn needed_permission(&self) -> bool {
+        let [to_server, from_server] = &self.mac;
+        let names = [&self.exchange, &self.cipher, to_server, from_server];
+        names.into_iter().any(|name| is_added(name))
+    }
 }
 
 /// Con qué se ha conectado a un equipo que los tiene permitidos, cuando ha
@@ -556,6 +569,8 @@ pub struct Notes(Arc<Mutex<Noted>>);
 
 #[derive(Default)]
 struct Noted {
+    /// Con quién ha hecho falta el permiso.
+    needed: Vec<Uuid>,
     used: Vec<Used>,
     refused: Option<Refused>,
 }
@@ -566,6 +581,9 @@ impl Notes {
     pub fn greeted(&self, session: &Session, agreed: Option<Agreed>) {
         let mut noted = lock(&self.0);
         noted.refused = None;
+        if agreed.as_ref().is_some_and(Agreed::needed_permission) {
+            noted.needed.push(session.id);
+        }
         noted.used.retain(|used| used.host != session.id);
         if let Some(agreed) = agreed.filter(|agreed| in_force(session) && agreed.has_old()) {
             noted.used.push(Used {
@@ -581,6 +599,12 @@ impl Notes {
         if let Some(refused) = refused(error) {
             lock(&self.0).refused = Some(refused.clone());
         }
+    }
+
+    /// Con ese equipo se ha conectado gracias al permiso, y su clave es la suya:
+    /// la que ya se conocía o la que se ha aceptado.
+    pub fn needed_by(&self, host: Uuid) -> bool {
+        lock(&self.0).needed.contains(&host)
     }
 
     /// Los equipos con los que se usa alguno: los saltos, por orden, y el

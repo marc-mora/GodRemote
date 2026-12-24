@@ -166,6 +166,15 @@ fn explorer(closed: bool, algorithms: &Notes) -> SftpView {
 }
 
 /// Lo que ofrece una pestaña cerrada por `refused` (la del equipo `of`).
+fn agreed(cipher: &str) -> Option<Agreed> {
+    Some(Agreed {
+        exchange: "curve25519-sha256".into(),
+        host_key: "ssh-ed25519".into(),
+        cipher: cipher.into(),
+        mac: ["hmac-sha2-256".into(), "hmac-sha2-256".into()],
+    })
+}
+
 fn offered(tree: &Tree, of: &Session, refused: &Session) -> Offer {
     let tab = tab(of, closed_terminal(&refused_by(refused, Remedy::Allow)));
     offer(&tab, tree).unwrap()
@@ -302,13 +311,27 @@ fn the_banner_explains_it_and_the_button_allows_them_in_the_host() {
     });
     assert!(clicked);
 
-    let mut tab = tab(&switch, closed_terminal(&Notes::default()));
-    assert!(offer.allow(&mut tree, &mut tab));
+    let (before, notes) = (tree.clone(), Notes::default());
+    let mut tab = tab(&switch, closed_terminal(&notes));
+    offer.allow(&mut tab);
+    let of_the_tab = |tree: &Tree, tab: &Tab| tree.old_algorithms(tab.session.as_ref().unwrap());
+    assert_eq!(of_the_tab(&tree, &tab), Some(true));
+    // El que ha contestado puede ser otro: si su clave no es la suya no se llega
+    // a conectar, y la ficha sigue como estaba. También cuando vuelve a
+    // contestar el de verdad, que no los necesita.
+    notes.failed(&anyhow::anyhow!("la clave ha cambiado"));
+    assert!(!keep(&mut tree, &mut tab));
+    notes.greeted(&switch, agreed("aes256-ctr"));
+    assert!(!keep(&mut tree, &mut tab));
+    assert_eq!(tree, before);
+    // Si con la clave comprobada han hecho falta, queda en su ficha, no en la
+    // pestaña: ahí se puede quitar.
+    notes.greeted(&switch, agreed("aes128-cbc"));
+    assert!(keep(&mut tree, &mut tab));
     assert_eq!(tree.session(switch.id).unwrap().old_algorithms, Some(true));
-    // Queda en su ficha, no en la pestaña: ahí se puede quitar.
-    let session = tab.session.unwrap();
-    assert!(session.old_algorithms_here.is_empty());
-    assert_eq!(tree.old_algorithms(&session), Some(true));
+    assert!(tab.session.as_ref().unwrap().old_algorithms_here.is_empty());
+    assert_eq!(of_the_tab(&tree, &tab), Some(true));
+    assert!(!keep(&mut tree, &mut tab), "no hay nada más que guardar");
 }
 
 #[test]
@@ -336,8 +359,11 @@ fn if_it_is_a_jump_host_it_says_which_one() {
     assert!(!screen.sees("salto-viejo"), "{:?}", screen.texts);
 
     // Se permite en el salto; el destino, como estaba.
-    let mut tab = tab(&target, closed_terminal(&Notes::default()));
-    assert!(offer.allow(&mut tree, &mut tab));
+    let notes = Notes::default();
+    let mut tab = tab(&target, closed_terminal(&notes));
+    offer.allow(&mut tab);
+    notes.greeted(&hop, agreed("aes128-cbc"));
+    assert!(keep(&mut tree, &mut tab));
     let path = tree.jump_path(&target).unwrap();
     assert_eq!(path[0].old_algorithms, Some(true));
     assert_eq!(tree.old_algorithms(&target), None);
@@ -381,9 +407,13 @@ fn what_has_no_settings_to_change_is_allowed_only_in_its_tab() {
         screen.hover(BUTTON, paint);
         assert!(screen.sees(why), "{why}: {:?}", screen.texts);
 
-        let before = tree.clone();
-        let mut tab = tab(session, closed_terminal(&Notes::default()));
-        assert!(!offer.allow(&mut tree, &mut tab));
+        let (before, notes) = (tree.clone(), Notes::default());
+        let mut tab = tab(session, closed_terminal(&notes));
+        offer.allow(&mut tab);
+        if keep != Keep::Shared {
+            notes.greeted(session, agreed("aes128-cbc"));
+        }
+        assert!(!super::keep(&mut tree, &mut tab));
         assert_eq!(tree, before);
         assert_eq!(
             tree.old_algorithms(tab.session.as_ref().unwrap()),
@@ -423,7 +453,12 @@ fn the_left_pane_of_an_explorer_offers_it_for_its_own_host() {
     });
     assert!(screen.sees("«izquierda» solo admite algoritmos SSH antiguos."));
     assert!(screen.sees("Permitirlos en «izquierda» y reconectar"));
-    assert!(offer.allow(&mut tree, &mut tab));
+    offer.allow(&mut tab);
+    let TabKind::Sftp(view) = &tab.kind else {
+        unreachable!()
+    };
+    view.algorithms()[1].greeted(&left, agreed("aes128-cbc"));
+    assert!(keep(&mut tree, &mut tab));
     assert_eq!(tree.old_algorithms(&left), Some(true));
     assert_eq!(tree.old_algorithms(&right), None);
 }
@@ -433,14 +468,6 @@ fn the_badge_is_on_while_an_old_one_is_in_use() {
     const BADGE: &str = "🔓 SSH antiguo";
     let mut host = session("sw-secreto");
     host.old_algorithms = Some(true);
-    let agreed = |cipher: &str| {
-        Some(Agreed {
-            exchange: "curve25519-sha256".into(),
-            host_key: "ssh-ed25519".into(),
-            cipher: cipher.into(),
-            mac: ["hmac-sha2-256".into(), "hmac-sha2-256".into()],
-        })
-    };
     let notes = Notes::default();
     notes.greeted(&host, agreed("aes128-cbc"));
     if !HAS_OLD_ALGORITHMS {

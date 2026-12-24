@@ -444,6 +444,29 @@ fn a_connection_that_uses_one_leaves_a_note() {
     assert_eq!(notes.used().len(), 2);
 }
 
+/// Lo que se sale de lo que se ofrece siempre, aunque no se use o no sea de lo
+/// que ya no es seguro.
+#[test]
+fn it_is_known_whether_the_permission_was_needed() {
+    let needed = |agreed: Agreed| {
+        let (notes, host) = (Notes::default(), permitted());
+        notes.greeted(&host, Some(agreed));
+        notes.needed_by(host.id)
+    };
+    let modern = agreed("aes256-ctr", "hmac-sha2-256");
+    let mut curve = modern.clone();
+    curve.exchange = "ecdh-sha2-nistp256".into();
+    assert!(needed(curve));
+    assert!(needed(agreed("aes128-cbc", "hmac-sha2-256")));
+    assert!(needed(agreed("aes256-ctr", "hmac-sha1")));
+    assert!(needed(agreed("aes256-gcm@openssh.com", "hmac-sha1")));
+    // La clave `ssh-rsa` se ofrece siempre.
+    let mut rsa = modern.clone();
+    rsa.host_key = "ssh-rsa".into();
+    assert!(!needed(rsa));
+    assert!(!needed(modern));
+}
+
 #[test]
 fn a_connection_that_could_not_be_made_says_with_which_host() {
     let notes = Notes::default();

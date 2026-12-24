@@ -6029,6 +6029,7 @@ impl eframe::App for App {
         self.poll_tunnels(ui.ctx(), &mut secrets);
         self.poll_browsers(ui.ctx(), &mut secrets);
         self.serve_terminals(ui.ctx());
+        self.keep_old_algorithms();
         if let Some(run) = self.fleet_window.as_mut().and_then(|w| w.run.as_mut()) {
             run.poll();
             secrets.append(&mut run.secrets_to_save);

@@ -259,21 +259,51 @@ impl Offer {
             .clicked()
     }
 
-    /// Deja puesto el permiso: en la ficha del equipo (`true`: hay que guardar
-    /// el árbol) o, si no se puede, en la pestaña.
-    fn allow(&self, tree: &mut Tree, tab: &mut Tab) -> bool {
+    /// Deja puesto el permiso, de momento solo en la pestaña (véase [`keep`]).
+    fn allow(&self, tab: &mut Tab) {
         let host = self.refused.host;
-        if self.keep == Keep::Host
-            && let Some(Node::Session(session)) = tree.find_mut(host)
+        if let Some(session) = &mut tab.session
+            && !session.old_algorithms_here.contains(&host)
         {
-            session.old_algorithms = Some(true);
-            return true;
-        }
-        if let Some(session) = &mut tab.session {
             session.old_algorithms_here.push(host);
         }
-        false
     }
+}
+
+/// Lo que se ha permitido en la pestaña pasa a la ficha de cada equipo, si se
+/// puede, cuando se ha conectado con él y ha hecho falta. `true`: hay que
+/// guardar el árbol.
+///
+/// Hasta entonces no se sabe quién contesta. Si es otro que se hace pasar por
+/// él, su clave no es la que se conocía y no se llega a conectar: lo que ha
+/// pedido no puede quedarse apuntado en el equipo de verdad, que no lo necesita.
+fn keep(tree: &mut Tree, tab: &mut Tab) -> bool {
+    let Some(session) = tab.session.as_mut() else {
+        return false;
+    };
+    if session.old_algorithms_here.is_empty() {
+        return false;
+    }
+    let notes = match &tab.kind {
+        TabKind::Terminal(term) => vec![&term.algorithms],
+        TabKind::Desktop(view) => vec![&view.algorithms],
+        TabKind::Follow(view) => vec![&view.algorithms],
+        TabKind::Sftp(view) => view.algorithms(),
+        _ => vec![],
+    };
+    let mut changed = false;
+    session.old_algorithms_here.retain(|host| {
+        let needed = notes.iter().any(|notes| notes.needed_by(*host));
+        if !needed || Keep::of(tree, *host) != Keep::Host {
+            return true;
+        }
+        if let Some(Node::Session(saved)) = tree.find_mut(*host) {
+            saved.old_algorithms = Some(true);
+            changed = true;
+        }
+        false
+    });
+    changed
 }
 
 impl App {
@@ -283,12 +313,22 @@ impl App {
         let Some(index) = self.tabs.iter().position(|t| t.id == tab) else {
             return;
         };
-        if offer.allow(&mut self.tree, &mut self.tabs[index]) {
-            self.save_tree();
-        }
+        offer.allow(&mut self.tabs[index]);
         match (offer.left, &mut self.tabs[index].kind) {
             (Some(left), TabKind::Sftp(view)) => view.requests.open_left = Some(left),
             _ => self.reconnect_tab_now(index),
+        }
+    }
+
+    /// Guarda en las fichas lo que se ha permitido en las pestañas y ha servido
+    /// para conectar. En cada fotograma.
+    pub(super) fn keep_old_algorithms(&mut self) {
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            changed |= keep(&mut self.tree, tab);
+        }
+        if changed {
+            self.save_tree();
         }
     }
 }

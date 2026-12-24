@@ -486,8 +486,8 @@ pub struct Session {
     )]
     pub old_algorithms: Option<bool>,
     /// Equipos (este o sus saltos) a los que se les permiten solo en la
-    /// pestaña de esta sesión, porque su ficha no se puede cambiar. Solo en
-    /// memoria.
+    /// pestaña de esta sesión: porque su ficha no se puede cambiar, o hasta que
+    /// se conecte con ellos. Solo en memoria.
     #[serde(skip)]
     pub old_algorithms_here: Vec<Uuid>,
     /// La contraseña (o la passphrase) es la de esta credencial guardada en

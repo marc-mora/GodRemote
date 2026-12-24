@@ -24,7 +24,7 @@ use super::select::Selection;
 use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
 use crate::i18n::tr;
-use crate::old_algorithms::Refused;
+use crate::old_algorithms::{Notes, Refused};
 use crate::sftp::root::PaneLink;
 use crate::sftp::{
     Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
@@ -593,6 +593,13 @@ impl SftpView {
     pub fn left_refused(&self) -> Option<Refused> {
         let left = self.left.as_ref()?;
         refused(&left.state, &left.pane.client)
+    }
+
+    /// Lo que cuentan de sus algoritmos las conexiones de los dos paneles.
+    pub fn algorithms(&self) -> Vec<&Notes> {
+        let left = self.left.as_ref().map(|left| &left.pane.client.algorithms);
+        let right = &self.remote.client.algorithms;
+        std::iter::once(right).chain(left).collect()
     }
 
     /// El panel izquierdo con un servidor que aún no está listo: conectando
