@@ -3932,13 +3932,15 @@ impl App {
         if let Some(index) = focused {
             self.active = index;
         }
+        // (Quien se queda con el teclado es el botón: pasa a su terminal.)
         if let Some(index) = reconnect {
-            match self.restart_terminal(index, tr("[Reconectando…]")) {
-                Ok(()) => self.tabs[index].reconnect = None,
-                Err(e) => self.notify(e, true),
-            }
+            self.active = index;
+            self.reconnect_tab_now(index);
         }
         if let Some((tab, offer)) = allow {
+            if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
+                self.active = index;
+            }
             self.allow_old_algorithms(tab, offer);
         }
         if let Some(index) = maximize {
@@ -3947,7 +3949,7 @@ impl App {
             self.focus_active_terminal();
         }
         if let Some(index) = close {
-            self.close_tab(index);
+            self.request_close(&[index]);
         }
         if let Some((session, request)) = bar_request {
             self.server_bar_request(&session, request);

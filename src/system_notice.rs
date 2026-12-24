@@ -314,7 +314,9 @@ pub fn test(title: &str, body: &str) {
         });
 }
 
-/// Un aviso pulsado por el usuario (lo llaman los submódulos).
+/// Un aviso pulsado por el usuario (lo llaman los submódulos; en macOS no se
+/// sabe cuándo se pulsa).
+#[cfg(any(not(target_os = "macos"), test))]
 fn activated(tab: Option<u64>) {
     let waker = {
         let mut shared = shared();
