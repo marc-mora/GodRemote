@@ -39,6 +39,40 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
+  # La clave privada con la que se firman las actualizaciones (el secreto
+  # CLAVE_ACTUALIZACIONES) tiene que ser la pareja de la pública que va dentro
+  # del programa. Se mira en cada subida y no el día que se publica: entonces
+  # las copias ya instaladas rechazarían la versión nueva.
+  firma:
+    name: Clave de las actualizaciones
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: La clave privada y la pública son pareja
+        env:
+          CLAVE: ${{ secrets.CLAVE_ACTUALIZACIONES }}
+        run: |
+          if [ -z "$CLAVE" ]; then
+            echo "::warning::No hay secreto CLAVE_ACTUALIZACIONES: las versiones se publicarán sin firmar y GodRemote solo avisará de ellas."
+            exit 0
+          fi
+          umask 077
+          d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+          # Pegada desde Windows puede traer retornos de carro, o venir sin el
+          # salto de línea final, y OpenSSH no la entiende así.
+          printf '%s\n' "$CLAVE" | tr -d '\r' > "$d/clave"
+          echo "prueba" > "$d/prueba"
+          if ! ssh-keygen -q -Y sign -f "$d/clave" -n godremote-actualizacion "$d/prueba" < /dev/null; then
+            echo "::error::El secreto CLAVE_ACTUALIZACIONES no es una clave privada que se pueda usar: tiene que ser el fichero entero, de BEGIN a END, y sin contraseña."
+            exit 1
+          fi
+          sed -n 's/^ssh-/godremote ssh-/p' empaquetado/claves-actualizacion.pub > "$d/permitidas"
+          if ! ssh-keygen -Y verify -f "$d/permitidas" -I godremote -n godremote-actualizacion -s "$d/prueba.sig" < "$d/prueba"; then
+            echo "::error::La clave del secreto CLAVE_ACTUALIZACIONES no es la pareja de ninguna de empaquetado/claves-actualizacion.pub."
+            exit 1
+          fi
+
   # Linux: formato, avisos y todas las pruebas, incluidas las que necesitan
   # servidores reales (sshd, telnetd, x11vnc, FreeRDP…) y permisos de root.
   linux:
