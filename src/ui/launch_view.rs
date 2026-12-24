@@ -30,6 +30,11 @@ impl LaunchUi {
     pub(super) fn asking(&self) -> bool {
         self.asking.is_some()
     }
+
+    /// No queda ningún destino de fuera por abrir ni por confirmar.
+    pub(super) fn idle(&self) -> bool {
+        self.asking.is_none() && self.queue.is_empty()
+    }
 }
 
 /// Lo que se pregunta antes de abrir una dirección.
@@ -117,11 +122,7 @@ impl App {
         }
         // Antes, el baúl (los equipos guardados usan sus secretos), las
         // pestañas de la última vez y la pregunta de salir.
-        if self.vault_dialog.is_some()
-            || self.pending_restore.is_some()
-            || self.pending_quit.is_some()
-            || self.workspaces_busy()
-        {
+        if !self.startup_opened() {
             // Cuando vuelva a enseñarse, el foco irá otra vez a su sitio (al
             // cerrarse esas preguntas se lo queda el terminal).
             if let Some(confirm) = &mut self.launch.asking {

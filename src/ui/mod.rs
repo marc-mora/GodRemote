@@ -48,6 +48,7 @@ pub mod settings_view;
 mod sftp_link;
 pub mod sftp_view;
 mod share_view;
+mod startup;
 mod status_bar;
 mod sync_view;
 mod system_notice_view;
