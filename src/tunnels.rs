@@ -45,8 +45,8 @@ pub type Report = Arc<dyn Fn(usize, TunnelStatus) + Send + Sync>;
 #[derive(Default)]
 pub struct TunnelSet {
     tasks: Vec<JoinHandle<()>>,
-    /// Cómo ha quedado cada uno, en su orden.
-    statuses: Vec<TunnelStatus>,
+    /// Cómo ha quedado cada uno.
+    statuses: Vec<(Tunnel, TunnelStatus)>,
     /// Los puertos del servidor de los remotos, y la conexión a la que se le
     /// pidieron.
     remote: Vec<u32>,
@@ -128,8 +128,9 @@ pub struct Carried(tokio::sync::Mutex<Weak<TunnelSet>>);
 pub(crate) struct Kept {
     /// Mientras se conserve, siguen en marcha.
     _set: Arc<TunnelSet>,
-    /// Ya los llevaba la conexión: cómo están.
-    pub running: Option<Vec<TunnelStatus>>,
+    /// Ya los llevaba la conexión: cuáles son y cómo están. (Pueden no ser los
+    /// que pide la consola: la ficha ha podido cambiar desde que se abrieron.)
+    pub running: Option<Vec<(Tunnel, TunnelStatus)>>,
 }
 
 impl Carried {
@@ -177,7 +178,7 @@ pub async fn start(handle: &SshHandle, tunnels: &[Tunnel], report: Report) -> Tu
             }
             Err(e) => TunnelStatus::Failed(format!("{e:#}")),
         };
-        set.statuses.push(status.clone());
+        set.statuses.push((tunnel.clone(), status.clone()));
         report(index, status);
     }
     set

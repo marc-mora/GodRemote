@@ -4578,12 +4578,9 @@ impl App {
                             let all_ok = active == term.tunnels.len();
                             let color = if all_ok { ok_color() } else { warn_color() };
                             let details: Vec<String> = term
-                                .tunnels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, status)| {
-                                    let what =
-                                        s.tunnels.get(i).map(|t| t.describe()).unwrap_or_default();
+                                .tunnels_of(&s.tunnels)
+                                .map(|(tunnel, status)| {
+                                    let what = tunnel.describe();
                                     match status {
                                         Some(TunnelStatus::Active) => trf!("Activo: {what}", what),
                                         Some(TunnelStatus::Failed(e)) => {

@@ -78,7 +78,7 @@ pub enum TermEvent {
     },
     /// La consola se ha sumado a una conexión que ya llevaba estos túneles
     /// (véase `crate::console`).
-    Tunnels(Vec<crate::tunnels::TunnelStatus>),
+    Tunnels(Vec<(crate::model::Tunnel, crate::tunnels::TunnelStatus)>),
     /// Por dónde va la shell de un contenedor. (La conexión no llega con
     /// [`TermEvent::Connected`]: es del equipo, no del contenedor.)
     Carrier(std::sync::Weak<crate::ssh::SshConnection>),
@@ -908,6 +908,9 @@ pub struct TerminalView {
     pub secrets_to_save: Vec<(String, String)>,
     /// Estado de los túneles de la sesión (por índice).
     pub tunnels: Vec<Option<crate::tunnels::TunnelStatus>>,
+    /// Cuáles son, si ya los llevaba la conexión a la que se ha sumado (véase
+    /// [`Self::tunnels_of`]).
+    carried: Option<Vec<crate::model::Tunnel>>,
     /// Selección, atada al texto (véase `selection`).
     selection: Option<selection::Selection>,
     /// El arrastre con el que se está seleccionando, si lo hay.
@@ -1061,6 +1064,7 @@ impl TerminalView {
             algorithms: Default::default(),
             secrets_to_save: vec![],
             tunnels: vec![],
+            carried: None,
             selection: None,
             drag: Default::default(),
             picking: Default::default(),
@@ -1232,6 +1236,7 @@ impl TerminalView {
         self.ssh = None;
         self.monitor = None;
         self.tunnels.clear();
+        self.carried = None;
         self.mouse_down = None;
         self.shell.reset();
         self.watch = None;
@@ -1442,8 +1447,11 @@ impl TerminalView {
                     self.tunnels[index] = Some(status);
                 }
                 // (De los que no se pudieron abrir ya avisó la primera.)
-                TermEvent::Tunnels(statuses) => {
-                    self.tunnels = statuses.into_iter().map(Some).collect();
+                TermEvent::Tunnels(running) => {
+                    let running = running.into_iter().map(|(t, status)| (t, Some(status)));
+                    let (carried, statuses) = running.unzip();
+                    self.carried = Some(carried);
+                    self.tunnels = statuses;
                 }
                 TermEvent::Carrier(connection) => self.set_carrier(connection),
                 TermEvent::Tmux(event) => {
@@ -1465,6 +1473,7 @@ impl TerminalView {
                     self.ssh = None;
                     self.monitor = None;
                     self.tunnels.clear();
+                    self.carried = None;
                     self.login_wait = None;
                     self.root_reset();
                     self.tmux.closed();

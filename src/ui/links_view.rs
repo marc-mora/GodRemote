@@ -64,10 +64,8 @@ fn has_ssh(tab: &Tab) -> bool {
 /// Los túneles activos de la pestaña, si es un terminal de ese equipo.
 fn tab_tunnels(tab: &Tab, session: Uuid) -> Vec<&Tunnel> {
     match (&tab.kind, &tab.session) {
-        (TabKind::Terminal(term), Some(s)) if s.id == session && term.is_connected() => s
-            .tunnels
-            .iter()
-            .zip(&term.tunnels)
+        (TabKind::Terminal(term), Some(s)) if s.id == session && term.is_connected() => term
+            .tunnels_of(&s.tunnels)
             .filter(|(_, status)| **status == Some(TunnelStatus::Active))
             .map(|(tunnel, _)| tunnel)
             .collect(),
@@ -248,7 +246,7 @@ mod tests {
 
     use super::*;
     use crate::model::{Protocol, TunnelKind};
-    use crate::terminal::{ConnState, TerminalView};
+    use crate::terminal::{ConnState, TermBackend, TermEvent, TerminalView};
 
     fn tab(id: u64, session: Option<Session>, view: TerminalView) -> Tab {
         Tab {
@@ -447,6 +445,21 @@ mod tests {
         let mut tab = tab(1, Some(session.clone()), view);
         assert_eq!(tab_tunnels(&tab, session.id), [&session.tunnels[1]]);
         assert!(tab_tunnels(&tab, Uuid::new_v4()).is_empty());
+
+        // Una consola que se suma a una conexión abierta antes de cambiar la
+        // ficha: los que hay son los de aquella, no los que dice ahora.
+        let (cmd, _) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, events) = std::sync::mpsc::channel();
+        let (old, off) = (tunnel(8080), TunnelStatus::Failed("ocupado".into()));
+        let running = vec![(tunnel(9000), off), (old.clone(), TunnelStatus::Active)];
+        for event in [TermEvent::Tunnels(running), TermEvent::Connected(None)] {
+            sender.send(event).unwrap();
+        }
+        let mut joined = TerminalView::new(TermBackend { cmd, events });
+        joined.poll();
+        tab.kind = TabKind::Terminal(Box::new(joined));
+        assert_eq!(tab_tunnels(&tab, session.id), [&old]);
+
         // Con la conexión caída, sus túneles ya no llevan a ninguna parte.
         if let TabKind::Terminal(view) = &mut tab.kind {
             view.state = ConnState::Closed(None);

@@ -8,7 +8,9 @@ use super::{ConnState, TerminalView, dir_from_title};
 use crate::console::Place;
 use crate::i18n::tr;
 use crate::keymap::Action;
+use crate::model::Tunnel;
 use crate::ssh::{SshConnection, SshHandle};
+use crate::tunnels::TunnelStatus;
 
 /// Una pestaña de un contenedor.
 #[derive(Default)]
@@ -54,6 +56,18 @@ impl TerminalView {
             Some(container) => container.carrier.upgrade(),
             None => self.ssh.clone(),
         }
+    }
+
+    /// Los túneles de su conexión, cada uno con cómo está. `own` son los de la
+    /// ficha con la que se abrió la pestaña; la consola que se suma a una
+    /// conexión que ya llevaba túneles cuenta esos, que pueden ser otros (la
+    /// ficha ha cambiado entretanto).
+    pub fn tunnels_of<'a>(
+        &'a self,
+        own: &'a [Tunnel],
+    ) -> impl Iterator<Item = (&'a Tunnel, &'a Option<TunnelStatus>)> {
+        let own = self.carried.as_deref().unwrap_or(own);
+        own.iter().zip(&self.tunnels)
     }
 
     /// Se puede abrir otra consola desde aquí: está conectado por SSH.
@@ -246,7 +260,7 @@ mod tests {
         let mut fake = fake();
         fake.view.set_on_connect(b"cd /srv\r".to_vec());
         fake.view.stay_in_place();
-        let running = vec![crate::tunnels::TunnelStatus::Active];
+        let running = vec![(Default::default(), crate::tunnels::TunnelStatus::Active)];
         fake.events.send(TermEvent::Tunnels(running)).unwrap();
         fake.events.send(TermEvent::Connected(None)).unwrap();
         fake.view.poll();
