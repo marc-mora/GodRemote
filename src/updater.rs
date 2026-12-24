@@ -632,6 +632,10 @@ impl Task {
     }
 
     async fn watch(&self) {
+        // Lo que puede hacer esta copia, recién averiguado. Se apunta a la vez
+        // que se decide qué toca: si no, por un instante se ofrecería bajar lo
+        // que se va a bajar solo.
+        let mut found = None;
         loop {
             // Lo que haya escrito otra ventana mientras tanto.
             let store = self.store.clone();
@@ -648,6 +652,9 @@ impl Task {
                     state.record = record;
                     state.installing = installing;
                 }
+                if let Some(support) = found.take() {
+                    state.support = Some(support);
+                }
                 let step = self.begin(&mut state);
                 let unwanted = std::mem::take(&mut state.unwanted);
                 (step, before != state.status(), unwanted)
@@ -662,10 +669,8 @@ impl Task {
             let wait = match step {
                 Step::Look => {
                     let detect = self.options.detect.clone();
-                    let support = blocking(move || detect())
-                        .await
-                        .unwrap_or(Support::None(Obstacle::Unknown));
-                    self.shared.lock().support = Some(support);
+                    let support = blocking(move || detect()).await;
+                    found = Some(support.unwrap_or(Support::None(Obstacle::Unknown)));
                     continue;
                 }
                 Step::Fetch(version) => {

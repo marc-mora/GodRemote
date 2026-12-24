@@ -77,10 +77,7 @@ impl Fixture {
         }
         let aside = tempfile::tempdir().unwrap();
         let own = aside.path().join("godremote");
-        // (Un enlace no ocupa nada. Si está en otro disco, se copia.)
-        if std::fs::hard_link(program(), &own).is_err() {
-            std::fs::copy(program(), &own).unwrap();
-        }
+        common::own_program(&program(), &own);
         let shell = aside.path().join("shell");
         let marks = aside.path().join("marcas");
         std::fs::write(

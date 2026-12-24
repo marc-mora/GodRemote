@@ -183,8 +183,7 @@ mod window {
 
     struct Fixture {
         display: common::XDisplay,
-        /// Copia propia del ejecutable: el de la carpeta de compilación lo
-        /// puede sustituir otra compilación a mitad de la prueba.
+        /// El ejecutable, propio (véase [`common::own_program`]).
         program: PathBuf,
         home: tempfile::TempDir,
         known_hosts: PathBuf,
@@ -349,7 +348,7 @@ mod window {
         // varias copias del código: debe ser uno que entienda --espacio.
         let copy = tempfile::tempdir().unwrap();
         let program = copy.path().join("godremote");
-        std::fs::copy(self::program(), &program).unwrap();
+        common::own_program(&self::program(), &program);
         let help = Command::new(&program).arg("--help").output().unwrap();
         assert!(
             String::from_utf8_lossy(&help.stdout).contains("--espacio")
@@ -559,7 +558,7 @@ mod window {
         let logins = || ftpd.server_log().matches("OK LOGIN").count();
         let copy = tempfile::tempdir().unwrap();
         let program = copy.path().join("godremote");
-        std::fs::copy(self::program(), &program).unwrap();
+        common::own_program(&self::program(), &program);
         let help = Command::new(&program).arg("--help").output().unwrap();
         assert!(
             String::from_utf8_lossy(&help.stdout).contains("--espacio"),

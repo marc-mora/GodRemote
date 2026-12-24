@@ -142,6 +142,27 @@ pub fn find_program(name: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.exists())
 }
 
+/// Pone en `place` el ejecutable `built`: una prueba larga usa uno suyo, que
+/// otra compilación no pueda cambiarle a la mitad.
+///
+/// Con un enlace, que no ocupa nada. Si no se puede (está en otro disco), lo
+/// copia otro programa: copiado desde este, el que lanzara a la vez otra de las
+/// pruebas heredaría el fichero abierto para escribir, y el sistema no deja
+/// ejecutar uno que lo esté («Text file busy»).
+pub fn own_program(built: &std::path::Path, place: &std::path::Path) {
+    if std::fs::hard_link(built, place).is_ok() {
+        return;
+    }
+    if cfg!(unix) {
+        let copied = std::process::Command::new("cp")
+            .args([built, place])
+            .status();
+        assert!(copied.unwrap().success(), "no se ha podido copiar");
+    } else {
+        std::fs::copy(built, place).unwrap();
+    }
+}
+
 /// `true` si las pruebas se ejecutan como root (necesario para `sshd`).
 #[cfg(unix)]
 pub fn is_root() -> bool {

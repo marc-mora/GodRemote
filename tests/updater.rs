@@ -791,10 +791,7 @@ fn the_application_updates_itself_when_it_is_closed() {
     let Some(bench) = Bench::loose() else { return };
     // La aplicación, fuera de la carpeta de cargo y con su nombre.
     std::fs::remove_file(&bench.program).unwrap();
-    let built = env!("CARGO_BIN_EXE_godremote");
-    if std::fs::hard_link(built, &bench.program).is_err() {
-        std::fs::copy(built, &bench.program).unwrap();
-    }
+    common::own_program(Path::new(env!("CARGO_BIN_EXE_godremote")), &bench.program);
 
     // El «GitHub», y lo que se le pide.
     let file = "GodRemote-linux-x64.tar.gz";

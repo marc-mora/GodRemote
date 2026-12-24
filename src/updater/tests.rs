@@ -391,7 +391,9 @@ fn a_download_can_be_stopped() {
         "se sabe cuánto mide",
         || matches!(phase(&updater), Some(Phase::Downloading { total: t, .. }) if t == total),
     );
-    assert_eq!(bench.folder(), [format!("{FILE}.part")]);
+    until("lo que llega está a medias", || {
+        bench.folder() == [format!("{FILE}.part")]
+    });
 
     updater.stop();
     assert_eq!(phase(&updater), Some(Phase::Offered));
@@ -486,10 +488,14 @@ fn two_windows_do_not_download_it_twice() {
         std::thread::sleep(Duration::from_micros(200));
         assert_eq!(updater.status().unwrap().phase, Phase::Elsewhere);
     }
-    // Acaba, y se nota también aquí.
+    // Acaba, y se nota también aquí. (Deja el paquete con lo que lo describe:
+    // esta puede estar mirando si le toca justo cuando la otra termina.)
     let folder = bench.store().folder(NEW);
     std::fs::create_dir_all(&folder).unwrap();
+    let manifest = manifest();
     std::fs::write(folder.join(FILE), PACKAGE).unwrap();
+    std::fs::write(folder.join(SIGNATURE), sign(1, &manifest)).unwrap();
+    std::fs::write(folder.join(MANIFEST), manifest).unwrap();
     bench
         .store()
         .update(|record| {
