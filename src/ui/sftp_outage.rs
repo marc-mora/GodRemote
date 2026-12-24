@@ -215,7 +215,7 @@ impl App {
                 TerminalLink::Up(_) => {}
                 TerminalLink::Returning => {
                     if let Some(view) = self.explorer(index) {
-                        view.postpone_retry(place, FOLLOW_TERMINAL);
+                        view.wait_for_terminal(place, FOLLOW_TERMINAL);
                     }
                     ctx.request_repaint_after(FOLLOW_TERMINAL);
                     continue;

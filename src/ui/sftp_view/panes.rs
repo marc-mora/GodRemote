@@ -78,6 +78,9 @@ pub(super) struct RemotePane {
     pub(super) was_ready: bool,
     /// Los intentos de volver a conectar (véase [`super::outage`]).
     pub(super) reconnect: Option<Reconnect>,
+    /// El siguiente espera a que vuelva el terminal del que salió: va por su
+    /// conexión.
+    pub(super) after_terminal: bool,
     /// Lo que habría preguntado el intento en curso, si va solo.
     pub(super) declined: Option<Arc<Declined>>,
 }
@@ -101,6 +104,7 @@ impl RemotePane {
             back_to: None,
             was_ready: false,
             reconnect: None,
+            after_terminal: false,
             declined: None,
         }
     }

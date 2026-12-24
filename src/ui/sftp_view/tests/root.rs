@@ -53,6 +53,12 @@ fn only_a_panel_in_sudo_mode_lends_its_root_session() {
     });
     h.settle();
     assert_eq!(as_root(&h), [false; 4]);
+    // Se dice por qué, hasta que se enciende.
+    const FAILED: &str = "No se ha podido usar sudo: La contraseña de sudo no vale";
+    assert!(h.sees(FAILED));
+    h.event(mode(true));
+    h.settle();
+    assert!(!h.sees(FAILED));
 }
 
 /// Al volver de un corte con el modo apagado, lo que ya se había abierto como

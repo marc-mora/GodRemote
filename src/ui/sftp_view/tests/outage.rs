@@ -358,9 +358,16 @@ fn the_countdown_is_shown_and_can_be_stopped() {
     assert!(h.view.is_retrying());
     h.settle();
     assert!(h.sees("Reconectando en ") && h.sees(" s (intento 1 de 3)"));
+    // Mientras vuelve el terminal del que salió, la cuenta la lleva él.
+    h.view
+        .wait_for_terminal(Place::Right, Duration::from_secs(1));
+    h.settle();
+    assert!(h.sees("Esperando a que vuelva su terminal") && !h.sees("Reconectando en "));
     // Cumplida la espera, toca el primero.
-    h.view.postpone_retry(Place::Right, Duration::ZERO);
+    h.view.wait_for_terminal(Place::Right, Duration::ZERO);
     assert_eq!(h.view.retry_due(Place::Right, true, &h.ctx), Some(1));
+    h.settle();
+    assert!(!h.sees("Esperando a que vuelva su terminal"));
     h.click("Cancelar");
     assert!(!h.view.is_retrying());
     assert_eq!(h.view.retry_due(Place::Right, true, &h.ctx), None);

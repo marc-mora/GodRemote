@@ -26,6 +26,7 @@ use super::{
 };
 use crate::i18n::tr;
 use crate::sftp::SftpClient;
+use crate::theme::warn_color;
 use crate::trf;
 use crate::ui::sftp_outage::{Line, countdown_ui, next_attempt};
 use crate::ui::watch_view::Declined;
@@ -244,7 +245,11 @@ impl SftpView {
         // (En FTP no se sabe si se ha caído hasta que se usa, y entonces ya se
         // abre otra: lo que llega aquí cerrado es que no ha podido.)
         let enabled = enabled && pane.features.ssh;
-        next_attempt(&mut pane.reconnect, line, enabled, max, ctx)
+        let due = next_attempt(&mut pane.reconnect, line, enabled, max, ctx);
+        if due.is_some() {
+            pane.after_terminal = false;
+        }
+        due
     }
 
     /// Cómo va la reconexión automática de un panel.
@@ -254,10 +259,15 @@ impl SftpView {
         }
     }
 
-    /// Deja el intento que tocaba para un poco después, sin contarlo.
-    pub(in crate::ui) fn postpone_retry(&mut self, place: Place, wait: Duration) {
-        if let Some(retry) = self.pane_mut(place).and_then(|p| p.reconnect.as_mut()) {
+    /// El terminal del que salió está volviendo: se deja el intento que tocaba
+    /// para un poco después, sin contarlo.
+    pub(in crate::ui) fn wait_for_terminal(&mut self, place: Place, wait: Duration) {
+        let Some(pane) = self.pane_mut(place) else {
+            return;
+        };
+        if let Some(retry) = &mut pane.reconnect {
             retry.next = Some(Instant::now() + wait);
+            pane.after_terminal = true;
         }
     }
 
@@ -426,7 +436,13 @@ impl SftpView {
                 status_dot(ui, color);
                 ui.colored_label(color, tr("Desconectado"));
                 if let Some(retry) = &pane.reconnect {
-                    give_up = countdown_ui(ui, retry, max);
+                    give_up = if pane.after_terminal && retry.next.is_some() {
+                        // (Quien lleva la cuenta es él.)
+                        ui.colored_label(warn_color(), tr("Esperando a que vuelva su terminal"));
+                        ui.small_button(tr("Cancelar")).clicked()
+                    } else {
+                        countdown_ui(ui, retry, max)
+                    };
                 }
                 again = ui.button(tr("⟳ Reconectar")).clicked();
                 if !right {

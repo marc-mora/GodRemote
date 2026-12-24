@@ -90,6 +90,11 @@ impl SftpView {
         if on && place == Place::Right {
             self.retry_refused_edits();
         }
+        // Lo que se dijo de un intento anterior ya no viene a cuento.
+        let failed = crate::trf!("No se ha podido usar sudo: {error}", error = "");
+        if on && matches!(&self.message, Some(told) if told.text.starts_with(&failed)) {
+            self.message = None;
+        }
         match error {
             Some(error) => {
                 self.message = Some(Notice::new(

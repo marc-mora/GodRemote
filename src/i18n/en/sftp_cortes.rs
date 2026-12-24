@@ -9,6 +9,10 @@ pub(super) const T: super::Table = &[
     ),
     ("Reconectando…", "Reconnecting…"),
     (
+        "Esperando a que vuelva su terminal",
+        "Waiting for its terminal to come back",
+    ),
+    (
         "Hace falta escribir la contraseña o el código: pulsa «Reconectar»",
         "The password or code has to be typed: press “Reconnect”",
     ),
