@@ -13,6 +13,13 @@ AppSupportURL=https://github.com/marc-mora/GodRemote/issues
 AppUpdatesURL=https://github.com/marc-mora/GodRemote/releases
 ; Por usuario: no pide permisos de administrador.
 PrivilegesRequired=lowest
+; Desde la 0.16, GodRemote tiene este mutex mientras hay una ventana suya
+; abierta. Con él, el instalador (y el desinstalador) lo primero que hace es
+; pedir que se cierre y esperar, también en silencio: si lo cerrara él, se
+; cortarían las sesiones. Una versión anterior no lo tiene, y con ella el
+; asistente pregunta al ir a cambiar los ficheros (CloseApplications, que ya
+; viene puesto).
+AppMutex=GodRemote.{#Identificador}
 DefaultDirName={autopf}\{#Nombre}
 DefaultGroupName={#Nombre}
 DisableProgramGroupPage=yes
@@ -47,3 +54,13 @@ Name: "{autodesktop}\{#Nombre}"; Filename: "{app}\{#Ejecutable}"; Tasks: escrito
 
 [Run]
 Filename: "{app}\{#Ejecutable}"; Description: "{cm:LaunchProgram,{#Nombre}}"; Flags: nowait postinstall skipifsilent
+; En silencio no se abre nada, salvo que se pida: es lo que hace la propia
+; aplicación cuando se actualiza con «Actualizar y volver a abrir».
+Filename: "{app}\{#Ejecutable}"; Flags: nowait skipifnotsilent; Check: Reabrir
+
+[Code]
+{ ¿Lleva /REABRIR=1 la línea de órdenes? }
+function Reabrir: Boolean;
+begin
+  Result := ExpandConstant('{param:REABRIR|0}') = '1';
+end;

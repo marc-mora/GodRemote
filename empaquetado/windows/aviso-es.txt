@@ -4,9 +4,17 @@ PRIVACIDAD
 
 GodRemote no recoge ni envía datos de uso. Solo se conecta a los equipos que tú le indiques.
 
-La única conexión que hace por su cuenta es el aviso de versión nueva: como mucho una vez al día (al arrancar o con el programa abierto) pregunta a github.com cuál es la última versión publicada, sin enviar ningún dato tuyo; si no lo consigue, lo reintenta a los 15 minutos, a la hora y luego cada 6 horas. Si hay una más nueva lo dice en la barra de estado; no descarga ni instala nada.
+Lo único que hace por su cuenta es mantenerse al día:
 
-Se desactiva en Ajustes > Protecciones > «Avisar cuando haya una versión nueva». La edición «SSH reforzada» no hace esa consulta.
+- Como mucho una vez al día (al arrancar o con el programa abierto) pregunta a github.com cuál es la última versión publicada. Si no lo consigue, lo reintenta a los 15 minutos, a la hora y luego cada 6 horas.
+
+- Si hay una más nueva, la descarga de la página del proyecto en GitHub (github.com y githubusercontent.com), comprueba con su firma que es la auténtica y la instala cuando cierras GodRemote. Nunca lo cierra ni lo reinicia por su cuenta.
+
+No envía ningún dato tuyo: GitHub ve lo mismo que cuando te bajas algo de su página, como tu dirección IP.
+
+Las dos cosas se apagan, cada una con su casilla, en Ajustes > General > Actualizaciones. Sin la descarga, solo te avisa de que hay una versión nueva; sin el aviso, no hace ninguna de las dos.
+
+La edición «SSH reforzada» no hace nada de esto: ni pregunta ni descarga.
 
 DESINSTALAR
 

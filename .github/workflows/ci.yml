@@ -1,5 +1,6 @@
-# Compila y prueba GodRemote en Windows, Linux y macOS, y publica los
-# ejecutables como «Release» al empujar una etiqueta vX.Y.Z.
+# Compila y prueba GodRemote en Windows, Linux y macOS y, al empujar una
+# etiqueta vX.Y.Z, publica los paquetes como «Release» y la firma con la que
+# las copias ya instaladas se actualizan solas.
 name: CI
 
 on:
@@ -421,8 +422,8 @@ jobs:
           path: rdp-windows/*.png
           if-no-files-found: ignore
 
-  # Ejecutables nativos de las dos ediciones y sus paquetes. Solo al etiquetar
-  # una versión o al pedirlo a mano.
+  # Ejecutables nativos de las dos ediciones y sus paquetes, que se prueban
+  # instalándolos. Solo al etiquetar una versión o al pedirlo a mano.
   ejecutables:
     name: Ejecutables (${{ matrix.nombre }})
     # Con una etiqueta de versión, al pedirlo a mano, o en cualquier subida
@@ -523,6 +524,14 @@ jobs:
           name: GodRemote-${{ matrix.nombre }}
           path: dist/*
           if-no-files-found: error
+      # Los paquetes, como los usa quien los descarga: se instalan y se abre lo
+      # instalado; en Windows, además, se actualiza encima. Ya están guardados
+      # con la ejecución, por si hay que mirarlos; pero si algo de esto falla,
+      # la versión no se publica.
+      - name: Instala los paquetes y los abre
+        shell: bash
+        timeout-minutes: 15
+        run: bash empaquetado/probar.sh "${{ matrix.nombre }}" dist capturas
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -582,3 +591,48 @@ jobs:
               --title "GodRemote ${etiqueta#v}" \
               --generate-notes "${opciones[@]}"
           fi
+
+  # Lo que necesitan las copias instaladas para actualizarse solas: el fichero
+  # con los paquetes de la versión y su firma (empaquetado/actualizacion.sh).
+  #
+  # Va aparte de «release» para que un fallo con la clave no deje la versión
+  # sin sus paquetes, y para poder repetirlo solo: con el secreto corregido
+  # basta «Re-run failed jobs». Sin etiqueta sirve de ensayo: hace el fichero y
+  # lo firma, pero no publica nada.
+  firma:
+    name: Firmar la actualización
+    needs: [ejecutables, release]
+    if: >-
+      !cancelled() && needs.ejecutables.result == 'success'
+      && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: publicar
+          pattern: GodRemote-*
+          merge-multiple: true
+      - name: Fichero de la actualización
+        run: |
+          etiqueta=()
+          if [ "$GITHUB_REF_TYPE" = tag ]; then etiqueta=("$GITHUB_REF_NAME"); fi
+          bash empaquetado/actualizacion.sh hacer publicar "${etiqueta[@]}"
+      # Sin el secreto, o sin ninguna clave pública en el repositorio, avisa y
+      # no deja firma: esa versión se instala a mano, como siempre.
+      - name: Firma
+        env:
+          CLAVE_ACTUALIZACIONES: ${{ secrets.CLAVE_ACTUALIZACIONES }}
+        run: bash empaquetado/actualizacion.sh firmar publicar
+      - name: Publica el fichero y su firma
+        if: startsWith(github.ref, 'refs/tags/v') && hashFiles('publicar/actualizacion.json.sig') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # El fichero, lo último: que exista quiere decir que ya está todo.
+          gh release upload "$GITHUB_REF_NAME" publicar/actualizacion.json.sig --clobber
+          gh release upload "$GITHUB_REF_NAME" publicar/actualizacion.json --clobber
