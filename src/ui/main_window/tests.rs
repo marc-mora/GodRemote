@@ -731,6 +731,30 @@ fn a_second_one_opens_aside_and_is_not_remembered() {
     assert!(!MainWindow::load(Some(desktop.file())).second);
 }
 
+#[test]
+fn resizing_a_second_one_does_not_move_what_is_remembered() {
+    let mut desktop = Desktop::new(&[full_hd()]);
+    desktop.at = pos2(200.0, 100.0);
+    desktop.size = vec2(1000.0, 700.0);
+    desktop.wait();
+    let _first = std::mem::replace(&mut desktop.window, MainWindow::load(None));
+    desktop.window = MainWindow::load(Some(desktop.file()));
+    desktop.window.aim(&desktop.monitors).unwrap();
+    desktop.at = pos2(232.0, 132.0);
+    desktop.wait();
+    for size in [vec2(1100.0, 750.0), vec2(1200.0, 800.0)] {
+        desktop.size = size;
+        desktop.wait();
+        assert_eq!(desktop.saved_place(), ([200.0, 100.0], size.into()));
+    }
+    // Si se la lleva el usuario, su sitio ya es de recordar.
+    desktop.at = pos2(400.0, 150.0);
+    desktop.wait();
+    desktop.size = vec2(1000.0, 700.0);
+    desktop.wait();
+    assert_eq!(desktop.saved_place(), ([400.0, 150.0], [1000.0, 700.0]));
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn between_monitors_of_different_scales_it_keeps_its_size() {

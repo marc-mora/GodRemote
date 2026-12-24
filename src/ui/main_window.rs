@@ -485,6 +485,8 @@ pub(super) struct MainWindow {
     /// [`claim`]). Si ya la tenía otro GodRemote, esta es la segunda.
     _claim: Option<File>,
     second: bool,
+    /// Y sigue donde se apartó, que no es un sitio que haya que recordar.
+    aside: bool,
     /// Lo que se recuerda, y lo que ya está escrito.
     saved: Saved,
     written: Saved,
@@ -511,6 +513,7 @@ impl MainWindow {
         Self {
             file,
             second: matches!(claim, Some(Err(TryLockError::WouldBlock))),
+            aside: false,
             _claim: claim.and_then(Result::ok),
             written: saved.clone(),
             started: false,
@@ -567,7 +570,8 @@ impl MainWindow {
     /// Dónde tiene que quedar la ventana con los monitores que hay hoy.
     fn aim(&mut self, monitors: &[Monitor]) -> Option<Place> {
         // (Maximizada taparía a la otra de todas formas.)
-        let aside = self.second && !self.saved.maximized;
+        self.aside = self.second && !self.saved.maximized;
+        let aside = self.aside;
         self.known = self.saved.place.map(|mut place| {
             if let (true, Some(at)) = (aside, place.at()) {
                 place.at = Some((at + ASIDE * place.unit).into());
@@ -700,12 +704,22 @@ impl MainWindow {
         };
         if moved || resized {
             let known = self.known.unwrap_or(now);
+            let left = self.saved.place;
             self.remember(Place {
                 at: if moved { now.at } else { known.at },
                 unit: if moved { now.unit } else { known.unit },
                 size: if resized { now.size } else { known.size },
                 cut: now.cut,
             });
+            // La que se apartó y solo ha cambiado de tamaño deja el sitio que
+            // había: si no, la siguiente se abriría cada vez más allá.
+            self.aside &= !moved;
+            if let (true, Some(place), Some(left)) = (self.aside, &mut self.saved.place, left) {
+                *place = Place {
+                    size: place.size,
+                    ..left
+                };
+            }
         }
     }
 
