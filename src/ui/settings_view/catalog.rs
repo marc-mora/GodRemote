@@ -349,7 +349,11 @@ impl Item {
                 mark!("Terminal: enlaces y palabras resaltadas"),
                 mark!("Reconocer las direcciones web"),
                 super::sections::LINK_CLICK,
-                mark!("Resaltar estas palabras con su color"),
+                mark!("Resaltar con su color lo que digan estas reglas"),
+                mark!("Direcciones IP"),
+                mark!("Direcciones MAC"),
+                mark!("Expresión regular"),
+                mark!("Probar con"),
             ],
             Item::Keyboard => &[
                 mark!("Teclado"),
@@ -521,8 +525,10 @@ impl Item {
             }
             Item::Images => "imagen imágenes sixel kitty iterm2 gráficos image images graphics",
             Item::Highlight => {
-                "resaltado resaltar colores palabras reglas enlaces web url clic abrir navegador \
-                 errores avisos highlight highlighting colors words rules links click open browser"
+                "resaltado resaltar colores color paleta palabras reglas enlaces web url clic \
+                 abrir navegador errores avisos dirección ip ipv4 ipv6 mac regex regexp expresión \
+                 patrón plantilla uuid fecha highlight highlighting colors words rules links click \
+                 open browser address pattern template"
             }
             Item::Keyboard => {
                 "atajo atajos tecla teclas combinación ratón clic pegar copiar seleccionar \

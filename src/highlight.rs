@@ -1,11 +1,20 @@
-//! Enlaces y resaltado de palabras en el texto del terminal.
+//! Enlaces y resaltado en el texto del terminal: palabras, direcciones IP
+//! y MAC y expresiones regulares, cada una con su color.
 //!
 //! Las reglas se guardan con los ajustes; el terminal consulta la versión
 //! ya preparada ([`Compiled`]) cada vez que cambia lo que muestra.
 
+mod addresses;
+mod expr;
+#[cfg(test)]
+mod rule_tests;
+
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+pub use addresses::Ips;
+pub use expr::{Clock, Expression, Problem, Watch};
 
 use egui::Color32;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -41,14 +50,66 @@ impl HlColor {
         (HlColor::Cyan, crate::mark!("Cian")),
     ];
 
-    /// Nombre visible, en el idioma de la interfaz.
-    pub fn label(self) -> &'static str {
+    /// Y unos cuantos fijos, bien distintos entre sí y de los del tema, y
+    /// que se leen sobre el fondo de los cinco temas de la casa. Se guardan
+    /// por su código y nunca por su nombre: un nombre que no conozca le
+    /// haría perder a la 0.15 todos los ajustes.
+    pub const FIXED: [(HlColor, &'static str); 8] = [
+        (HlColor::Custom(Rgb::hex(0xe66900)), crate::mark!("Naranja")),
+        (HlColor::Custom(Rgb::hex(0xff1e9b)), crate::mark!("Rosa")),
+        (
+            HlColor::Custom(Rgb::hex(0x149191)),
+            crate::mark!("Turquesa"),
+        ),
+        (HlColor::Custom(Rgb::hex(0x9b64d2)), crate::mark!("Violeta")),
+        (HlColor::Custom(Rgb::hex(0x5aa000)), crate::mark!("Lima")),
+        (
+            HlColor::Custom(Rgb::hex(0x2882f0)),
+            crate::mark!("Azul vivo"),
+        ),
+        (HlColor::Custom(Rgb::hex(0x9b7d28)), crate::mark!("Ocre")),
+        (HlColor::Custom(Rgb::hex(0xe646f0)), crate::mark!("Fucsia")),
+    ];
+
+    /// Nombre visible, en el idioma de la interfaz; el de un color propio
+    /// es su código («#3fa7d6»).
+    pub fn label(self) -> String {
         Self::THEMED
             .iter()
+            .chain(&Self::FIXED)
             .find(|(color, _)| *color == self)
-            .map_or(crate::i18n::tr("Propio"), |(_, label)| {
-                crate::i18n::tr(label)
-            })
+            .map_or_else(
+                || self.to_storage(),
+                |(_, label)| crate::i18n::tr(label).to_string(),
+            )
+    }
+
+    /// Color para una regla nueva: el primero que ninguna de `rules` pinte
+    /// ya y, si están todos, el que menos se repita.
+    pub fn for_new_rule(rules: &[Rule], palette: &TermPalette) -> Self {
+        // Los del tema, y al final los que ya quieren decir algo (mal,
+        // cuidado, bien); después, los fijos.
+        const THEMED: [HlColor; 6] = [
+            HlColor::Cyan,
+            HlColor::Magenta,
+            HlColor::Blue,
+            HlColor::Green,
+            HlColor::Yellow,
+            HlColor::Red,
+        ];
+        // Cuenta lo que se ve: hay temas en los que dos de sus colores son
+        // el mismo, o en los que uno es el del texto corriente.
+        let uses = |color: &HlColor| {
+            let painted = color.resolve(palette);
+            let plain = painted == palette.foreground;
+            let same = rules.iter().filter(|r| r.color.resolve(palette) == painted);
+            same.count() + if plain { MAX_RULES } else { 0 }
+        };
+        THEMED
+            .into_iter()
+            .chain(Self::FIXED.map(|(color, _)| color))
+            .min_by_key(uses)
+            .unwrap_or(HlColor::Cyan)
     }
 
     /// Color con el que se pinta, según la paleta del tema.
@@ -104,10 +165,39 @@ impl<'de> Deserialize<'de> for HlColor {
     }
 }
 
-/// Una regla: las palabras (o frases) que se pintan de un color.
+/// Lo que busca una regla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind<'a> {
+    /// Palabras o frases separadas por comas.
+    Words(&'a str),
+    /// Direcciones IP.
+    Ips(Ips),
+    /// Direcciones MAC.
+    Macs,
+    /// Lo que coincida con una expresión regular.
+    Expression(&'a str),
+}
+
+/// Marcador de las reglas con una expresión regular: va delante de ella.
+const EXPRESSION: &str = "{{regex}}";
+/// Los de las que vienen preparadas.
+const PREPARED: [(&str, Kind<'static>); 4] = [
+    ("{{ip}}", Kind::Ips(Ips::Both)),
+    ("{{ipv4}}", Kind::Ips(Ips::V4)),
+    ("{{ipv6}}", Kind::Ips(Ips::V6)),
+    ("{{mac}}", Kind::Macs),
+];
+
+/// Una regla: lo que se pinta de un color.
+///
+/// Qué clase de regla es va dentro de «palabras», con un marcador escrito
+/// como las variables de los snippets, y no en un campo aparte: la 0.15 lo
+/// perdería al guardar, y al sincronizar lo perderían también los demás
+/// equipos. Para ella un marcador es un texto que no sale nunca.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
-    /// Palabras o frases separadas por comas.
+    /// Palabras o frases separadas por comas, o el marcador de otra clase
+    /// de regla (véase [`Rule::kind`]).
     #[serde(rename = "palabras")]
     pub words: String,
     #[serde(rename = "color")]
@@ -121,13 +211,38 @@ impl Rule {
             color,
         }
     }
+
+    /// Lo que busca.
+    pub fn kind(&self) -> Kind<'_> {
+        if let Some(expression) = self.words.trim_start().strip_prefix(EXPRESSION) {
+            return Kind::Expression(expression);
+        }
+        let marker = self.words.trim();
+        PREPARED
+            .iter()
+            .find(|(text, _)| *text == marker)
+            .map_or(Kind::Words(&self.words), |(_, kind)| *kind)
+    }
+
+    /// Pasa a buscar otra cosa.
+    pub fn set_kind(&mut self, kind: Kind<'_>) {
+        self.words = match kind {
+            Kind::Words(words) => words.to_string(),
+            Kind::Expression(expression) => format!("{EXPRESSION}{expression}"),
+            prepared => PREPARED
+                .iter()
+                .find(|(_, kind)| *kind == prepared)
+                .map(|(text, _)| text.to_string())
+                .unwrap_or_default(),
+        };
+    }
 }
 
 /// Ajustes del resaltado y de los enlaces del terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Highlight {
-    /// Pintar las palabras de las reglas.
+    /// Pintar lo que busquen las reglas.
     #[serde(rename = "activo")]
     pub enabled: bool,
     /// Reconocer las direcciones web, para abrirlas con el ratón.
@@ -166,7 +281,9 @@ impl Highlight {
         ]
     }
 
-    /// Recorta lo que venga desmedido de un fichero editado a mano.
+    /// Recorta lo que venga desmedido de un fichero editado a mano. (Una
+    /// expresión que pase de aquí ya era demasiado larga para usarla, y
+    /// recortada lo sigue siendo: no pinta otra cosa.)
     pub fn sanitize(&mut self) {
         self.rules.truncate(MAX_RULES);
         for rule in &mut self.rules {
@@ -185,16 +302,51 @@ fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// Lo que busca una regla, preparado para buscarlo deprisa.
+enum Finder {
+    /// Los términos, en minúsculas.
+    Words(Vec<Vec<char>>),
+    Ips(Ips),
+    Macs,
+    Expression(Arc<Expression>),
+}
+
+impl Finder {
+    /// `None` si no hay nada que buscar (una regla recién añadida).
+    fn new(rule: &Rule) -> Option<Self> {
+        Some(match rule.kind() {
+            Kind::Words(words) => {
+                let terms: Vec<Vec<char>> = words
+                    .split([',', '\n'])
+                    .map(|term| term.trim().chars().map(lower).collect::<Vec<char>>())
+                    .filter(|term| !term.is_empty())
+                    .collect();
+                if terms.is_empty() {
+                    return None;
+                }
+                Finder::Words(terms)
+            }
+            Kind::Ips(which) => Finder::Ips(which),
+            Kind::Macs => Finder::Macs,
+            Kind::Expression("") => return None,
+            // (La que está mal escrita también: así se prepara una vez.)
+            Kind::Expression(source) => Finder::Expression(Expression::get(source)),
+        })
+    }
+}
+
 /// Las reglas preparadas para buscarlas deprisa.
 pub struct Compiled {
-    /// Cambia cada vez que se aplican unos ajustes distintos.
-    pub version: u64,
+    version: u64,
     pub links: bool,
-    /// Términos en minúsculas de cada regla y su color.
-    rules: Vec<(Vec<Vec<char>>, HlColor)>,
+    /// Lo que busca cada regla y su color.
+    rules: Vec<(Finder, HlColor)>,
 }
 
 static VERSION: AtomicU64 = AtomicU64::new(1);
+
+/// Marca de los caracteres que no se pueden pintar: los de un enlace.
+const LINK: u8 = u8::MAX;
 
 impl Compiled {
     pub fn new(settings: &Highlight) -> Self {
@@ -203,16 +355,7 @@ impl Compiled {
                 .rules
                 .iter()
                 .take(MAX_RULES)
-                .map(|rule| {
-                    let terms: Vec<Vec<char>> = rule
-                        .words
-                        .split([',', '\n'])
-                        .map(|term| term.trim().chars().map(lower).collect::<Vec<char>>())
-                        .filter(|term| !term.is_empty())
-                        .collect();
-                    (terms, rule.color)
-                })
-                .filter(|(terms, _)| !terms.is_empty())
+                .filter_map(|rule| Some((Finder::new(rule)?, rule.color)))
                 .collect()
         } else {
             vec![]
@@ -229,37 +372,79 @@ impl Compiled {
         self.rules.is_empty() && !self.links
     }
 
-    /// Tramos de `line` que hay que colorear, en orden y sin solaparse.
-    /// Una palabra solo cuenta si está entera («error» no pinta «terror»);
-    /// si dos reglas chocan, gana la que va antes.
-    pub fn spans(&self, line: &[char]) -> Vec<(Range<usize>, HlColor)> {
+    /// Cambia cuando la misma línea puede salir de otra manera: con otras
+    /// reglas, o al poner y quitar el modo presentación.
+    pub fn stamp(&self) -> u64 {
+        self.version << 1 | u64::from(crate::mask::on())
+    }
+
+    /// La expresión de una regla, si es de las que llevan una.
+    fn expression(&self, rule: usize) -> Option<&Arc<Expression>> {
+        match self.rules.get(rule) {
+            Some((Finder::Expression(expression), _)) => Some(expression),
+            _ => None,
+        }
+    }
+
+    /// Tramos de `line` que hay que colorear, en orden y sin solaparse. Los
+    /// enlaces que lleve (`links`) no se tocan.
+    ///
+    /// Si dos reglas chocan, gana la que va antes: una palabra o una
+    /// dirección se pintan enteras o no se pintan; una expresión, que puede
+    /// abarcar la línea entera, pinta lo que le dejen. Las expresiones se
+    /// buscan mientras quede tiempo en `clock`: si no llega para todas,
+    /// [`Clock::is_cut`] lo dice y la línea sale sin ellas.
+    pub fn spans(
+        &self,
+        line: &[char],
+        links: &[(Range<usize>, String)],
+        clock: &mut Clock,
+    ) -> Vec<(Range<usize>, HlColor)> {
         if self.rules.is_empty() || line.is_empty() {
             return vec![];
         }
-        let lowered: Vec<char> = line.iter().copied().map(lower).collect();
         // Regla dueña de cada carácter (0 = ninguna).
         let mut owner = vec![0u8; line.len()];
-        for (index, (terms, _)) in self.rules.iter().enumerate() {
-            for term in terms {
-                if term.len() > lowered.len() {
-                    continue;
-                }
-                let starts_word = is_word_char(term[0]);
-                let ends_word = is_word_char(term[term.len() - 1]);
-                let mut start = 0;
-                while start + term.len() <= lowered.len() {
-                    let end = start + term.len();
-                    let found = lowered[start] == term[0]
-                        && lowered[start..end] == term[..]
-                        && !(starts_word && start > 0 && is_word_char(lowered[start - 1]))
-                        && !(ends_word && end < lowered.len() && is_word_char(lowered[end]))
-                        && owner[start..end].iter().all(|o| *o == 0);
-                    if found {
-                        owner[start..end].fill(index as u8 + 1);
-                        start = end;
-                    } else {
-                        start += 1;
+        for (range, _) in links {
+            owner[range.clone()].fill(LINK);
+        }
+        // En minúsculas, para las palabras, y como texto, para las
+        // expresiones: solo si hacen falta.
+        let mut lowered: Option<Vec<char>> = None;
+        let mut text: Option<expr::Text> = None;
+        // Con el modo presentación, pintar las direcciones sería señalar
+        // justo lo que se quiere que pase desapercibido.
+        let masked = crate::mask::on();
+        for (index, (finder, _)) in self.rules.iter().enumerate() {
+            let mark = index as u8 + 1;
+            let mut whole = |ranges: Vec<Range<usize>>| {
+                for range in ranges {
+                    let cells = &mut owner[range];
+                    if cells.iter().all(|o| *o == 0) {
+                        cells.fill(mark);
                     }
+                }
+            };
+            match finder {
+                Finder::Words(terms) => {
+                    let lowered =
+                        lowered.get_or_insert_with(|| line.iter().copied().map(lower).collect());
+                    for term in terms {
+                        find_term(lowered, term, mark, &mut owner);
+                    }
+                }
+                Finder::Ips(which) if !masked => whole(addresses::ips(line, *which)),
+                Finder::Macs if !masked => whole(addresses::macs(line)),
+                Finder::Ips(_) | Finder::Macs => {}
+                Finder::Expression(expression) => {
+                    let text = text.get_or_insert_with(|| expr::Text::new(line));
+                    expression.search(text, index, clock, |range| {
+                        for cell in &mut owner[range] {
+                            if *cell == 0 {
+                                *cell = mark;
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -271,7 +456,7 @@ impl Compiled {
             while end < owner.len() && owner[end] == rule {
                 end += 1;
             }
-            if rule != 0 {
+            if rule != 0 && rule != LINK {
                 spans.push((start..end, self.rules[rule as usize - 1].1));
             }
             start = end;
@@ -280,23 +465,86 @@ impl Compiled {
     }
 }
 
-static CURRENT: RwLock<Option<Arc<Compiled>>> = RwLock::new(None);
+/// Pasa los tramos de `text` que da [`Compiled::spans`], en caracteres, a
+/// bytes.
+pub fn to_bytes(text: &str, spans: &mut [(Range<usize>, HlColor)]) {
+    if spans.is_empty() {
+        return;
+    }
+    let mut offsets: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    offsets.push(text.len());
+    for (range, _) in spans {
+        *range = offsets[range.start]..offsets[range.end];
+    }
+}
 
-/// Aplica los ajustes de resaltado a todos los terminales.
+/// Apunta a la regla `mark` los sitios de `lowered` donde está `term`. Una
+/// palabra solo cuenta si está entera («error» no pinta «terror») y nadie
+/// la ha pintado ya.
+fn find_term(lowered: &[char], term: &[char], mark: u8, owner: &mut [u8]) {
+    let starts_word = is_word_char(term[0]);
+    let ends_word = is_word_char(term[term.len() - 1]);
+    let mut start = 0;
+    while start + term.len() <= lowered.len() {
+        let end = start + term.len();
+        let found = lowered[start] == term[0]
+            && lowered[start..end] == *term
+            && !(starts_word && start > 0 && is_word_char(lowered[start - 1]))
+            && !(ends_word && end < lowered.len() && is_word_char(lowered[end]))
+            && owner[start..end].iter().all(|o| *o == 0);
+        if found {
+            owner[start..end].fill(mark);
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+}
+
+/// Los ajustes aplicados y sus reglas, ya preparadas.
+static CURRENT: RwLock<Option<(Highlight, Arc<Compiled>)>> = RwLock::new(None);
+
+/// Aplica los ajustes de resaltado a todos los terminales. Si son los que
+/// ya estaban, no hace nada: lo que se ve no se vuelve a calcular.
 pub fn set(settings: &Highlight) {
-    let compiled = Arc::new(Compiled::new(settings));
-    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(compiled);
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    if current
+        .as_ref()
+        .is_none_or(|(applied, _)| applied != settings)
+    {
+        *current = Some((settings.clone(), Arc::new(Compiled::new(settings))));
+    }
+}
+
+/// Que se vuelva a calcular todo con las mismas reglas: se ha apagado una
+/// expresión, o se vuelve a probar.
+fn renew() {
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((settings, compiled)) = current.as_mut() {
+        *compiled = Arc::new(Compiled::new(settings));
+    }
 }
 
 /// Las reglas en vigor (las de fábrica si aún no se ha aplicado ninguna).
 pub fn current() -> Arc<Compiled> {
-    if let Some(compiled) = CURRENT.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+    if let Some((_, compiled)) = CURRENT.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return compiled.clone();
     }
     let mut guard = CURRENT.write().unwrap_or_else(|e| e.into_inner());
-    guard
-        .get_or_insert_with(|| Arc::new(Compiled::new(&Highlight::default())))
-        .clone()
+    let (_, compiled) = guard.get_or_insert_with(|| {
+        let settings = Highlight::default();
+        let compiled = Arc::new(Compiled::new(&settings));
+        (settings, compiled)
+    });
+    compiled.clone()
+}
+
+/// Las reglas en vigor son de todos: las pruebas que las tocan van de una
+/// en una.
+#[cfg(test)]
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Comienzos que delatan una dirección web.
@@ -484,7 +732,7 @@ mod tests {
     fn spans(rules: &Compiled, text: &str) -> Vec<(String, HlColor)> {
         let line = chars(text);
         rules
-            .spans(&line)
+            .spans(&line, &[], &mut Clock::default())
             .into_iter()
             .map(|(range, color)| (line[range].iter().collect(), color))
             .collect()

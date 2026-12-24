@@ -26,6 +26,7 @@ pub mod folder_editor;
 pub mod follow_view;
 mod ftp_ui;
 mod greeting_view;
+mod highlight_view;
 pub mod history_view;
 mod host_combo;
 mod hosts_bulk;

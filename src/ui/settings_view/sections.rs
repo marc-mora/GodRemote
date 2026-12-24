@@ -2,9 +2,9 @@
 //! demás los pinta cada módulo: el teclado, el menú, el baúl…).
 
 use super::{ProxyVault, SettingsRequest};
-use crate::highlight::{Highlight, HlColor, MAX_RULES, Rule};
+use crate::highlight::Highlight;
 use crate::i18n::tr;
-use crate::theme::{Rgb, Settings};
+use crate::theme::Settings;
 use crate::ui::number::Number;
 use crate::{mark, trf};
 
@@ -299,81 +299,11 @@ pub(super) fn highlight_section(
     ));
     ui.checkbox(
         &mut highlight.enabled,
-        tr("Resaltar estas palabras con su color"),
+        tr("Resaltar con su color lo que digan estas reglas"),
     )
     .on_hover_text(tr(
-        "Solo palabras enteras, sin distinguir mayúsculas, y solo en el texto que el servidor \
-         no haya coloreado ya",
-    ));
-    let mut remove = None;
-    ui.add_enabled_ui(highlight.enabled, |ui| {
-        for (index, rule) in highlight.rules.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt(("highlight_color", index))
-                    .selected_text(rule.color.label())
-                    .width(86.0)
-                    .show_ui(ui, |ui| {
-                        for (color, label) in HlColor::THEMED {
-                            ui.selectable_value(&mut rule.color, color, tr(label));
-                        }
-                        let custom = matches!(rule.color, HlColor::Custom(_));
-                        if ui.selectable_label(custom, tr("Propio")).clicked() && !custom {
-                            rule.color = HlColor::Custom(Rgb::hex(0xff8800));
-                        }
-                    });
-                // Muestra del color: los del tema, tal como se verán.
-                match &mut rule.color {
-                    HlColor::Custom(rgb) => {
-                        ui.color_edit_button_srgb(&mut rgb.0);
-                    }
-                    themed => {
-                        let color = themed.resolve(&crate::theme::terminal_palette());
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect.shrink(2.0), 3.0, color);
-                    }
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule.words)
-                        .desired_width(330.0)
-                        .hint_text(tr("palabras o frases separadas por comas")),
-                );
-                if ui
-                    .button("🗑")
-                    .on_hover_text(tr("Quitar esta regla"))
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    highlight.rules.len() < MAX_RULES,
-                    egui::Button::new(tr("➕ Añadir regla")),
-                )
-                .clicked()
-            {
-                highlight.rules.push(Rule::new("", HlColor::Cyan));
-            }
-            if ui
-                .button(tr("Restablecer"))
-                .on_hover_text(tr(
-                    "Vuelve a las reglas de fábrica: errores, avisos y aciertos",
-                ))
-                .clicked()
-            {
-                highlight.rules = Highlight::default_rules();
-            }
-        });
-    });
-    if let Some(index) = remove {
-        highlight.rules.remove(index);
-    }
-    ui.weak(tr(
-        "Si dos reglas chocan gana la que va antes. Los colores con nombre salen de la paleta \
-         ANSI del tema, así que cambian con él.",
+        "No distingue mayúsculas y respeta lo que el servidor ya haya coloreado. Las palabras \
+         se pintan solo si están enteras",
     ));
 }
 

@@ -86,6 +86,8 @@ pub struct SettingsWindow {
     keymap: super::keymap_view::KeymapEditor,
     /// Menú: el editor de la barra superior.
     menu: super::menu_editor::MenuEditor,
+    /// Terminal: las reglas de resaltado.
+    highlight: super::highlight_view::HighlightPart,
     /// Minutos del bloqueo del baúl mientras está elegido «solo al cerrar».
     vault_minutes: u32,
     /// «Acerca de».
@@ -469,6 +471,7 @@ impl SettingsWindow {
             }
             Item::Highlight => {
                 sections::highlight_section(ui, &mut settings.highlight, &mut settings.link_click);
+                self.highlight.ui(ui, &mut settings.highlight);
             }
             Item::Keyboard => {
                 self.keymap.ui(ui, settings);

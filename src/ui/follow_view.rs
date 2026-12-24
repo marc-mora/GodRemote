@@ -11,11 +11,15 @@
 //! cerrar la pestaña se corta su conexión (lo hace `FollowClient` al
 //! soltarse).
 
+use std::collections::HashMap;
+use std::ops::Range;
+
 use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, TextFormat};
 
 use super::sftp_view::FileRef;
 use super::{App, TabKind};
+use crate::highlight::{Clock, Compiled, HlColor, Watch};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::sftp::follow::{self, Buffer, FollowClient, FollowEvent, LineKind};
@@ -46,6 +50,8 @@ pub struct FollowView {
     news: bool,
     /// Lo que cuenta la conexión de sus algoritmos SSH (lo pone la app).
     pub algorithms: crate::old_algorithms::Notes,
+    /// Lo que pintan las reglas en las líneas a la vista.
+    painted: LineColors,
 }
 
 impl FollowView {
@@ -63,6 +69,7 @@ impl FollowView {
             tail: true,
             news: false,
             algorithms: Default::default(),
+            painted: LineColors::default(),
         }
     }
 
@@ -122,6 +129,7 @@ impl FollowView {
             tail: true,
             news: false,
             algorithms: Default::default(),
+            painted: LineColors::default(),
         }
     }
 
@@ -374,6 +382,9 @@ fn lines_ui(ui: &mut egui::Ui, file: &mut FollowView, palette: &TermPalette) {
         .collect();
     let notice_color = crate::theme::warn_color();
     let text_color = ui.visuals().text_color();
+    let painted = &mut file.painted;
+    painted.start(&rules);
+    let mut clock = None;
     egui::ScrollArea::both()
         .id_salt("follow_lines")
         .auto_shrink([false, false])
@@ -383,12 +394,17 @@ fn lines_ui(ui: &mut egui::Ui, file: &mut FollowView, palette: &TermPalette) {
                 let job = match line.kind {
                     LineKind::Notice => plain(&line.text, notice_color, font.clone()),
                     LineKind::Data => {
-                        colored(&line.text, text_color, font.clone(), &rules, palette)
+                        let spans = painted.spans(&line.text, &rules, &mut clock);
+                        colored(&line.text, spans, text_color, font.clone(), palette)
                     }
                 };
                 ui.label(job);
             }
         });
+    if painted.finish(&rules, clock) {
+        // Lo que falta por resaltar, en el fotograma siguiente.
+        ui.ctx().request_repaint();
+    }
     if visible.is_empty() {
         // (El hueco de la lista ya está ocupado: el aviso va debajo.)
         ui.weak(if file.buffer.lines().is_empty() {
@@ -558,39 +574,103 @@ fn plain(text: &str, color: Color32, font: FontId) -> LayoutJob {
     job
 }
 
-/// La línea con los tramos que pintan las reglas de resaltado.
-fn colored(
+/// Lo que pintan las reglas de resaltado en cada línea a la vista. La lista
+/// se pinta en cada fotograma, y buscarlo todo cada vez sobra: se guarda por
+/// el texto de la línea (la última puede ir creciendo) mientras siga a la
+/// vista y las reglas sean las mismas.
+#[derive(Default)]
+struct LineColors {
+    /// Las reglas con las que se calculó.
+    stamp: u64,
+    lines: HashMap<String, LineSpans>,
+    /// Veces seguidas que las expresiones no han dado tiempo.
+    overruns: Watch,
+}
+
+struct LineSpans {
+    /// Los tramos, en bytes.
+    spans: Vec<(Range<usize>, HlColor)>,
+    /// Dio tiempo a buscar todas las expresiones.
+    done: bool,
+    /// Se ha pintado en este fotograma.
+    seen: bool,
+}
+
+impl LineColors {
+    /// Empieza un fotograma: lo calculado con otras reglas no vale.
+    fn start(&mut self, rules: &Compiled) {
+        if self.stamp != rules.stamp() {
+            self.stamp = rules.stamp();
+            self.lines.clear();
+        }
+    }
+
+    /// Los tramos de `text`: los guardados o, si faltan, recién buscados.
+    /// `clock` es el tiempo del fotograma, si ya ha hecho falta.
+    fn spans(
+        &mut self,
+        text: &str,
+        rules: &Compiled,
+        clock: &mut Option<Clock>,
+    ) -> &[(Range<usize>, HlColor)] {
+        if !self.lines.get(text).is_some_and(|line| line.done) {
+            let clock = clock.get_or_insert_default();
+            let chars: Vec<char> = text.chars().collect();
+            let mut spans = rules.spans(&chars, &[], clock);
+            crate::highlight::to_bytes(text, &mut spans);
+            let line = LineSpans {
+                spans,
+                done: !clock.is_cut(),
+                seen: true,
+            };
+            self.lines.insert(text.to_string(), line);
+        }
+        self.lines.get_mut(text).map_or(&[], |line| {
+            line.seen = true;
+            &line.spans
+        })
+    }
+
+    /// Acaba el fotograma: se olvida lo que ya no está a la vista. `true` si
+    /// ha quedado algo por buscar.
+    fn finish(&mut self, rules: &Compiled, clock: Option<Clock>) -> bool {
+        self.lines
+            .retain(|_, line| std::mem::replace(&mut line.seen, false));
+        let Some(clock) = clock else {
+            return false;
+        };
+        self.overruns.note(rules, &clock);
+        clock.is_cut()
+    }
+}
+
+/// La línea con los tramos (en bytes) que pintan las reglas de resaltado.
+pub(super) fn colored(
     text: &str,
+    spans: &[(Range<usize>, HlColor)],
     base: Color32,
     font: FontId,
-    rules: &crate::highlight::Compiled,
     palette: &TermPalette,
 ) -> LayoutJob {
-    let chars: Vec<char> = text.chars().collect();
-    let spans = rules.spans(&chars);
     if spans.is_empty() {
         return plain(text, base, font);
     }
-    // Los tramos vienen en índices de carácter: se pasan a bytes.
-    let mut offsets: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-    offsets.push(text.len());
     let mut job = LayoutJob::default();
     let mut at = 0;
     for (range, color) in spans {
-        let (start, end) = (offsets[range.start], offsets[range.end]);
-        if at < start {
+        if at < range.start {
             job.append(
-                &text[at..start],
+                &text[at..range.start],
                 0.0,
                 TextFormat::simple(font.clone(), base),
             );
         }
         job.append(
-            &text[start..end],
+            &text[range.clone()],
             0.0,
             TextFormat::simple(font.clone(), color.resolve(palette)),
         );
-        at = end;
+        at = range.end;
     }
     if at < text.len() {
         job.append(&text[at..], 0.0, TextFormat::simple(font, base));
@@ -639,6 +719,81 @@ mod tests {
         // Dos veces no añade otro aviso.
         view.stop();
         assert_eq!(view.buffer.lines().len(), 3);
+    }
+
+    /// Los colores de una línea se buscan una vez y se guardan mientras
+    /// siga a la vista y las reglas sean las mismas.
+    #[test]
+    fn the_colors_of_a_line_are_kept_while_it_is_on_screen() {
+        use crate::highlight::{Highlight, Rule};
+        let compiled = |words: &str| {
+            Compiled::new(&Highlight {
+                rules: vec![
+                    Rule::new(words, HlColor::Cyan),
+                    Rule::new("{{regex}}ñ+", HlColor::Blue),
+                ],
+                ..Default::default()
+            })
+        };
+        // Pinta un fotograma con `lines`: lo que sale de cada una, si ha
+        // habido que buscar y si ha quedado algo por hacer.
+        let frame = |colors: &mut LineColors, rules: &Compiled, lines: &[&str], first| {
+            colors.start(rules);
+            let mut clock: Option<Clock> = first;
+            let mut out = vec![];
+            for text in lines {
+                let spans = colors.spans(text, rules, &mut clock);
+                out.push(
+                    spans
+                        .iter()
+                        .map(|(range, color)| (text[range.clone()].to_string(), *color))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            let searched = clock.is_some();
+            (out, searched, colors.finish(rules, clock))
+        };
+        crate::mask::plain_mode(|| {
+            let rules = compiled("{{ip}}");
+            let mut colors = LineColors::default();
+            let lines = ["año 10.0.0.7 ññ", "nada", ""];
+            let (out, searched, left) = frame(&mut colors, &rules, &lines, None);
+            // Los tramos están en bytes, también detrás de una «ñ».
+            assert_eq!(
+                out[0],
+                [
+                    ("ñ".to_string(), HlColor::Blue),
+                    ("10.0.0.7".to_string(), HlColor::Cyan),
+                    ("ññ".to_string(), HlColor::Blue),
+                ]
+            );
+            assert!(out[1].is_empty() && out[2].is_empty());
+            assert!(searched && !left);
+            // Lo mismo otra vez: no se busca nada.
+            let (again, searched, left) = frame(&mut colors, &rules, &lines, None);
+            assert_eq!(again, out);
+            assert!(!searched && !left);
+            // Llega una línea, y se olvida la que ya no se ve.
+            let (_, searched, _) = frame(&mut colors, &rules, &["nada", "", "otra"], None);
+            assert!(searched);
+            assert_eq!(colors.lines.len(), 3);
+            assert!(!colors.lines.contains_key(lines[0]));
+            // Con otras reglas no vale lo guardado.
+            let other = compiled("otra");
+            let (out, searched, _) = frame(&mut colors, &other, &["otra"], None);
+            assert_eq!(out[0], [("otra".to_string(), HlColor::Cyan)]);
+            assert!(searched);
+
+            // Sin tiempo, la línea sale con lo que hay y se vuelve a buscar.
+            let mut colors = LineColors::default();
+            let none = Some(Clock::new(std::time::Duration::ZERO));
+            let (out, _, left) = frame(&mut colors, &rules, &lines[..1], none);
+            assert_eq!(out[0], [("10.0.0.7".to_string(), HlColor::Cyan)]);
+            assert!(left);
+            let (out, searched, left) = frame(&mut colors, &rules, &lines[..1], None);
+            assert_eq!(out[0].len(), 3);
+            assert!(searched && !left);
+        });
     }
 
     /// En pausa se dejan de enseñar las líneas nuevas, pero se guardan.

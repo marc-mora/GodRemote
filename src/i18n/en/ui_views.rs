@@ -170,14 +170,6 @@ pub(super) const T: super::Table = &[
         "Terminal: enlaces y palabras resaltadas",
         "Terminal: links and highlighted words",
     ),
-    (
-        "Resaltar estas palabras con su color",
-        "Highlight these words in their color",
-    ),
-    (
-        "Solo palabras enteras, sin distinguir mayúsculas, y solo en el texto que el servidor no haya coloreado ya",
-        "Whole words only, case-insensitive, and only in text the server has not already colored",
-    ),
     ("Propio", "Custom"),
     (
         "palabras o frases separadas por comas",
@@ -189,10 +181,6 @@ pub(super) const T: super::Table = &[
     (
         "Vuelve a las reglas de fábrica: errores, avisos y aciertos",
         "Back to the factory rules: errors, warnings and successes",
-    ),
-    (
-        "Si dos reglas chocan gana la que va antes. Los colores con nombre salen de la paleta ANSI del tema, así que cambian con él.",
-        "If two rules clash, the earlier one wins. Named colors come from the theme's ANSI palette, so they change with it.",
     ),
     ("Registro de sesiones", "Session logging"),
     (

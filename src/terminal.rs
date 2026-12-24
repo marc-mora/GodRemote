@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use std::sync::Arc;
 
 use crate::backdrop::Backdrop;
-use crate::highlight::{Compiled, HlColor};
+use crate::highlight::{Clock, Compiled, HlColor};
 use crate::i18n::tr;
 use crate::keymap::Action;
 use crate::shell_marks::{Activity, Finished, Mark};
@@ -713,6 +713,7 @@ fn is_multiline(text: &str) -> bool {
 }
 
 /// Un enlace visible en pantalla.
+#[derive(Clone)]
 struct Link {
     url: String,
     /// Sus tramos: fila, primera columna y la siguiente a la última (un
@@ -723,13 +724,16 @@ struct Link {
     explicit: Option<Option<String>>,
 }
 
-/// Lo que se añade al texto de la pantalla: palabras resaltadas y enlaces.
-#[derive(Default)]
+/// Lo que se añade al texto de la pantalla: lo resaltado y los enlaces.
+#[derive(Clone, Default)]
 struct Decor {
     cols: u16,
     /// Color impuesto a cada celda (fila × columna).
     colors: Vec<Option<HlColor>>,
     links: Vec<Link>,
+    /// Fila por la que hay que seguir buscando las expresiones de las
+    /// reglas, si no ha dado tiempo a buscarlas en toda la pantalla.
+    pending: Option<u16>,
 }
 
 impl Decor {
@@ -755,19 +759,29 @@ impl Decor {
 /// historial, filas, columnas y versión de las reglas.
 type DecorKey = (u64, usize, u16, u16, u64);
 
-/// Busca enlaces y palabras resaltadas en lo que muestra la pantalla. Una
-/// línea que no cabe y sigue en la fila siguiente se trata entera.
-fn decorate(screen: &vt100::Screen, rows: u16, cols: u16, rules: &Compiled) -> Decor {
+/// Busca los enlaces y lo que pintan las reglas en lo que muestra la
+/// pantalla. Una línea que no cabe y sigue en la fila siguiente se trata
+/// entera. Con `half`, lo que quedó a medias por falta de tiempo, sigue
+/// por donde se dejó.
+fn decorate(
+    screen: &vt100::Screen,
+    rows: u16,
+    cols: u16,
+    rules: &Compiled,
+    half: Option<Decor>,
+    clock: &mut Clock,
+) -> Decor {
     let width = cols as usize;
-    let mut decor = Decor {
+    let resuming = half.is_some();
+    let mut decor = half.unwrap_or_else(|| Decor {
         cols,
         colors: vec![None; rows as usize * width],
-        links: vec![],
-    };
+        ..Default::default()
+    });
     if rules.is_idle() {
         return decor;
     }
-    let mut row = 0;
+    let mut row = decor.pending.take().unwrap_or(0);
     while row < rows {
         let first = row as usize;
         let mut line: Vec<char> = Vec::with_capacity(width);
@@ -794,14 +808,16 @@ fn decorate(screen: &vt100::Screen, rows: u16, cols: u16, rules: &Compiled) -> D
         } else {
             vec![]
         };
-        for (range, color) in rules.spans(&line) {
-            // Dentro de una dirección web no se resalta nada.
-            if links
-                .iter()
-                .any(|(link, _)| link.start < range.end && range.start < link.end)
-            {
-                continue;
-            }
+        // Dentro de una dirección web no se resalta nada.
+        let spans = rules.spans(&line, &links, clock);
+        if clock.is_cut() && decor.pending.is_none() {
+            decor.pending = Some(first as u16);
+        }
+        if resuming {
+            // Lo que se pintó a falta de las expresiones puede ser suyo.
+            decor.colors[first * width..row as usize * width].fill(None);
+        }
+        for (range, color) in spans {
             for index in range {
                 // Lo que la aplicación remota ya coloreó se respeta.
                 let (r, c) = cell_of(index);
@@ -812,6 +828,10 @@ fn decorate(screen: &vt100::Screen, rows: u16, cols: u16, rules: &Compiled) -> D
                     decor.colors[first * width + index] = Some(color);
                 }
             }
+        }
+        if resuming {
+            // Los enlaces ya estaban de la primera vez.
+            continue;
         }
         for (range, url) in links {
             let mut spans = vec![];
@@ -895,6 +915,8 @@ pub struct TerminalView {
     /// Enlaces y resaltado de lo que se ve, y para qué estado se calcularon
     /// (contenido, desplazamiento, tamaño y versión de las reglas).
     decor: Option<(DecorKey, Arc<Decor>)>,
+    /// Veces seguidas que las expresiones de las reglas no han dado tiempo.
+    overruns: crate::highlight::Watch,
     /// Enlace sobre el que se abrió el menú contextual.
     menu_link: Option<links::Target>,
     /// Los clics sobre los enlaces y lo que se ha pedido abrir.
@@ -1021,6 +1043,7 @@ impl TerminalView {
             activity: false,
             generation: 0,
             decor: None,
+            overruns: Default::default(),
             menu_link: None,
             clicks: Default::default(),
             pending_paste: None,
@@ -1243,8 +1266,8 @@ impl TerminalView {
         self.generation += 1;
     }
 
-    /// Enlaces y palabras resaltadas de lo que se ve ahora. Solo se
-    /// recalculan cuando cambia la pantalla.
+    /// Enlaces y resaltado de lo que se ve ahora. Solo se recalculan cuando
+    /// cambia la pantalla, o para terminar lo que quedó a medias.
     fn decor(&mut self, rules: &Compiled) -> Arc<Decor> {
         let screen = self.parser.screen();
         let key = (
@@ -1252,15 +1275,24 @@ impl TerminalView {
             screen.scrollback(),
             self.rows,
             self.cols,
-            rules.version,
+            rules.stamp(),
         );
         if let Some((cached, decor)) = &self.decor
             && *cached == key
+            && decor.pending.is_none()
         {
             return decor.clone();
         }
-        let mut decor = decorate(screen, self.rows, self.cols, rules);
-        if rules.links {
+        // Lo de esto mismo que quedó a medias, si es el caso.
+        let half = self
+            .decor
+            .take_if(|(cached, _)| *cached == key)
+            .map(|(_, decor)| Arc::unwrap_or_clone(decor));
+        let resuming = half.is_some();
+        let mut clock = Clock::default();
+        let mut decor = decorate(screen, self.rows, self.cols, rules, half, &mut clock);
+        self.overruns.note(rules, &clock);
+        if rules.links && !resuming {
             self.explicit_links(&mut decor);
         }
         let decor = Arc::new(decor);
@@ -2533,6 +2565,10 @@ impl TerminalView {
         }
 
         let decor = self.decor(&rules);
+        if decor.pending.is_some() {
+            // Lo que falta por resaltar, en el fotograma siguiente.
+            ui.ctx().request_repaint();
+        }
         let screen = self.parser.screen();
         // Colores de cada celda de la fila (`None`: la continuación de una
         // de ancho doble). Se resuelven una vez y se pintan en dos vueltas,
@@ -2586,7 +2622,7 @@ impl TerminalView {
                 let cell = screen.cell(row, col);
                 colors.push(cell.filter(|c| !c.is_wide_continuation()).map(|cell| {
                     let fg = match decor.color(row, col) {
-                        // Palabra resaltada por una regla de los ajustes.
+                        // Resaltado por una regla de los ajustes.
                         Some(color) => color.resolve(&palette),
                         None => resolve(cell.fgcolor(), palette.foreground, cell.bold(), &palette),
                     };
@@ -3178,6 +3214,114 @@ mod tests {
         });
         let decor = view.decor(&off);
         assert!(decor.links.is_empty() && decor.colors.iter().all(Option::is_none));
+    }
+
+    /// Las reglas de `rules`, con los enlaces.
+    fn highlight_rules(rules: &[(&str, HlColor)]) -> Compiled {
+        Compiled::new(&crate::highlight::Highlight {
+            enabled: true,
+            links: true,
+            rules: rules
+                .iter()
+                .map(|(words, color)| crate::highlight::Rule::new(words, *color))
+                .collect(),
+        })
+    }
+
+    /// Direcciones y expresiones, también partidas entre dos filas; lo que
+    /// el servidor ya traía de un color y los enlaces no se tocan.
+    #[test]
+    fn addresses_and_expressions_are_painted_on_the_screen() {
+        let (mut view, _sent, events) = fake_terminal();
+        let rules = highlight_rules(&[
+            ("{{ip}}", HlColor::Cyan),
+            ("{{mac}}", HlColor::Magenta),
+            ("{{regex}}^una línea.*$", HlColor::Yellow),
+        ]);
+        let text = format!(
+            "{}192.168.100.200 y 10.0.0.7\r\n\
+             \x1b[32m10.0.0.8\x1b[0m 00:1a:2b:3c:4d:5e\r\n\
+             una línea con 10.0.0.9 y http://10.0.0.1/x dentro\r\n",
+            " ".repeat(96)
+        );
+        events.send(TermEvent::Data(text.into_bytes())).unwrap();
+        view.poll();
+        crate::mask::plain_mode(|| {
+            let decor = view.decor(&rules);
+            // Los tramos de una fila: columnas y color.
+            let row = |row: u16| {
+                let mut spans: Vec<(u16, u16, HlColor)> = vec![];
+                for col in 0..100 {
+                    let Some(color) = decor.color(row, col) else {
+                        continue;
+                    };
+                    match spans.last_mut() {
+                        Some(last) if last.1 == col && last.2 == color => last.1 += 1,
+                        _ => spans.push((col, col + 1, color)),
+                    }
+                }
+                spans
+            };
+            assert_eq!(row(0), [(96, 100, HlColor::Cyan)]);
+            assert_eq!(row(1), [(0, 11, HlColor::Cyan), (14, 22, HlColor::Cyan)]);
+            assert_eq!(row(2), [(9, 26, HlColor::Magenta)]);
+            // Hasta donde llega el texto, no hasta el final de la fila.
+            assert_eq!(
+                row(3),
+                [
+                    (0, 14, HlColor::Yellow),
+                    (14, 22, HlColor::Cyan),
+                    (22, 25, HlColor::Yellow),
+                    (42, 49, HlColor::Yellow),
+                ]
+            );
+            assert_eq!(decor.links[0].spans, [(3, 25, 42)]);
+        });
+    }
+
+    /// Si no da tiempo a buscar las expresiones en toda la pantalla, se
+    /// sigue por donde se dejó, y al acabar queda como si se hubiera hecho
+    /// de una vez.
+    #[test]
+    fn highlighting_goes_on_where_it_was_left() {
+        let (mut view, _sent, events) = fake_terminal();
+        let rules = highlight_rules(&[
+            (r"{{regex}}fila \d+ con error", HlColor::Yellow),
+            ("error", HlColor::Red),
+        ]);
+        let mut text = String::new();
+        for row in 0..20 {
+            text += &format!("fila {row} con error, http://a.example/{row}\r\n");
+        }
+        // Y un enlace de los que manda el servidor.
+        text += "\x1b]8;;https://b.example/\x07informe\x1b]8;;\x07";
+        events.send(TermEvent::Data(text.into_bytes())).unwrap();
+        view.poll();
+        let whole = view.decor(&rules);
+        assert!(whole.pending.is_none());
+        assert_eq!(whole.links.len(), 21);
+        assert_eq!(whole.color(19, 0), Some(HlColor::Yellow));
+
+        // Sin tiempo ninguno, solo salen las palabras y los enlaces.
+        let mut none = Clock::new(std::time::Duration::ZERO);
+        let mut half = decorate(view.parser.screen(), 30, 100, &rules, None, &mut none);
+        assert_eq!(half.pending, Some(0));
+        assert_eq!(half.links.len(), 20);
+        assert_eq!(half.color(0, 0), None);
+        assert_eq!(half.color(0, 11), Some(HlColor::Red));
+        // Se sigue desde la fila pendiente, y lo de antes no se toca.
+        half.pending = Some(12);
+        view.explicit_links(&mut half);
+        let (key, _) = view.decor.take().unwrap();
+        view.decor = Some((key, Arc::new(half)));
+        let rest = view.decor(&rules);
+        assert!(rest.pending.is_none());
+        assert_eq!(rest.links.len(), 21, "los enlaces no se repiten");
+        assert_eq!(rest.colors[1200..], whole.colors[1200..]);
+        assert_eq!(rest.color(11, 0), None);
+        assert_eq!(rest.color(11, 12), Some(HlColor::Red));
+        // Ya está entero: no se vuelve a calcular.
+        assert!(Arc::ptr_eq(&rest, &view.decor(&rules)));
     }
 
     #[test]
