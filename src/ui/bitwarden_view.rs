@@ -327,7 +327,7 @@ fn check(ctx: &egui::Context) -> Step {
 
 impl Picker {
     fn open(reference: &BitwardenRef, ctx: &egui::Context) -> Self {
-        super::modal::done_typing(ctx);
+        super::modal::leave_for_window(ctx);
         Self {
             step: check(ctx),
             master: Zeroizing::new(String::new()),

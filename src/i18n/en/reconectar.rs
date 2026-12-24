@@ -46,12 +46,18 @@ pub(super) const T: super::Table = &[
          ask for it by hand",
     ),
     (
-        "el servidor ha cortado la conexión al recibir la contraseña guardada. Puede que ya no \
-         valga, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o cuando lo \
-         pidas a mano",
-        "the server closed the connection on receiving the saved password. It may no longer be \
-         valid, or the server may be under maintenance: it is tried again later, or when you ask \
-         for it by hand",
+        "la contraseña guardada o el código de verificación no han servido para entrar, y no se \
+         vuelven a mandar solos: revísalos y pídelo a mano",
+        "the saved password or the verification code did not let GodRemote in, and they are not \
+         sent again on their own: check them and ask for it by hand",
+    ),
+    (
+        "el servidor ha cortado la conexión al recibir la contraseña guardada o el código. Puede que \
+         ya no valgan, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o \
+         cuando lo pidas a mano",
+        "the server closed the connection on receiving the saved password or the code. They may no \
+         longer be valid, or the server may be under maintenance: they are tried again later, or \
+         when you ask for it by hand",
     ),
     // --- El saludo SSH (`src/ssh.rs`) ---------------------------------------
     (

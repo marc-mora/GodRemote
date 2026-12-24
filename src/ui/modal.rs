@@ -49,6 +49,15 @@ struct Behind {
     due: bool,
 }
 
+/// Lo último que ha hecho el usuario en una ventana de la aplicación.
+#[derive(Clone, Copy, Default)]
+struct Touched {
+    /// Dónde: lo que ha pulsado, o a lo que iba lo que ha tecleado.
+    place: Option<LayerId>,
+    /// Cuándo ha sido la última letra; nada, si ya ha acabado de escribir.
+    typed: Option<f64>,
+}
+
 fn layer(id: Id) -> LayerId {
     LayerId::new(Order::Foreground, id)
 }
@@ -126,9 +135,9 @@ pub(super) fn watch(ctx: &Context) {
     ctx.on_end_pass("godremote_give_back", Arc::new(settle));
 }
 
-/// Apunta cuándo se teclea en cada ventana. (Intro o una pulsación dan por
-/// acabado lo que se escribía. El tabulador no: detrás viene lo que falta de la
-/// palabra que completa, o lo del campo siguiente.)
+/// Apunta dónde se pulsa y se teclea en cada ventana, y cuándo. (Intro o una
+/// pulsación dan por acabado lo que se escribía. El tabulador no: detrás viene lo
+/// que falta de la palabra que completa, o lo del campo siguiente.)
 fn note_typing(ui: &mut Ui) {
     let ctx = ui.ctx();
     let mut last = None;
@@ -141,40 +150,57 @@ fn note_typing(ui: &mut Ui) {
                 | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text))
                     if !text.is_empty() =>
                 {
-                    last = Some(Some(i.time));
+                    last = Some((None, Some(i.time)));
                 }
                 Event::Key {
                     key: Key::Tab | Key::Backspace | Key::Delete,
                     pressed: true,
                     ..
-                } => last = Some(Some(i.time)),
+                } => last = Some((None, Some(i.time))),
                 Event::Key {
                     key: Key::Enter,
                     pressed: true,
                     ..
-                }
-                | Event::PointerButton { pressed: true, .. } => last = Some(None),
+                } => last = Some((None, None)),
+                Event::PointerButton {
+                    pos, pressed: true, ..
+                } => last = Some((Some(*pos), None)),
                 _ => {}
             }
         }
     });
-    if let Some(last) = last {
-        let key = typed_key(ctx);
-        ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, last));
-    }
+    let Some((pressed, typed)) = last else {
+        return;
+    };
+    let place = match pressed {
+        Some(pos) => ctx.layer_id_at(pos),
+        // (Lo que falta de una palabra es del mismo sitio, aunque se haya ido.)
+        None => keyboard_at(ctx).or_else(|| typing(ctx).and_then(|_| touched(ctx).place)),
+    };
+    let key = touched_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, Touched { place, typed }));
 }
 
 /// Se está escribiendo en esta ventana: lo que falta para darlo por acabado.
 fn typing(ctx: &Context) -> Option<Duration> {
-    let key = typed_key(ctx);
-    let last = ctx.data(|d| d.get_temp::<Option<f64>>(key)).flatten()?;
-    let left = last + PAUSE - ctx.input(|i| i.time);
+    let left = touched(ctx).typed? + PAUSE - ctx.input(|i| i.time);
     // (Nunca más que la pausa, si alguien cambia el reloj.)
     (left > 0.0).then(|| Duration::from_secs_f64(left.min(PAUSE)))
 }
 
-fn typed_key(ctx: &Context) -> Id {
-    Id::unique("modal_typed").with(ctx.viewport_id())
+fn touched(ctx: &Context) -> Touched {
+    let key = touched_key(ctx);
+    ctx.data(|d| d.get_temp(key)).unwrap_or_default()
+}
+
+fn touched_key(ctx: &Context) -> Id {
+    Id::unique("modal_touched").with(ctx.viewport_id())
+}
+
+/// Dónde está lo que tiene el teclado.
+fn keyboard_at(ctx: &Context) -> Option<LayerId> {
+    let focused = ctx.memory(|m| m.focused())?;
+    ctx.read_response(focused).map(|r| r.layer_id)
 }
 
 /// Al empezar a pintar una pregunta: mientras siga en pantalla, las que salen
@@ -223,24 +249,38 @@ pub(super) fn stay(ui: &Ui) {
 }
 
 /// Un campo que acaba de salir pide el teclado, si `wants`. Con una pregunta
-/// encima no se lo daría nadie: se queda pedido hasta que se vaya. Y tampoco se
-/// lo quita a quien está escribiendo en otro sitio (en el terminal, en una
-/// pregunta que se acaba de ir sola): espera a que pare.
+/// encima no se lo daría nadie: se queda pedido hasta que se vaya. Y no se lo
+/// quita a otro sitio en el que se esté, porque se ha pulsado en él o se le ha
+/// escrito algo: en el terminal, lo siguiente puede ser la contraseña de `sudo`.
+/// Tampoco se queda lo que falta de lo que se escribía en una pregunta que se ha
+/// ido sola.
 pub(super) fn ask_keyboard(ui: &Ui, field: &egui::Response, wants: &mut bool) {
-    if *wants && (covered(ui) || typing(ui.ctx()).is_some()) {
-        ui.ctx().request_repaint_after(LOOK_EVERY);
+    let ctx = ui.ctx();
+    let elsewhere = || {
+        let place = touched(ctx).place.filter(|place| *place != ui.layer_id());
+        place.is_some() && (keyboard_at(ctx) == place || typing(ctx).is_some())
+    };
+    // (Al soltar el ratón, egui se lo quita a lo que no se haya pulsado.)
+    let clicking = || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+    if *wants && (covered(ui) || elsewhere() || clicking()) {
+        ctx.request_repaint_after(LOOK_EVERY);
     } else if std::mem::take(wants) {
         field.request_focus();
         // (Si no pasa nada más, no habría otro fotograma en el que se viera.)
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
     }
 }
 
-/// Se acaba de pulsar un botón que abre una ventana con un campo: con la barra
-/// espaciadora también, eso no era estar escribiendo, y lo que venga es para él.
-pub(super) fn done_typing(ctx: &Context) {
-    let key = typed_key(ctx);
-    ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, None));
+/// Se acaba de pulsar un botón que abre una ventana con un campo: lo que venga es
+/// para él. (Con la barra espaciadora, el teclado se lo quedaría el botón.)
+pub(super) fn leave_for_window(ctx: &Context) {
+    let key = touched_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, Touched::default()));
+    ctx.memory_mut(|m| {
+        if let Some(button) = m.focused() {
+            m.surrender_focus(button);
+        }
+    });
 }
 
 /// Se ha pulsado `key` y es para la pregunta que se está pintando. Ni la que

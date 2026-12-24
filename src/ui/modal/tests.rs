@@ -86,6 +86,24 @@ impl Window {
         }
     }
 
+    /// Pulsa y suelta el ratón.
+    fn click(&mut self, pos: egui::Pos2) {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.settle();
+    }
+
+    fn click_terminal(&mut self) {
+        self.click(egui::pos2(2.0, 2.0));
+    }
+
     fn terminal_has_keyboard(&self) -> bool {
         self.ctx.memory(|m| m.has_focus(Id::unique("terminal")))
     }
@@ -109,11 +127,12 @@ impl Window {
             let ctx = ui.ctx().clone();
             let place = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 20.0));
             let terminal = ui.interact(place, Id::unique("terminal"), egui::Sense::click());
-            if std::mem::take(terminal_asks) {
+            if std::mem::take(terminal_asks) || terminal.clicked() {
                 terminal.request_focus();
             }
             if let Some(text) = form {
-                egui::Window::new("ficha").show(&ctx, |ui| {
+                let window = egui::Window::new("ficha").id(Id::unique("ficha"));
+                window.collapsible(false).show(&ctx, |ui| {
                     let field = ui.add(egui::TextEdit::singleline(text).id(Id::unique("form")));
                     ask_keyboard(ui, &field, form_asks);
                 });
@@ -355,33 +374,95 @@ fn a_field_that_comes_up_behind_waits_for_the_keyboard() {
     }
 }
 
-/// Sale un campo (el buscador de Bitwarden, cuando `bw` contesta) mientras se
-/// teclea una contraseña en el terminal: ni una letra es para él.
+/// Sale un campo (el buscador de Bitwarden, cuando `bw` contesta) y mientras
+/// tanto se ha ido al terminal: ni una letra es para él, ni la orden ni la
+/// contraseña que pide después. Lo tiene al volver a su ventana.
 #[test]
 fn a_field_that_comes_up_does_not_take_what_is_typed_elsewhere() {
+    // (Sale nada más pulsar, a media orden, tras el Intro o con la pregunta.)
+    for comes in 0..4 {
+        for clicked in [true, false] {
+            let mut w = Window::new(vec![]);
+            leave_for_window(&w.ctx);
+            // (O lo ha cogido él solo, y se le ha escrito algo.)
+            if clicked {
+                w.click_terminal();
+            } else {
+                w.terminal_asks = true;
+                w.settle();
+                w.write("s");
+            }
+            for (step, text) in ["su", "do su", "\n", "clave"].into_iter().enumerate() {
+                if step == comes {
+                    (w.form, w.form_asks) = (Some(String::new()), true);
+                }
+                match text {
+                    "\n" => w.key(Key::Enter),
+                    _ => w.write(text),
+                }
+                if step == 2 {
+                    w.rest();
+                }
+            }
+            w.rest();
+            assert_eq!(w.form.as_deref(), Some(""), "{comes} {clicked}");
+            assert!(w.terminal_has_keyboard(), "{comes} {clicked}");
+            let window = w.ctx.memory(|m| m.area_rect(Id::unique("ficha"))).unwrap();
+            w.click(window.left_top() + egui::vec2(12.0, 8.0));
+            w.write("web");
+            assert_eq!(w.form.as_deref(), Some("web"), "{comes} {clicked}");
+        }
+    }
+}
+
+/// Un terminal que coge el teclado él solo, sin que nadie lo haya tocado, no se
+/// lo quita al campo que sale.
+#[test]
+fn a_field_that_comes_up_takes_it_from_who_was_not_being_used() {
     let mut w = Window::new(vec![]);
+    leave_for_window(&w.ctx);
     w.terminal_asks = true;
-    w.write("cla");
-    (w.form, w.form_asks) = (Some(String::new()), true);
-    w.write("ve");
-    assert_eq!(w.form.as_deref(), Some(""));
+    w.settle();
     assert!(w.terminal_has_keyboard());
-    w.rest();
+    (w.form, w.form_asks) = (Some(String::new()), true);
+    w.frame(vec![]);
     w.write("web");
     assert_eq!(w.form.as_deref(), Some("web"));
 }
 
-/// Pero si la ventana la abre quien está al teclado, con la barra espaciadora en
-/// su botón, lo que escribe a continuación sí.
+/// Quien abre una ventana y escribe es para ella: también con la barra
+/// espaciadora, que deja el teclado en el botón, y sin esperar a que salga.
 #[test]
 fn what_is_typed_after_opening_a_window_is_for_its_field() {
-    let mut w = Window::new(vec![]);
-    w.write(" ");
-    done_typing(&w.ctx);
+    for early in ["", "ser"] {
+        let mut w = Window::new(vec![]);
+        w.terminal_asks = true;
+        w.settle();
+        // (Hace del botón.)
+        w.write(" ");
+        leave_for_window(&w.ctx);
+        w.write(early);
+        (w.form, w.form_asks) = (Some(String::new()), true);
+        w.frame(vec![]);
+        w.write("vidor");
+        assert_eq!(w.form.as_deref(), Some("vidor"));
+    }
+}
+
+/// La pregunta en la que se escribía se va sola justo antes de que salga: lo que
+/// falta de la contraseña no es para él.
+#[test]
+fn a_field_that_comes_up_after_a_question_does_not_take_the_rest() {
+    let mut w = Window::new(vec![Ask::alone("una")]);
+    w.write("cla");
+    w.asks.clear();
+    w.write("ve se");
     (w.form, w.form_asks) = (Some(String::new()), true);
-    w.frame(vec![]);
-    w.write("maestra");
-    assert_eq!(w.form.as_deref(), Some("maestra"));
+    w.write("creta");
+    assert_eq!(w.form.as_deref(), Some(""));
+    w.rest();
+    w.write("web");
+    assert_eq!(w.form.as_deref(), Some("web"));
 }
 
 /// Dos que salen en el mismo fotograma: una, y luego la otra.
@@ -455,15 +536,7 @@ fn nothing_behind_takes_the_keyboard() {
     w.terminal_asks = true;
     w.write("ve");
     assert_eq!(w.value("clave"), "clave");
-    let press = |pressed| Event::PointerButton {
-        pos: egui::pos2(2.0, 2.0),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
-    w.frame(vec![Event::PointerMoved(egui::pos2(2.0, 2.0)), press(true)]);
-    w.frame(vec![press(false)]);
-    w.settle();
+    w.click_terminal();
     w.write("1");
     assert_eq!(w.value("clave"), "clave1");
     // Al botón, y de él otra vez al campo.

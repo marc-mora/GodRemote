@@ -21,21 +21,24 @@ const REFUSED: &str = mark!(
      corrígela y pídelo a mano"
 );
 
-/// Lo que se dice cuando se va a probar otra vez.
+/// Lo que se dice con un código de por medio, cuando se va a probar otra vez…
 const ONCE: &str = mark!("La contraseña guardada o el código de verificación fueron rechazados");
+
+/// … y cuando ya no.
+const CODE: &str = mark!(
+    "la contraseña guardada o el código de verificación no han servido para entrar, y no se \
+     vuelven a mandar solos: revísalos y pídelo a mano"
+);
 
 /// Lo que se dice cuando el servidor corta.
 const CUT: &str = mark!(
-    "el servidor ha cortado la conexión al recibir la contraseña guardada. Puede que ya no \
-     valga, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o cuando lo \
-     pidas a mano"
+    "el servidor ha cortado la conexión al recibir la contraseña guardada o el código. Puede que \
+     ya no valgan, o que el servidor esté en mantenimiento: se vuelve a probar más tarde, o \
+     cuando lo pidas a mano"
 );
 
-/// Veces seguidas que se prueba lo que quizá valga.
-const TRIES: u8 = 2;
-
-/// Lo que se espera, después de cortar las dos, para volver a probar. (Algo menos
-/// de una hora: a lo que va cada hora le toca justo entonces.)
+/// Lo que se espera, desde la segunda vez que corta, para volver a probar. (Algo
+/// menos de una hora: a lo que va cada hora le toca justo entonces.)
 const LATER: Duration = Duration::from_secs(50 * 60);
 
 /// La huella de lo que se enviaría al conectar.
@@ -44,9 +47,20 @@ pub(super) type Mark = u64;
 /// Algo con lo que no se ha podido entrar.
 #[derive(Clone, Copy)]
 struct Failed {
-    times: u8,
+    refusal: Refusal,
     /// Desde cuándo se puede volver a probar; `None`, si es que no vale.
     again: Option<Instant>,
+}
+
+impl Failed {
+    fn why(self) -> &'static str {
+        match self.refusal {
+            Refusal::Cut => CUT,
+            Refusal::Maybe if self.again.is_some() => ONCE,
+            Refusal::Maybe => CODE,
+            Refusal::Yes | Refusal::No => REFUSED,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -92,11 +106,9 @@ impl Refused {
     }
 
     fn holds_at(&self, mark: Option<Mark>, now: Instant) -> Option<&'static str> {
-        match self.failed.get(&mark?)?.again {
-            Some(again) if again <= now => None,
-            Some(_) => Some(CUT),
-            None => Some(REFUSED),
-        }
+        let failed = self.failed.get(&mark?)?;
+        let wait = failed.again.is_none_or(|again| again > now);
+        wait.then(|| failed.why())
     }
 
     /// Anota cómo ha ido un intento: si algo de lo guardado no ha valido, y si se
@@ -125,18 +137,17 @@ impl Refused {
         if refusal == Refusal::No {
             return None;
         }
-        let before = self.failed.get(&mark);
-        let times = before.map_or(1, |before| before.times.saturating_add(1));
-        // (Lo que es seguro que no vale no deja de serlo porque luego corte.)
-        let sure = before.is_some_and(|before| before.again.is_none());
-        let (again, why) = match refusal {
-            Refusal::Cut if !sure && times < TRIES => (Some(now), CUT),
-            Refusal::Cut if !sure => (Some(now + LATER), CUT),
-            Refusal::Maybe if !sure && times < TRIES => (Some(now), ONCE),
-            _ => (None, REFUSED),
+        let before = self.failed.get(&mark).copied();
+        let again = match (refusal, before.map(|before| before.refusal)) {
+            (Refusal::Cut, None) | (Refusal::Maybe, None | Some(Refusal::Cut)) => Some(now),
+            (Refusal::Cut, _) => Some(now + LATER),
+            _ => None,
         };
-        self.failed.insert(mark, Failed { times, again });
-        Some(why)
+        // (Lo que es seguro que no vale no deja de serlo porque luego corte.)
+        let sure = before.filter(|before| before.again.is_none() && refusal != Refusal::Yes);
+        let failed = sure.unwrap_or(Failed { refusal, again });
+        self.failed.insert(mark, failed);
+        Some(failed.why())
     }
 }
 
@@ -199,10 +210,13 @@ mod tests {
         assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
         assert_eq!(refused.holds(mark), None);
         refused.note(mark, Refusal::No, true);
+        // (Que antes haya cortado no le quita esa vez.)
+        assert_eq!(refused.note(mark, Refusal::Cut, false), Some(CUT));
         assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(ONCE));
-        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(REFUSED));
+        assert_eq!(refused.holds(mark), None);
+        assert_eq!(refused.note(mark, Refusal::Maybe, false), Some(CODE));
         let much_later = Instant::now() + LATER * 100;
-        assert_eq!(refused.holds_at(mark, much_later), Some(REFUSED));
+        assert_eq!(refused.holds_at(mark, much_later), Some(CODE));
     }
 
     /// Un servidor en mantenimiento corta al recibir la contraseña buena: se

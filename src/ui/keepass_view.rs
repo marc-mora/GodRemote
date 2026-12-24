@@ -295,7 +295,7 @@ fn open_in_background(
 
 impl Picker {
     fn open(reference: &KeePassRef, ctx: &egui::Context) -> Self {
-        super::modal::done_typing(ctx);
+        super::modal::leave_for_window(ctx);
         Self {
             master: String::new(),
             // Solo si el usuario lo marca.
