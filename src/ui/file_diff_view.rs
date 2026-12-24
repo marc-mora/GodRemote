@@ -45,6 +45,8 @@ struct Side {
     saving: Option<u64>,
     /// Estado de la conexión mientras carga.
     status: String,
+    /// Lo que se ha pedido guardar en el baúl al conectar.
+    secrets_to_save: Vec<(String, String)>,
 }
 
 impl Side {
@@ -59,6 +61,7 @@ impl Side {
             error: None,
             saving: None,
             status: tr("Conectando…").to_string(),
+            secrets_to_save: vec![],
         }
     }
 
@@ -193,7 +196,7 @@ impl Side {
                         true,
                     ));
                 }
-                EditEvent::SaveSecrets(_) => {}
+                EditEvent::SaveSecrets(secrets) => self.secrets_to_save.extend(secrets),
             }
         }
         if reload {
@@ -240,6 +243,13 @@ impl DiffView {
 
     fn ready(&self) -> bool {
         self.left.loaded.is_some() && self.right.loaded.is_some()
+    }
+
+    /// Lo que se ha pedido guardar en el baúl al conectar.
+    pub(super) fn take_secrets(&mut self) -> Vec<(String, String)> {
+        let mut secrets = std::mem::take(&mut self.left.secrets_to_save);
+        secrets.append(&mut self.right.secrets_to_save);
+        secrets
     }
 
     pub(super) fn poll(&mut self) {
@@ -802,6 +812,21 @@ mod tests {
         view.left.loaded = Some(loaded("una\ndos\n"));
         view.right.loaded = Some(loaded("una\nDOS\n"));
         view
+    }
+
+    /// Si se marca «guardar en el baúl» al pedir la contraseña, se guarda.
+    #[test]
+    fn a_password_to_save_reaches_the_vault() {
+        let (cmd, _) = tokio::sync::mpsc::unbounded_channel();
+        let (task, events) = std::sync::mpsc::channel();
+        let mut view = view("/etc/hosts", "/tmp/hosts");
+        view.left.client = Some(EditClient { cmd, events });
+        let secret = ("clave/password".to_string(), "s3creta".to_string());
+        task.send(EditEvent::SaveSecrets(vec![secret.clone()]))
+            .unwrap();
+        view.poll();
+        assert_eq!(view.take_secrets(), [secret]);
+        assert!(view.take_secrets().is_empty());
     }
 
     /// El nombre de la pestaña: el del fichero cuando los dos se llaman

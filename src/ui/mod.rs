@@ -5800,7 +5800,10 @@ impl eframe::App for App {
                 TabKind::Follow(f) => {
                     f.poll(self.settings.follow_lines);
                 }
-                TabKind::Diff(d) => d.poll(),
+                TabKind::Diff(d) => {
+                    d.poll();
+                    secrets.append(&mut d.take_secrets());
+                }
                 TabKind::WhatsNew(_) => {}
             }
         }
