@@ -526,6 +526,21 @@ fn a_skipped_version_is_not_talked_about() {
     reaches(&third, Phase::Ready);
 }
 
+/// Aunque justo entonces otra ventana esté recogiendo lo que sobra.
+#[test]
+fn what_was_downloaded_of_a_skipped_version_is_deleted() {
+    let bench = Bench::published();
+    let updater = bench.told(true);
+    reaches(&updater, Phase::Ready);
+    let held = bench.store().lock_downloads().unwrap();
+    assert!(held.is_some());
+    updater.skip();
+    a_while();
+    assert!(bench.store().folder(NEW).exists());
+    drop(held);
+    until("se borra", || !bench.store().folder(NEW).exists());
+}
+
 /// Lo que se dice en una ventana vale también para la que la está bajando.
 #[test]
 fn a_version_skipped_in_another_window_is_not_installed() {
