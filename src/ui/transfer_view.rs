@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use super::modal;
 use crate::backup::{self, Backup};
 use crate::i18n::tr;
 use crate::import::{self, Source};
@@ -207,6 +208,7 @@ impl TransferWindow {
             let mut restore = false;
             let mut cancel = false;
             egui::Modal::new(egui::Id::unique("confirm_restore")).show(ctx, |ui| {
+                modal::hold(ui);
                 ui.set_width(460.0);
                 ui.heading(tr("Restaurar copia de seguridad"));
                 ui.label(backup.summary());

@@ -4,7 +4,7 @@
 use egui::RichText;
 use tokio::sync::oneshot;
 
-use super::{Place, SftpView};
+use super::{Place, SftpView, modal};
 use crate::i18n::tr;
 use crate::trf;
 
@@ -32,8 +32,13 @@ impl SftpView {
         else {
             return;
         };
+        let id = egui::Id::unique("ftp_plain_warning");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("ftp_plain_warning")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(460.0);
             ui.heading(tr("FTP sin cifrar"));
             ui.label(trf!(
@@ -55,7 +60,7 @@ impl SftpView {
                 tr("No volver a avisar para este equipo"),
             );
             ui.add_space(6.0);
-            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let escape = modal::pressed(ui, egui::Key::Escape);
             ui.horizontal(|ui| {
                 if ui
                     .button(

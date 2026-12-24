@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 
 use egui::RichText;
 
-use super::chrome;
 use super::util::{format_size, format_time, path_field};
+use super::{chrome, modal};
 use crate::i18n::tr;
 use crate::mask;
 use crate::sftp::bookmarks::Bookmark;
@@ -2480,6 +2480,10 @@ impl SftpView {
         let Some(conflict) = self.conflicts.front() else {
             return;
         };
+        let id = egui::Id::unique("sftp_conflict");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let batch_size = self
             .transfers
             .iter()
@@ -2491,7 +2495,8 @@ impl SftpView {
         let mut all = self.conflict_all;
         // `Some(None)` es cancelar.
         let mut answer: Option<Option<ConflictChoice>> = None;
-        egui::Modal::new(egui::Id::unique("sftp_conflict")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(430.0);
             ui.heading(tr("El fichero ya existe"));
             ui.label(if conflict.upload {
@@ -2541,7 +2546,7 @@ impl SftpView {
                 }
             });
             // Escape deja este fichero como está y sigue con el resto.
-            if answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if answer.is_none() && modal::pressed(ui, egui::Key::Escape) {
                 answer = Some(Some(ConflictChoice::Skip));
                 all = false;
             }
@@ -2560,6 +2565,11 @@ impl SftpView {
         let mut after: Option<AfterDialog> = None;
         let host = |place: Place| mask::names(&self.place_name(place)).into_owned();
         egui::Modal::new(egui::Id::unique("sftp_dialog")).show(ctx, |ui| {
+            // (Las que se quedan esperando al servidor no hacen esperar a sus
+            // preguntas.)
+            if !matches!(dialog, Dialog::Sync(_) | Dialog::Hosts(_)) {
+                modal::hold(ui);
+            }
             ui.set_width(match &dialog {
                 Dialog::Sync(_) => 600.0,
                 Dialog::Hosts(_) => 540.0,
@@ -2584,7 +2594,7 @@ impl SftpView {
                         resp.request_focus();
                         *focused = true;
                     }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = modal::pressed(ui, egui::Key::Enter);
                     ui.horizontal(|ui| {
                         let valid = !name.trim().is_empty() && !name.contains(['/', '\\']);
                         if ui
@@ -2631,7 +2641,7 @@ impl SftpView {
                         }
                         *focused = true;
                     }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = modal::pressed(ui, egui::Key::Enter);
                     ui.horizontal(|ui| {
                         let valid = !name.trim().is_empty()
                             && !name.contains('/')
@@ -2764,7 +2774,7 @@ impl SftpView {
                     if *is_dir {
                         ui.checkbox(recursive, tr("Aplicar también a todo su contenido"));
                     }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = modal::pressed(ui, egui::Key::Enter);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(valid, egui::Button::new(tr("Aplicar")))
@@ -2870,7 +2880,7 @@ impl SftpView {
                     }
                 }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if modal::pressed(ui, egui::Key::Escape) {
                 close = true;
             }
         });

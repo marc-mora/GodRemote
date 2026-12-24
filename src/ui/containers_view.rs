@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{Color32, RichText};
 use uuid::Uuid;
 
-use super::{App, TabKind};
+use super::{App, TabKind, modal};
 use crate::containers::{
     self, Action, Container, EngineList, Event, Explorer, Inventory, Job, KubeList, KubeScope, Pod,
     Query, RunState, Source,
@@ -370,6 +370,7 @@ impl ContainersWindow {
         };
         let mut decided = None;
         egui::Modal::new(egui::Id::unique(("containers_confirm", self.serial))).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(380.0);
             ui.label(RichText::new(mask::foreign(&question)).strong());
             ui.weak(trf!("en {equipo}", equipo = mask::names(&self.host_name)));
@@ -385,7 +386,7 @@ impl ContainersWindow {
                     cancel.request_focus();
                     self.confirm_focused = true;
                 }
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decided = Some(false);
                 }
             });

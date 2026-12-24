@@ -9,7 +9,7 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::palette_view::{Command, PaletteAction, PaletteItem};
-use super::{App, TabKind};
+use super::{App, TabKind, modal};
 use crate::damaged;
 use crate::i18n::tr;
 use crate::launch::{Request, Target};
@@ -996,6 +996,7 @@ impl SaveDialog {
         let mut outcome = SaveOutcome::Open;
         let mut submit = false;
         egui::Modal::new(egui::Id::unique("workspace_save")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(520.0);
             ui.heading(tr("Guardar lo abierto como espacio de trabajo"));
             ui.add_space(4.0);
@@ -1024,7 +1025,7 @@ impl SaveDialog {
                     if field.changed() {
                         self.error = None;
                     }
-                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if field.lost_focus() && modal::pressed(ui, egui::Key::Enter) {
                         submit = true;
                     }
                     field
@@ -1169,7 +1170,7 @@ impl SaveDialog {
                 }
                 let cancel = ui.button(tr("Cancelar"));
                 ours.push(cancel.id);
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     outcome = SaveOutcome::Cancelled;
                 }
                 cancel
@@ -1179,7 +1180,7 @@ impl SaveDialog {
             // paleta) puede quitárselo al pintarse. Se le devuelve mientras
             // no lo tenga algo de este diálogo.
             let focused = ui.memory(|m| m.focused());
-            if !focused.is_some_and(|id| ours.contains(&id)) {
+            if !modal::covered(ui) && !focused.is_some_and(|id| ours.contains(&id)) {
                 if new {
                     field.request_focus();
                 } else {
@@ -1514,6 +1515,7 @@ impl OpenQuestion {
     fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
         let mut answer = None;
         egui::Modal::new(egui::Id::unique("workspace_open_question")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(440.0);
             ui.heading(trf!("Abrir «{nombre}»", nombre = self.name));
             ui.label(match self.open {
@@ -1535,7 +1537,7 @@ impl OpenQuestion {
                     answer = Some(Answer::Replace);
                 }
                 let cancel = ui.button(tr("Cancelar"));
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     answer = Some(Answer::Cancel);
                 }
                 // El teclado, en «Añadir a lo abierto» (no cierra nada). La
@@ -1543,7 +1545,9 @@ impl OpenQuestion {
                 // paleta) puede quitárselo al pintarse: se le devuelve
                 // mientras no lo tenga uno de estos botones.
                 let focused = ui.memory(|m| m.focused());
-                if ![add.id, replace.id, cancel.id].map(Some).contains(&focused) {
+                if !modal::covered(ui)
+                    && ![add.id, replace.id, cancel.id].map(Some).contains(&focused)
+                {
                     add.request_focus();
                     ui.ctx().request_repaint();
                 }

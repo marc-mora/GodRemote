@@ -216,7 +216,7 @@ pub(super) fn dialog_ui(
         resp.request_focus();
         *focused = true;
     }
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter = crate::ui::modal::pressed(ui, egui::Key::Enter);
     let mut outcome = None;
     ui.horizontal(|ui| {
         if ui.button(tr("Guardar")).clicked() || enter {

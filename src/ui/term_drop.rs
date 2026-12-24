@@ -27,6 +27,7 @@ use crate::sftp::{
 };
 use crate::ssh::{Prompter, SshHandle};
 use crate::trf;
+use crate::ui::modal;
 
 /// Transferencias que se recuerdan de cada pestaña (las de antes se
 /// olvidan cuando terminan y se avisa).
@@ -448,12 +449,17 @@ impl Uploads {
         let Some(conflict) = upload.conflicts.first() else {
             return;
         };
+        let id = egui::Id::unique("godremote_term_drop_conflict");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let (path, resumable) = (conflict.path.clone(), conflict.can_resume());
         let (source, dest) = (conflict.source_size, conflict.dest_size);
         let multiple = conflict.multiple;
         let mut answer = None;
         let mut all = upload.same_for_all;
-        egui::Modal::new(egui::Id::unique("godremote_term_drop_conflict")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(440.0);
             ui.heading(trf!("«{ruta}» ya existe", ruta = mask::names(&path)));
             ui.label(trf!(
@@ -473,7 +479,7 @@ impl Uploads {
                     answer = Some(ConflictChoice::Resume);
                 }
                 let skip = ui.button(tr("Omitir"));
-                if skip.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if skip.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     answer = Some(ConflictChoice::Skip);
                 }
             });

@@ -17,7 +17,7 @@ use std::time::Duration;
 use egui::{Align, Color32, Id, Layout, Rect, Ui, vec2};
 
 use super::chrome::{self, Icon};
-use super::{App, SavedTab, Tab, TabKind};
+use super::{App, SavedTab, Tab, TabKind, modal};
 use crate::i18n::tr;
 use crate::trf;
 
@@ -286,6 +286,7 @@ impl App {
         let title = crate::mask::names(&pending.title).into_owned();
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("reconnect_confirm")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             ui.heading(trf!("¿Reconectar «{title}»?", title));
             ui.label(tr(
@@ -302,7 +303,7 @@ impl App {
                     cancel.request_focus();
                     pending.focused = true;
                 }
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decision = Some(false);
                 }
             });

@@ -20,6 +20,7 @@ use crate::i18n::tr;
 use crate::sftp::edit::{Failure, Saved, Stamp};
 use crate::sftp::{SftpCmd, join_remote};
 use crate::trf;
+use crate::ui::modal;
 use crate::ui::util::{format_size, format_time};
 
 /// Cada cuánto se mira si se ha guardado algo.
@@ -440,6 +441,10 @@ impl SftpView {
         let Some(index) = self.edited.iter().position(asking) else {
             return;
         };
+        let id = egui::Id::unique("sftp_edit_clash");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let edited = &self.edited[index];
         let (Some(clash), Some((_, before))) = (&edited.clash, edited.same) else {
             return;
@@ -447,7 +452,8 @@ impl SftpView {
         let here = edited.seen.get();
         let compares = self.remote.features.ssh && clash.there.is_some();
         let mut decision = None;
-        egui::Modal::new(egui::Id::unique("sftp_edit_clash")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(500.0);
             let name = crate::mask::names(&edited.name);
             if clash.there.is_some() {
@@ -516,7 +522,7 @@ impl SftpView {
                         "No se toca nada: podrás decidirlo desde «En edición», abajo",
                     ))
                     .clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    || modal::pressed(ui, egui::Key::Escape)
                 {
                     decision = Some(Decision::Later);
                 }

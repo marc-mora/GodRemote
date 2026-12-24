@@ -11,7 +11,7 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::util::masked_field;
-use super::{App, TabKind};
+use super::{App, TabKind, modal};
 use crate::i18n::tr;
 use crate::launch::{Address, Notice, Origin, Request, Startup, Target};
 use crate::mask;
@@ -236,8 +236,13 @@ impl App {
         let Some(confirm) = &mut self.launch.asking else {
             return;
         };
+        let id = egui::Id::unique("launch_confirm");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let mut decision = None;
-        egui::Modal::new(egui::Id::unique("launch_confirm")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(480.0);
             let link = confirm.origin == Origin::Link;
             if link {
@@ -297,7 +302,7 @@ impl App {
                             }
                             if !link
                                 && field.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && modal::pressed(ui, egui::Key::Enter)
                                 && valid_user(user.trim())
                             {
                                 decision = Some(true);
@@ -360,7 +365,7 @@ impl App {
                     cancel.request_focus();
                     confirm.focused = true;
                 }
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decision = Some(false);
                 }
             });

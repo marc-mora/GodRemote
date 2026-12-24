@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use egui::RichText;
 
+use super::modal;
 use crate::agent::AgentListing;
 use crate::i18n::tr;
 use crate::keys::{self, CertInfo, KeyAlgorithm, KeyInfo};
@@ -411,6 +412,7 @@ impl KeysWindow {
         if let Some(path) = self.confirm_delete.clone() {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("confirm_delete_key")).show(ui.ctx(), |ui| {
+                modal::hold(ui);
                 ui.set_width(420.0);
                 ui.heading(tr("Eliminar clave"));
                 ui.label(trf!(

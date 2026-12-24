@@ -1896,10 +1896,12 @@ impl TerminalView {
             return;
         };
         let lines: Vec<&str> = text.lines().collect();
+        // (Con otra pregunta delante, las teclas son suyas.)
+        let ours = ui.memory(|m| m.top_modal_layer().is_none());
         let (accept_key, cancel_key) = ui.input_mut(|i| {
             (
-                i.consume_key(egui::Modifiers::NONE, Key::Enter),
-                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+                ours && i.consume_key(egui::Modifiers::NONE, Key::Enter),
+                ours && i.consume_key(egui::Modifiers::NONE, Key::Escape),
             )
         });
         let mut decision = if cancel_key {

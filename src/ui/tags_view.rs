@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{App, TreeAction, tree_look_view};
+use super::{App, TreeAction, modal, tree_look_view};
 use crate::damaged;
 use crate::i18n::tr;
 use crate::mask;
@@ -876,6 +876,7 @@ impl App {
         };
         let matching = tree_look_view::of_view(ctx, &editor.view()).map_or(0, |found| found.len());
         egui::Modal::new(egui::Id::unique("view_editor")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(440.0);
             ui.heading(title);
             ui.add_space(4.0);
@@ -933,14 +934,12 @@ impl App {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.separator();
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = modal::pressed(ui, egui::Key::Enter);
             ui.horizontal(|ui| {
                 if ui.button(tr("Guardar")).clicked() || enter {
                     save = true;
                 }
-                if ui.button(tr("Cancelar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     cancel = true;
                 }
             });
@@ -995,6 +994,7 @@ impl App {
         let mut delete = false;
         let mut close = false;
         egui::Modal::new(egui::Id::unique("confirm_delete_view")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             ui.heading(tr("Eliminar vista"));
             ui.label(trf!(
@@ -1009,9 +1009,7 @@ impl App {
                 {
                     delete = true;
                 }
-                if ui.button(tr("Cancelar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     close = true;
                 }
             });

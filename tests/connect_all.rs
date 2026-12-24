@@ -163,6 +163,8 @@ struct Window {
     texts: Vec<(String, Rect)>,
     /// Todos los avisos que han pasado por la barra de estado.
     notices: Vec<String>,
+    /// Se ha pulsado el aspa de la ventana.
+    closing: bool,
 }
 
 impl Window {
@@ -184,6 +186,7 @@ impl Window {
             modifiers: Modifiers::NONE,
             texts: vec![],
             notices: vec![],
+            closing: false,
         };
         window.until("la pregunta del baúl", |w| w.sees(vault));
         window.click(vault);
@@ -204,6 +207,10 @@ impl Window {
         };
         raw.events
             .insert(0, Event::ModifiersChanged(self.modifiers));
+        if std::mem::take(&mut self.closing) {
+            let root = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            root.events.push(egui::ViewportEvent::Close);
+        }
         self.app.raw_input_hook(&self.ctx, &mut raw);
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut output = self.ctx.run_ui(raw, |ui| {
@@ -388,6 +395,7 @@ fn connecting_to_every_host_of_a_folder() {
     tiles_and_typing_in_all(&home);
     more_than_fit_in_the_mosaic(&home);
     questions_come_one_by_one_and_can_be_stopped(&home);
+    a_password_is_only_for_the_question_in_sight(&home);
     a_question_inside_a_tab_that_is_not_in_sight(&home);
     a_view_in_english_with_the_vault_locked(&home);
     with_a_real_sshd(&home, dir.path());
@@ -604,6 +612,72 @@ fn questions_come_one_by_one_and_can_be_stopped(home: &Path) {
     assert!(!w.sees("⏹ Parar") && !w.sees("Conectando con todos"));
     assert_eq!(w.notices, ["Parado: conectado con 0 de 3 equipos."]);
     assert_eq!(accepted(&hosts), 3);
+}
+
+/// Un programa de fuera y un equipo piden su contraseña a la vez: sale una
+/// pregunta y, cuando se contesta, la otra. Ni el Intro ni el Escape de la que
+/// se ve contestan a las demás.
+fn a_password_is_only_for_the_question_in_sight(home: &Path) {
+    // (En Windows no hay dos: la del programa de fuera la hace él.)
+    if cfg!(windows) {
+        return;
+    }
+    let (line, screen) = (Host::start(Talk::Nothing), Host::start(Talk::VncPassword));
+    let mut outside = session("escritorio", Protocol::Rdp, common::free_port());
+    outside.rdp.embedded = false;
+    let sessions = vec![
+        line.session("tel-1", Protocol::Telnet),
+        outside,
+        screen.session("pantalla", Protocol::Vnc),
+    ];
+    profile(home, "es", vec![("Mezcla", sessions)]);
+    // (Con algo conectado, al salir se pregunta.)
+    let settings = home.join("settings.json");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let asks = text.replace(r#""confirmar_cierre":false"#, r#""confirmar_cierre":true"#);
+    assert_ne!(asks, text);
+    std::fs::write(&settings, asks).unwrap();
+    let mut w = Window::open("Ahora no");
+    let (first, second) = ("Escritorio remoto", "Contraseña VNC");
+
+    w.open_list("Mezcla", "Conectar con todos (3)…");
+    // (El que se abre en otro programa no viene marcado.)
+    w.until("la lista", |w| w.sees("2 de 3"));
+    w.click("Todos");
+    w.click("Conectar con 3");
+    w.until("la del programa de fuera", |w| w.sees(first));
+    w.until("los otros dos", |_| line.open() == 1 && screen.open() == 1);
+    w.wait(500);
+    assert!(w.sees(first) && !w.sees(second));
+    // Sin nada escrito, Intro no la contesta. Ni a la que espera.
+    w.key(Modifiers::NONE, Key::Enter);
+    w.type_text("cla");
+    // «¿Salir?» se acaba de pedir y sale encima; al irse, se sigue escribiendo.
+    w.closing = true;
+    w.until("la de salir", |w| w.sees("¿Salir de GodRemote?"));
+    w.wait(200);
+    w.key(Modifiers::NONE, Key::Escape);
+    w.wait(300);
+    assert!(!w.sees("¿Salir de GodRemote?") && w.sees(first));
+    w.type_text("ve");
+    let dots = |w: &Window| {
+        let hidden = |t: &&(String, Rect)| !t.0.is_empty() && t.0.chars().all(|c| c == '•');
+        let shown = w.texts.iter().find(hidden);
+        shown.map_or(0, |(text, _)| text.chars().count())
+    };
+    assert_eq!(dots(&w), 5, "{:?}", w.all_texts());
+    assert!(!w.sees(second) && screen.log().received.is_empty());
+
+    // Se cancela esa, y solo esa.
+    w.key(Modifiers::NONE, Key::Escape);
+    w.until("la siguiente", |w| w.sees(second) && !w.sees(first));
+    assert_eq!(dots(&w), 0);
+    assert_eq!((line.open(), screen.open()), (1, 1));
+    w.type_text("suya");
+    w.key(Modifiers::NONE, Key::Enter);
+    w.until("la contraseña", |_| screen.log().received.len() == 16);
+    w.wait(300);
+    assert!(!w.sees(first) && !w.sees(second));
 }
 
 /// Un FTP sin cifrar pregunta antes de mandar la contraseña, y solo se ve

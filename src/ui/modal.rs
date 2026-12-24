@@ -1,0 +1,142 @@
+//! Una pregunta cada vez, y cada tecla para una sola.
+//!
+//! Hay preguntas que salen solas: la contraseña de una conexión, el enlace que
+//! abre otro programa, un destino que ya existe a mitad de una copia… Si una
+//! saliera encima de otra en la que se está escribiendo una contraseña, se
+//! quedaría con lo que falta por escribir, y el Intro contestaría a las dos. Así
+//! que:
+//!
+//! - la que está en pantalla se queda, y la que sale sola espera a que no haya
+//!   ninguna ([`turn`]);
+//! - la que se acaba de pedir (salir, cerrar una pestaña) sale encima, y al irse
+//!   la de debajo sigue con lo que tenía escrito y con el teclado ([`hold`]);
+//! - Intro y Escape son solo para la de encima ([`pressed`]).
+//!
+//! Nadie espera a una pregunta que no esté en pantalla: dos no pueden esperarse
+//! la una a la otra. Por lo mismo, lo que se queda en pantalla trabajando y
+//! puede acabar preguntando (comparar dos carpetas) no llama a [`hold`]. Y cada
+//! ventana de la aplicación, la principal y las sueltas, lleva su cuenta, porque
+//! tiene su teclado.
+
+use std::time::Duration;
+
+use egui::{Context, Event, Id, Key, LayerId, Order, Ui};
+
+/// Cada cuánto se mira si se ha ido la de delante.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// La última pregunta que se ha pintado en una ventana, y en qué pasada.
+#[derive(Clone, Copy)]
+struct Shown {
+    layer: LayerId,
+    pass: u64,
+}
+
+fn layer(id: Id) -> LayerId {
+    LayerId::new(Order::Foreground, id)
+}
+
+/// Le toca salir a la pregunta `id`: ya estaba en pantalla, o no hay otra. Es
+/// para las que salen solas.
+pub(super) fn turn(ctx: &Context, id: Id) -> bool {
+    let mine = layer(id);
+    if ctx.memory(|m| m.areas().visible_last_frame(&mine)) {
+        return true;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    // (Una que sale a la vez que esta ya se ha apuntado en esta pasada.)
+    let other = last_shown(ctx).is_some_and(|last| last.layer != mine && last.pass + 1 >= pass);
+    if other {
+        ctx.request_repaint_after(LOOK_EVERY);
+    }
+    !other
+}
+
+/// Al empezar a pintar una pregunta: mientras siga en pantalla, las que salen
+/// solas esperan. Y el teclado es suyo: si se lo quita algo de detrás (un
+/// terminal que acaba de conectar) u otra que ha salido encima, le vuelve.
+pub(super) fn hold(ui: &Ui) {
+    let (ctx, mine) = (ui.ctx(), ui.layer_id());
+    let pass = ctx.cumulative_pass_nr();
+    let before = last_shown(ctx).filter(|last| last.pass == pass);
+    stay(ui);
+    if !on_top(ui) {
+        return;
+    }
+    let key = Id::unique("modal_keyboard").with(mine.id);
+    let place = |widget| ctx.read_response(widget).map(|r| r.layer_id);
+    let focused = ctx.memory(|m| m.focused());
+    match focused.and_then(place) {
+        Some(layer) if layer == mine => {
+            ctx.data_mut(|d| d.insert_temp(key, focused));
+        }
+        // (Un desplegable suyo, que va encima.)
+        Some(layer) if ctx.memory(|m| m.allows_interaction(layer)) => {}
+        // (Otra que sale ahora mismo: para egui aún no está encima.)
+        Some(layer) if before.is_some_and(|last| last.layer == layer) => {}
+        _ => {
+            let last = ctx.data(|d| d.get_temp::<Option<Id>>(key)).flatten();
+            if let Some(widget) = last.filter(|widget| place(*widget) == Some(mine)) {
+                ctx.memory_mut(|m| m.request_focus(widget));
+            }
+        }
+    }
+}
+
+/// Lo mismo que [`hold`], para la que reparte ella el teclado.
+pub(super) fn stay(ui: &Ui) {
+    let ctx = ui.ctx();
+    let shown = Shown {
+        layer: ui.layer_id(),
+        pass: ctx.cumulative_pass_nr(),
+    };
+    let key = shown_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, shown));
+    if covered(ui) {
+        ctx.request_repaint_after(LOOK_EVERY);
+    }
+}
+
+/// Se ha pulsado `key` y es para la pregunta que se está pintando. Ni la que
+/// está debajo de otra ni la que acaba de salir se enteran: quien la ha pulsado
+/// no la estaba viendo. Que una tecla se repita sola no es volver a pulsarla.
+pub(super) fn pressed(ui: &Ui, key: Key) -> bool {
+    on_top(ui)
+        && ui.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key
+                )
+            })
+        })
+}
+
+/// La pregunta que se está pintando es la de encima, y ya lo era cuando se pulsó
+/// lo que haya llegado en este fotograma.
+pub(super) fn on_top(ui: &Ui) -> bool {
+    ui.memory(|m| m.top_modal_layer()) == Some(ui.layer_id())
+}
+
+/// Hay otra encima de la pregunta que se está pintando.
+pub(super) fn covered(ui: &Ui) -> bool {
+    another(ui.ctx(), ui.layer_id().id)
+}
+
+/// La de encima es otra que la ventana `id`.
+pub(super) fn another(ctx: &Context, id: Id) -> bool {
+    ctx.memory(|m| m.top_modal_layer())
+        .is_some_and(|top| top != layer(id))
+}
+
+fn last_shown(ctx: &Context) -> Option<Shown> {
+    let key = shown_key(ctx);
+    ctx.data(|d| d.get_temp(key))
+}
+
+fn shown_key(ctx: &Context) -> Id {
+    Id::unique("modal_shown").with(ctx.viewport_id())
+}
+
+#[cfg(test)]
+mod tests;

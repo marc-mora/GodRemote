@@ -20,6 +20,7 @@ use crate::desktop::files::FileEvent;
 use crate::desktop::typing::{TypedText, TypingEvent};
 use crate::i18n::tr;
 use crate::trf;
+use crate::ui::modal;
 use crate::ui::util::percent;
 
 /// Lo más que se teclea de una vez, en caracteres: unos dos minutos.
@@ -410,6 +411,7 @@ impl DesktopView {
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("desktop_typing_confirm"));
         let modal = modal.show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(480.0);
             ui.heading(tr("Teclear el portapapeles"));
             let (chars, time) = (text.chars(), about(text.duration()));

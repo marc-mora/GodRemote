@@ -14,6 +14,7 @@ use egui::{
     remap_clamp, vec2,
 };
 
+use super::modal;
 use crate::highlight::{
     self, Clock, Compiled, Expression, Highlight, HlColor, Ips, Kind, MAX_RULES, Rule,
 };
@@ -502,6 +503,7 @@ impl HighlightPart {
         }
         let mut done = false;
         let modal = egui::Modal::new(Id::unique("reset_highlight_rules")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(380.0);
             ui.heading(tr("Volver a las reglas de fábrica"));
             ui.label(tr(

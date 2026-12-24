@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use egui::RichText;
 
 use super::backdrop_view::BackdropEditor;
+use super::modal;
 use crate::i18n::tr;
 use crate::theme::{self, Rgb, Settings, Theme, ThemeStore};
 use crate::ui::util::masked_field;
@@ -365,6 +366,7 @@ impl ThemesWindow {
         if let Some(name) = self.confirm_delete.clone() {
             let mut close = false;
             egui::Modal::new(egui::Id::unique("confirm_delete_theme")).show(ctx, |ui| {
+                modal::hold(ui);
                 ui.set_width(380.0);
                 ui.heading(tr("Eliminar tema"));
                 ui.label(trf!(

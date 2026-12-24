@@ -32,5 +32,6 @@ impl App {
             && self.startup_opened()
             && self.launch.idle()
             && self.prompts.is_empty()
+            && self.rdp_prompt.is_none()
     }
 }

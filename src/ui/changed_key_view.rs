@@ -10,7 +10,7 @@
 use egui::{Event, Key, PointerButton, RichText};
 use tokio::sync::oneshot;
 
-use super::App;
+use super::{App, modal};
 use crate::changed_key::Change;
 use crate::i18n::tr;
 use crate::mask;
@@ -87,13 +87,20 @@ impl Question {
         // En una ventana suelta pequeña lo de encima de los botones se
         // desplaza: ellos están siempre a la vista.
         let room = ctx.content_rect().size() - egui::vec2(40.0, 80.0);
-        let answer = egui::Modal::new(egui::Id::unique("changed_key"))
+        let id = egui::Id::unique("changed_key");
+        if !modal::turn(ctx, id) {
+            return None;
+        }
+        let answer = egui::Modal::new(id)
             .show(ctx, |ui| {
+                modal::stay(ui);
                 ui.set_width(WIDTH.min(room.x));
                 let now = ui.input(|i| i.time);
                 let here = ctx.viewport_id();
                 let first = self.shown.is_none_or(|(window, _)| window != here);
-                if first {
+                // (Debajo de otra no se está leyendo.)
+                let covered = modal::covered(ui);
+                if first || covered {
                     self.shown = Some((here, now));
                 }
                 let left = self.shown.map_or(0.0, |(_, since)| PAUSE - (now - since));
@@ -114,7 +121,7 @@ impl Question {
                 ui.horizontal(|ui| {
                     let cancel = ui.button(tr("Cancelar"));
                     // (Un clic en cualquier otra parte se lo quitaría.)
-                    if first || ui.memory(|m| m.focused().is_none()) {
+                    if first || !covered && ui.memory(|m| m.focused().is_none()) {
                         cancel.request_focus();
                     }
                     if cancel.clicked() || enter || escape {
@@ -253,12 +260,14 @@ fn titled(title: &str, kind: &str) -> String {
 
 /// Quita una tecla de lo que se ha pulsado, lleve los modificadores que lleve.
 fn take_key(ui: &egui::Ui, wanted: Key) -> bool {
-    ui.input_mut(|i| {
-        let before = i.events.len();
-        i.events
-            .retain(|e| !matches!(e, Event::Key { key, pressed: true, .. } if *key == wanted));
-        i.events.len() < before
-    })
+    let pressed = modal::pressed(ui, wanted);
+    if modal::on_top(ui) {
+        ui.input_mut(|i| {
+            i.events
+                .retain(|e| !matches!(e, Event::Key { key, pressed: true, .. } if *key == wanted));
+        });
+    }
+    pressed
 }
 
 impl App {

@@ -710,7 +710,7 @@ impl SftpView {
         }
         // (Con el foco en una de las etiquetas que se ofrecen, Intro es para
         // ella.)
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+        let enter = crate::ui::modal::pressed(ui, egui::Key::Enter)
             && (field.lost_focus() || ui.memory(|m| m.focused().is_none()));
         let hosts = self.hosts.as_deref().unwrap_or_default();
         completions_ui(ui, field.id, &mut picker.filter, || {

@@ -41,6 +41,7 @@ pub mod macros_view;
 pub mod main_window;
 mod menu_bar;
 mod menu_editor;
+mod modal;
 mod net_profile_view;
 mod notes_view;
 /// Campos numéricos con flechas para subir y bajar (en vez del
@@ -2246,6 +2247,7 @@ impl App {
         let mut save = false;
         let mut close = false;
         egui::Modal::new(egui::Id::unique("recorded_macro")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(420.0);
             ui.heading(tr("Guardar snippet"));
             ui.label(tr("Nombre de lo que acabas de grabar:"));
@@ -2263,7 +2265,7 @@ impl App {
                 )
                 .truncate(),
             );
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = modal::pressed(ui, egui::Key::Enter);
             let valid = !recorded.name.trim().is_empty();
             ui.horizontal(|ui| {
                 if ui
@@ -2273,9 +2275,7 @@ impl App {
                 {
                     save = true;
                 }
-                if ui.button(tr("Descartar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Descartar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     close = true;
                 }
             });
@@ -3683,6 +3683,7 @@ impl App {
         };
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("close_confirm")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             match (pending.ids.len(), pending.live.as_slice()) {
                 (1, [title]) => {
@@ -3726,7 +3727,7 @@ impl App {
                     cancel.request_focus();
                     pending.focused = true;
                 }
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decision = Some(false);
                 }
             });
@@ -3785,6 +3786,7 @@ impl App {
         };
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("quit_confirm")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             ui.heading(tr("¿Salir de GodRemote?"));
             let sessions = match sessions {
@@ -3822,7 +3824,7 @@ impl App {
                     cancel.request_focus();
                     *focused = true;
                 }
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decision = Some(false);
                 }
             });
@@ -4215,6 +4217,7 @@ impl App {
         let mut launch = false;
         let mut cancel = false;
         egui::Modal::new(egui::Id::unique("snippet_prompt")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(420.0);
             ui.heading(trf!(
                 "Lanzar «{name}»",
@@ -4241,14 +4244,12 @@ impl App {
                         ui.end_row();
                     }
                 });
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = modal::pressed(ui, egui::Key::Enter);
             ui.horizontal(|ui| {
                 if ui.button(tr("▶ Lanzar")).clicked() || enter {
                     launch = true;
                 }
-                if ui.button(tr("Cancelar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     cancel = true;
                 }
             });
@@ -4287,7 +4288,9 @@ impl App {
             || self.vault_dialog.is_some()
             || self.editors.asking()
             || self.launch.asking()
-            || !self.prompts.is_empty();
+            || !self.prompts.is_empty()
+            // (Cualquier otra: todas van en un diálogo modal.)
+            || ctx.memory(|m| m.top_modal_layer().is_some());
         let keymap = crate::keymap::current();
         if self.settings.app_shortcuts
             && !asking
@@ -4364,8 +4367,13 @@ impl App {
         let Some((home, count)) = self.uploads.asking_home(tab) else {
             return;
         };
+        let id = egui::Id::unique("godremote_term_drop_home");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let mut decision = None;
-        egui::Modal::new(egui::Id::unique("godremote_term_drop_home")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(440.0);
             ui.heading(tr("¿A qué carpeta se sube?"));
             ui.label(trf!(
@@ -4382,7 +4390,7 @@ impl App {
                     decision = Some(true);
                 }
                 let cancel = ui.button(tr("Cancelar"));
-                if cancel.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancel.clicked() || modal::pressed(ui, egui::Key::Escape) {
                     decision = Some(false);
                 }
             });
@@ -5030,14 +5038,19 @@ impl App {
         let Some(dialog) = &mut self.vault_dialog else {
             return;
         };
+        let id = egui::Id::unique("vault_dialog");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let path = crate::paths::vault_file();
         let mut close = false;
         let mut stop = false;
         let mut opened: Option<Vault> = None;
         let mut changed = false;
-        egui::Modal::new(egui::Id::unique("vault_dialog")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = modal::pressed(ui, egui::Key::Enter);
             match dialog {
                 VaultDialog::Unlock {
                     password,
@@ -5228,13 +5241,18 @@ impl App {
         let Some(prompt) = self.prompts.front_mut() else {
             return;
         };
+        let id = egui::Id::unique("ssh_prompt");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let mut done = false;
         let mut stop = false;
         let mut trusted = false;
-        egui::Modal::new(egui::Id::unique("ssh_prompt")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(460.0);
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let enter = modal::pressed(ui, egui::Key::Enter);
+            let escape = modal::pressed(ui, egui::Key::Escape);
             match prompt {
                 ActivePrompt::HostKey {
                     host,
@@ -5385,6 +5403,7 @@ impl App {
         let mut close = false;
         let mut delete = false;
         egui::Modal::new(egui::Id::unique("confirm_delete")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             ui.heading(tr("Eliminar"));
             if is_folder {
@@ -5408,9 +5427,7 @@ impl App {
                 {
                     delete = true;
                 }
-                if ui.button(tr("Cancelar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     close = true;
                 }
             });
@@ -5438,10 +5455,15 @@ impl App {
         let Some(prompt) = &mut self.rdp_prompt else {
             return;
         };
+        let id = egui::Id::unique("rdp_prompt");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         let mut close = false;
         let mut launch = false;
         let mut stop = false;
-        egui::Modal::new(egui::Id::unique("rdp_prompt")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(400.0);
             ui.heading(tr("Escritorio remoto"));
             ui.label(trf!(
@@ -5467,7 +5489,7 @@ impl App {
                 "Cliente: {client}",
                 client = crate::rdp::client_description()
             ));
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = modal::pressed(ui, egui::Key::Enter);
             let valid = !prompt.password.is_empty();
             ui.horizontal(|ui| {
                 if ui
@@ -5477,9 +5499,7 @@ impl App {
                 {
                     launch = true;
                 }
-                if ui.button(tr("Cancelar")).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, egui::Key::Escape) {
                     close = true;
                 }
             });

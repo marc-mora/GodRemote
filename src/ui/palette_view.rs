@@ -3,6 +3,7 @@
 
 use uuid::Uuid;
 
+use super::modal;
 use super::tags_view::without_palette_suffix;
 use crate::i18n::tr;
 use crate::mask;
@@ -149,12 +150,16 @@ impl Palette {
         }
 
         // Las flechas mueven la selección; Intro la lanza.
+        // (Con una pregunta encima, las teclas son suyas.)
+        let id = egui::Id::unique("command_palette");
+        let ours = !modal::another(ctx, id);
         let (down, up, enter, escape) = ctx.input_mut(|i| {
+            let mut take = |key| ours && i.consume_key(egui::Modifiers::NONE, key);
             (
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                take(egui::Key::ArrowDown),
+                take(egui::Key::ArrowUp),
+                take(egui::Key::Enter),
+                take(egui::Key::Escape),
             )
         });
         if down && self.selected + 1 < matches.len() {
@@ -170,7 +175,8 @@ impl Palette {
         }
         let mut chosen = enter.then(|| matches.get(self.selected).copied()).flatten();
 
-        let modal = egui::Modal::new(egui::Id::unique("command_palette")).show(ctx, |ui| {
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(620.0);
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.query)

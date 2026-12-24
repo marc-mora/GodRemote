@@ -16,7 +16,7 @@ use egui::{Color32, FontId, Key, Modifiers, RichText};
 
 use super::sftp_view::FileRef;
 use super::text_highlight::{Carry, Span, Token};
-use super::{App, TabKind, chrome, root_files};
+use super::{App, TabKind, chrome, modal, root_files};
 use crate::i18n::tr;
 use crate::mask;
 use crate::model::Session;
@@ -1513,7 +1513,9 @@ impl TextEditorView {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
-        if let Saving::Conflict { remote, focused } = &mut self.saving {
+        if let Saving::Conflict { remote, focused } = &mut self.saving
+            && modal::turn(ctx, egui::Id::unique(("remote_editor_conflict", self.uid)))
+        {
             let mut choice = None;
             let loaded = self.stamp;
             let describe = |stamp: &Stamp| match stamp.mtime {
@@ -1527,6 +1529,7 @@ impl TextEditorView {
             egui::Modal::new(egui::Id::unique(("remote_editor_conflict", self.uid))).show(
                 ctx,
                 |ui| {
+                    modal::hold(ui);
                     ui.set_width(460.0);
                     ui.heading(tr("El fichero ha cambiado en el servidor"));
                     ui.label(mask::names(&self.path));
@@ -1573,7 +1576,7 @@ impl TextEditorView {
                             cancel.request_focus();
                             *focused = true;
                         }
-                        if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        if cancel.clicked() || modal::pressed(ui, Key::Escape) {
                             choice = Some(ConflictChoice::Cancel);
                         }
                     });
@@ -1588,6 +1591,7 @@ impl TextEditorView {
             egui::Modal::new(egui::Id::unique(("remote_editor_reload", self.uid))).show(
                 ctx,
                 |ui| {
+                    modal::hold(ui);
                     ui.set_width(400.0);
                     ui.heading(trf!(
                         "¿Recargar «{name}»?",
@@ -1602,9 +1606,7 @@ impl TextEditorView {
                         if ui.button(tr("Recargar")).clicked() {
                             decision = Some(true);
                         }
-                        if ui.button(tr("Cancelar")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Escape))
-                        {
+                        if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, Key::Escape) {
                             decision = Some(false);
                         }
                     });
@@ -1890,6 +1892,7 @@ impl App {
         };
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("remote_editor_path")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(480.0);
             ui.heading(tr("Editar un fichero remoto"));
             ui.weak(&prompt.target);
@@ -1906,21 +1909,22 @@ impl App {
                 "Ruta completa del fichero, o relativa a la carpeta personal (~/…).",
             ));
             ui.add_space(8.0);
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter = field.lost_focus() && modal::pressed(ui, Key::Enter);
             let (open, cancel) = ui
                 .horizontal(|ui| (ui.button(tr("Abrir")), ui.button(tr("Cancelar"))))
                 .inner;
             if open.clicked() || enter {
                 decision = Some(true);
             }
-            if cancel.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if cancel.clicked() || modal::pressed(ui, Key::Escape) {
                 decision = Some(false);
             }
             // El teclado, al campo: la pestaña de la que se viene (un
             // terminal, al cerrarse la paleta) puede quitárselo al pintarse.
-            // Se le devuelve mientras no lo tenga algo de esta ventana.
+            // Se le devuelve mientras no lo tenga algo de esta ventana (ni de
+            // otra que haya salido encima).
             let focused = ui.memory(|m| m.focused());
-            if ![field.id, open.id, cancel.id].map(Some).contains(&focused) {
+            if !modal::covered(ui) && ![field.id, open.id, cancel.id].map(Some).contains(&focused) {
                 field.request_focus();
                 ui.ctx().request_repaint();
             }
@@ -1946,6 +1950,7 @@ impl App {
         // (Lo que entretanto se haya guardado ya no cuenta.)
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("remote_editor_unsaved")).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(440.0);
             match closing.unsaved.as_slice() {
                 [(_, title)] => {
@@ -1993,7 +1998,7 @@ impl App {
                 {
                     decision = Some(Some(false));
                 }
-                if ui.button(tr("Cancelar")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if ui.button(tr("Cancelar")).clicked() || modal::pressed(ui, Key::Escape) {
                     decision = Some(None);
                 }
             });

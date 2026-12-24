@@ -290,6 +290,8 @@ pub(super) fn tab_button(ui: &mut Ui, host: Option<Uuid>) -> bool {
     let on_notes = ctx
         .read_response(popup)
         .is_some_and(|r| r.contains_pointer());
+    // (Con una pregunta delante, Escape es para ella.)
+    let asking = ctx.memory(|m| m.top_modal_layer().is_some());
     let seen = ctx.input(|i| Seen {
         now: i.time,
         on_icon,
@@ -297,7 +299,7 @@ pub(super) fn tab_button(ui: &mut Ui, host: Option<Uuid>) -> bool {
         clicked,
         pressed: i.pointer.any_pressed(),
         held: i.pointer.any_down(),
-        escape: i.key_pressed(Key::Escape),
+        escape: !asking && i.key_pressed(Key::Escape),
     });
     // (Si no se pintó la vez anterior, se había cambiado de pestaña: lo que
     // se quedara abierto ya no lo está.)

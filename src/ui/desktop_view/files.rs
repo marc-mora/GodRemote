@@ -14,6 +14,7 @@ use crate::desktop::files::{FileEvent, FileOrder, Progress, RemoteFiles};
 use crate::i18n::tr;
 use crate::mask;
 use crate::trf;
+use crate::ui::modal;
 use crate::ui::util::format_size;
 
 /// Lo que se enseña un aviso en la cabecera (en segundos).
@@ -324,10 +325,15 @@ impl DesktopView {
             }
             return;
         };
+        let id = egui::Id::unique("rdp_files_confirm");
+        if !modal::turn(ctx, id) {
+            return;
+        }
         self.files.asking = true;
         // `Some(None)`: cancelar; `Some(Some(sobrescribir))`: guardar.
         let mut answer: Option<Option<bool>> = None;
-        egui::Modal::new(egui::Id::unique("rdp_files_confirm")).show(ctx, |ui| {
+        egui::Modal::new(id).show(ctx, |ui| {
+            modal::hold(ui);
             ui.set_width(460.0);
             ui.heading(tr("Algunos ficheros ya existen"));
             let shown: Vec<_> = confirm
@@ -375,7 +381,7 @@ impl DesktopView {
                     answer = Some(None);
                 }
             });
-            if answer.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if answer.is_none() && modal::pressed(ui, egui::Key::Escape) {
                 answer = Some(None);
             }
         });
