@@ -101,11 +101,7 @@ impl TermTools {
     pub(super) fn new(settings: &crate::theme::Settings, tree: &Tree) -> Self {
         let mut history =
             crate::damaged::open(&crate::cmd_history::history_file(), HistoryStore::read);
-        // El historial de los equipos que ya no existen se olvida (salvo
-        // que el árbol haya llegado vacío: quizá no se pudo leer).
-        if !tree.nodes.is_empty() {
-            history.retain_hosts(|key| host_exists(key, tree));
-        }
+        forget_gone_hosts(&mut history, tree, &crate::paths::sessions_file());
         Self {
             history,
             history_saved: Instant::now(),
@@ -159,6 +155,15 @@ fn history_key(session: Option<&Session>, tree: &Tree) -> Option<String> {
 /// El equipo de esa clave sigue existiendo.
 fn host_exists(key: &str, tree: &Tree) -> bool {
     key == LOCAL_KEY || uuid::Uuid::parse_str(key).is_ok_and(|id| tree.session(id).is_some())
+}
+
+/// Olvida el historial de los equipos que ya no existen. No si el árbol llega
+/// vacío ni si pueden volver: los de un `sessions.json` que no se pudo leer, o
+/// que se apartó, no se han borrado.
+fn forget_gone_hosts(history: &mut HistoryStore, tree: &Tree, sessions: &Path) {
+    if !tree.nodes.is_empty() && !crate::damaged::may_come_back(sessions) {
+        history.retain_hosts(|key| host_exists(key, tree));
+    }
 }
 
 /// Las grabaciones (`.cast`) más recientes de una carpeta, de la más nueva
@@ -918,6 +923,35 @@ mod tests {
         // Un terminal local no tiene equipo.
         assert!(trigger_applies(&Scope::All, None, &tree));
         assert!(!trigger_applies(&Scope::Folder(acme), None, &tree));
+    }
+
+    /// El historial de un equipo borrado se olvida, pero no el de los que
+    /// estaban en un fichero que se apartó: se puede recuperar.
+    #[test]
+    fn the_history_of_a_damaged_tree_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions.json");
+        let gone = uuid::Uuid::new_v4().to_string();
+        let forgets = |tree: &Tree| {
+            let mut history = HistoryStore::default();
+            history.record(&gone, "bd", "systemctl status", 1, 500);
+            forget_gone_hosts(&mut history, tree, &sessions);
+            history.entries(&gone).is_empty()
+        };
+        std::fs::write(&sessions, "{ a medias").unwrap();
+        let mut tree = crate::damaged::open(&sessions, Tree::load);
+        assert!(!forgets(&tree));
+        // Se guarda otro equipo, y el fichero dañado se aparta.
+        tree.upsert_session(None, Session::default());
+        assert!(!forgets(&tree));
+        tree.save(&sessions).unwrap();
+        assert!(!forgets(&tree));
+        // Sin copias, lo que falta es que se ha borrado.
+        for copy in crate::damaged::copies(dir.path()) {
+            std::fs::remove_file(dir.path().join(copy)).unwrap();
+        }
+        assert!(forgets(&tree));
+        assert!(!forgets(&Tree::default()));
     }
 
     #[test]

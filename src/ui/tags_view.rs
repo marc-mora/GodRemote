@@ -6,6 +6,7 @@
 //! La lógica está en [`crate::tags`], [`crate::views`] y [`crate::recents`].
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -465,6 +466,9 @@ pub(super) struct Organizer {
     views: ViewStore,
     /// Recientes y secciones plegadas: estado de este equipo.
     local: Recents,
+    /// Hay recientes que faltan del árbol y pueden volver: ya no se olvidan
+    /// hasta la próxima vez que se abra.
+    keep_gone: bool,
     editor: Option<ViewEditor>,
     confirm_delete: Option<Uuid>,
     /// Se están reabriendo las pestañas de la última vez: no cuenta como
@@ -478,10 +482,29 @@ impl Organizer {
         Self {
             views: damaged::open(&ViewStore::file(&dir), ViewStore::load),
             local: Recents::load(&Recents::file(&dir)),
+            keep_gone: false,
             editor: None,
             confirm_delete: None,
             restoring: false,
         }
+    }
+
+    /// Olvida los recientes que ya no están en el árbol (borrados aquí o en
+    /// otro equipo). Devuelve si había alguno. No los toca con el árbol vacío
+    /// ni si pueden volver: los de un `sessions.json` que no se pudo leer, o
+    /// que se apartó, no se han borrado.
+    fn forget_gone(&mut self, tree: &Tree, sessions: &Path) -> bool {
+        let gone = |id: Uuid| tree.session(id).is_none();
+        let mut hosts = self.local.entries.iter().filter_map(|entry| match entry {
+            Recent::Host(id) => Some(*id),
+            Recent::Quick(_) => None,
+        });
+        if tree.nodes.is_empty() || self.keep_gone || !hosts.any(gone) {
+            return false;
+        }
+        // (Solo se mira la carpeta si falta alguno: esto va en cada fotograma.)
+        self.keep_gone = damaged::may_come_back(sessions);
+        !self.keep_gone && self.local.prune(|id| !gone(id))
     }
 
     /// Con el modo presentación, apunta los nombres que solo están aquí: los
@@ -620,12 +643,8 @@ pub(super) fn sections(
         }
     }
 
-    // Los que ya no están en el árbol (borrados aquí o en otro equipo) se
-    // olvidan. Con el árbol vacío no se toca nada: puede no haberse leído.
-    if !tree.nodes.is_empty() {
-        changed |= organizer.local.prune(|id| tree.session(id).is_some());
-    }
-    // (Sin el árbol leído, sus equipos no se enseñan: solo lo que queda.)
+    changed |= organizer.forget_gone(tree, &crate::paths::sessions_file());
+    // (Los que faltan del árbol y pueden volver no se enseñan.)
     let shown: Vec<&Recent> = organizer
         .local
         .entries
@@ -1151,6 +1170,45 @@ mod tests {
         );
     }
 
+    /// Los recientes de un equipo borrado se olvidan, pero no los de un
+    /// fichero que se apartó: se puede recuperar.
+    #[test]
+    fn the_recents_of_a_damaged_tree_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions.json");
+        let open = || Organizer {
+            views: ViewStore::default(),
+            local: Recents {
+                entries: vec![Recent::Host(Uuid::new_v4())],
+                ..Default::default()
+            },
+            keep_gone: false,
+            editor: None,
+            confirm_delete: None,
+            restoring: false,
+        };
+        std::fs::write(&sessions, "{ a medias").unwrap();
+        let mut tree = damaged::open(&sessions, Tree::load);
+        let mut organizer = open();
+        assert!(!organizer.forget_gone(&tree, &sessions));
+        // Se guarda otro equipo, y el fichero dañado se aparta.
+        tree.upsert_session(None, Session::default());
+        tree.save(&sessions).unwrap();
+        for organizer in [&mut organizer, &mut open()] {
+            assert!(!organizer.forget_gone(&tree, &sessions));
+            assert_eq!(organizer.local.entries.len(), 1);
+        }
+        // Sin copias, lo que falta es que se ha borrado.
+        for copy in damaged::copies(dir.path()) {
+            std::fs::remove_file(dir.path().join(copy)).unwrap();
+        }
+        let mut organizer = open();
+        assert!(!organizer.forget_gone(&Tree::default(), &sessions));
+        assert!(organizer.forget_gone(&tree, &sessions));
+        assert!(organizer.local.entries.is_empty());
+        assert!(!organizer.forget_gone(&tree, &sessions));
+    }
+
     /// Una vista guardada enseña también lo que solo está en las notas, y
     /// dice cuál es.
     #[test]
@@ -1166,6 +1224,7 @@ mod tests {
             let organizer = Organizer {
                 views: ViewStore { views: vec![view] },
                 local,
+                keep_gone: false,
                 editor: None,
                 confirm_delete: None,
                 restoring: false,
@@ -1204,6 +1263,7 @@ mod tests {
                     views: vec![old.clone(), new],
                 },
                 local: Recents::default(),
+                keep_gone: false,
                 editor: None,
                 confirm_delete: None,
                 restoring: false,

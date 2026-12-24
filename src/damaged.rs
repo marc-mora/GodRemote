@@ -218,6 +218,15 @@ pub fn copies(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// `true` si lo que falta de `path` puede volver: no se ha podido leer, o hay
+/// una copia suya apartada que el usuario aún puede recuperar. Lo que se guarda
+/// en otros ficheros de lo que falta no se da por sobrante.
+pub fn may_come_back(path: &Path) -> bool {
+    let name = Some(name_of(path));
+    let copies = path.parent().map(copies).unwrap_or_default();
+    is_unread(path) || copies.iter().any(|copy| original_of(copy) == name)
+}
+
 /// Lo que hay que decirle al usuario de los ficheros de la carpeta `dir`. Cada
 /// cosa se dice una vez.
 pub fn take_news(dir: &Path) -> Vec<String> {
