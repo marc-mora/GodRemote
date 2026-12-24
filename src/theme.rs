@@ -1057,6 +1057,14 @@ fn file_stem(name: &str) -> String {
     if stem.is_empty() { "tema".into() } else { stem }
 }
 
+/// `true` si dos temas van al mismo fichero: sus nombres solo se distinguen en
+/// signos o espacios y, en Windows y macOS, tampoco cuentan las mayúsculas.
+fn same_file(one: &str, other: &str) -> bool {
+    let (one, other) = (file_stem(one), file_stem(other));
+    one == other
+        || cfg!(any(windows, target_os = "macos")) && one.to_lowercase() == other.to_lowercase()
+}
+
 /// Temas disponibles: los integrados más los del usuario (en disco).
 pub struct ThemeStore {
     dir: PathBuf,
@@ -1185,7 +1193,7 @@ impl ThemeStore {
         }
         let path = self.path_for(&theme.name);
         let mut written = Ok(());
-        if path.exists() && !self.user.iter().any(|t| self.path_for(&t.name) == path) {
+        if path.exists() && !self.user.iter().any(|t| same_file(&t.name, &theme.name)) {
             // Hay un fichero que no se pudo cargar: no se pisa.
             written = crate::damaged::set_aside(&path);
         }
@@ -1198,23 +1206,31 @@ impl ThemeStore {
                 )
             })?;
         if let Some(previous) = previous_name {
-            if renaming {
-                let _ = std::fs::remove_file(self.path_for(previous));
-            }
             self.user.retain(|t| t.name != previous);
         }
         self.user.retain(|t| t.name != theme.name);
         self.user.push(theme);
         self.user.sort_by_key(|t| t.name.to_lowercase());
+        if let Some(previous) = previous_name.filter(|_| renaming) {
+            self.discard_file(previous);
+        }
         Ok(())
+    }
+
+    /// Borra el fichero de un tema que ya no está en la lista, salvo que ahora
+    /// sea el de otro que sí está (véase [`same_file`]).
+    fn discard_file(&self, name: &str) {
+        if !self.user.iter().any(|t| same_file(&t.name, name)) {
+            let _ = std::fs::remove_file(self.path_for(name));
+        }
     }
 
     pub fn delete_user(&mut self, name: &str) -> Result<()> {
         if self.is_builtin(name) {
             bail!("{}", tr("Los temas integrados no se pueden eliminar"));
         }
-        let _ = std::fs::remove_file(self.path_for(name));
         self.user.retain(|t| t.name != name);
+        self.discard_file(name);
         Ok(())
     }
 
@@ -1842,6 +1858,43 @@ mod tests {
         // El que ya es suyo se guarda encima, como siempre.
         reloaded.save_user(theme, Some("roto")).unwrap();
         assert_eq!(std::fs::read_dir(&themes_dir).unwrap().count(), 2);
+    }
+
+    /// Dos nombres que solo se distinguen en signos (o en mayúsculas, en
+    /// Windows y macOS) son el mismo fichero: cambiar uno por otro no lo borra.
+    #[test]
+    fn a_theme_renamed_into_its_own_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| Theme {
+            name: name.into(),
+            ..Theme::base()
+        };
+        let on_disk = || {
+            let store = ThemeStore::load(dir.path());
+            assert!(store.load_errors.is_empty(), "{:?}", store.load_errors);
+            assert!(crate::damaged::copies(dir.path()).is_empty());
+            store.user.into_iter().map(|t| t.name).collect::<Vec<_>>()
+        };
+        let mut store = ThemeStore::load(dir.path());
+        store.save_user(named("Mi tema"), None).unwrap();
+        // En la ventana de temas…
+        let mut now = "Mi tema";
+        for next in ["Mi.tema", "mi.Tema", "MI TEMA", "Otro"] {
+            store.save_user(named(next), Some(now)).unwrap();
+            assert_eq!(on_disk(), [next]);
+            now = next;
+        }
+        // …y como llega de otro equipo: primero el nuevo y luego se quita el
+        // que ya no está.
+        for next in ["Mi tema", "Mi·tema", "mi_Tema"] {
+            store.save_user(named(next), None).unwrap();
+            store.delete_user(now).unwrap();
+            assert_eq!(on_disk(), [next]);
+            now = next;
+        }
+        store.delete_user(now).unwrap();
+        assert!(on_disk().is_empty());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
