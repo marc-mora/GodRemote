@@ -91,8 +91,8 @@ pub(super) const T: super::Table = &[
         "If you replace it, the received certificate is remembered instead of the previous one.",
     ),
     (
-        "Al sustituirla, solo cambia la clave de este equipo en known_hosts, el fichero que también usa el ssh del sistema. Antes se guarda una copia al lado, en known_hosts.old.",
-        "If you replace it, only this host's key changes in known_hosts, the file that the system's ssh also uses. A copy is saved next to it first, as known_hosts.old.",
+        "Al sustituirla dejan de valer todas las claves que hubiera de este equipo en known_hosts, el fichero que también usa el ssh del sistema. Lo demás no se toca, y antes se guarda una copia al lado, en known_hosts.old.",
+        "If you replace it, every key saved for this host in known_hosts, the file that the system's ssh also uses, stops being valid. Nothing else is touched, and a copy is saved next to it first, as known_hosts.old.",
     ),
     ("Sustituir y conectar", "Replace and connect"),
     // --- src/ui/mod.rs ---

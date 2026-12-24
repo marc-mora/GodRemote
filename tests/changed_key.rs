@@ -329,7 +329,7 @@ fn cancelling_leaves_everything_as_it_was() {
 }
 
 #[test]
-fn replacing_changes_that_line_and_connects() {
+fn replacing_changes_its_lines_and_connects() {
     let Some(rig) = Rig::new() else { return };
     let host = rig.host(&["nueva"]);
     let before = crowded(&rig, &host, &rig.key("vieja"));
@@ -337,8 +337,13 @@ fn replacing_changes_that_line_and_connects() {
     let web = rig.endpoint("web1", &host);
     let (prompter, seen) = person(|_| true);
     rig.connect(&web, &prompter.attended()).unwrap();
-    // Ha cambiado la clave de esa línea y ni un byte más.
-    let expected = before.replacen(&rig.key("vieja"), &rig.key("nueva"), 1);
+    // Ha cambiado la clave de su línea, se ha quitado la otra que tenía y ni
+    // un byte más.
+    let another = format!("{} {}\n", host.name(), rig.key("otra-ecdsa"));
+    assert!(before.contains(&another));
+    let expected = before
+        .replacen(&rig.key("vieja"), &rig.key("nueva"), 1)
+        .replacen(&another, "", 1);
     assert_eq!(rig.text(), expected);
     assert_eq!(rig.copy(), Some(before));
     rig.system_ssh_enters(&host, "127.0.0.1");
@@ -611,6 +616,24 @@ fn a_key_of_another_type_is_not_a_way_around() {
         format!("{} {}\n", host.name(), rig.key("nueva"))
     );
     rig.system_ssh_enters(&host, "127.0.0.1");
+}
+
+/// Un equipo del que se conocían dos claves cambia de las dos. Quien se
+/// hubiera hecho con la que no se ha enseñado no puede ocupar su lugar.
+#[test]
+fn none_of_the_old_keys_is_good_any_more() {
+    let Some(rig) = Rig::new() else { return };
+    let host = rig.host(&["nueva"]);
+    let line = |key: &str| format!("{} {}\n", host.name(), rig.key(key));
+    rig.write(&(line("vieja") + &line("vieja-ecdsa")));
+    let web = rig.endpoint("web1", &host);
+    let (prompter, seen) = person(|_| true);
+    rig.connect(&web, &prompter.attended()).unwrap();
+    assert_eq!(seen.changes().len(), 1);
+    assert_eq!(rig.text(), line("nueva"));
+    host.becomes(rig.sshd(&["vieja-ecdsa"]));
+    let error = rig.connect(&web, &prompter).unwrap_err();
+    assert!(is_changed_key(&error), "{error:#}");
 }
 
 #[test]

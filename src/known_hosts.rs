@@ -320,49 +320,55 @@ struct Stale {
     others: Vec<u8>,
     /// Cómo lo llamaba la línea (`None` si solo lo incluía un comodín).
     name: Option<Vec<u8>>,
+    /// Es del mismo tipo que la nueva.
+    same_kind: bool,
 }
 
 /// El fichero con `key` (`kind blob` por escrito) en el lugar de la clave
-/// guardada de ese servidor. Solo cuentan las líneas suyas, sin marca y del
-/// mismo tipo; si no hay ninguna, las de otros tipos, que son entonces las
-/// guardadas.
+/// guardada de ese servidor. Solo cuentan las líneas suyas y sin marca, y
+/// dejan de valer todas, también las de otros tipos (es lo que hace
+/// `ssh-keygen -R`): quien se quedara con una de las claves de antes podría
+/// seguir haciéndose pasar por él.
 ///
-/// - Una línea que solo es suya cambia de clave y nada más.
+/// - Una línea que solo es suya cambia de clave y nada más. Si hay varias, la
+///   del mismo tipo que la nueva; las demás se quitan.
 /// - Una con más nombres (`web1,10.0.0.5 ssh-ed25519 …`) se queda con los
-///   demás y con su clave, porque de ellos nadie ha comprobado nada, y detrás
-///   va una nueva con el suyo.
+///   demás y con su clave, porque de ellos nadie ha comprobado nada. Si no hay
+///   ninguna que solo sea suya, detrás va una nueva con su nombre.
 /// - En una con comodines que también lo incluyen se le excluye (`!web1`):
 ///   si no, la clave de antes seguiría valiendo para él.
 fn replaced(content: &[u8], host: &str, key: &PublicKey, kind: &str, blob: &str) -> Vec<u8> {
-    let found: Vec<(usize, Entry, PublicKey)> = lines(content)
-        .enumerate()
-        .filter_map(|(n, line)| {
-            let (entry, saved) = entry_for(&content[line], host)?;
-            (entry.mark == Mark::None).then_some((n, entry, saved))
-        })
-        .collect();
-    let is_new = |saved: &PublicKey| saved.key_data() == key.key_data();
-    let is_same_kind = |saved: &PublicKey| same_kind(&saved.algorithm(), &key.algorithm());
-    let any_same_kind = found.iter().any(|(.., saved)| is_same_kind(saved));
-    let mut written = found.iter().any(|(.., saved)| is_new(saved));
-
     let all: Vec<Range<usize>> = lines(content).collect();
-    let stale: Vec<Stale> = found
-        .into_iter()
-        .filter(|(.., saved)| !is_new(saved) && (is_same_kind(saved) || !any_same_kind))
-        .map(|(line, entry, _)| {
-            let names = &content[all[line].clone()][entry.names.clone()];
-            let (others, name) = without(names, host);
-            Stale {
-                line,
-                entry,
-                others,
-                name,
-            }
-        })
-        .collect();
-    // Con una línea que era solo suya no hace falta añadir ninguna.
-    let place = stale.iter().find(|s| s.others.is_empty()).map(|s| s.line);
+    let mut stale: Vec<Stale> = vec![];
+    let mut written = false;
+    for (line, range) in all.iter().enumerate() {
+        let Some((entry, saved)) = entry_for(&content[range.clone()], host) else {
+            continue;
+        };
+        if entry.mark != Mark::None {
+            continue;
+        }
+        if saved.key_data() == key.key_data() {
+            written = true;
+            continue;
+        }
+        let names = &content[range.clone()][entry.names.clone()];
+        let (others, name) = without(names, host);
+        stale.push(Stale {
+            line,
+            entry,
+            others,
+            name,
+            same_kind: same_kind(&saved.algorithm(), &key.algorithm()),
+        });
+    }
+    // Dónde va la nueva, si no estaba ya: mejor en una línea que era solo suya,
+    // que así no hay que añadir ninguna.
+    let place = stale
+        .iter()
+        .min_by_key(|s| (!s.others.is_empty(), !s.same_kind))
+        .filter(|_| !written)
+        .map(|s| s.line);
 
     let mut out = Vec::with_capacity(content.len() + 128);
     for (n, range) in all.into_iter().enumerate() {
@@ -373,7 +379,7 @@ fn replaced(content: &[u8], host: &str, key: &PublicKey, kind: &str, blob: &str)
         };
         let entry = &stale.entry;
         if stale.others.is_empty() {
-            if !std::mem::replace(&mut written, true) {
+            if place == Some(n) {
                 out.extend_from_slice(&line[..entry.kind.start]);
                 out.extend_from_slice(kind.as_bytes());
                 out.extend_from_slice(&line[entry.kind.end..entry.blob.start]);
@@ -385,7 +391,7 @@ fn replaced(content: &[u8], host: &str, key: &PublicKey, kind: &str, blob: &str)
         out.extend_from_slice(&line[..entry.names.start]);
         out.extend_from_slice(&stale.others);
         out.extend_from_slice(&line[entry.names.end..]);
-        if place.is_some() || std::mem::replace(&mut written, true) {
+        if place != Some(n) {
             continue;
         }
         let end: &[u8] = if line.ends_with(b"\r\n") {

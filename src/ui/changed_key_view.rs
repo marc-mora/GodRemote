@@ -234,9 +234,9 @@ impl Question {
             tr("Al sustituirla, se recuerda el certificado recibido en vez del anterior.")
         } else {
             tr(
-                "Al sustituirla, solo cambia la clave de este equipo en known_hosts, el fichero \
-                 que también usa el ssh del sistema. Antes se guarda una copia al lado, en \
-                 known_hosts.old.",
+                "Al sustituirla dejan de valer todas las claves que hubiera de este equipo en \
+                 known_hosts, el fichero que también usa el ssh del sistema. Lo demás no se toca, \
+                 y antes se guarda una copia al lado, en known_hosts.old.",
             )
         });
     }

@@ -141,25 +141,9 @@ impl SftpView {
         // Una carpeta por fichero: conserva su nombre (y su extensión) sin
         // chocar con otros que se llamen igual.
         let dir = crate::paths::edit_dir().join(uuid::Uuid::new_v4().to_string());
-        // El nombre viene del servidor: no debe poder salirse de la carpeta.
-        let safe: String = name
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let safe = if safe.trim_matches('.').is_empty() {
-            "fichero".to_string()
-        } else {
-            safe
-        };
         self.edited.push(Edited {
             name: name.to_string(),
-            local: dir.join(safe),
+            local: dir.join(crate::paths::local_name(name)),
             remote,
             seen: Cell::default(),
             root: self.remote.sudo == Sudo::On,

@@ -168,7 +168,7 @@ fn a_missing_file_knows_nobody_but_an_unreadable_one_is_an_error() {
 }
 
 #[test]
-fn only_the_key_of_that_server_and_that_type_changes() {
+fn only_what_that_server_had_changes() {
     let content = format!(
         "# mis equipos\n\
          db1 {OLD}\n\
@@ -183,13 +183,16 @@ fn only_the_key_of_that_server_and_that_type_changes() {
          web10 {OLD}",
         hashed("db2"),
     );
-    // Ni un byte más que la clave: ni el comentario, ni los espacios, ni las
-    // demás líneas (que la última no tenga salto incluido).
-    let expected = content.replacen(
-        &format!("\t web1 \t{OLD}  puesta"),
-        &format!("\t web1 \t{NEW}  puesta"),
-        1,
-    );
+    // Se quita la otra que tenía y, en la suya, ni un byte más que la clave:
+    // ni el comentario, ni los espacios, ni las líneas de los demás (que la
+    // última no tenga salto incluido).
+    let expected = content
+        .replacen(
+            &format!("\t web1 \t{OLD}  puesta"),
+            &format!("\t web1 \t{NEW}  puesta"),
+            1,
+        )
+        .replacen(&format!("web1 {OLD_RSA} la otra\n"), "", 1);
     assert_ne!(expected, content);
     assert_eq!(after(&content, "web1", 22), expected);
     // El de otro puerto es otro servidor.
@@ -262,9 +265,8 @@ fn the_other_names_of_a_shared_line_keep_their_key() {
 fn several_lines_of_the_same_server_end_up_in_one() {
     // Suyas, compartidas y repetidas: la clave nueva se escribe una vez y la
     // de antes no se queda en ninguna.
-    let before =
-        format!("web1,db1 {OLD}\nweb1 {OLD} primera\nweb1 {OLD} segunda\nweb1 {OLD_ECDSA}\n",);
-    let expected = format!("db1 {OLD}\nweb1 {NEW} primera\nweb1 {OLD_ECDSA}\n");
+    let before = format!("web1,db1 {OLD}\nweb1 {OLD} primera\nweb1 {OLD} segunda\n");
+    let expected = format!("db1 {OLD}\nweb1 {NEW} primera\n");
     assert_eq!(after(&before, "web1", 22), expected);
     // Si otro programa ya la había escrito, solo se quita la de antes.
     let before = format!("web1 {OLD}\nweb1 {NEW}\n");
@@ -272,6 +274,47 @@ fn several_lines_of_the_same_server_end_up_in_one() {
     // Y si no hay nada que cambiar, no se cambia nada.
     for same in [format!("web1 {NEW}\n"), format!("db1 {OLD}\n")] {
         assert_eq!(after(&same, "web1", 22), same);
+    }
+}
+
+/// El `ssh` del sistema apunta las claves de todos los tipos que tiene un
+/// servidor. Cuando cambia, no vale ya ninguna: si no, quien se hubiera hecho
+/// con la RSA de antes seguiría entrando sin preguntas.
+#[test]
+fn the_old_keys_of_every_type_stop_being_valid() {
+    for (before, expected) in [
+        // La nueva va en la línea de su tipo, esté donde esté.
+        (
+            format!("web1 {OLD_RSA} a\nweb1 {OLD} b\ndb1 {OLD_RSA}\nweb1 {OLD_ECDSA} c\n"),
+            format!("web1 {NEW} b\ndb1 {OLD_RSA}\n"),
+        ),
+        // Mejor en una que era solo suya que en una compartida.
+        (
+            format!("web1,db1 {OLD}\nweb1 {OLD_RSA} a\n"),
+            format!("db1 {OLD}\nweb1 {NEW} a\n"),
+        ),
+        // Las dos compartidas: se le quita de las dos y se apunta una vez,
+        // detrás de la de su tipo.
+        (
+            format!("web1,db1 {OLD_RSA}\nweb1,db1 {OLD}\n"),
+            format!("db1 {OLD_RSA}\ndb1 {OLD}\nweb1 {NEW}\n"),
+        ),
+        // Con la nueva ya escrita, se quitan igual.
+        (
+            format!("web1 {NEW}\nweb1 {OLD_RSA}\nweb* {OLD_ECDSA}\n"),
+            format!("web1 {NEW}\nweb*,!web1 {OLD_ECDSA}\n"),
+        ),
+    ] {
+        assert_eq!(after(&before, "web1", 22), expected);
+        let file = File::new(expected.as_bytes());
+        assert_eq!(file.status("web1", 22, NEW), Status::Known);
+        for old in [OLD, OLD_RSA, OLD_ECDSA] {
+            assert_eq!(
+                file.status("web1", 22, old),
+                Status::Changed(vec![key(NEW)]),
+                "{expected}"
+            );
+        }
     }
 }
 
