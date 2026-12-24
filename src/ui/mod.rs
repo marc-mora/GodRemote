@@ -55,6 +55,7 @@ pub mod pasted_key;
 mod presentation_view;
 pub mod probe;
 mod refocus;
+mod refused;
 mod root_files;
 pub mod server_bar;
 mod settings_save;
@@ -565,6 +566,8 @@ pub struct App {
     watched: crate::sftp::watch::Watchlist,
     watch_window: Option<watch_view::WatchWindow>,
     watch_runs: HashMap<uuid::Uuid, watch_view::WatchRun>,
+    /// Contraseñas guardadas que lo que se conecta solo ya no vuelve a probar.
+    refused: refused::Refused,
     /// Visor de lo guardado en el baúl.
     vault_window: Option<vault_view::VaultWindow>,
     /// Última vez que el usuario tocó el teclado o el ratón.
@@ -904,6 +907,7 @@ impl App {
             .unwrap_or_default(),
             watch_window: None,
             watch_runs: HashMap::new(),
+            refused: Default::default(),
             vault_window: None,
             last_activity: Instant::now(),
             painted_at: Instant::now(),

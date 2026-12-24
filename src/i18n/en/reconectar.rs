@@ -38,6 +38,13 @@ pub(super) const T: super::Table = &[
         "Vuelve a conectar y a leer el fichero desde su final, sin perder lo recibido",
         "Connects again and reads the file from its end, keeping what was received",
     ),
+    // --- Lo que se conecta solo (`src/ui/refused.rs`) -----------------------
+    (
+        "la contraseña guardada no ha servido para entrar: no se vuelve a probar hasta que la \
+         cambies o lo pidas a mano",
+        "the saved password did not work: it is not tried again until you change it or ask for \
+         it by hand",
+    ),
     // --- El saludo SSH (`src/ssh.rs`) ---------------------------------------
     (
         "El servidor acepta la conexión, pero no contesta al saludo SSH (se ha esperado \

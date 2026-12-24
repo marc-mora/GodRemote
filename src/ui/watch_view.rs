@@ -6,7 +6,8 @@
 //! conexión. Las preguntas de la conexión (una contraseña que no está en el
 //! baúl, la clave de un servidor desconocido) se contestan que no y se
 //! cuentan en el resultado: algo que se hace solo nunca se queda esperando a
-//! nadie, lo mismo que en `copy_tasks_view`.
+//! nadie, lo mismo que en `copy_tasks_view`. Y una contraseña guardada que el
+//! servidor rechaza no se vuelve a enviar sola (véase `refused`).
 //!
 //! El reloj es el de las comprobaciones programadas: aquí solo se pregunta
 //! en cada fotograma a qué fichero le toca ([`watch::due_now`]).
@@ -20,6 +21,7 @@ use chrono::Local;
 use uuid::Uuid;
 
 use super::host_combo::{self, HostCombo, has_ssh};
+use super::refused::{Mark, REFUSED};
 use super::sftp_view::FileRef;
 use super::{App, TabKind, util};
 use crate::i18n::tr;
@@ -38,6 +40,8 @@ pub(super) struct Declined {
 /// Lo que manda una mirada al terminar.
 struct Done {
     look: Look,
+    /// Se ha podido entrar en el servidor.
+    entered: bool,
     /// La copia no se pudo guardar, con el motivo.
     copy_failed: Option<String>,
 }
@@ -47,6 +51,8 @@ pub(super) struct WatchRun {
     file: Uuid,
     done: std::sync::mpsc::Receiver<Done>,
     declined: Arc<Declined>,
+    /// Lo guardado con lo que se conecta.
+    sent: Option<Mark>,
 }
 
 impl WatchRun {
@@ -427,7 +433,7 @@ impl App {
                 }
                 self.save_watched();
             }
-            Action::LookNow(id) => self.start_look(id),
+            Action::LookNow(id) => self.start_look(id, true),
             Action::SeeChange(id) => self.see_what_changed(id),
         }
     }
@@ -465,12 +471,13 @@ impl App {
         let running: BTreeSet<Uuid> = self.watch_runs.values().map(|run| run.file).collect();
         let now = Local::now().timestamp();
         for id in watch::due_now(&self.watched.files, &running, now) {
-            self.start_look(id);
+            self.start_look(id, false);
         }
     }
 
-    /// Mira un fichero vigilado (por su propia conexión).
-    fn start_look(&mut self, id: Uuid) {
+    /// Mira un fichero vigilado (por su propia conexión). `asked`: lo ha
+    /// pedido el usuario.
+    fn start_look(&mut self, id: Uuid, asked: bool) {
         if self.watch_runs.values().any(|run| run.file == id) {
             return;
         }
@@ -496,6 +503,10 @@ impl App {
             Ok(endpoint) => endpoint,
             Err(e) => return self.finish_look(id, Look::Failed(e), None),
         };
+        let sent = self.refused.mark(&endpoint);
+        if !asked && self.refused.holds(sent) {
+            return self.finish_look(id, Look::Failed(tr(REFUSED).to_string()), None);
+        }
         let declined: Arc<Declined> = Arc::default();
         let prompter = quiet_prompter(declined.clone(), self.prompter.waker());
         let (tx, done) = std::sync::mpsc::channel();
@@ -505,6 +516,7 @@ impl App {
         self.rt.handle().spawn(async move {
             let mut peek = watch::RemotePeek::new(path, Box::new(endpoint), prompter);
             let (look, bytes) = watch::inspect(&mut peek, watch::MAX_CONTENT).await;
+            let entered = peek.entered();
             peek.hang_up().await;
             // La copia se guarda aquí, no en la interfaz: son hasta unos
             // megas. Lo que había pasa a ser «la copia anterior» solo si el
@@ -516,7 +528,11 @@ impl App {
                     .err()
                     .map(|e| e.to_string())
             });
-            let _ = tx.send(Done { look, copy_failed });
+            let _ = tx.send(Done {
+                look,
+                entered,
+                copy_failed,
+            });
             waker();
         });
         self.watch_runs.insert(
@@ -525,6 +541,7 @@ impl App {
                 file: id,
                 done,
                 declined,
+                sent,
             },
         );
     }
@@ -542,9 +559,12 @@ impl App {
             let Some(run) = self.watch_runs.remove(&key) else {
                 continue;
             };
+            let asked = run.declined.secret.load(Ordering::Relaxed);
+            let refused = self.refused.note(run.sent, asked, done.entered);
             // Una pregunta sin contestar explica mejor el fallo que lo que
             // diga la conexión.
             let look = match done.look {
+                Look::Failed(_) if refused => Look::Failed(tr(REFUSED).to_string()),
                 Look::Failed(_) if run.declined.secret.load(Ordering::Relaxed) => Look::Failed(
                     tr("falta una contraseña (¿está bloqueado el baúl?): no se ha podido mirar")
                         .to_string(),

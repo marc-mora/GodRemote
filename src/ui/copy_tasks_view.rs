@@ -6,7 +6,8 @@
 //! luego copia lo que haga falta. Las preguntas de la conexión (una
 //! contraseña que no está en el baúl, la clave de un servidor desconocido)
 //! se contestan que no y se cuentan en el resultado: una copia que se
-//! ejecuta sola nunca se queda esperando a nadie.
+//! ejecuta sola nunca se queda esperando a nadie. Y una contraseña guardada
+//! que el servidor rechaza no se vuelve a enviar sola (véase `refused`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -19,6 +20,7 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::host_combo::{self, HostCombo};
+use super::refused::{Mark, REFUSED};
 use super::sftp_link::pane_protocol;
 use super::{App, util};
 use crate::i18n::tr;
@@ -62,6 +64,8 @@ pub(super) struct CopyRun {
     task_copy: CopyTask,
     failures: Vec<(String, String)>,
     declined: Arc<Declined>,
+    /// Lo guardado con lo que se conecta.
+    sent: Option<Mark>,
     cancelled: bool,
     /// Lo que se vio que había que copiar.
     planned: SyncSummary,
@@ -485,7 +489,7 @@ impl App {
                 }
                 self.save_copy_tasks();
             }
-            Action::RunNow(id) => self.start_copy(id),
+            Action::RunNow(id) => self.start_copy(id, true),
             Action::Cancel(id) => self.cancel_copy(id),
         }
     }
@@ -518,12 +522,12 @@ impl App {
         let running: BTreeSet<Uuid> = self.copy_runs.values().map(|run| run.task).collect();
         let now = Local::now().timestamp();
         for id in schedule::due_now(&self.settings.copy_tasks, &running, now) {
-            self.start_copy(id);
+            self.start_copy(id, false);
         }
     }
 
-    /// Empieza una pasada de la tarea.
-    pub(super) fn start_copy(&mut self, id: Uuid) {
+    /// Empieza una pasada de la tarea. `asked`: la ha pedido el usuario.
+    fn start_copy(&mut self, id: Uuid, asked: bool) {
         if self.copy_runs.values().any(|run| run.task == id) {
             return;
         }
@@ -555,6 +559,10 @@ impl App {
             Ok(endpoint) => endpoint,
             Err(e) => return self.finish_copy_now(&task, false, e),
         };
+        let sent = self.refused.mark(&endpoint);
+        if !asked && self.refused.holds(sent) {
+            return self.finish_copy_now(&task, false, tr(REFUSED).to_string());
+        }
         let declined: Arc<Declined> = Arc::default();
         let prompter = quiet_prompter(declined.clone(), self.prompter.waker());
         let client = crate::sftp::spawn(
@@ -578,6 +586,7 @@ impl App {
             task_copy: task,
             failures: vec![],
             declined,
+            sent,
             cancelled: false,
             planned: SyncSummary::default(),
         };
@@ -700,7 +709,11 @@ impl App {
             };
             // Una pregunta sin contestar explica mejor el fallo que lo que
             // diga la conexión.
-            let detail = if run.declined.secret.load(Ordering::Relaxed) {
+            let asked = run.declined.secret.load(Ordering::Relaxed);
+            let entered = run.stage != Stage::Connecting;
+            let detail = if self.refused.note(run.sent, asked, entered) {
+                tr(REFUSED).to_string()
+            } else if asked {
                 tr("falta una contraseña (¿está bloqueado el baúl?): no se ha copiado nada")
                     .to_string()
             } else if run.declined.host_key.load(Ordering::Relaxed) {

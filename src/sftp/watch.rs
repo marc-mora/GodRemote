@@ -763,6 +763,7 @@ pub struct RemotePeek {
     endpoint: Box<Endpoint>,
     prompter: Prompter,
     fs: Option<Arc<SftpFs>>,
+    entered: bool,
 }
 
 impl RemotePeek {
@@ -772,7 +773,13 @@ impl RemotePeek {
             endpoint,
             prompter,
             fs: None,
+            entered: false,
         }
+    }
+
+    /// Si se ha podido entrar en el servidor, aunque luego haya fallado algo.
+    pub fn entered(&self) -> bool {
+        self.entered
     }
 
     /// `true` si el servidor dice que el fichero no existe.
@@ -791,6 +798,7 @@ impl RemotePeek {
             let status = |_: String| {};
             let connected =
                 crate::ssh::connect_endpoint(&self.endpoint, &self.prompter, &status).await?;
+            self.entered = true;
             let channel = connected.handle.channel_open_session().await?;
             channel
                 .request_subsystem(true, "sftp")
