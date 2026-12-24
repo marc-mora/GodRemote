@@ -1,0 +1,9 @@
+# Claves públicas con las que GodRemote comprueba una versión nueva antes de
+# instalarla. Una por línea, en el formato de OpenSSH («ssh-ed25519 AAAA…
+# comentario»); las líneas que empiezan por «#» no cuentan.
+#
+# La privada la tiene quien publica y firma con ella, en el CI, el fichero
+# «actualizacion.json» de cada versión (véase «Publicar una versión» en el
+# README). Una copia instalada solo acepta lo firmado con una de las claves
+# que llevaba dentro: para cambiar de clave, la nueva se añade aquí una
+# versión antes de empezar a firmar con ella.
