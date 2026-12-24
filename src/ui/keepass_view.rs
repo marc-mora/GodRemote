@@ -523,6 +523,13 @@ pub(super) struct KeePassUi {
     rdp: Vec<Receiver<RdpAnswer>>,
 }
 
+impl KeePassUi {
+    /// Se está buscando la contraseña de algún RDP de cliente externo.
+    pub(super) fn looking_for_rdp(&self) -> bool {
+        !self.rdp.is_empty()
+    }
+}
+
 /// Cada cuánto se repasa el baúl (puede cambiar por la sincronización).
 const OFFER_EVERY: Duration = Duration::from_secs(5);
 

@@ -8,6 +8,7 @@ pub mod bitwarden_view;
 pub mod browser_view;
 pub mod cast_view;
 pub(crate) mod chrome;
+mod connect_all_view;
 mod containers_view;
 pub mod copy_tasks_view;
 mod crash_view;
@@ -323,6 +324,9 @@ enum TreeAction {
     RenameFolder(Uuid),
     /// Ejecutar una orden en los equipos de una carpeta.
     RunOnFolder(Uuid),
+    /// Conectar con todos los equipos de una carpeta (véase
+    /// `connect_all_view`).
+    ConnectAll(Uuid),
     /// Abrir el panel de estado de los equipos de una carpeta.
     Dashboard(Uuid),
     /// Abrir los contenedores de un equipo SSH.
@@ -534,6 +538,8 @@ pub struct App {
     /// `activity_view`).
     activity: crate::activity::Registry,
     activity_window: Option<activity_view::ActivityWindow>,
+    /// «Conectar con todos»: su lista y la tanda en marcha.
+    connect_all: connect_all_view::ConnectAllUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -804,6 +810,7 @@ impl App {
             crashes: Default::default(),
             activity: Default::default(),
             activity_window: None,
+            connect_all: Default::default(),
         }
     }
 
@@ -1720,6 +1727,7 @@ impl App {
     fn launch_rdp(&mut self, session: &Session, password: Option<&str>) {
         match crate::rdp::launch(session, password) {
             Ok((mut child, log)) => {
+                self.connect_all.launched(session.id, None);
                 self.notify(
                     trf!(
                         "Cliente RDP lanzado para {name}",
@@ -1750,7 +1758,11 @@ impl App {
                     waker();
                 });
             }
-            Err(e) => self.notify(format!("{e:#}"), true),
+            Err(e) => {
+                self.connect_all
+                    .launched(session.id, Some(format!("{e:#}")));
+                self.notify(format!("{e:#}"), true)
+            }
         }
     }
 
@@ -1917,6 +1929,9 @@ impl App {
                 }
                 TreeAction::RunOnFolder(id) => {
                     self.fleet_window = Some(FleetWindow::new(Some(id)));
+                }
+                TreeAction::ConnectAll(id) => {
+                    self.open_connect_all(crate::connect_all::Source::Folder(id));
                 }
                 TreeAction::Dashboard(id) => self.open_dashboard(Some(id)),
                 TreeAction::Containers(id) => self.open_containers(id),
@@ -4634,6 +4649,7 @@ impl App {
         };
         let path = crate::paths::vault_file();
         let mut close = false;
+        let mut stop = false;
         let mut opened: Option<Vault> = None;
         let mut changed = false;
         egui::Modal::new(egui::Id::unique("vault_dialog")).show(ctx, |ui| {
@@ -4787,6 +4803,7 @@ impl App {
                     });
                 }
             }
+            stop = self.connect_all.prompt_row(ui);
         });
         if let Some(v) = opened {
             self.vault = Some(v);
@@ -4795,8 +4812,11 @@ impl App {
         } else if changed {
             self.vault_dialog = None;
             self.notify(tr("Contraseña maestra cambiada"), false);
-        } else if close {
+        } else if close || stop {
             self.vault_dialog = None;
+        }
+        if stop {
+            self.stop_connect_all();
         }
     }
 
@@ -4809,6 +4829,7 @@ impl App {
             return;
         };
         let mut done = false;
+        let mut stop = false;
         egui::Modal::new(egui::Id::unique("ssh_prompt")).show(ctx, |ui| {
             ui.set_width(460.0);
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -4917,10 +4938,14 @@ impl App {
                     });
                 }
             }
+            stop = self.connect_all.prompt_row(ui);
         });
         if done {
             self.prompts.pop_front();
             self.focus_active_terminal();
+        }
+        if stop {
+            self.stop_connect_all();
         }
     }
 
@@ -5003,6 +5028,7 @@ impl App {
         };
         let mut close = false;
         let mut launch = false;
+        let mut stop = false;
         egui::Modal::new(egui::Id::unique("rdp_prompt")).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading(tr("Escritorio remoto"));
@@ -5045,8 +5071,11 @@ impl App {
                     close = true;
                 }
             });
+            stop = self.connect_all.prompt_row(ui);
         });
-        if launch {
+        if stop {
+            self.stop_connect_all();
+        } else if launch {
             if let Some(prompt) = self.rdp_prompt.take() {
                 // Solo se guarda si la sesión pertenece al árbol.
                 if prompt.save
@@ -5359,6 +5388,7 @@ fn tree_ui(
                         ui.close();
                     }
                     tree_look_view::color_menu(ui, f.id, f.defaults.color, actions);
+                    connect_all_view::folder_entry(ui, f, actions);
                     if ui
                         .button(tr("▶ Ejecutar una orden en sus equipos…"))
                         .on_hover_text(tr(
@@ -5600,6 +5630,7 @@ impl eframe::App for App {
         self.sync_sftp_views();
         self.serve_sftp_tabs();
         self.auto_reconnect(ui.ctx());
+        self.connect_all_tick(ui.ctx());
         self.workspaces_tick();
         self.sync_saved_tabs();
 
@@ -5868,6 +5899,7 @@ impl eframe::App for App {
         self.term_tools_windows(&ctx);
         self.vault_guard(&ctx);
         self.fleet_window_ui(&ctx);
+        self.connect_all_ui(&ctx);
         self.dashboard_ui(&ctx);
         self.copy_tasks_ui(&ctx);
         self.net_profiles_ui(&ctx);

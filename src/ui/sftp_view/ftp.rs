@@ -18,6 +18,12 @@ pub(super) struct PlainPrompt {
 }
 
 impl SftpView {
+    /// La conexión de la pestaña está parada hasta que se conteste al aviso
+    /// de FTP sin cifrar (que solo se ve en la propia pestaña).
+    pub(in crate::ui) fn asks_to_go_on_unencrypted(&self) -> bool {
+        self.remote.plain_warning.is_some()
+    }
+
     /// El aviso de FTP sin cifrar de la conexión de un panel, si lo hay.
     pub(super) fn plain_warning_ui(&mut self, ctx: &egui::Context, place: Place) {
         let Some(prompt) = self

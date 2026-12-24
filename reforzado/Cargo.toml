@@ -304,6 +304,10 @@ name = "keepalive"
 path = "../tests/keepalive.rs"
 
 [[test]]
+name = "connect_all"
+path = "../tests/connect_all.rs"
+
+[[test]]
 name = "credentials"
 path = "../tests/credentials.rs"
 

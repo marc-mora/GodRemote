@@ -11,6 +11,7 @@ mod base;
 mod bitwarden;
 mod browser;
 mod checks;
+mod connect_all;
 mod containers;
 mod credentials;
 mod detach;
@@ -73,6 +74,7 @@ pub(super) fn tables() -> &'static [Table] {
         bitwarden::T,
         browser::T,
         checks::T,
+        connect_all::T,
         containers::T,
         credentials::T,
         detach::T,
