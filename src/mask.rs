@@ -37,8 +37,8 @@ use crate::trf;
 #[cfg(test)]
 mod tests;
 
-/// El modo presentación es global (se consulta al pintar, desde cualquier
-/// sitio), así que las pruebas que lo tocan van de una en una. Lo usan
+/// Los nombres que se conocen y sus marcadores son de todo el proceso, así
+/// que las pruebas que tocan el modo presentación van de una en una. Lo usan
 /// también las pruebas de las ventanas que tapan nombres (véase
 /// [`crate::ui::activity_view`]).
 #[cfg(test)]
@@ -354,8 +354,20 @@ pub fn ip_at(rest: &str, before: Option<char>) -> Option<(usize, IpAddr)> {
 
 // --- El modo presentación de la interfaz -------------------------------------
 
-/// Está puesto (se consulta en cada texto que se pinta: un átomo).
-static ON: AtomicBool = AtomicBool::new(false);
+/// Si está puesto (se consulta en cada texto que se pinta: un átomo).
+#[cfg(not(test))]
+fn mode<T>(with: impl FnOnce(&AtomicBool) -> T) -> T {
+    static ON: AtomicBool = AtomicBool::new(false);
+    with(&ON)
+}
+
+/// En las pruebas, cada hilo tiene el suyo: van varias a la vez, y la que lo
+/// pone no puede tapar los nombres que esperan ver las demás.
+#[cfg(test)]
+fn mode<T>(with: impl FnOnce(&AtomicBool) -> T) -> T {
+    thread_local!(static ON: AtomicBool = const { AtomicBool::new(false) });
+    ON.with(with)
+}
 
 /// Lo que se sabe de los nombres de la pantalla.
 struct Screen {
@@ -399,13 +411,13 @@ fn screen() -> MutexGuard<'static, Screen> {
 
 /// ¿Está puesto el modo presentación?
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    mode(|on| on.load(Ordering::Relaxed))
 }
 
 /// Lo pone o lo quita. La correspondencia nombre → marcador no se olvida al
 /// quitarlo: si se vuelve a poner, cada equipo sale como antes.
-pub fn set(on: bool) {
-    ON.store(on, Ordering::Relaxed);
+pub fn set(value: bool) {
+    mode(|on| on.store(value, Ordering::Relaxed));
 }
 
 impl Screen {
