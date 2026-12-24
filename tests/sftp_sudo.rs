@@ -12,6 +12,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/sudo_user.rs"]
+mod sudo_user;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,14 +23,13 @@ use std::time::{Duration, Instant};
 use common::{Killed, answers, find_program, is_root, prompter, start_sshd};
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session};
-use godremote::sftp::{self, SftpClient, SftpCmd, SftpEvent, SftpSource, sudo};
+use godremote::sftp::{self, SftpClient, SftpCmd, SftpEvent, SftpSource};
 use godremote::ssh::{Credentials, Endpoint};
+use sudo_user::{PASSWORD, TestUser, sftp_server};
 
 /// Cada prueba arranca su `sshd` y fija `GODREMOTE_KNOWN_HOSTS`: van de una
 /// en una.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-const PASSWORD: &str = "clave-de-sudo-de-prueba";
 
 /// Nombres que intentarían ejecutar algo si acabaran dentro de una orden de
 /// shell. Si algo se ejecutara dejaría un fichero llamado [`MARKER`]; como
@@ -46,75 +47,6 @@ const NASTY: &[&str] = &[
 /// El fichero que delataría que un nombre ha llegado a una shell.
 const MARKER: &str = "MARCA-SE-HA-EJECUTADO";
 
-/// Un usuario de usar y tirar con, o sin, derecho a usar sudo sin contraseña.
-struct TestUser {
-    name: String,
-    home: PathBuf,
-}
-
-impl TestUser {
-    fn create(name: &str) -> Option<Self> {
-        let useradd = find_program("useradd")?;
-        let home = PathBuf::from(format!("/home/{name}"));
-        let ok = std::process::Command::new(useradd)
-            .args(["-m", "-s", "/bin/sh", name])
-            .status()
-            .ok()?
-            .success();
-        if !ok {
-            return None;
-        }
-        // La contraseña del usuario es la que pide sudo.
-        let mut child = std::process::Command::new("chpasswd")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .ok()?;
-        {
-            use std::io::Write;
-            let stdin = child.stdin.as_mut()?;
-            stdin
-                .write_all(format!("{name}:{PASSWORD}\n").as_bytes())
-                .ok()?;
-        }
-        child.wait().ok()?;
-        Some(Self {
-            name: name.to_string(),
-            home,
-        })
-    }
-
-    fn sudoers(&self) -> PathBuf {
-        PathBuf::from(format!("/etc/sudoers.d/{}", self.name))
-    }
-
-    /// Le da derecho a sudo: con o sin contraseña.
-    fn allow_sudo(&self, password: bool) {
-        let rule = if password {
-            format!("{} ALL=(ALL:ALL) ALL\n", self.name)
-        } else {
-            format!("{} ALL=(ALL:ALL) NOPASSWD: ALL\n", self.name)
-        };
-        let path = self.sudoers();
-        std::fs::write(&path, rule).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
-    }
-
-    fn deny_sudo(&self) {
-        let _ = std::fs::remove_file(self.sudoers());
-    }
-}
-
-impl Drop for TestUser {
-    fn drop(&mut self) {
-        self.deny_sudo();
-        if let Some(userdel) = find_program("userdel") {
-            let _ = std::process::Command::new(userdel)
-                .args(["-r", &self.name])
-                .status();
-        }
-    }
-}
-
 struct Env {
     rt: tokio::runtime::Runtime,
     endpoint: Endpoint,
@@ -123,13 +55,6 @@ struct Env {
     next_id: u64,
     _sshd: Killed,
     _serial: MutexGuard<'static, ()>,
-}
-
-fn sftp_server() -> Option<&'static str> {
-    sudo::SERVERS
-        .iter()
-        .copied()
-        .find(|path| Path::new(path).exists())
 }
 
 fn wait<T>(client: &SftpClient, mut pick: impl FnMut(SftpEvent) -> Option<T>) -> T {
@@ -162,8 +87,7 @@ impl Env {
             eprintln!("OMITIDA: no hay sftp-server de OpenSSH en este equipo");
             return None;
         };
-        let name = format!("grsudo{}", std::process::id());
-        let Some(user) = TestUser::create(&name) else {
+        let Some(user) = TestUser::create("grsudo") else {
             eprintln!("OMITIDA: no se ha podido crear un usuario de prueba");
             return None;
         };
@@ -466,6 +390,6 @@ fn sudo_asks_for_the_password_and_says_when_it_cannot() {
     // Con una contraseña que no vale, se dice y no se enciende.
     let client = env.connect(&["esta-no-es"]);
     let error = set_sudo(&client, true).expect_err("la contraseña no vale");
-    assert!(!error.is_empty(), "{error}");
+    assert!(error.contains("La contraseña de sudo no vale"), "{error}");
     assert!(list(&client, &secret).is_err());
 }

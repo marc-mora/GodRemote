@@ -260,6 +260,10 @@ name = "sftp_sudo"
 path = "../tests/sftp_sudo.rs"
 
 [[test]]
+name = "sftp_root"
+path = "../tests/sftp_root.rs"
+
+[[test]]
 name = "sftp_outage"
 path = "../tests/sftp_outage.rs"
 
