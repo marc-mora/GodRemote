@@ -27,12 +27,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::StatusCode;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+use super::root::RootAccess;
+use super::sudo::RootSession;
 use crate::i18n::tr;
 use crate::ssh::{Endpoint, Prompter};
 use crate::trf;
@@ -313,6 +315,10 @@ pub trait Source: Send + 'static {
     fn revive(&mut self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
+    /// Tras un fallo: no hay que volver a intentarlo, se deja de seguir.
+    fn is_over(&self) -> bool {
+        false
+    }
 }
 
 /// Un fichero de este equipo.
@@ -395,45 +401,58 @@ impl RemoteSource {
     }
 }
 
+/// Tamaño de un fichero de un servidor; `None` si no está.
+async fn remote_size(session: &SftpSession, path: &str) -> Result<Option<u64>> {
+    match session.metadata(path).await {
+        Ok(attrs) => Ok(Some(attrs.size.unwrap_or(0))),
+        Err(e) => {
+            let error = anyhow::Error::new(e);
+            if RemoteSource::is_missing(&error) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Lee como mucho `max` bytes de un fichero de un servidor desde `offset`.
+async fn remote_read(
+    session: &SftpSession,
+    path: &str,
+    offset: u64,
+    max: usize,
+) -> Result<Vec<u8>> {
+    let mut file = session.open(path).await?;
+    if offset > 0 {
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+    }
+    let mut buf = vec![0u8; max];
+    let mut read = 0;
+    while read < max {
+        let n = file.read(&mut buf[read..]).await?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    buf.truncate(read);
+    Ok(buf)
+}
+
 impl Source for RemoteSource {
     async fn size(&mut self) -> Result<Option<u64>> {
         let path = self.path.clone();
-        let session = self.connect().await?;
-        match session.metadata(path).await {
-            Ok(attrs) => Ok(Some(attrs.size.unwrap_or(0))),
-            Err(e) => {
-                let error = anyhow::Error::new(e);
-                if Self::is_missing(&error) {
-                    Ok(None)
-                } else {
-                    self.session = None;
-                    Err(error)
-                }
-            }
+        let size = remote_size(self.connect().await?, &path).await;
+        if size.is_err() {
+            self.session = None;
         }
+        size
     }
 
     async fn read_at(&mut self, offset: u64, max: usize) -> Result<Vec<u8>> {
         let path = self.path.clone();
-        let session = self.connect().await?;
-        let read = async {
-            let mut file = session.open(path).await?;
-            if offset > 0 {
-                file.seek(std::io::SeekFrom::Start(offset)).await?;
-            }
-            let mut buf = vec![0u8; max];
-            let mut read = 0;
-            while read < max {
-                let n = file.read(&mut buf[read..]).await?;
-                if n == 0 {
-                    break;
-                }
-                read += n;
-            }
-            buf.truncate(read);
-            anyhow::Ok(buf)
-        }
-        .await;
+        let read = remote_read(self.connect().await?, &path, offset, max).await;
         if read.is_err() {
             self.session = None;
         }
@@ -443,6 +462,68 @@ impl Source for RemoteSource {
     async fn revive(&mut self) -> Result<()> {
         self.session = None;
         self.connect().await.map(|_| ())
+    }
+}
+
+/// Un fichero de un servidor leído como root (véase [`super::root`]).
+///
+/// Si la sesión de root se acaba no se abre otra: sería elevarse sin que nadie
+/// lo pida, y quizá con la pregunta de la contraseña en mitad de otra cosa. Se
+/// deja de seguir y se dice.
+pub struct RootSource {
+    path: String,
+    access: RootAccess,
+    prompter: Prompter,
+    root: Option<Arc<RootSession>>,
+    over: bool,
+}
+
+impl RootSource {
+    pub fn new(path: String, access: RootAccess, prompter: Prompter) -> Self {
+        Self {
+            path,
+            access,
+            prompter,
+            root: None,
+            over: false,
+        }
+    }
+
+    /// La sesión de root: se consigue una vez, al empezar.
+    async fn session(&mut self) -> Result<Arc<RootSession>> {
+        if let Some(root) = &self.root {
+            if root.is_open() {
+                return Ok(root.clone());
+            }
+            self.over = true;
+            let why = root.why_lost().await;
+            let why = why.unwrap_or_else(|| tr("Se ha perdido la conexión").into());
+            return Err(anyhow!("{why}"));
+        }
+        let opened = self.access.open(&self.prompter, &|_| {}, &|_| {}).await;
+        self.over = opened.is_err();
+        self.root = opened.as_ref().ok().cloned();
+        opened
+    }
+}
+
+impl Source for RootSource {
+    async fn size(&mut self) -> Result<Option<u64>> {
+        let root = self.session().await?;
+        remote_size(&root.sftp, &self.path).await
+    }
+
+    async fn read_at(&mut self, offset: u64, max: usize) -> Result<Vec<u8>> {
+        let root = self.session().await?;
+        remote_read(&root.sftp, &self.path, offset, max).await
+    }
+
+    async fn revive(&mut self) -> Result<()> {
+        self.session().await.map(|_| ())
+    }
+
+    fn is_over(&self) -> bool {
+        self.over
     }
 }
 
@@ -554,6 +635,10 @@ pub async fn follow<S: Source>(
                 tokio::time::sleep(poll).await;
                 continue;
             }
+            Err(e) if source.is_over() => {
+                emit(FollowEvent::Closed(Some(crate::sftp::shown_error(&e))));
+                return;
+            }
             Err(e) => {
                 let text = trf!(
                     "Se ha perdido la conexión: {error}",
@@ -632,6 +717,8 @@ pub async fn follow<S: Source>(
             let bytes = match source.read_at(at, want).await {
                 Ok(bytes) if bytes.is_empty() => break,
                 Ok(bytes) => bytes,
+                // (Se dice al volver a mirar el tamaño.)
+                Err(_) if source.is_over() => break,
                 Err(e) => {
                     let text = trf!(
                         "No se pudo leer: {error}",

@@ -67,7 +67,7 @@ impl Ended {
         *self.0.borrow()
     }
 
-    async fn wait(&mut self) {
+    pub(super) async fn wait(&mut self) {
         let _ = self.0.wait_for(|over| *over).await;
     }
 }

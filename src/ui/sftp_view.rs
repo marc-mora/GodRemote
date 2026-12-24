@@ -5234,6 +5234,8 @@ mod tests {
     // Quedarse sin conexión y volver, y los ficheros en edición.
     mod edited;
     mod outage;
+    // Lo que se abre como root.
+    mod root;
 
     #[test]
     fn plain_ftp_asks_before_sending_the_password() {

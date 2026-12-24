@@ -26,7 +26,8 @@ fn hint() -> String {
         "Ver y tocar el servidor con permisos de root: se abre otro \
         sftp-server con sudo por la misma conexión. Mientras está encendido, \
         TODO lo que haga este panel (listar, leer, escribir, borrar, \
-        renombrar, permisos y las transferencias) va con sudo.",
+        renombrar, permisos y las transferencias) va con sudo, y lo que abras \
+        desde él para editarlo aquí, seguirlo o compararlo se abre como root.",
     )
     .to_string()
 }
@@ -81,6 +82,9 @@ impl SftpView {
     pub(super) fn sudo_answered(&mut self, place: Place, on: bool, error: Option<String>) {
         if let Some(pane) = self.pane_mut(place) {
             pane.sudo = if on { Sudo::On } else { Sudo::Off };
+            if on {
+                pane.root.renew(&pane.client);
+            }
         }
         if on && place == Place::Right {
             self.retry_refused_edits();

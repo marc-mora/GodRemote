@@ -821,6 +821,7 @@ mod tests {
                 left: None,
                 left_path: None,
                 detached: false,
+                as_root: false,
             },
             index,
             title: title.to_string(),

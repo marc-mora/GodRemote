@@ -43,6 +43,7 @@ pub mod palette_view;
 pub mod pasted_key;
 mod presentation_view;
 pub mod probe;
+mod root_files;
 pub mod server_bar;
 pub mod settings_view;
 mod sftp_link;
@@ -277,6 +278,13 @@ pub struct SavedTab {
     /// Iba suelta, en su propia ventana (véase `detach`).
     #[serde(default, rename = "suelta", skip_serializing_if = "std::ops::Not::not")]
     pub detached: bool,
+    /// El fichero se seguía como root: vuelve parado, hasta que se pida.
+    #[serde(
+        default,
+        rename = "como_root",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub as_root: bool,
 }
 
 enum VaultDialog {
@@ -1426,6 +1434,7 @@ impl App {
                 _ => None,
             },
             detached: self.detach.has(tab.id),
+            as_root: matches!(&tab.kind, TabKind::Follow(view) if view.is_root()),
         })
     }
 
@@ -1485,8 +1494,12 @@ impl App {
             // su final, como la primera vez. (Sin equipo solo si era de
             // este: si su equipo ya no está en el árbol, no se abre nada.)
             (session, "seguir") if session.is_some() || tab.session.is_none() => {
-                if let Some(path) = &tab.path {
-                    self.start_follow(session, path.clone());
+                match (session, &tab.path) {
+                    (Some(session), Some(path)) if tab.as_root => {
+                        self.hold_root_follow(session, path.clone())
+                    }
+                    (session, Some(path)) => self.start_follow(session, path.clone(), None),
+                    (_, None) => {}
                 }
             }
             _ => {}
@@ -2449,8 +2462,9 @@ impl App {
                             // ficheros son.)
                             let sftp_hint = match &tab.kind {
                                 TabKind::Sftp(view) => view.tab_hint(),
-                                TabKind::Follow(view) => Some(view.detail().to_string()),
-                                TabKind::Diff(view) => Some(view.hint()),
+                                TabKind::Follow(view) => Some(view.tab_hint()),
+                                TabKind::Diff(view) => Some(view.tab_hint()),
+                                TabKind::Editor(view) => view.root_hint(),
                                 _ => None,
                             };
                             let sftp_hint =

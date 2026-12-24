@@ -192,6 +192,8 @@ impl SftpView {
         };
         pane.ready(home);
         if pane.sudo_lost {
+            // (Lo que se abrió como root pedirá permiso por esta, al guardarlo.)
+            pane.root.renew(&pane.client);
             self.message = Some(Notice::new(no_sudo_text().to_string(), false));
         }
     }

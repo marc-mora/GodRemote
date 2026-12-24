@@ -23,6 +23,7 @@ use super::select::Selection;
 use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
 use crate::i18n::tr;
+use crate::sftp::root::PaneLink;
 use crate::sftp::{
     Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
 };
@@ -63,6 +64,8 @@ pub(super) struct RemotePane {
     pub(super) sudo: Sudo,
     /// Estaba encendido al caerse la conexión: al volver se dice que ya no.
     pub(super) sudo_lost: bool,
+    /// Por aquí usan su sesión de root los ficheros que se abren desde él.
+    pub(super) root: PaneLink,
     /// Carpeta a la que se quiere volver al conectar (la de la última vez, al
     /// reabrir la pestaña); hasta llegar a ella, sigue siendo la suya.
     pub(super) back_to: Option<String>,
@@ -89,6 +92,7 @@ impl RemotePane {
             loading: false,
             sudo: Sudo::default(),
             sudo_lost: false,
+            root: PaneLink::default(),
             back_to: None,
             was_ready: false,
             reconnect: None,

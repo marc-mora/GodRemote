@@ -6,6 +6,7 @@
 //! puede prestar su sistema de ficheros a otra ([`SftpCmd::ShareFs`]) para
 //! copiar de un servidor a otro, sean SFTP o FTP.
 
+pub(crate) mod attributes;
 pub mod bookmarks;
 pub mod compare;
 mod copy;
@@ -14,6 +15,7 @@ pub mod filediff;
 pub mod follow;
 pub mod fs;
 mod link;
+pub mod root;
 pub mod schedule;
 pub mod sudo;
 pub mod watch;
@@ -957,12 +959,14 @@ async fn run(
         prompter: prompter.clone(),
         ended: ended.clone(),
     };
-    serve(fs, Some(ssh), cmd_rx, emit).await;
+    serve(fs.clone(), Some(ssh), cmd_rx, emit).await;
 
     // No la ha cerrado la pestaña: se ha caído.
     let lost = ended.now();
     let _ = sftp.close().await;
-    if owned {
+    // (Si por ella va algún fichero abierto como root, se la queda él, y al
+    // cerrarlo se cierra: véase [`sudo::RootSession`].)
+    if owned && !fs.sudo.is_lent() {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
     }
     if lost {

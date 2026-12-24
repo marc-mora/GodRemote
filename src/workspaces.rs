@@ -409,6 +409,7 @@ mod tests {
                 left: None,
                 left_path: None,
                 detached: false,
+                as_root: false,
             },
             label: label.into(),
         }

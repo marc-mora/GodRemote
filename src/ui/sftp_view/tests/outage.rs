@@ -25,7 +25,7 @@ impl Harness {
     }
 
     /// La aplicación le pone otra, que aún está conectando.
-    fn reconnect(&mut self, declined: Option<Arc<Declined>>) {
+    pub(super) fn reconnect(&mut self, declined: Option<Arc<Declined>>) {
         let (client, cmds, events) = fake();
         self.view.reconnect(Place::Right, client, declined);
         (self.cmds, self.events) = (cmds, events);
@@ -45,8 +45,12 @@ impl Harness {
             home: "/home/ana".into(),
         });
         self.settle();
+        // (Si estaba con sudo, además se renueva el enlace de lo que se abrió
+        // como root.)
         match &self.sent()[..] {
-            [SftpCmd::ListNearest(dir)] => dir.clone(),
+            [SftpCmd::ListNearest(dir)] | [SftpCmd::ListNearest(dir), SftpCmd::ShareFs(_)] => {
+                dir.clone()
+            }
             sent => panic!("se esperaba volver a una carpeta ({} órdenes)", sent.len()),
         }
     }

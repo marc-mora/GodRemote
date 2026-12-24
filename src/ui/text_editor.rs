@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::text::TextFormat;
 use egui::{Color32, FontId, Key, Modifiers, RichText};
 
+use super::sftp_view::FileRef;
 use super::text_highlight::{Carry, Span, Token};
-use super::{App, TabKind};
+use super::{App, TabKind, root_files};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::remote_edit::{
@@ -337,6 +338,8 @@ pub struct TextEditorView {
     session: uuid::Uuid,
     /// «usuario@equipo», para enseñarlo.
     target: String,
+    /// Se lee y se guarda como root.
+    as_root: bool,
     pub state: EditorState,
     buffer: EditBuffer,
     /// El texto tal como está guardado en el servidor.
@@ -359,6 +362,11 @@ pub struct TextEditorView {
     reloading: bool,
     /// Aviso bajo la cabecera y si es un error.
     notice: Option<(String, bool)>,
+    /// Lo que hay que contar del guardado en curso cuando termine.
+    told: Option<String>,
+    /// En un fichero de root, lo que llegan a ocupar los botones de la cabecera
+    /// y la marca.
+    header_width: f32,
     search: Search,
     /// Campo de «ir a línea», si está abierto, y si ya tiene el foco.
     goto: Option<(String, bool)>,
@@ -392,6 +400,7 @@ impl TextEditorView {
             path,
             session: session.id,
             target: session.target(),
+            as_root: false,
             state: EditorState::Loading(tr("Conectando…").into()),
             buffer: EditBuffer::new(String::new(), Indent::Spaces(4), true),
             saved: String::new(),
@@ -410,6 +419,8 @@ impl TextEditorView {
             saved_at: None,
             reloading: false,
             notice: None,
+            told: None,
+            header_width: 0.0,
             search: Search::default(),
             goto: None,
             cursor: (1, 1),
@@ -426,9 +437,22 @@ impl TextEditorView {
         }
     }
 
+    /// Su tarea lo lee y lo guarda como root: la pestaña lo dice siempre.
+    pub fn as_root(mut self) -> Self {
+        self.as_root = true;
+        self
+    }
+
     /// Ruta completa del fichero.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Equipo y ruta de un fichero de root, para el texto al pasar el ratón por
+    /// la pestaña.
+    pub fn root_hint(&self) -> Option<String> {
+        let detail = || format!("{} · {}", self.target, self.path);
+        self.as_root.then(|| root_files::tab_hint(true, &detail()))
     }
 
     /// Nombre del fichero, sin su carpeta.
@@ -458,9 +482,11 @@ impl TextEditorView {
         self.buffer.indent
     }
 
-    /// Es el editor de ese fichero de esa sesión.
-    fn is_file(&self, session: uuid::Uuid, path: &str) -> bool {
-        self.session == session && (self.path == path || self.opened_as == path)
+    /// Es el editor de ese fichero de esa sesión, con los mismos permisos.
+    fn is_file(&self, session: uuid::Uuid, path: &str, as_root: bool) -> bool {
+        self.session == session
+            && self.as_root == as_root
+            && (self.path == path || self.opened_as == path)
     }
 
     /// Hay cambios sin guardar (a los que no se ha renunciado).
@@ -509,12 +535,13 @@ impl TextEditorView {
         }
     }
 
-    /// Icono de la pestaña, con la marca de «modificado».
+    /// Icono de la pestaña, con la marca de «modificado» y la de root.
     pub fn tab_icon(&self) -> &'static str {
-        if self.is_modified() {
-            "📝 •"
-        } else {
-            "📝"
+        match (self.as_root, self.is_modified()) {
+            (false, false) => "📝",
+            (false, true) => "📝 •",
+            (true, false) => "⚠ root 📝",
+            (true, true) => "⚠ root 📝 •",
         }
     }
 
@@ -694,10 +721,19 @@ impl TextEditorView {
                             false,
                         )
                     });
+                    if let Some(told) = self.told.take() {
+                        self.notice = Some((told, true));
+                        // (Que se vea antes de cerrar la pestaña.)
+                        self.close_when_saved = false;
+                    }
                     if self.close_when_saved && !self.modified {
                         self.close_requested = true;
                     }
                     self.close_when_saved = false;
+                }
+                EditEvent::Notice(text) => self.told = Some(text),
+                EditEvent::RootLost(why) => {
+                    self.notice = Some((root_files::lost_text(&why), true));
                 }
                 EditEvent::Changed { id, remote } => {
                     if matches!(&self.saving, Saving::Sent { id: sent, .. } if *sent == id) {
@@ -882,6 +918,7 @@ impl TextEditorView {
                     ui.spinner();
                     ui.label(status);
                     ui.weak(format!("{} · {}", self.path, self.target));
+                    self.badge(ui);
                 });
                 return;
             }
@@ -892,8 +929,12 @@ impl TextEditorView {
                 ui.vertical_centered(|ui| {
                     ui.heading(trf!("No se pudo abrir {path}", path = self.path));
                     ui.weak(&self.target);
+                    self.badge(ui);
                     ui.add_space(6.0);
-                    ui.colored_label(ui.visuals().error_fg_color, &failure.message);
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        crate::mask::message(&failure.message),
+                    );
                     ui.add_space(6.0);
                     if !failure.rejected && ui.button(tr("⟳ Reintentar")).clicked() {
                         retry = true;
@@ -1015,13 +1056,34 @@ impl TextEditorView {
         action
     }
 
+    /// La marca de un fichero abierto como root, y lo que ocupa.
+    fn badge(&self, ui: &mut egui::Ui) -> f32 {
+        if self.as_root {
+            root_files::badge(ui) + ui.spacing().item_spacing.x
+        } else {
+            0.0
+        }
+    }
+
     fn header(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
         let shortcut = |ui: &egui::Ui, key: Key| {
             ui.ctx()
                 .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, key))
         };
+        // (La marca tiene que verse siempre: si no cabe con los botones, va en
+        // una fila para ella. Lo que ocupan depende del tema y del idioma, así
+        // que se mira lo que han ocupado hasta ahora.)
+        let available = ui.available_width();
+        let own_row = available < self.header_width;
+        let mut width = 0.0;
+        if own_row {
+            width += self.badge(ui);
+        }
         ui.horizontal(|ui| {
+            if !own_row {
+                width += self.badge(ui);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(tr("Guardar una copia en este equipo…"))
@@ -1079,6 +1141,7 @@ impl TextEditorView {
                 } else {
                     ui.weak(tr("Sin cambios"));
                 }
+                width += ui.min_rect().width();
                 // Lo que queda, para la ruta (recortada si no cabe).
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
@@ -1089,6 +1152,12 @@ impl TextEditorView {
                 });
             });
         });
+        if self.as_root && width > self.header_width {
+            self.header_width = width;
+            if !own_row && available < width {
+                ui.ctx().request_repaint();
+            }
+        }
         action
     }
 
@@ -1240,7 +1309,10 @@ impl TextEditorView {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    trf!("No se pudo guardar: {error}", error = failure.message),
+                    trf!(
+                        "No se pudo guardar: {error}",
+                        error = crate::mask::message(&failure.message)
+                    ),
                 );
                 if failure.connection {
                     ui.label(tr(
@@ -1581,6 +1653,8 @@ struct PathPrompt {
     origin: u64,
     target: String,
     path: String,
+    /// Es un explorador con el modo sudo encendido: se abrirá como root.
+    as_root: bool,
 }
 
 /// Pestañas que se quieren cerrar (o la aplicación entera) con ficheros sin
@@ -1654,15 +1728,20 @@ impl App {
             Some(dir) => format!("{dir}/"),
             None => String::new(),
         };
+        let as_root = self
+            .root_link(tab.id, &FileRef::Tab(path.clone()))
+            .is_some();
         self.editors.prompt = Some(PathPrompt {
             origin: tab.id,
             target: tab.session.as_ref().map(|s| s.target()).unwrap_or_default(),
             path,
+            as_root,
         });
     }
 
     /// Abre `path` del equipo de la pestaña `origin` en una pestaña de
-    /// editor, sobre la conexión de esa pestaña si se puede.
+    /// editor, sobre la conexión de esa pestaña si se puede. Desde un
+    /// explorador con el modo sudo encendido, como root.
     pub(super) fn open_remote_editor(&mut self, origin: u64, path: String) {
         let path = path.trim().to_string();
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == origin) else {
@@ -1674,19 +1753,25 @@ impl App {
         if path.is_empty() || path.ends_with('/') {
             return self.notify(tr("Escribe la ruta de un fichero"), true);
         }
+        let root = self.root_link(origin, &FileRef::Tab(path.clone()));
         // Si ya está abierto, se enseña su pestaña.
-        if let Some(index) = self.tabs.iter().position(
-            |tab| matches!(&tab.kind, TabKind::Editor(view) if view.is_file(session.id, &path)),
-        ) {
+        if let Some(index) = self.tabs.iter().position(|tab| {
+            matches!(&tab.kind, TabKind::Editor(view)
+                if view.is_file(session.id, &path, root.is_some()))
+        }) {
             self.active = index;
             self.focus_active_terminal();
             return;
         }
+        let as_root = root.is_some();
         let mut source = EditSource {
             endpoint: self.endpoint_for(&session).ok().map(Box::new),
+            root: root.map(|pane| self.root_access(pane, &session, &path)),
             ..Default::default()
         };
         match &tab.kind {
+            // (Como root sale de su enlace con el panel.)
+            _ if as_root => {}
             TabKind::Terminal(term) => source.shared = term.ssh.clone(),
             TabKind::Sftp(view) => source.pending = view.share_connection(),
             _ => {}
@@ -1697,7 +1782,10 @@ impl App {
             source,
             self.prompter.clone(),
         );
-        let view = TextEditorView::new(client, path, &session);
+        let mut view = TextEditorView::new(client, path, &session);
+        if as_root {
+            view = view.as_root();
+        }
         let title = format!("{} · {}", view.file_name(), session.display_name());
         self.push_tab(title, Some(session), TabKind::Editor(Box::new(view)));
     }
@@ -1793,6 +1881,9 @@ impl App {
             ui.set_width(480.0);
             ui.heading(tr("Editar un fichero remoto"));
             ui.weak(&prompt.target);
+            if prompt.as_root {
+                root_files::badge(ui);
+            }
             ui.add_space(4.0);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut prompt.path)

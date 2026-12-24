@@ -24,14 +24,6 @@ pub(super) const T: super::Table = &[
     ("Apagar el modo sudo", "Turn off sudo mode"),
     ("Preguntando a sudo…", "Asking sudo…"),
     (
-        "Ver y tocar el servidor con permisos de root: se abre otro sftp-server con sudo por la \
-         misma conexión. Mientras está encendido, TODO lo que haga este panel (listar, leer, \
-         escribir, borrar, renombrar, permisos y las transferencias) va con sudo.",
-        "See and change the server with root permissions: another sftp-server is started with \
-         sudo over the same connection. While it is on, EVERYTHING this pane does (listing, \
-         reading, writing, deleting, renaming, permissions and transfers) goes through sudo.",
-    ),
-    (
         "Este panel está viendo el servidor como root: cuidado con lo que se borra o se cambia.",
         "This pane is seeing the server as root: be careful with what you delete or change.",
     ),

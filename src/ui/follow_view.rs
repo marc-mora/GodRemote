@@ -15,10 +15,11 @@ use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, TextFormat};
 
 use super::sftp_view::FileRef;
-use super::{App, TabKind};
+use super::{App, TabKind, root_files};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::sftp::follow::{self, Buffer, FollowClient, FollowEvent, LineKind};
+use crate::sftp::root::PaneLink;
 use crate::theme::TermPalette;
 use crate::trf;
 
@@ -28,6 +29,10 @@ pub struct FollowView {
     path: String,
     /// «equipo · /ruta», o la ruta sola si es de este equipo.
     detail: String,
+    /// Se lee como root, y el panel del explorador del que le viene.
+    root: Option<PaneLink>,
+    /// Se ha pedido volver a seguirlo como root: lo recoge la aplicación.
+    resume: bool,
     client: Option<FollowClient>,
     buffer: Buffer,
     filter: String,
@@ -49,9 +54,19 @@ pub struct FollowView {
 impl FollowView {
     pub fn new(path: String, detail: String, client: FollowClient, max: u32) -> Self {
         Self {
+            client: Some(client),
+            ..Self::idle(path, detail, max)
+        }
+    }
+
+    /// Una vista sin tarea detrás.
+    fn idle(path: String, detail: String, max: u32) -> Self {
+        Self {
             path,
             detail,
-            client: Some(client),
+            root: None,
+            resume: false,
+            client: None,
             buffer: Buffer::new(max),
             filter: String::new(),
             paused: false,
@@ -63,6 +78,29 @@ impl FollowView {
         }
     }
 
+    /// Su tarea lo lee como root: la pestaña lo dice siempre.
+    pub fn as_root(mut self, pane: PaneLink) -> Self {
+        self.root = Some(pane);
+        self
+    }
+
+    /// Un fichero que se seguía como root la última vez. Vuelve parado: nada se
+    /// eleva por su cuenta, así que hay que pedirlo.
+    pub fn root_on_hold(path: String, detail: String, max: u32) -> Self {
+        let mut view = Self::idle(path, detail, max).as_root(PaneLink::default());
+        view.closed = Some(String::new());
+        view.buffer.note(tr(
+            "Este fichero se seguía como root, y eso no se reabre solo. Pulsa «▶ Seguir como \
+             root» cuando lo necesites.",
+        ));
+        view
+    }
+
+    /// Se lee como root.
+    pub fn is_root(&self) -> bool {
+        self.root.is_some()
+    }
+
     /// Ruta del fichero que se sigue (para guardar la pestaña).
     pub fn path(&self) -> &str {
         &self.path
@@ -71,6 +109,10 @@ impl FollowView {
     /// Equipo y ruta, para el texto al pasar el ratón por la pestaña.
     pub fn detail(&self) -> &str {
         &self.detail
+    }
+
+    pub fn tab_hint(&self) -> String {
+        root_files::tab_hint(self.is_root(), &self.detail)
     }
 
     /// Se sigue leyendo el fichero.
@@ -106,24 +148,16 @@ impl FollowView {
     /// Una vista sin tarea detrás, para las pruebas de las pestañas.
     #[cfg(test)]
     pub(super) fn without_task(path: &str, detail: &str) -> Self {
-        Self {
-            path: path.to_string(),
-            detail: detail.to_string(),
-            client: None,
-            buffer: Buffer::new(follow::DEFAULT_LINES),
-            filter: String::new(),
-            paused: false,
-            frozen_at: 0,
-            closed: None,
-            notice: None,
-            tail: true,
-            news: false,
-        }
+        Self::idle(path.into(), detail.into(), follow::DEFAULT_LINES)
     }
 
-    /// Icono de la pestaña.
+    /// Icono de la pestaña, con la marca de root.
     pub fn tab_icon(&self) -> &'static str {
-        "📜"
+        if self.is_root() {
+            "⚠ root 📜"
+        } else {
+            "📜"
+        }
     }
 
     /// Color del punto de estado: siguiendo, cortado por el usuario o con
@@ -196,11 +230,27 @@ impl FollowView {
     pub fn ui(&mut self, ui: &mut egui::Ui, palette: &TermPalette) {
         let mut stop = false;
         ui.horizontal(|ui| {
+            if self.is_root() {
+                root_files::badge(ui);
+            }
             // (El equipo, tapado con el modo presentación; la ruta del
             // fichero, no: véase `crate::mask`.)
             let detail = crate::mask::names(&self.detail).into_owned();
             ui.add(egui::Label::new(RichText::new(detail).monospace().strong()).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.is_root() && !self.is_following() {
+                    if ui
+                        .button(tr("▶ Seguir como root"))
+                        .on_hover_text(tr(
+                            "Vuelve a leer el fichero con sudo, que quizá pida la contraseña",
+                        ))
+                        .clicked()
+                    {
+                        self.resume = true;
+                        ui.ctx().request_repaint();
+                    }
+                    return;
+                }
                 if ui
                     .add_enabled(
                         self.is_following(),
@@ -315,7 +365,10 @@ fn controls_ui(ui: &mut egui::Ui, file: &mut FollowView) {
     {
         ui.colored_label(
             ui.visuals().error_fg_color,
-            trf!("Se ha dejado de seguir: {error}", error),
+            trf!(
+                "Se ha dejado de seguir: {error}",
+                error = crate::mask::message(error)
+            ),
         );
     }
 }
@@ -424,18 +477,28 @@ impl App {
                 None => return self.notify(tr("Ese equipo ya no está en el árbol"), true),
             },
         };
-        self.start_follow(session, file.path());
+        let root = self.root_link(tab, &file);
+        self.start_follow(session, file.path(), root);
     }
 
     /// Abre la pestaña que sigue `path` (de `session`, o de este equipo si
-    /// no hay ninguna). Si ya hay una pestaña con ese mismo fichero, se va a
-    /// ella.
-    pub(super) fn start_follow(&mut self, session: Option<Session>, path: String) {
-        let host = session.as_ref().map(|s| s.id);
-        if let Some(index) = self.tabs.iter().position(|tab| {
-            tab.session.as_ref().map(|s| s.id) == host
-                && matches!(&tab.kind, TabKind::Follow(view) if view.path() == path)
-        }) {
+    /// no hay ninguna), como root si se da el panel del que le viene (`root`).
+    /// Si ya hay una pestaña con ese mismo fichero y los mismos permisos, se va
+    /// a ella.
+    pub(super) fn start_follow(
+        &mut self,
+        session: Option<Session>,
+        path: String,
+        root: Option<PaneLink>,
+    ) {
+        if let Some(index) = self.follow_tab(session.as_ref(), &path, root.is_some()) {
+            // (La de root puede estar parada, y se acaba de pedir otra vez.)
+            if root.is_some()
+                && let Some(session) = &session
+                && matches!(&self.tabs[index].kind, TabKind::Follow(view) if !view.is_following())
+            {
+                self.restart_follow(index, session);
+            }
             self.show_tab(index);
             return;
         }
@@ -466,24 +529,70 @@ impl App {
                 );
             }
             Some(session) => {
-                let endpoint = match self.endpoint_for(&session) {
-                    Ok(endpoint) => endpoint,
+                let client = match self.follow_remote(&session, &path, root.as_ref()) {
+                    Ok(client) => client,
                     Err(e) => return self.notify(e, true),
                 };
-                let source = follow::RemoteSource::new(
-                    path.clone(),
-                    Box::new(endpoint),
-                    self.prompter.clone(),
-                );
                 (
                     format!("{name} · {}", session.display_name()),
                     format!("{} · {path}", session.display_name()),
-                    follow::spawn(self.rt.handle(), source, follow::TAIL_BYTES, waker),
+                    client,
                 )
             }
         };
-        let view = FollowView::new(path, detail, client, lines);
+        let mut view = FollowView::new(path, detail, client, lines);
+        if let Some(pane) = root {
+            view = view.as_root(pane);
+        }
         self.push_tab(title, session, TabKind::Follow(Box::new(view)));
+    }
+
+    /// La pestaña que sigue ese fichero, si hay alguna, con esos permisos.
+    fn follow_tab(&self, session: Option<&Session>, path: &str, as_root: bool) -> Option<usize> {
+        let host = session.map(|s| s.id);
+        self.tabs.iter().position(|tab| {
+            tab.session.as_ref().map(|s| s.id) == host
+                && matches!(&tab.kind, TabKind::Follow(view)
+                    if view.path() == path && view.is_root() == as_root)
+        })
+    }
+
+    /// Vuelve a abrir la pestaña de un fichero que se seguía como root, parada
+    /// hasta que se pida (véase [`FollowView::root_on_hold`]).
+    pub(super) fn hold_root_follow(&mut self, session: Session, path: String) {
+        if let Some(index) = self.follow_tab(Some(&session), &path, true) {
+            return self.show_tab(index);
+        }
+        let name = path.rsplit('/').find(|part| !part.is_empty());
+        let host = session.display_name();
+        let title = format!("{} · {host}", name.unwrap_or(&path));
+        let detail = format!("{host} · {path}");
+        let view = FollowView::root_on_hold(path, detail, self.settings.follow_lines);
+        self.push_tab(title, Some(session), TabKind::Follow(Box::new(view)));
+    }
+
+    /// La tarea que sigue un fichero de un servidor, como root si se da el
+    /// panel del que le viene.
+    fn follow_remote(
+        &self,
+        session: &Session,
+        path: &str,
+        root: Option<&PaneLink>,
+    ) -> Result<FollowClient, String> {
+        let (path, prompter) = (path.to_string(), self.prompter.clone());
+        let (rt, tail, waker) = (self.rt.handle(), follow::TAIL_BYTES, prompter.waker());
+        Ok(match root {
+            Some(pane) => {
+                let access = self.root_access(pane.clone(), session, &path);
+                let source = follow::RootSource::new(path, access, prompter);
+                follow::spawn(rt, source, tail, waker)
+            }
+            None => {
+                let endpoint = Box::new(self.endpoint_for(session)?);
+                let source = follow::RemoteSource::new(path, endpoint, prompter);
+                follow::spawn(rt, source, tail, waker)
+            }
+        })
     }
 
     /// «Dejar de seguir» en el menú de la pestaña `index`: corta su
@@ -507,19 +616,19 @@ impl App {
                 true,
             );
         }
-        let endpoint = match self.endpoint_for(session) {
-            Ok(endpoint) => endpoint,
+        // (Como root, por el explorador de ese equipo que tenga ahora el modo
+        // sudo encendido, si hay alguno: así no se vuelve a preguntar.)
+        let root = view.root.as_ref().map(|pane| {
+            let elevated = self.elevated_pane(session.id);
+            elevated.unwrap_or_else(|| pane.clone())
+        });
+        let client = match self.follow_remote(session, &path, root.as_ref()) {
+            Ok(client) => client,
             Err(e) => return self.notify(e, true),
         };
-        let source = follow::RemoteSource::new(path, Box::new(endpoint), self.prompter.clone());
-        let client = follow::spawn(
-            self.rt.handle(),
-            source,
-            follow::TAIL_BYTES,
-            self.prompter.waker(),
-        );
         let lines = self.settings.follow_lines;
         if let Some(TabKind::Follow(view)) = self.tabs.get_mut(index).map(|tab| &mut tab.kind) {
+            view.root = root;
             view.restart(client, lines);
         }
     }
@@ -536,6 +645,17 @@ impl App {
         }
         for (tab, file) in asked {
             self.open_follow(tab, file);
+        }
+        // Y los de root que se ha pedido volver a seguir.
+        for index in 0..self.tabs.len() {
+            let tab = &mut self.tabs[index];
+            let asked = match &mut tab.kind {
+                TabKind::Follow(view) => std::mem::take(&mut view.resume),
+                _ => false,
+            };
+            if let Some(session) = tab.session.clone().filter(|_| asked) {
+                self.restart_follow(index, &session);
+            }
         }
     }
 }
@@ -627,6 +747,35 @@ mod tests {
         // Dos veces no añade otro aviso.
         view.stop();
         assert_eq!(view.buffer.lines().len(), 3);
+    }
+
+    /// Uno de root se reabre parado, y así se guarda; las versiones de antes,
+    /// que no conocen el campo, lo siguen con el usuario.
+    #[test]
+    fn a_root_file_comes_back_stopped() {
+        use super::super::SavedTab;
+        let view = FollowView::root_on_hold(
+            "/var/log/auth.log".into(),
+            "web-01 · /var/log/auth.log".into(),
+            follow::DEFAULT_LINES,
+        );
+        assert!(view.is_root() && !view.is_following());
+        assert_eq!(view.trouble(), None, "no es un fallo");
+        assert_eq!(view.tab_icon(), "⚠ root 📜");
+        assert_eq!(view.tab_hint(), "Como root: web-01 · /var/log/auth.log");
+        assert!(view.buffer.text("").contains("no se reabre solo"));
+
+        let old = r#"{"sesion":null,"tipo":"seguir","ruta":"/var/log/syslog"}"#;
+        let saved: SavedTab = serde_json::from_str(old).unwrap();
+        assert!(!saved.as_root);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("root"));
+        let root = SavedTab {
+            as_root: true,
+            ..saved
+        };
+        let text = serde_json::to_string(&root).unwrap();
+        assert!(text.contains(r#""como_root":true"#), "{text}");
+        assert_eq!(serde_json::from_str::<SavedTab>(&text).unwrap(), root);
     }
 
     /// En pausa se dejan de enseñar las líneas nuevas, pero se guardan.
