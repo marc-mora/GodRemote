@@ -97,13 +97,27 @@ pub fn masked_edit(
         return show(ui, text);
     }
     let mut hidden = hide(text).into_owned();
+    // (Sin nada que tapar es un campo como los demás.)
+    if hidden == *text {
+        return show(ui, text);
+    }
     let response = show(ui, &mut hidden);
-    // Al pulsarlo, egui ya se ha guardado lo que enseñaba, para deshacer: si
-    // no se olvida, Ctrl+Z acabaría poniendo el tapado en lugar del nombre.
     if ui.memory(|m| m.has_focus(id))
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
     {
+        // Al pulsarlo, egui ya se ha guardado lo que enseñaba, para deshacer: si
+        // no se olvida, Ctrl+Z acabaría poniendo el tapado en lugar del nombre.
         state.clear_undoer();
+        // Y el cursor se ha quedado donde se ha pulsado en el tapado, que en el de
+        // verdad puede ser la mitad del nombre: va al final. Sin seguir el
+        // arrastre, que al tardar en soltar lo seleccionaría todo.
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        if response.is_pointer_button_down_on() {
+            ui.ctx().stop_dragging();
+        }
         state.store(ui.ctx(), id);
     }
     response
@@ -939,6 +953,61 @@ mod tests {
             screen.click("fuera");
             assert!(!screen.sees("zzcampo"));
             assert_eq!(screen.state, format!("{NAME}.x"));
+        });
+    }
+
+    /// Al entrar en un campo tapado, lo que se teclea va detrás del dato de
+    /// verdad, no donde cayera la pulsación en lo que se enseñaba.
+    #[test]
+    fn typing_in_a_hidden_field_goes_after_the_real_text() {
+        use crate::ui::host_combo::tests::Screen;
+        type Hide = fn(&str) -> std::borrow::Cow<'_, str>;
+        const TAGS: &str = "zzetiqueta, producción";
+        const HINT: &str = "Escribe aquí";
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        crate::mask::presenting(|| {
+            let marker = crate::mask::tab(TAGS).into_owned();
+            // Con un nombre inventado y sin enseñar nada.
+            let ways: [(Hide, &str); 2] = [(crate::mask::tab, &marker), (|_| "".into(), HINT)];
+            for (hide, shown) in ways {
+                let field = move |text: &mut String, ui: &mut egui::Ui| {
+                    ui.label("fuera");
+                    masked_field(ui, text, hide, |field| field.hint_text(HINT));
+                };
+                let mut screen = Screen::new(TAGS.to_string(), field);
+                screen.click(shown);
+                assert_eq!(screen.texts(), ["fuera", TAGS]);
+                screen.write(", bbdd");
+                assert_eq!(screen.state, format!("{TAGS}, bbdd"));
+
+                // Aunque se tarde en soltar el botón.
+                let mut screen = Screen::new(TAGS.to_string(), field);
+                let pos = screen.rect_of(shown).left_center() + egui::vec2(4.0, 0.0);
+                screen.point(pos);
+                screen.frame(vec![button(pos, true)]);
+                screen.rest_on(pos);
+                screen.frame(vec![button(pos, false)]);
+                screen.write(", bbdd");
+                assert_eq!(screen.state, format!("{TAGS}, bbdd"));
+
+                // Y con el tabulador.
+                let mut screen = Screen::new(TAGS.to_string(), field);
+                screen.key(egui::Key::Tab);
+                screen.write(", bbdd");
+                assert_eq!(screen.state, format!("{TAGS}, bbdd"));
+            }
+            // Lo que no se tapa se edita donde se pulsa, como siempre.
+            let mut screen = Screen::new("sin nombres".to_string(), |text, ui| {
+                masked_field(ui, text, crate::mask::names, |field| field);
+            });
+            screen.click_at(screen.rect_of("sin nombres").left_center());
+            screen.write("· ");
+            assert_eq!(screen.state, "· sin nombres");
         });
     }
 
