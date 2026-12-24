@@ -103,9 +103,13 @@ pub fn prefer_saved(path: &Path, host: &str, port: u16, offered: &mut [Algorithm
     offered.sort_by_key(|algorithm| !saved.iter().any(|s| same_kind(s, algorithm)));
 }
 
-/// Apunta al final del fichero la clave de un servidor nuevo.
+/// Apunta al final del fichero la clave de un servidor nuevo, si no lo ha hecho
+/// ya otra conexión que preguntaba por la misma.
 pub fn learn(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<()> {
     let _turn = turn();
+    if matches!(check(path, host, port, key), Ok(Status::Known)) {
+        return Ok(());
+    }
     russh::keys::known_hosts::learn_known_hosts_path(host, port, key, path)?;
     Ok(())
 }

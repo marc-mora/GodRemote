@@ -378,17 +378,17 @@ impl ActivePrompt {
         }
     }
 
-    /// Se confía en la clave de `answered`: si esta pregunta es por la misma
-    /// del mismo equipo, ya está contestada. (Varios equipos que se abren a
-    /// la vez y pasan por un salto nuevo preguntan todos por él.)
-    fn trust_alike(&mut self, answered: &ActivePrompt) {
+    /// Se confía o no en la clave de `answered`: si esta pregunta es por la
+    /// misma del mismo equipo, ya está contestada. (Varios equipos que se abren
+    /// a la vez y pasan por un salto nuevo preguntan todos por él.)
+    fn answer_alike(&mut self, answered: &ActivePrompt, trusted: bool) {
         let key = self.unknown_key();
         if key.is_some()
             && key == answered.unknown_key()
             && let ActivePrompt::HostKey { reply, .. } = self
             && let Some(reply) = reply.take()
         {
-            let _ = reply.send(true);
+            let _ = reply.send(trusted);
         }
     }
 
@@ -5247,7 +5247,8 @@ impl App {
         }
         let mut done = false;
         let mut stop = false;
-        let mut trusted = false;
+        // Lo que se ha dicho de una clave desconocida.
+        let mut trusted = None;
         egui::Modal::new(id).show(ctx, |ui| {
             modal::hold(ui);
             ui.set_width(460.0);
@@ -5301,13 +5302,14 @@ impl App {
                                 let _ = r.send(true);
                             }
                             done = true;
-                            trusted = true;
+                            trusted = Some(true);
                         }
                         if ui.button(tr("Cancelar")).clicked() || escape {
                             if let Some(r) = reply.take() {
                                 let _ = r.send(false);
                             }
                             done = true;
+                            trusted = Some(false);
                         }
                     });
                 }
@@ -5367,9 +5369,9 @@ impl App {
         });
         if done {
             let answered = self.prompts.pop_front();
-            if let Some(answered) = answered.filter(|_| trusted) {
+            if let (Some(answered), Some(trusted)) = (answered, trusted) {
                 for prompt in &mut self.prompts {
-                    prompt.trust_alike(&answered);
+                    prompt.answer_alike(&answered, trusted);
                 }
             }
             self.focus_active_terminal();
@@ -6686,11 +6688,14 @@ mod tests {
             ("salto", 2222, "SHA256:a", false),
             ("otro", 22, "SHA256:a", false),
         ] {
-            let (mut prompt, mut answer) = ask(host, port, fingerprint);
-            prompt.trust_alike(&answered);
-            let case = format!("{host}:{port} {fingerprint}");
-            assert_eq!(answer.try_recv().ok(), same.then_some(true), "{case}");
-            assert_eq!(prompt.abandoned(), same, "{case}");
+            // Vale lo mismo que se confíe que que no.
+            for trusted in [true, false] {
+                let (mut prompt, mut answer) = ask(host, port, fingerprint);
+                prompt.answer_alike(&answered, trusted);
+                let case = format!("{host}:{port} {fingerprint} {trusted}");
+                assert_eq!(answer.try_recv().ok(), same.then_some(trusted), "{case}");
+                assert_eq!(prompt.abandoned(), same, "{case}");
+            }
         }
     }
 

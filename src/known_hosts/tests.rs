@@ -404,8 +404,12 @@ fn a_read_only_file_is_not_touched() {
 fn a_new_server_goes_at_the_end() {
     let file = File::new(format!("db1 {OLD}").as_bytes());
     learn(&file.path, "web1", 2222, &key(NEW)).unwrap();
-    assert_eq!(file.text(), format!("db1 {OLD}\n[web1]:2222 {NEW}\n"));
+    let one_line = format!("db1 {OLD}\n[web1]:2222 {NEW}\n");
+    assert_eq!(file.text(), one_line);
     assert_eq!(file.status("web1", 2222, NEW), Status::Known);
+    // Otra conexión que preguntaba por la misma no la apunta otra vez.
+    learn(&file.path, "web1", 2222, &key(NEW)).unwrap();
+    assert_eq!(file.text(), one_line);
 }
 
 #[test]
