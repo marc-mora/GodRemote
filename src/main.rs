@@ -35,6 +35,8 @@ fn main() -> ExitCode {
     // (Si la ventana no se abre, el canal entre ventanas ya se ha soltado
     // al volver: el proceso relanzado lo vuelve a abrir.)
     let decorations = !godremote::ui::titlebar::wanted(&settings);
+    // Lo que no llegó a borrar un GodRemote que acabó de mala manera.
+    godremote::browser::sweep();
     let error = match run(backend, startup, decorations) {
         Ok(()) => {
             // La ventana ya se ha cerrado: es el momento de instalar la

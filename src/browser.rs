@@ -22,6 +22,8 @@
 //! GodRemote no empaqueta ningún navegador, no toca las peticiones y no
 //! mira qué puertos tiene abiertos el servidor.
 
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -325,6 +327,11 @@ pub fn profile_dir(session: Uuid) -> PathBuf {
 /// Crea la carpeta del perfil de un equipo, solo para el usuario.
 pub fn create_profile(session: Uuid) -> std::io::Result<PathBuf> {
     let dir = profile_dir(session);
+    create_private(&dir)?;
+    Ok(dir)
+}
+
+fn create_private(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -332,8 +339,7 @@ pub fn create_profile(session: Uuid) -> std::io::Result<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(&dir)?;
-    Ok(dir)
+    builder.create(dir)
 }
 
 /// `true` si ese equipo ya tiene perfil guardado.
@@ -350,6 +356,59 @@ pub fn remove_profile(session: Uuid) -> std::io::Result<()> {
     Ok(())
 }
 
+// El de una conexión temporal se borra solo, así que tiene que saberse cuál
+// es: su carpeta no se llama como las de los equipos guardados, y al lado
+// lleva un fichero bloqueado por el GodRemote que lo usa.
+
+/// Así empieza el nombre de la carpeta del perfil de una conexión temporal.
+const TEMPORARY: &str = "temporal-";
+
+/// Los perfiles de conexiones temporales que usa este GodRemote, con su
+/// fichero bloqueado. (`None`: aquí no se puede bloquear.) Si acaba de mala
+/// manera, lo suelta el sistema, y el siguiente los borra ([`sweep`]).
+static HELD: Mutex<BTreeMap<Uuid, Option<File>>> = Mutex::new(BTreeMap::new());
+
+fn temporary_dir(session: Uuid) -> PathBuf {
+    profiles_dir().join(format!("{TEMPORARY}{session}"))
+}
+
+fn lock_file(profile: &Path) -> PathBuf {
+    profile.with_extension("lock")
+}
+
+/// Bloquea el fichero que hay al lado de un perfil temporal. `None` si ya lo
+/// tiene bloqueado alguien, o si no se puede.
+fn claim(profile: &Path) -> Option<File> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_file(profile))
+        .ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+
+/// Crea el perfil de una conexión temporal, solo para el usuario.
+pub fn create_temporary_profile(session: Uuid) -> std::io::Result<PathBuf> {
+    let dir = temporary_dir(session);
+    create_private(&profiles_dir())?;
+    // Primero el fichero: que no haya un momento en que otro GodRemote vea
+    // la carpeta y no parezca de nadie.
+    HELD.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session)
+        .or_insert_with(|| claim(&dir));
+    create_private(&dir)?;
+    Ok(dir)
+}
+
+/// Las conexiones temporales de este GodRemote que tienen perfil.
+pub fn temporary_profiles() -> Vec<Uuid> {
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.keys().copied().collect()
+}
+
 /// Lo que se insiste, como mucho, en borrar el perfil de una conexión
 /// temporal. (Al salir de GodRemote se espera por él.)
 const DISCARD_LIMIT: Duration = Duration::from_secs(4);
@@ -364,7 +423,53 @@ const DISCARD_PAUSE: Duration = Duration::from_millis(100);
 /// tanto) y alguno aún puede escribir. Se insiste hasta que la carpeta no
 /// vuelve a aparecer.
 pub fn discard(session: Uuid, running: Option<RunningBrowser>) -> std::thread::JoinHandle<()> {
-    discard_dir(profile_dir(session), running)
+    let dir = temporary_dir(session);
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = held.remove(&session).flatten();
+    let task = discard_dir(dir.clone(), running);
+    std::thread::spawn(move || {
+        let _ = task.join();
+        release(&dir, lock);
+    })
+}
+
+/// Suelta y quita el fichero de un perfil ya borrado.
+fn release(profile: &Path, lock: Option<File>) {
+    if lock.is_some() && !profile.exists() {
+        drop(lock);
+        let _ = std::fs::remove_file(lock_file(profile));
+    }
+}
+
+/// Borra los perfiles de conexiones temporales que nadie llegó a borrar:
+/// GodRemote se cerró solo, o lo terminó el sistema. No toca los de los
+/// equipos guardados, ni los que use otro GodRemote que siga abierto.
+pub fn sweep() -> std::thread::JoinHandle<()> {
+    let dir = profiles_dir();
+    std::thread::spawn(move || sweep_dir(&dir))
+}
+
+fn sweep_dir(profiles: &Path) {
+    let Ok(entries) = std::fs::read_dir(profiles) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // La carpeta, o su fichero si ya no está ella.
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(TEMPORARY))
+            .map(|id| id.strip_suffix(".lock").unwrap_or(id))
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let Some(id) = id else {
+            continue;
+        };
+        let dir = profiles.join(format!("{TEMPORARY}{id}"));
+        if let Some(lock) = claim(&dir) {
+            let _ = discard_dir(dir.clone(), None).join();
+            release(&dir, Some(lock));
+        }
+    }
 }
 
 fn discard_dir(dir: PathBuf, running: Option<RunningBrowser>) -> std::thread::JoinHandle<()> {
@@ -1214,6 +1319,46 @@ mod tests {
         assert!(!profile.exists());
         // Y si no lo había, no pasa nada.
         discard_dir(profile, None).join().unwrap();
+    }
+
+    /// Lo que dejó un GodRemote que se cerró de mala manera se borra al abrir
+    /// otro; lo de un equipo guardado, o lo que aún usa alguien, no.
+    #[test]
+    fn only_the_temporary_profiles_nobody_uses_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path();
+        let make = |name: String| {
+            let profile = profiles.join(name);
+            std::fs::create_dir_all(profile.join("Default")).unwrap();
+            std::fs::write(profile.join("Default/History"), "visitas").unwrap();
+            profile
+        };
+        let saved = make(Uuid::new_v4().to_string());
+        let forgotten = make(format!("{TEMPORARY}{}", Uuid::new_v4()));
+        // Su fichero se quedó, pero ya no lo bloquea nadie.
+        std::fs::write(lock_file(&forgotten), "").unwrap();
+        // (Y uno que ni siquiera lo tiene.)
+        let bare = make(format!("{TEMPORARY}{}", Uuid::new_v4()));
+        let used = make(format!("{TEMPORARY}{}", Uuid::new_v4()));
+        let lock = claim(&used).unwrap();
+        // Ni nada que solo se le parezca.
+        let other = make(format!("{TEMPORARY}copia"));
+        // Un fichero que se quedó sin su perfil.
+        let alone = lock_file(&profiles.join(format!("{TEMPORARY}{}", Uuid::new_v4())));
+        std::fs::write(&alone, "").unwrap();
+
+        sweep_dir(profiles);
+        assert!(!forgotten.exists() && !bare.exists() && !alone.exists());
+        assert!(!lock_file(&forgotten).exists() && !lock_file(&bare).exists());
+        for kept in [&saved, &used, &other] {
+            assert!(kept.join("Default/History").exists(), "{}", kept.display());
+        }
+        // Al soltarlo el que lo usaba, le toca.
+        drop(lock);
+        sweep_dir(profiles);
+        assert!(!used.exists() && saved.exists() && other.exists());
+        // Sin carpeta de perfiles no hay nada que hacer.
+        sweep_dir(&profiles.join("no existe"));
     }
 
     #[test]

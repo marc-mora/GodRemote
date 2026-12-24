@@ -10,7 +10,8 @@
 //! secreto del segundo factor) no van al baúl: viven aquí, en memoria,
 //! mientras la pestaña está abierta, y se borran de la memoria al cerrarla.
 //! Con ella se borra también el perfil de su navegador tunelizado (véase
-//! [`crate::browser::discard`]).
+//! [`crate::browser::discard`]); si GodRemote acaba de mala manera, al volver
+//! a abrirlo ([`crate::browser::sweep`]).
 //!
 //! Lo que sí queda es lo que el usuario acepta o pide aparte: la clave (o el
 //! certificado) del servidor que se dio por buena y, si están activados, el

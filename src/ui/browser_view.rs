@@ -3,7 +3,6 @@
 //! la cabecera de su terminal y en el gestor de túneles), su cierre y su
 //! apartado de ⚙ Ajustes → Conexiones.
 
-use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -189,7 +188,14 @@ impl App {
                 return;
             }
         };
-        let profile = match browser::create_profile(session.id) {
+        let created = if session.temporary {
+            // (Si se está borrando el que tenía, primero se acaba.)
+            self.wait_for_discarded();
+            browser::create_temporary_profile(session.id)
+        } else {
+            browser::create_profile(session.id)
+        };
+        let profile = match created {
             Ok(dir) => dir,
             Err(e) => {
                 return self.notify(
@@ -233,6 +239,9 @@ impl App {
 
     /// Cierra el navegador de un equipo y su túnel.
     pub(super) fn stop_browser(&mut self, session: Uuid) {
+        if self.is_left_over(session) {
+            return self.discard_browser(session);
+        }
         // Al soltarlo se cierran la ventana y el túnel (véase
         // `RunningBrowser::drop`).
         self.browsers.remove(&session);
@@ -257,26 +266,32 @@ impl App {
     /// otra suya (duplicada, o su explorador de ficheros) se conserva: desde
     /// ella se puede volver a abrir.
     pub(super) fn discard_browser_of(&mut self, closed: &Tab) {
-        let Some(session) = closed.session.as_ref().filter(|s| s.temporary) else {
-            return;
-        };
-        let same = |tab: &Tab| tab.session.as_ref().is_some_and(|s| s.id == session.id);
-        if !self.tabs.iter().any(same) {
+        if let Some(session) = &closed.session
+            && self.is_left_over(session.id)
+        {
             self.discard_browser(session.id);
         }
     }
 
-    /// Al salir, lo mismo con las conexiones temporales que sigan abiertas.
-    /// Se espera a que termine (suele ser un momento): si no, el proceso se
-    /// iría antes de haber borrado nada.
+    /// Es de una conexión temporal que ya no tiene ninguna pestaña: su
+    /// perfil no lo va a borrar nadie más. (La ventana de sus contenedores
+    /// sigue abierta sin ellas, y desde ahí también se abre el navegador.)
+    fn is_left_over(&self, session: Uuid) -> bool {
+        let same = |tab: &Tab| tab.session.as_ref().is_some_and(|s| s.id == session);
+        browser::temporary_profiles().contains(&session) && !self.tabs.iter().any(same)
+    }
+
+    /// Al salir, lo mismo con los de todas las conexiones temporales. Se
+    /// espera a que termine (suele ser un momento): si no, el proceso se iría
+    /// antes de haber borrado nada.
     pub(super) fn discard_temporary_browsers(&mut self) {
-        let temporary = self.tabs.iter().filter(|tab| tab.is_temporary());
-        let sessions: BTreeSet<Uuid> = temporary
-            .filter_map(|tab| tab.session.as_ref().map(|s| s.id))
-            .collect();
-        for session in sessions {
+        for session in browser::temporary_profiles() {
             self.discard_browser(session);
         }
+        self.wait_for_discarded();
+    }
+
+    fn wait_for_discarded(&mut self) {
         for task in self.discarding.drain(..) {
             let _ = task.join();
         }
@@ -285,9 +300,7 @@ impl App {
     fn discard_browser(&mut self, session: Uuid) {
         self.discarding.retain(|task| !task.is_finished());
         let running = self.browsers.remove(&session).map(|run| run.running);
-        if running.is_some() || browser::has_profile(session) {
-            self.discarding.push(browser::discard(session, running));
-        }
+        self.discarding.push(browser::discard(session, running));
     }
 
     /// Atiende a los navegadores abiertos: su estado y los secretos que
@@ -321,6 +334,9 @@ impl App {
             let run = self.browsers.remove(&id);
             if let (Some(run), Some(error)) = (run, error) {
                 troubles.push((run.name, error));
+            }
+            if self.is_left_over(id) {
+                self.discard_browser(id);
             }
         }
         for (nombre, error) in troubles {

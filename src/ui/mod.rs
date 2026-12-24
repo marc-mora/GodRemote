@@ -5862,6 +5862,12 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.flush_settings();
+        // En macOS, «Salir de GodRemote» (⌘Q) no pasa por `quit_guard`: los
+        // navegadores siguen abiertos, y los de las conexiones temporales,
+        // con su perfil en el disco. (Si se pasó, ya no queda ninguno.) Va
+        // antes que lo de abajo, que puede abrir ya la versión nueva.
+        self.discard_temporary_browsers();
+        self.browsers.clear();
         self.update_leave();
     }
 

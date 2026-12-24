@@ -210,6 +210,10 @@ name = "temporary_connection"
 path = "../tests/temporary_connection.rs"
 
 [[test]]
+name = "temporary_traces"
+path = "../tests/temporary_traces.rs"
+
+[[test]]
 name = "security_keys"
 path = "../tests/security_keys.rs"
 
