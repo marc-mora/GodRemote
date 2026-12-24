@@ -353,6 +353,7 @@ struct Shared {
     state: Mutex<State>,
     wake: tokio::sync::Notify,
     store: Option<Store>,
+    keys: Keys,
     running: &'static str,
 }
 
@@ -465,6 +466,7 @@ impl Updater {
             state: Mutex::new(state),
             wake: tokio::sync::Notify::new(),
             store: options.store.clone(),
+            keys: options.keys.clone(),
             running: options.running,
         });
         if let Some(store) = options.store.clone() {
@@ -524,12 +526,32 @@ impl Updater {
         (state.record.skipped == *version).then(|| version.clone())
     }
 
-    /// El paquete ya comprobado, para lo que tiene que hacer el usuario.
-    pub fn package(&self) -> Option<PathBuf> {
-        let state = self.shared.lock();
-        let ready = state.ready(state.newer.as_deref()?)?;
-        let store = self.shared.store.as_ref()?;
-        Some(store.folder(&ready.version).join(&ready.file))
+    /// El paquete listo, si lo hay, para lo que tiene que hacer el usuario.
+    /// Se comprueba otra vez desde la firma: desde que se bajó ha podido
+    /// pasar mucho tiempo. Si ya no vale, se dice y se vuelve a bajar.
+    pub fn package(&self) -> Result<Option<PathBuf>, Failure> {
+        let ready = {
+            let state = self.shared.lock();
+            let ready = state.newer.as_deref().and_then(|v| state.ready(v));
+            let origin = state.support.as_ref().and_then(Support::origin);
+            ready.map(|r| r.version.clone()).zip(origin.cloned())
+        };
+        let (Some((version, origin)), Some(store)) = (ready, &self.shared.store) else {
+            return Ok(None);
+        };
+        let (keys, running) = (&self.shared.keys, self.shared.running);
+        let found = exit::signed(store, &version, keys, running, &origin);
+        match found {
+            Ok((file, package)) if install::is_downloaded(&file, &package) => Ok(Some(file)),
+            other => {
+                self.change(|record| record.ready = None);
+                self.download();
+                Err(other.map_or_else(
+                    |failure| failure,
+                    |(_, package)| Failure::new(Trouble::Damaged, package.file),
+                ))
+            }
+        }
     }
 
     /// «Descargar y actualizar»: la quiere, diga lo que diga el ajuste.

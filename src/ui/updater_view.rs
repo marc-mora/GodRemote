@@ -456,7 +456,7 @@ impl App {
             Action::Changes => crate::paths::open_url(&changes_url(version)),
             Action::Downloads => crate::paths::open_url(RELEASES_URL),
             Action::Terminal => return self.install_deb(),
-            Action::Image => match self.update.updater.package() {
+            Action::Image => match self.update_package() {
                 Some(image) => crate::paths::open_with_system(&image),
                 None => return,
             },
@@ -466,15 +466,28 @@ impl App {
         }
     }
 
+    /// El paquete que tiene que instalar el usuario. Si se ha estropeado
+    /// desde que se bajó, lo dice.
+    fn update_package(&mut self) -> Option<std::path::PathBuf> {
+        match self.update.updater.package() {
+            Ok(package) => package,
+            Err(failure) => {
+                let problem = Problem {
+                    failure,
+                    installing: true,
+                    retry: None,
+                };
+                self.notify(what_failed(&problem), true);
+                None
+            }
+        }
+    }
+
     /// Un terminal local con la orden que instala el `.deb` escrita, sin
     /// ejecutar: pide permisos de administrador, y eso lo decide el usuario.
     fn install_deb(&mut self) {
-        let command = self
-            .update
-            .updater
-            .package()
-            .and_then(|package| deb_command(&package));
-        let Some(command) = command else {
+        let package = self.update_package();
+        let Some(command) = package.and_then(|package| deb_command(&package)) else {
             return;
         };
         let before = self.tabs.len();

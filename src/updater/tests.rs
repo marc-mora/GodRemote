@@ -199,7 +199,7 @@ fn a_new_version_gets_ready_on_its_own() {
         [url(MANIFEST), url(SIGNATURE), url(FILE)]
     );
     assert_eq!(bench.folder(), [FILE, MANIFEST, SIGNATURE]);
-    let package = updater.package().unwrap();
+    let package = updater.package().unwrap().unwrap();
     assert_eq!(std::fs::read(package).unwrap(), PACKAGE);
     assert_eq!(
         bench.store().record().ready,
@@ -656,12 +656,15 @@ fn what_the_user_has_to_finish_is_only_prepared() {
     let updater = bench.told(true);
     let status = reaches(&updater, Phase::Ready);
     assert_eq!(status.by_hand, Some(ByHand::Administrator));
-    assert!(
-        updater
-            .package()
-            .unwrap()
-            .ends_with(Path::new("0.17.0/godremote.deb"))
-    );
+    let package = updater.package().unwrap().unwrap();
+    assert!(package.ends_with(Path::new("0.17.0/godremote.deb")));
+    // Se comprueba al pedirlo, que puede ser mucho después de bajarlo. Si ya
+    // no es el que se firmó, no se da: se vuelve a bajar.
+    std::fs::write(&package, b"otra cosa").unwrap();
+    assert_eq!(updater.package().unwrap_err().trouble, Trouble::Damaged);
+    reaches(&updater, Phase::Ready);
+    assert_eq!(updater.package().unwrap().as_ref(), Some(&package));
+    assert_eq!(std::fs::read(&package).unwrap(), PACKAGE);
     updater.leave(None);
     assert_eq!(bench.store().record().exit, None);
 

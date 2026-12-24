@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::install::{self, Done, Job};
-use super::manifest::{self, Keys, MANIFEST, SIGNATURE};
+use super::manifest::{self, Keys, MANIFEST, Package, SIGNATURE};
 use super::origin::{Origin, Support, detect};
 use super::store::{Attempt, Back, Exit, MAX_ATTEMPTS, Ready, Store, now, wait_for};
 use super::trouble::{Failure, Trouble};
@@ -215,24 +215,13 @@ impl Place<'_> {
     }
 
     fn try_install(&self, origin: &Origin, ready: &Ready, reopen: bool) -> Result<Done, Failure> {
-        let folder = self.store.folder(&ready.version);
-        let read = |name: &str| {
-            std::fs::read(folder.join(name))
-                .map_err(|e| Failure::new(Trouble::Damaged, format!("{name}: {e}")))
-        };
-        let package = manifest::choose(
-            &read(MANIFEST)?,
-            &read(SIGNATURE)?,
-            self.keys,
-            &ready.version,
-            self.running,
-            origin.wanted(),
-        )?;
+        let version = &ready.version;
+        let (file, package) = signed(self.store, version, self.keys, self.running, origin)?;
         install::install(&Job {
             origin,
             program: self.store.program(),
-            version: &ready.version,
-            file: &folder.join(&package.file),
+            version,
+            file: &file,
             package: &package,
             reopen,
             log: &self.store.log(),
@@ -285,6 +274,27 @@ impl Place<'_> {
             eprintln!("No se pudo apuntar cómo ha ido la actualización: {error}");
         }
     }
+}
+
+/// Dónde está el paquete bajado de esa versión y lo que dice de él la firma,
+/// que se comprueba otra vez. (Que lo que hay ahí sea eso lo mira quien lo
+/// va a usar.)
+pub fn signed(
+    store: &Store,
+    version: &str,
+    keys: &Keys,
+    running: &str,
+    origin: &Origin,
+) -> Result<(PathBuf, Package), Failure> {
+    let folder = store.folder(version);
+    let read = |name: &str| {
+        std::fs::read(folder.join(name))
+            .map_err(|e| Failure::new(Trouble::Damaged, format!("{name}: {e}")))
+    };
+    let (manifest, signature) = (read(MANIFEST)?, read(SIGNATURE)?);
+    let wanted = origin.wanted();
+    let package = manifest::choose(&manifest, &signature, keys, version, running, wanted)?;
+    Ok((folder.join(&package.file), package))
 }
 
 /// Un programa cambiado por otro.
