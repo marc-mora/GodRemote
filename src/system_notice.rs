@@ -93,7 +93,9 @@ impl Event {
         match self {
             Event::CommandDone => mark!("Cuando termina una orden larga"),
             Event::Trigger => mark!("Cuando salta un disparador"),
-            Event::CheckFailed => mark!("Cuando falla una comprobación programada"),
+            Event::CheckFailed => {
+                mark!("Cuando avisa una comprobación, una copia programada o un fichero vigilado")
+            }
             Event::TransferDone => mark!("Cuando termina una transferencia de ficheros"),
             Event::Disconnected => mark!("Cuando se pierde una conexión"),
         }

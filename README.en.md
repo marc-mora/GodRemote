@@ -3853,10 +3853,10 @@ They are configured under **⚙ Settings → General → System notices**:
 - **Only when the GodRemote window is not in front** (on by default): while
   you are in front of it, the status bar already tells you.
 - **Notify about:** *When a long command finishes*, *When a trigger fires*,
-  *When a scheduled check fails*, *When a file transfer finishes* and *When a
-  connection is lost*. Each one is switched on separately; the one for
-  scheduled checks also covers the status dashboard's other alerts, a
-  scheduled copy that fails and watched files.
+  *When a check, a scheduled copy or a watched file has something to report*,
+  *When a file transfer finishes* and *When a connection is lost*. Each one
+  is switched on separately; the one for checks also covers the status
+  dashboard's other alerts.
 - **🔔 Try the notice**: shows a sample notification so you can see how this
   desktop paints it.
 

@@ -3838,11 +3838,10 @@ Se configuran en **⚙ Ajustes → General → Avisos del sistema operativo**:
 - **Solo cuando la ventana de GodRemote no está delante** (activado de
   fábrica): mientras estás delante ya lo cuenta la barra de estado.
 - **Avisar de:** *Cuando termina una orden larga*, *Cuando salta un
-  disparador*, *Cuando falla una comprobación programada*, *Cuando termina una
-  transferencia de ficheros* y *Cuando se pierde una conexión*. Cada uno se
-  activa por separado; el de las comprobaciones vale también para las demás
-  alertas del panel de estado, una copia programada que falla y los ficheros
-  vigilados.
+  disparador*, *Cuando avisa una comprobación, una copia programada o un
+  fichero vigilado*, *Cuando termina una transferencia de ficheros* y *Cuando
+  se pierde una conexión*. Cada uno se activa por separado; el de las
+  comprobaciones vale también para las demás alertas del panel de estado.
 - **🔔 Probar el aviso**: enseña un aviso de ejemplo para ver cómo lo pinta
   este escritorio.
 

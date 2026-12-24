@@ -286,7 +286,7 @@ pub(super) fn highlight_section(
     highlight: &mut Highlight,
     link_click: &mut bool,
 ) {
-    ui.strong(tr("Terminal: enlaces y palabras resaltadas"));
+    ui.strong(tr("Terminal: enlaces y resaltado"));
     ui.checkbox(&mut highlight.links, tr("Reconocer las direcciones web"))
         .on_hover_text(tr("También se abren y se copian con el botón derecho"));
     ui.add_enabled(

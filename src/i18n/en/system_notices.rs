@@ -28,8 +28,8 @@ pub(super) const T: super::Table = &[
     ),
     ("Cuando salta un disparador", "When a trigger fires"),
     (
-        "Cuando falla una comprobación programada",
-        "When a scheduled check fails",
+        "Cuando avisa una comprobación, una copia programada o un fichero vigilado",
+        "When a check, a scheduled copy or a watched file has something to report",
     ),
     (
         "Cuando termina una transferencia de ficheros",

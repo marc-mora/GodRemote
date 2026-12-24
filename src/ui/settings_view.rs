@@ -452,11 +452,11 @@ impl SettingsWindow {
                 ui.strong(tr("Pestañas"));
                 ui.checkbox(
                     &mut settings.activity_notice,
-                    tr("Destacar las pestañas de terminal con salida nueva sin ver"),
+                    tr("Destacar las pestañas con algo nuevo sin ver"),
                 )
                 .on_hover_text(tr(
-                    "La pestaña se resalta cuando su terminal recibe algo mientras miras otra, y \
-                     lleva una campana si la ha hecho sonar",
+                    "La pestaña se resalta cuando recibe algo mientras miras otra, y lleva una \
+                     campana si su terminal la ha hecho sonar",
                 ));
             }
             Item::Tree => super::tree_look_view::settings_section(ui, &mut settings.tree_marks),

@@ -325,7 +325,7 @@ impl Item {
             Item::TitleBar => &[mark!("Barra de título integrada")],
             Item::Tabs => &[
                 mark!("Pestañas"),
-                mark!("Destacar las pestañas de terminal con salida nueva sin ver"),
+                mark!("Destacar las pestañas con algo nuevo sin ver"),
             ],
             Item::Tree => &[
                 mark!("Árbol de equipos"),
@@ -346,7 +346,7 @@ impl Item {
                 mark!("Mostrar imágenes en el terminal (sixel, kitty, iTerm2)"),
             ],
             Item::Highlight => &[
-                mark!("Terminal: enlaces y palabras resaltadas"),
+                mark!("Terminal: enlaces y resaltado"),
                 mark!("Reconocer las direcciones web"),
                 super::sections::LINK_CLICK,
                 mark!("Resaltar con su color lo que digan estas reglas"),

@@ -16,12 +16,12 @@ pub(super) const T: super::Table = &[
         "On startup, reopen the tabs that were open on exit",
     ),
     (
-        "Destacar las pestañas de terminal con salida nueva sin ver",
-        "Highlight terminal tabs with new output you have not seen",
+        "Destacar las pestañas con algo nuevo sin ver",
+        "Highlight tabs with something new you have not seen",
     ),
     (
-        "La pestaña se resalta cuando su terminal recibe algo mientras miras otra, y lleva una campana si la ha hecho sonar",
-        "The tab is highlighted when its terminal receives something while you are looking at another one, and shows a bell if it has rung it",
+        "La pestaña se resalta cuando recibe algo mientras miras otra, y lleva una campana si su terminal la ha hecho sonar",
+        "The tab is highlighted when it receives something while you are looking at another one, and shows a bell if its terminal has rung it",
     ),
     ("Teclado", "Keyboard"),
     (
@@ -163,8 +163,8 @@ pub(super) const T: super::Table = &[
         "The built-in server is used with SSH sessions that have “Forward graphical applications (X11)” checked, and starts with the first application. It works for classic applications and for GTK, Qt, Tk, Motif and Java ones; anything that needs OpenGL (GLX) or other extensions it lacks needs the system X server. The change affects new connections.",
     ),
     (
-        "Terminal: enlaces y palabras resaltadas",
-        "Terminal: links and highlighted words",
+        "Terminal: enlaces y resaltado",
+        "Terminal: links and highlighting",
     ),
     ("Propio", "Custom"),
     (
