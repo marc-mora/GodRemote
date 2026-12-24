@@ -69,9 +69,15 @@ jobs:
     # se han pasado también, a mano, contra los clientes de Ubuntu 26.04.
     runs-on: ubuntu-24.04
     # Una prueba colgada no debe tener la cola parada durante horas.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # Las pruebas de las dos ediciones (más de sesenta ejecutables en cada
+      # una) no caben con lo que trae puesto la máquina y aquí no se usa.
+      - name: Sitio en el disco
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Rust
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
@@ -157,10 +163,13 @@ jobs:
           echo "NODE_EXTRA_CA_CERTS=$dir/cert.pem" >> "$GITHUB_ENV"
       - name: Formato
         run: cargo fmt --check
+      # Con `--no-fail-fast`, y las dos ediciones aunque falle la primera: una
+      # prueba rota no esconde las demás hasta la siguiente subida.
       - name: Pruebas, edición completa
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast
       - name: Pruebas, edición SSH reforzada
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --manifest-path reforzado/Cargo.toml
+        if: success() || failure()
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked --no-fail-fast --manifest-path reforzado/Cargo.toml
       # La consulta real del aviso de versiones. Depende de la red, así que
       # su fallo no tumba la ejecución (pero queda a la vista).
       - name: Aviso de versión nueva contra github.com
@@ -219,7 +228,7 @@ jobs:
           key: ${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'reforzado/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-${{ env.RUST_VERSION }}-
       - name: Pruebas, edición completa
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
       # La aplicación de verdad: se abre, pinta su ventana, guarda una captura
       # y se cierra sola (src/ui/probe.rs).
       - name: Arranque de la aplicación
@@ -409,7 +418,9 @@ jobs:
           if-no-files-found: ignore
 
   # Ejecutables nativos de las dos ediciones y sus paquetes, que se prueban
-  # instalándolos. Solo al etiquetar una versión o al pedirlo a mano.
+  # instalándolos. Solo al etiquetar una versión o al pedirlo a mano. Van a la
+  # vez que las pruebas, para no sumar los dos tiempos: quien espera a que
+  # todo haya salido bien es «release», que es lo que publica.
   ejecutables:
     name: Ejecutables (${{ matrix.nombre }})
     # Con una etiqueta de versión, al pedirlo a mano, o en cualquier subida
@@ -418,7 +429,6 @@ jobs:
       startsWith(github.ref, 'refs/tags/v')
       || (github.event_name == 'workflow_dispatch' && inputs.ejecutables)
       || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ejecutables]'))
-    needs: [linux, escritorio]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -525,14 +535,15 @@ jobs:
           path: capturas/*
           if-no-files-found: ignore
 
-  # Publica la versión con sus ejecutables. Si la Release ya existe (creada a
+  # Publica la versión con sus ejecutables, solo si han pasado las pruebas en
+  # los tres sistemas y los paquetes. Si la Release ya existe (creada a
   # mano en GitHub junto con la etiqueta) se le añaden; si no, se crea. Las
   # notas salen de docs/versiones/vX.Y.Z.md, si existe. Un ejecutable ya
   # publicado no se sustituye: el paso falla.
   release:
     name: Publicar la versión
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: ejecutables
+    needs: [linux, escritorio, ejecutables]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -584,13 +595,15 @@ jobs:
   # Va aparte de «release» para que un fallo con la clave no deje la versión
   # sin sus paquetes, y para poder repetirlo solo: con el secreto corregido
   # basta «Re-run failed jobs». Sin etiqueta sirve de ensayo: hace el fichero y
-  # lo firma, pero no publica nada.
+  # lo firma, pero no publica nada. Con etiqueta exige que «release» haya
+  # publicado: una prueba rota la deja saltada, y entonces tampoco hay firma.
   firma:
     name: Firmar la actualización
     needs: [ejecutables, release]
     if: >-
       !cancelled() && needs.ejecutables.result == 'success'
-      && (needs.release.result == 'success' || needs.release.result == 'skipped')
+      && (needs.release.result == 'success'
+      || (needs.release.result == 'skipped' && !startsWith(github.ref, 'refs/tags/')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
