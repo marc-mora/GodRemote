@@ -438,6 +438,7 @@ impl Item {
             Item::Shares => &[mark!("Carpetas compartidas con compañeros…")],
             Item::About => &[
                 mark!("Acerca de GodRemote"),
+                mark!("✨ Novedades de esta versión"),
                 mark!("Creado por"),
                 mark!("Licencia"),
                 mark!("Página del proyecto"),
@@ -607,7 +608,8 @@ impl Item {
             }
             Item::About => {
                 "acerca de versión licencia gpl autor creador actualizar actualizaciones \
-                 descargas edición about version license author updates downloads edition"
+                 descargas edición novedades cambios mejoras about version license author \
+                 updates downloads edition changes changelog"
             }
         }
     }

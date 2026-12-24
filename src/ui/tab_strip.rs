@@ -261,7 +261,7 @@ impl App {
             },
             TabKind::Sftp(_) => self.reconnect_sftp_tab(index, &session),
             TabKind::Follow(_) => self.restart_follow(index, &session),
-            TabKind::Editor(_) | TabKind::Diff(_) => {}
+            TabKind::Editor(_) | TabKind::Diff(_) | TabKind::WhatsNew(_) => {}
         }
     }
 

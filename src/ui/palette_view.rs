@@ -63,6 +63,8 @@ pub enum Command {
     Workspaces,
     /// «Acerca de», en ⚙ Ajustes.
     About,
+    /// La pestaña de las novedades.
+    WhatsNew,
     /// Llevar la pestaña activa a su propia ventana, o devolverla a la
     /// principal (véase `detach`).
     DetachTab,

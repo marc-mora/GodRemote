@@ -72,6 +72,7 @@ pub mod util;
 mod vault_lock_view;
 pub mod vault_view;
 pub mod watch_view;
+mod whats_new_view;
 mod wol_view;
 mod workspaces_view;
 pub mod xwindows_view;
@@ -125,6 +126,8 @@ enum TabKind {
     Follow(Box<follow_view::FollowView>),
     /// Dos ficheros comparados lado a lado («🔍 Comparar ficheros»).
     Diff(Box<file_diff_view::DiffView>),
+    /// Las novedades de la versión.
+    WhatsNew(Box<whats_new_view::WhatsNewView>),
 }
 
 struct Tab {
@@ -515,6 +518,9 @@ pub struct App {
     /// `activity_view`).
     activity: crate::activity::Registry,
     activity_window: Option<activity_view::ActivityWindow>,
+    /// Las novedades de la versión que aún no han salido (véase
+    /// `whats_new_view`).
+    whats_new: whats_new_view::WhatsNewUi,
 }
 
 /// Vista dividida: varios terminales a la vez, en mosaico.
@@ -614,6 +620,8 @@ impl App {
                 crate::os_unlock::set_window(window.hwnd.get());
             }
         }
+        // Lo primero: mira qué ficheros hay, antes de que se escriba ninguno.
+        let whats_new = whats_new_view::WhatsNewUi::load();
         let themes = ThemeStore::load(&crate::paths::themes_dir());
         let mut settings = Settings::load(&crate::paths::settings_file());
         settings.fix_themes(|name| themes.exists(name));
@@ -784,6 +792,7 @@ impl App {
             crashes: Default::default(),
             activity: Default::default(),
             activity_window: None,
+            whats_new,
         }
     }
 
@@ -1355,11 +1364,12 @@ impl App {
         let mut active = 0;
         let mut tabs = vec![];
         let mut ids = vec![];
-        for (index, tab) in self.tabs.iter().enumerate() {
+        let front = self.front_tab();
+        for tab in &self.tabs {
             let Some(saved) = self.saved_tab(tab) else {
                 continue;
             };
-            if index == self.active {
+            if front == Some(tab.id) {
                 active = tabs.len();
             }
             tabs.push(saved);
@@ -1373,7 +1383,8 @@ impl App {
     /// temporal, que no se guarda en ningún sitio), es de un tipo que no
     /// mantiene conexión propia (el editor de un fichero remoto), es una
     /// comparación de dos ficheros (una consulta del momento, con un equipo
-    /// por lado) o es la shell de un contenedor (que sería la del equipo).
+    /// por lado), son las novedades de la versión o es la shell de un
+    /// contenedor (que sería la del equipo).
     fn saved_tab(&self, tab: &Tab) -> Option<SavedTab> {
         if self.containers.owns_tab(tab.id) {
             return None;
@@ -2643,7 +2654,13 @@ impl App {
                     (Some(session), TabKind::Desktop(_)) => self.open_desktop(session),
                     // Un fichero se edita, se sigue o se compara en una sola
                     // pestaña (y aquí no se llega: no ofrecen duplicarse).
-                    (Some(_), TabKind::Editor(_) | TabKind::Follow(_) | TabKind::Diff(_)) => {}
+                    (
+                        Some(_),
+                        TabKind::Editor(_)
+                        | TabKind::Follow(_)
+                        | TabKind::Diff(_)
+                        | TabKind::WhatsNew(_),
+                    ) => {}
                 }
             }
             TabAction::MoveFirst(i) => self.move_tab(i, 0),
@@ -2810,6 +2827,11 @@ impl App {
             tr("ℹ Acerca de"),
             tr("versión, licencia y buscar actualizaciones"),
             Command::About,
+        );
+        command(
+            tr("✨ Novedades"),
+            tr("lo que ha cambiado en cada versión"),
+            Command::WhatsNew,
         );
         command(
             tr("Importar equipos o hacer una copia de seguridad"),
@@ -2995,6 +3017,7 @@ impl App {
             }
             Command::Settings => self.settings_window = Some(SettingsWindow::default()),
             Command::About => self.open_about(),
+            Command::WhatsNew => self.open_whats_new(),
             Command::Transfer => self.transfer_window = Some(TransferWindow::default()),
             Command::Sync => self.open_sync_window(),
             Command::Shares => self.open_share_window(),
@@ -3284,6 +3307,7 @@ impl App {
             // copia de un lado al otro.
             TabKind::Follow(_) => false,
             TabKind::Diff(view) => view.is_copying(),
+            TabKind::WhatsNew(_) => false,
         }
     }
 
@@ -3508,7 +3532,9 @@ impl App {
             self.focus_active_terminal();
             return;
         }
-        if self.active >= index && self.active > 0 {
+        if let Some(under) = self.under_whats_new(&closed) {
+            self.active = under;
+        } else if self.active >= index && self.active > 0 {
             self.active -= 1;
         }
         self.focus_active_terminal();
@@ -4079,6 +4105,8 @@ impl App {
         let mut diagnose: Option<String> = None;
         // Lo que ha pedido una pestaña de comparar (véase `file_diff_view`).
         let mut diff_request: Option<file_diff_view::DiffRequest> = None;
+        // Un enlace pulsado en las novedades.
+        let mut news_link: Option<String> = None;
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
@@ -4421,6 +4449,7 @@ impl App {
                 view.ui(ui, &palette);
             }
             TabKind::Diff(view) => diff_request = view.ui(ui),
+            TabKind::WhatsNew(view) => news_link = view.ui(ui),
             TabKind::Desktop(view) if tab.x_server => {
                 ui.horizontal(|ui| {
                     status_dot(ui, ok_color());
@@ -4507,6 +4536,9 @@ impl App {
         self.mirror_to_group(tab_id, &mirrored);
         if let Some(request) = diff_request {
             self.serve_diff_request(tab_id, request);
+        }
+        if let Some(url) = news_link {
+            self.open_whats_new_link(&url);
         }
         if let Some((message, is_error)) = notice {
             self.notify(message, is_error);
@@ -5092,6 +5124,7 @@ fn tab_badge(tab: &Tab, visuals: &egui::Visuals) -> (&'static str, Color32) {
         TabKind::Editor(e) => (e.tab_icon(), e.tab_color(visuals)),
         TabKind::Follow(f) => (f.tab_icon(), f.tab_color(visuals)),
         TabKind::Diff(d) => (d.tab_icon(), d.tab_color(visuals)),
+        TabKind::WhatsNew(n) => (n.tab_icon(), n.tab_color(visuals)),
     }
 }
 
@@ -5525,6 +5558,7 @@ impl eframe::App for App {
                     f.poll(self.settings.follow_lines);
                 }
                 TabKind::Diff(d) => d.poll(),
+                TabKind::WhatsNew(_) => {}
             }
         }
         if let Some(info) = infos.pop() {
@@ -5576,6 +5610,7 @@ impl eframe::App for App {
         self.auto_reconnect(ui.ctx());
         self.workspaces_tick();
         self.sync_saved_tabs();
+        self.whats_new_tick();
 
         // --- Disposición --------------------------------------------------
         // La barra de arriba hace de barra de título si no está la del
@@ -5781,6 +5816,11 @@ impl eframe::App for App {
             }
             if request.open_crashes {
                 self.open_crashes();
+            }
+            if request.open_whats_new {
+                // Los ajustes se quitan de en medio: la pestaña va detrás.
+                self.settings_window = None;
+                self.open_whats_new();
             }
             if let Some(folder) = request.open_folder {
                 let _ = std::fs::create_dir_all(&folder);

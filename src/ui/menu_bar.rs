@@ -77,7 +77,7 @@ impl ActionInfo {
 
 /// Las órdenes de la paleta que se pueden poner en la barra, en el orden en
 /// que se ofrecen.
-const COMMANDS: [Command; 52] = [
+const COMMANDS: [Command; 53] = [
     Command::NewSession,
     Command::TempConnect,
     Command::NewFolder,
@@ -130,6 +130,7 @@ const COMMANDS: [Command; 52] = [
     Command::DetachTab,
     Command::AttachTab,
     Command::About,
+    Command::WhatsNew,
 ];
 
 /// El nombre guardado, el icono y el texto de cada orden de la paleta.
@@ -138,6 +139,7 @@ const COMMANDS: [Command; 52] = [
 fn command_info(command: Command) -> (&'static str, &'static str, &'static str) {
     match command {
         Command::About => ("acerca_de", "ℹ", mark!("Acerca de")),
+        Command::WhatsNew => ("novedades", "✨", mark!("Novedades")),
         Command::DetachTab => (
             "desacoplar_pestana",
             "🖥",

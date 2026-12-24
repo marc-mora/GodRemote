@@ -47,6 +47,8 @@ pub struct SettingsRequest {
     pub open_copy_tasks: bool,
     /// Abrir la ventana de los informes de fallo.
     pub open_crashes: bool,
+    /// Abrir la pestaña de las novedades.
+    pub open_whats_new: bool,
     /// Abrir la ventana de temas (tema, tema automático y letra).
     pub open_themes: bool,
     /// Arrancar el servidor X integrado y mostrar su pestaña.
@@ -620,7 +622,7 @@ impl SettingsWindow {
             }
 
             // --- Acerca de ------------------------------------------------
-            Item::About => self.about.ui(ui),
+            Item::About => request.open_whats_new |= self.about.ui(ui),
         }
     }
 }

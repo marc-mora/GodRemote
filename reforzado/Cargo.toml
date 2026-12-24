@@ -236,6 +236,10 @@ name = "launch_instances"
 path = "../tests/launch_instances.rs"
 
 [[test]]
+name = "startup"
+path = "../tests/startup.rs"
+
+[[test]]
 name = "inventory"
 path = "../tests/inventory.rs"
 

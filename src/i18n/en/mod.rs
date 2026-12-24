@@ -57,6 +57,7 @@ mod unlock;
 mod update_notice;
 mod vault_reuse;
 mod watch_file;
+mod whats_new;
 mod window_look;
 mod workspaces;
 
@@ -118,6 +119,7 @@ pub(super) fn tables() -> &'static [Table] {
         update_notice::T,
         vault_reuse::T,
         watch_file::T,
+        whats_new::T,
         window_look::T,
         workspaces::T,
     ]
