@@ -113,6 +113,27 @@ fn shown_name(workspace: &Workspace) -> String {
     }
 }
 
+/// Su nombre de verdad, para lo que ya se tapa al pintarlo.
+fn real_name(workspace: &Workspace) -> &str {
+    match workspace.name.trim() {
+        "" => tr("(sin nombre)"),
+        name => name,
+    }
+}
+
+/// Un espacio en la paleta, con su nombre de verdad, que es por el que se busca.
+fn palette_item(workspace: &Workspace, detail: String) -> PaletteItem {
+    PaletteItem {
+        kind: mark!("Espacio"),
+        label: trf!(
+            "Espacio de trabajo: {nombre}",
+            nombre = real_name(workspace)
+        ),
+        detail,
+        action: PaletteAction::OpenWorkspace(workspace.id),
+    }
+}
+
 /// Una pestaña de un espacio en la ventana de gestión: su nombre y qué es
 /// (`kind` es el tipo guardado: `terminal`, `sftp`, `ftp`, `escritorio`…).
 fn tab_line(kind: &str, name: String, gone: bool) -> String {
@@ -222,15 +243,7 @@ impl App {
             action: PaletteAction::Command(Command::Workspaces),
         });
         for workspace in &self.workspaces.store.workspaces {
-            items.push(PaletteItem {
-                kind: mark!("Espacio"),
-                label: trf!(
-                    "Espacio de trabajo: {nombre}",
-                    nombre = shown_name(workspace)
-                ),
-                detail: self.workspace_summary(workspace),
-                action: PaletteAction::OpenWorkspace(workspace.id),
-            });
+            items.push(palette_item(workspace, self.workspace_summary(workspace)));
         }
     }
 

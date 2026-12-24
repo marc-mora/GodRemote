@@ -528,3 +528,39 @@ fn a_workspace_reopens_a_followed_file_but_not_a_comparison() {
     assert!(!reopens_kind("comparar"));
     assert!(!reopens_kind("editor"));
 }
+
+// --- El modo presentación ----------------------------------------------------
+
+/// En la paleta un espacio se encuentra por su nombre de verdad, aunque salga
+/// tapado.
+#[test]
+fn the_palette_finds_a_hidden_workspace_by_its_real_name() {
+    use crate::ui::palette_view::{Palette, PaletteResult};
+    struct Search(Palette, Vec<PaletteItem>, Option<PaletteAction>);
+    impl Scene for Search {
+        fn show(&mut self, ui: &mut egui::Ui) {
+            if self.2.is_none()
+                && let PaletteResult::Chosen(action) = self.0.show(ui.ctx(), &self.1)
+            {
+                self.2 = Some(action);
+            }
+        }
+    }
+    let workspaces = ["zzGuardia de Acme", "zzPruebas"].map(Workspace::new);
+    mask::presenting(|| {
+        let hidden = workspaces.each_ref().map(shown_name);
+        let items = workspaces
+            .iter()
+            .map(|workspace| palette_item(workspace, "4 pestañas".into()))
+            .collect();
+        let mut h = Harness::new(Search(Palette::default(), items, None));
+        assert!(!h.sees("zz") && h.sees(&hidden[0]) && h.sees(&hidden[1]));
+        h.type_text("zzguardia");
+        assert!(h.sees(&hidden[0]) && !h.sees(&hidden[1]));
+        h.key(egui::Key::Enter);
+        assert_eq!(
+            h.scene.2,
+            Some(PaletteAction::OpenWorkspace(workspaces[0].id))
+        );
+    });
+}
