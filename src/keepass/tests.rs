@@ -63,8 +63,10 @@ fn write_sample(file: &Path, master: &str, key_file: Option<&[u8]>, web_password
         .uuid();
     let mut servers = root.add_group();
     servers.name = "Servidores".into();
+    servers.tags = vec!["Producción".into()];
     let web = entry(&mut servers, 2)
         .edit(|e| {
+            e.tags = vec!["web".into(), "Cliente Acme".into(), " ".into()];
             e.set_unprotected(fields::TITLE, "web-01");
             e.set_unprotected(fields::USERNAME, "deploy");
             e.set_protected(fields::PASSWORD, web_password);
@@ -194,6 +196,19 @@ fn entries_come_with_user_password_totp_and_group() {
     assert_eq!(found("bases"), ["Servidores / Bases / db-01"]);
     assert_eq!(found("vieja"), Vec::<String>::new());
     assert_eq!(found("").len(), 4);
+
+    // Y por las etiquetas de KeePass, propias y de los grupos: enteras tras
+    // un «#» (los espacios son guiones) y a medias como una palabra más.
+    assert_eq!(web.tags, ["web", "Cliente-Acme", "Producción"]);
+    assert_eq!(db01.tags, ["Producción"]);
+    assert!(loose.tags.is_empty());
+    assert_eq!(found("#produccion").len(), 3);
+    assert_eq!(found("produ postgres"), ["Servidores / Bases / db-01"]);
+    assert_eq!(found("#cliente-acme"), ["Servidores / web-01"]);
+    assert_eq!(found("deploy #web"), ["Servidores / web-01"]);
+    assert_eq!(found("#produ"), Vec::<String>::new());
+    // Dos palabras que no van seguidas.
+    assert_eq!(found("01 servidores").len(), 2);
 }
 
 #[test]
@@ -977,6 +992,9 @@ fn oversized_databases_are_cut_short() {
             e.set_unprotected(fields::TITLE, "t".repeat(MAX_TEXT * 3));
             e.set_unprotected(fields::USERNAME, "u\n\u{7}x");
             e.set_protected(fields::PASSWORD, "p".repeat(MAX_SECRET + 1));
+            e.tags = (0..1000)
+                .map(|n| format!("{n}\n{}", "x".repeat(500)))
+                .collect();
         })
         .id()
         .uuid();
@@ -985,6 +1003,9 @@ fn oversized_databases_are_cut_short() {
     assert_eq!(entry.title.chars().count(), MAX_TEXT);
     assert_eq!(entry.username, "ux");
     assert!(!entry.has_password());
+    assert_eq!(entry.tags.len(), tags::MAX_TAGS);
+    let fits = |tag: &String| tag.chars().count() <= tags::MAX_TAG_LEN;
+    assert!(entry.tags.iter().all(fits));
 }
 
 /// Un grupo cualquiera de la base, para seguir añadiéndole cosas.
@@ -1060,7 +1081,11 @@ fn files_written_by_keepassxc_are_read() {
         })
         .output()
         .unwrap();
-    std::fs::write(home.join("base.xml"), &output.stdout).unwrap();
+    // (`keepassxc-cli` no pone etiquetas: a la importada le llegan en el XML.)
+    let xml = String::from_utf8(output.stdout).unwrap();
+    let tagged = xml.replace("<Tags/>", "<Tags>producción;Cliente Acme</Tags>");
+    assert_ne!(tagged, xml);
+    std::fs::write(home.join("base.xml"), tagged).unwrap();
     assert!(keepassxc(
         home,
         &["import", "-p", "base.xml", "importada.kdbx"],
@@ -1081,6 +1106,8 @@ fn files_written_by_keepassxc_are_read() {
             (web.username.as_str(), web.password()),
             ("deploy", "pw de keepassxc")
         );
+        let tagged = db.search("#Produccion #cliente-acme").count();
+        assert_eq!(tagged, usize::from(name == "importada.kdbx"), "{name}");
         // Una contraseña mala es una contraseña mala, también en KDBX 3
         // (donde la librería lo da como un fallo de descifrado).
         assert_eq!(

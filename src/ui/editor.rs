@@ -4,10 +4,12 @@ use uuid::Uuid;
 
 use crate::i18n::tr;
 use crate::keys::KeyInfo;
+use crate::mask;
 use crate::model::{
     AuthMethod, Protocol, SerialFlow, SerialParity, Session, Tree, Tunnel, TunnelKind,
 };
 use crate::trf;
+use crate::ui::host_combo::{self, HostCombo, has_ssh};
 use crate::ui::number::Number;
 use crate::vault::Vault;
 
@@ -80,12 +82,8 @@ pub(super) fn jump_list_ui(
     own: Option<Uuid>,
     salt: &str,
 ) {
-    let sessions = tree.ssh_sessions();
     let name_of = |id: Uuid| {
-        sessions
-            .iter()
-            .find(|(sid, _)| *sid == id)
-            .map(|(_, name)| name.clone())
+        host_combo::label(tree, Some(id), has_ssh)
             .unwrap_or_else(|| tr("(sesión eliminada)").into())
     };
     let mut move_up = None;
@@ -137,25 +135,14 @@ pub(super) fn jump_list_ui(
     }
 
     // Añadir: cualquier sesión SSH que no sea la propia ni esté ya.
-    let candidates: Vec<&(Uuid, String)> = sessions
-        .iter()
-        .filter(|(id, _)| Some(*id) != own && !jumps.contains(id))
-        .collect();
-    let mut add = None;
-    egui::ComboBox::from_id_salt((salt, "jump_add"))
-        .selected_text(tr("➕ Añadir salto…"))
-        .width(FIELD_WIDTH)
-        .show_ui(ui, |ui| {
-            if candidates.is_empty() {
-                ui.weak(tr("No hay más sesiones SSH en el árbol"));
-            }
-            for (id, name) in candidates {
-                if ui.selectable_label(false, name).clicked() {
-                    add = Some(*id);
-                }
-            }
+    let added = HostCombo::new((salt, "jump_add"), FIELD_WIDTH, tr("➕ Añadir salto…"))
+        .empty(tr("No hay más sesiones SSH en el árbol"))
+        .show(ui, || {
+            host_combo::hosts(tree, |s| {
+                has_ssh(s) && Some(s.id) != own && !jumps.contains(&s.id)
+            })
         });
-    if let Some(id) = add {
+    if let Some(id) = added {
         jumps.push(id);
     }
 }
@@ -871,7 +858,10 @@ impl SessionEditor {
                 if let Some((folder, jumps)) = &inherited.jumps {
                     ui.checkbox(
                         &mut s.inherit_jumps,
-                        trf!("Usar los saltos de la carpeta «{folder}»", folder),
+                        trf!(
+                            "Usar los saltos de la carpeta «{folder}»",
+                            folder = mask::folder(folder)
+                        ),
                     );
                     if s.inherit_jumps && jumps.is_empty() {
                         ui.weak(tr("La carpeta indica conexión directa, sin saltos."));
@@ -901,16 +891,19 @@ impl SessionEditor {
                     match tree.jump_path(&resolved) {
                         Ok(path) => {
                             let mut route = vec![tr("este equipo").to_string()];
-                            route.extend(path.iter().map(|hop| hop.display_name()));
+                            route.extend(
+                                path.iter()
+                                    .map(|hop| mask::names(&hop.display_name()).into_owned()),
+                            );
                             route.push(if s.protocol.uses_network() && !s.host.trim().is_empty() {
-                                s.host.trim().to_string()
+                                mask::host(s.host.trim()).into_owned()
                             } else {
                                 tr("destino").to_string()
                             });
                             ui.label(trf!("Camino: {route}", route = route.join("  >  ")));
                         }
                         Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
+                            ui.colored_label(ui.visuals().error_fg_color, mask::message(&e));
                         }
                     }
                     if s.protocol == Protocol::Rdp && !(s.rdp.embedded && self.embedded_rdp) {

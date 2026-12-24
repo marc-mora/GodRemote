@@ -27,7 +27,9 @@ use uuid::Uuid;
 use crate::checks::{Check, CheckSpec, Launch, Report, Verdict};
 use crate::i18n::tr;
 use crate::monitor::{Disk, Probe, Sampler, Stats, format_kb};
+use crate::palette::normalize;
 use crate::ssh::{Connected, Endpoint, PromptRequest, Prompter, SshHandle, Waker};
+use crate::tags::{Query, Searchable};
 use crate::trf;
 
 // ----------------------------------------------------------------------
@@ -769,6 +771,10 @@ pub struct HostRow {
     pub name: String,
     /// `usuario@host:puerto`.
     pub target: String,
+    /// Por lo que se encuentra en el árbol (véase [`crate::tags::Entry`]) y
+    /// sus etiquetas, para el filtro.
+    search: Searchable,
+    pub tags: Vec<String>,
     pub link: Link,
     /// Intentos de conexión fallidos seguidos.
     pub failures: u32,
@@ -797,6 +803,8 @@ impl HostRow {
             id,
             name,
             target,
+            search: Searchable::default(),
+            tags: vec![],
             link: Link::Waiting,
             failures: 0,
             retry_at: None,
@@ -913,20 +921,32 @@ impl HostRow {
                 .is_none_or(|at| now.saturating_duration_since(at) > limit)
     }
 
-    fn matches(&self, needle: &str) -> bool {
-        needle.is_empty()
-            || self.name.to_lowercase().contains(needle)
-            || self.target.to_lowercase().contains(needle)
-            || self.state_label().to_lowercase().contains(needle)
-            || self
-                .alerts
-                .active()
-                .any(|k| k.label().to_lowercase() == needle)
-            // Por el nombre de una comprobación: los equipos en los que falla.
-            || self.checks.iter().any(|row| {
-                row.status == CheckStatus::Failing
-                    && row.spec.name.to_lowercase().contains(needle)
-            })
+    /// Cumple el filtro: la búsqueda del árbol, que aquí mira además cómo
+    /// está el equipo.
+    fn matches(&self, query: &Query) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let mut what = self.search.clone();
+        what.add_field(&self.name);
+        what.add_field(&self.target);
+        what.add_field(self.state_label());
+        // Por el nombre de una comprobación: los equipos en los que falla.
+        for row in &self.checks {
+            if row.status == CheckStatus::Failing {
+                what.add_field(&row.spec.name);
+            }
+        }
+        // Y por una alerta activa, si se escribe entera: a medias, «carga» y
+        // «disco» estarían en demasiadas búsquedas de un nombre.
+        for alert in self.alerts.active() {
+            let label = normalize(alert.label());
+            let mut words = label.split_whitespace();
+            if words.all(|word| query.words.iter().any(|asked| asked == word)) {
+                what.add_field(&label);
+            }
+        }
+        query.finds(&what)
     }
 }
 
@@ -1259,11 +1279,11 @@ impl State {
         column: Column,
         descending: bool,
     ) -> Vec<usize> {
-        let needle = filter.trim().to_lowercase();
+        let query = Query::parse(filter);
         let mut rows: Vec<usize> = (0..self.hosts.len())
             .filter(|i| {
                 let host = &self.hosts[*i];
-                host.matches(&needle) && (!only_problems || host.has_problem())
+                host.matches(&query) && (!only_problems || host.has_problem())
             })
             .collect();
         let number = |host: &HostRow| -> Option<f64> {
@@ -1361,6 +1381,10 @@ pub struct HostJob {
     pub name: String,
     /// `usuario@host:puerto`, para mostrarlo.
     pub target: String,
+    /// Por lo que se encuentra en el árbol y sus etiquetas (con las que le da
+    /// su carpeta): lo usa el filtro.
+    pub search: Searchable,
+    pub tags: Vec<String>,
     pub endpoint: Endpoint,
 }
 
@@ -1539,7 +1563,11 @@ impl Dashboard {
         settings.sanitize();
         let hosts = jobs
             .iter()
-            .map(|job| HostRow::new(job.id, job.name.clone(), job.target.clone()))
+            .map(|job| HostRow {
+                search: job.search.clone(),
+                tags: job.tags.clone(),
+                ..HostRow::new(job.id, job.name.clone(), job.target.clone())
+            })
             .collect();
         let max_connections = settings.max_connections as usize;
         let shared = Arc::new(Shared {
@@ -2681,6 +2709,43 @@ mod tests {
         assert!(!state.hosts[0].is_stale(now + Duration::from_secs(20), 10));
         assert!(state.hosts[0].is_stale(now + Duration::from_secs(40), 10));
         assert!(state.hosts[2].is_stale(now, 10) && state.hosts[3].is_stale(now, 10));
+    }
+
+    /// El filtro es el del árbol, y además mira cómo está cada equipo.
+    #[test]
+    fn rows_are_found_like_in_the_tree() {
+        let mut state = state(&["correo", "tienda", "disco-01"]);
+        for (row, folder, tags) in [
+            (0, "Clientes", &["producción", "correo"][..]),
+            (1, "Clientes / Acme", &["producción", "web"]),
+            (2, "", &[]),
+        ] {
+            state.hosts[row].search = Searchable::new([folder], tags.iter().copied());
+        }
+        let now = Instant::now();
+        for (row, percent) in [(0, 95), (1, 20), (2, 20)] {
+            state.set_link(row, Link::Online, 0, None);
+            let full = Stats {
+                disks: vec![disk("/", "ext4", percent)],
+                ..stats(5.0)
+            };
+            state.sample(row, full, now, false);
+        }
+        let filtered = |filter| -> Vec<&str> {
+            let rows = state.order(filter, false, Column::Name, false);
+            rows.iter().map(|i| &*state.hosts[*i].name).collect()
+        };
+        assert_eq!(filtered("#produccion"), ["correo", "tienda"]);
+        assert!(filtered("#produ").is_empty());
+        assert_eq!(filtered("PRODU"), ["correo", "tienda"]);
+        assert_eq!(filtered("acme"), ["tienda"]);
+        // Dos palabras que no van seguidas, y junto con el estado.
+        assert_eq!(filtered("interno clientes web"), ["tienda"]);
+        assert_eq!(filtered("#produccion linea"), ["correo", "tienda"]);
+        // Una alerta, escrita entera y con lo demás («disco-01» es un nombre).
+        assert_eq!(filtered("disco"), ["correo", "disco-01"]);
+        assert_eq!(filtered("disco #produccion"), ["correo"]);
+        assert_eq!(filtered("dis"), ["disco-01"]);
     }
 
     #[test]

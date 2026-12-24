@@ -295,6 +295,8 @@ fn scheduled_checks_run_over_the_dashboard_connections() {
             id: session.id,
             name: session.name.clone(),
             target: session.target(),
+            search: Default::default(),
+            tags: vec![],
             endpoint: Endpoint::direct(session, Credentials::default()),
         }
     };

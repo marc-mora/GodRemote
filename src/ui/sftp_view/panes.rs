@@ -26,7 +26,9 @@ use crate::i18n::tr;
 use crate::sftp::{
     Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
 };
+use crate::tags::{self, Query, Searchable};
 use crate::trf;
+use crate::ui::tags_view::completions_ui;
 
 /// Qué enseña un panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,6 +136,8 @@ pub struct PaneHost {
     pub name: String,
     /// Su carpeta del árbol y `usuario@equipo:puerto`.
     pub detail: String,
+    /// Sus etiquetas, con las que le da su carpeta.
+    pub tags: Vec<String>,
     /// «SFTP» o «FTP».
     pub protocol: &'static str,
     pub favorite: bool,
@@ -608,19 +612,29 @@ impl SftpView {
         }
         let field = ui.add(
             egui::TextEdit::singleline(&mut picker.filter)
-                .hint_text(tr("Buscar equipo…"))
+                .hint_text(tr("🔍 Equipo o #etiqueta…"))
                 .desired_width(f32::INFINITY),
         );
         if !picker.focused {
             field.request_focus();
             picker.focused = true;
         }
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let needle = crate::palette::normalize(picker.filter.trim());
+        // (Con el foco en una de las etiquetas que se ofrecen, Intro es para
+        // ella.)
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && (field.lost_focus() || ui.memory(|m| m.focused().is_none()));
+        let hosts = self.hosts.as_deref().unwrap_or_default();
+        completions_ui(ui, field.id, &mut picker.filter, || {
+            tags::distinct(hosts.iter().flat_map(|h| h.tags.iter().map(String::as_str)))
+        });
+        // La misma búsqueda que en el árbol.
+        let query = Query::parse(&picker.filter);
         let matches = |host: &PaneHost| {
-            needle.is_empty()
-                || crate::palette::normalize(&format!("{} {}", host.name, host.detail))
-                    .contains(&needle)
+            query.is_empty()
+                || query.finds(&Searchable::new(
+                    [host.name.as_str(), &host.detail],
+                    host.tags.iter().map(String::as_str),
+                ))
         };
         let mut chosen = None;
         let current = self.left_session();
@@ -630,7 +644,7 @@ impl SftpView {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let this = format!("🖥 {}", tr("Este equipo"));
-                if (needle.is_empty() || crate::palette::normalize(&this).contains(&needle))
+                if query.finds(&Searchable::new([this.as_str()], []))
                     && ui.selectable_label(current.is_none(), this).clicked()
                 {
                     chosen = Some(LeftChoice::Local);
@@ -644,7 +658,7 @@ impl SftpView {
                 };
                 let shown: Vec<&PaneHost> = hosts.iter().filter(|h| matches(h)).collect();
                 if enter
-                    && !needle.is_empty()
+                    && !query.is_empty()
                     && let Some(first) = shown.first()
                 {
                     chosen = Some(LeftChoice::Host(first.id));
@@ -658,10 +672,17 @@ impl SftpView {
                                 current == Some(host.id),
                                 format!("🖧 {}", crate::mask::names(&host.name)),
                             );
+                            // (Una etiqueta puede llevar el nombre de un
+                            // cliente: con el modo presentación, no sale.)
+                            let tags = if host.tags.is_empty() || crate::mask::on() {
+                                String::new()
+                            } else {
+                                format!(" · {}", tags::label(&host.tags))
+                            };
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
-                                        "{} · {}",
+                                        "{}{tags} · {}",
                                         crate::mask::target(&host.detail),
                                         host.protocol
                                     ))
@@ -676,7 +697,7 @@ impl SftpView {
                         chosen = Some(LeftChoice::Host(host.id));
                     }
                 };
-                if needle.is_empty() {
+                if query.is_empty() {
                     let favorites: Vec<&PaneHost> =
                         shown.iter().copied().filter(|h| h.favorite).collect();
                     let mut recents: Vec<&PaneHost> = shown

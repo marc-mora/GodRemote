@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 use crate::i18n::tr;
 use crate::model::{AuthMethod, Session};
 use crate::ssh::{Credentials, Prompter};
+use crate::tags::{self, Query, Searchable};
 use crate::totp::Totp;
 use crate::trf;
 
@@ -225,6 +226,11 @@ pub struct Entry {
     /// si cuelga de la raíz.
     pub group: String,
     pub username: String,
+    /// Las etiquetas que tiene en KeePass, con las de los grupos en los que
+    /// está.
+    pub tags: Vec<String>,
+    /// Lo de arriba, para buscar en ello.
+    search: Searchable,
     password: Zeroizing<String>,
     /// Configuración TOTP de la entrada, como URI `otpauth://` o base32.
     otp: Option<Zeroizing<String>>,
@@ -259,13 +265,6 @@ impl Entry {
     pub fn totp(&self) -> Option<Totp> {
         Totp::parse(self.otp.as_ref()?).ok()
     }
-
-    fn matches(&self, needle: &str) -> bool {
-        needle.is_empty()
-            || self.title.to_lowercase().contains(needle)
-            || self.group.to_lowercase().contains(needle)
-            || self.username.to_lowercase().contains(needle)
-    }
 }
 
 /// Lo leído de una base: sus entradas, ordenadas por ruta.
@@ -282,10 +281,12 @@ impl Database {
         self.entries.iter().filter(|entry| !entry.recycled)
     }
 
-    /// Entradas cuyo título, grupo o usuario contiene `needle`.
-    pub fn search<'a>(&'a self, needle: &str) -> impl Iterator<Item = &'a Entry> + 'a {
-        let needle = needle.trim().to_lowercase();
-        self.entries().filter(move |entry| entry.matches(&needle))
+    /// Las entradas que cumplen `text`, con la regla de todos los buscadores
+    /// ([`Query`]): por título, grupo, usuario o etiqueta.
+    pub fn search<'a>(&'a self, text: &str) -> impl Iterator<Item = &'a Entry> + 'a {
+        let query = Query::parse(text);
+        self.entries()
+            .filter(move |entry| query.finds(&entry.search))
     }
 
     /// Una entrada por su identificador (también si está en la papelera).
@@ -310,6 +311,14 @@ fn clip(text: &str, max: usize) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// Las etiquetas de una entrada o de un grupo: las suyas y las de los grupos
+/// en los que está (`above`), que en KeePass también se heredan.
+fn tags_of(own: &[String], above: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = own.iter().chain(above).cloned().collect();
+    tags::sanitize(&mut all);
+    all
 }
 
 /// Un secreto de la base: tal cual, salvo que sea desmedido.
@@ -389,23 +398,33 @@ fn collect(db: &::keepass::Database) -> Database {
     let bin = db.meta.recyclebin_uuid;
     let mut out = Database::default();
     let mut groups = 0usize;
-    // (grupo, ruta de sus grupos, profundidad, está en la papelera)
-    let mut pending = vec![(db.root().id(), String::new(), 0usize, false)];
-    while let Some((id, path, depth, recycled)) = pending.pop() {
+    // (grupo, ruta de sus grupos, etiquetas de ellos, profundidad, está en
+    // la papelera)
+    let mut pending = vec![(db.root().id(), String::new(), vec![], 0usize, false)];
+    while let Some((id, path, above, depth, recycled)) = pending.pop() {
         let Some(group) = db.group(id) else {
             continue;
         };
+        let given = tags_of(&group.tags, &above);
         for entry in group.entries() {
             if out.entries.len() >= MAX_ENTRIES {
                 out.truncated = true;
                 break;
             }
             let password = entry.get_password().unwrap_or_default();
+            let title = clip(entry.get_title().unwrap_or_default(), MAX_TEXT);
+            let username = clip(entry.get_username().unwrap_or_default(), MAX_TEXT);
+            let tags = tags_of(&entry.tags, &given);
             out.entries.push(Entry {
                 uuid: entry.id().uuid(),
-                title: clip(entry.get_title().unwrap_or_default(), MAX_TEXT),
+                search: Searchable::new(
+                    [title.as_str(), &path, &username],
+                    tags.iter().map(String::as_str),
+                ),
+                title,
                 group: path.clone(),
-                username: clip(entry.get_username().unwrap_or_default(), MAX_TEXT),
+                username,
+                tags,
                 // Una contraseña desmedida no es una contraseña.
                 password: secret(password).unwrap_or_default(),
                 otp: otp_of(&entry),
@@ -432,7 +451,7 @@ fn collect(db: &::keepass::Database) -> Database {
                 child_path = child_path.chars().take(MAX_TEXT).collect();
             }
             let in_bin = recycled || Some(child.id().uuid()) == bin;
-            pending.push((child.id(), child_path, depth + 1, in_bin));
+            pending.push((child.id(), child_path, given.clone(), depth + 1, in_bin));
         }
     }
     out.entries.sort_by_cached_key(|entry| {

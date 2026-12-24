@@ -1,13 +1,20 @@
 //! Ventana del historial de órdenes: las que se han ejecutado en cada
 //! equipo, con buscador, para volver a enviarlas o copiarlas.
 
+use std::collections::BTreeMap;
+
+use uuid::Uuid;
+
 use crate::cmd_history::{
     HistorySettings, HistoryStore, LOCAL_KEY, MAX_PER_HOST, MIN_PER_HOST, ago,
 };
 use crate::i18n::tr;
+use crate::model::Tree;
 use crate::theme::warn_color;
 use crate::trf;
+use crate::ui::host_combo::{self, Choice, HostCombo};
 use crate::ui::number::Number;
+use crate::ui::term_tools::LOCAL_NAME;
 
 /// Lo que la ventana pide a la aplicación.
 pub enum HistoryRequest {
@@ -30,6 +37,66 @@ pub struct HistoryWindow {
     reveal: bool,
     /// Se ha pedido borrarlo todo y falta el «sí».
     confirming_clear: bool,
+}
+
+/// De dónde salen los equipos que se pueden elegir: los que tienen historial
+/// (también los que ya no están en el árbol) y el de la pestaña activa, que
+/// puede no tenerlo todavía.
+pub struct Hosts<'a> {
+    pub tree: &'a Tree,
+    pub active: Option<&'a str>,
+}
+
+impl Hosts<'_> {
+    /// El nombre de un equipo, el que tiene ahora en el árbol, para leer
+    /// cuál está elegido (tapado, con el modo presentación).
+    fn name(&self, store: &HistoryStore, key: &str) -> String {
+        let stored = store.host(key).map(|host| host.name.as_str());
+        let name = if stored.is_none() && self.active != Some(key) {
+            tr("(sin historial)").to_string()
+        } else if key == LOCAL_KEY {
+            tr(LOCAL_NAME).to_string()
+        } else {
+            Uuid::parse_str(key)
+                .ok()
+                .and_then(|id| host_combo::path(self.tree, id))
+                .unwrap_or_else(|| deleted(stored.unwrap_or_default()))
+        };
+        crate::mask::names(&name).into_owned()
+    }
+
+    /// Los que se ofrecen: los terminales locales, los del árbol en su orden
+    /// y, al final, los que ya no están.
+    fn choices(&self, store: &HistoryStore) -> Vec<Choice<String>> {
+        let mut left: BTreeMap<&str, &str> = store.hosts().collect();
+        if let Some(active) = self.active {
+            left.entry(active).or_default();
+        }
+        let mut out = vec![];
+        if left.remove(LOCAL_KEY).is_some() {
+            out.push(Choice::named(LOCAL_KEY.to_string(), tr(LOCAL_NAME)));
+        }
+        for host in host_combo::hosts(self.tree, |s| left.contains_key(s.id.to_string().as_str())) {
+            let host = host.map(|id| id.to_string());
+            left.remove(host.key().as_str());
+            out.push(host);
+        }
+        let mut gone: Vec<(&str, String)> = left
+            .iter()
+            .map(|(key, name)| (*key, deleted(name)))
+            .collect();
+        gone.sort_by_key(|(_, name)| name.to_lowercase());
+        out.extend(
+            gone.iter()
+                .map(|(key, name)| Choice::named(key.to_string(), name)),
+        );
+        out
+    }
+}
+
+/// Un equipo con historial que ya no está en el árbol.
+fn deleted(stored: &str) -> String {
+    trf!("{stored} (eliminado)", stored)
 }
 
 impl HistoryWindow {
@@ -56,15 +123,15 @@ impl HistoryWindow {
 
     /// Dibuja la ventana.
     ///
-    /// `hosts` son los equipos que se pueden elegir (clave y nombre) y
-    /// `target`, el título del terminal conectado que recibiría una orden.
+    /// `hosts` dice qué equipos se pueden elegir y `target`, el título del
+    /// terminal conectado que recibiría una orden.
     /// Devuelve si sigue abierta, si han cambiado los ajustes y qué hacer.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         store: &mut HistoryStore,
         settings: &mut HistorySettings,
-        hosts: &[(String, String)],
+        hosts: &Hosts<'_>,
         target: Option<&str>,
     ) -> (bool, bool, HistoryRequest) {
         let mut open = true;
@@ -79,7 +146,7 @@ impl HistoryWindow {
             .default_pos([300.0, 70.0])
             .show(ctx, |ui| {
                 ui.set_width(700.0);
-                self.host_row(ui, settings, hosts);
+                self.host_row(ui, store, settings, hosts);
                 request = self.list(ui, store, target, &mut close);
                 ui.separator();
                 self.footer(ui, store, settings);
@@ -90,30 +157,17 @@ impl HistoryWindow {
     fn host_row(
         &mut self,
         ui: &mut egui::Ui,
+        store: &HistoryStore,
         settings: &mut HistorySettings,
-        hosts: &[(String, String)],
+        hosts: &Hosts<'_>,
     ) {
         ui.horizontal(|ui| {
             ui.label(tr("Equipo"));
-            let current = hosts
-                .iter()
-                .find(|(key, _)| *key == self.host)
-                .map_or(tr("(sin historial)"), |(_, name)| name.as_str());
-            let mut chosen = None;
-            // (Con el modo presentación, los nombres salen tapados: véase
-            // `crate::mask`.)
-            egui::ComboBox::from_id_salt("history_host")
-                .selected_text(crate::mask::names(current).into_owned())
-                .width(300.0)
-                .show_ui(ui, |ui| {
-                    for (key, name) in hosts {
-                        let shown = crate::mask::names(name).into_owned();
-                        if ui.selectable_label(*key == self.host, shown).clicked() {
-                            chosen = Some(key.clone());
-                        }
-                    }
-                });
-            if let Some(key) = chosen {
+            let text = hosts.name(store, &self.host);
+            let picked = HostCombo::new("history_host", 300.0, text)
+                .current(Some(&self.host))
+                .show(ui, || hosts.choices(store));
+            if let Some(key) = picked {
                 self.set_host(key);
             }
             // Por equipo: dejar de recordar las de este.

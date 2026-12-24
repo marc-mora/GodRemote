@@ -12,7 +12,6 @@ pub(super) const T: super::Table = &[
         "Hay copias en marcha con el servidor de la izquierda ({n}): si cambias, se cancelan.",
         "There are copies running with the server on the left ({n}): if you switch, they are cancelled.",
     ),
-    ("Buscar equipo…", "Search host…"),
     ("Leyendo los equipos guardados…", "Reading the saved hosts…"),
     ("Todos los equipos", "All hosts"),
     (

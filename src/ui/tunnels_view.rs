@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::i18n::tr;
-use crate::model::TunnelKind;
+use crate::model::{Tree, TunnelKind};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::tunnel_manager::{RunState, SavedTunnel, TunnelStore};
+use crate::ui::host_combo::{self, HostCombo, has_ssh};
 use crate::ui::number::Number;
 
 /// Estado de un túnel, tal como lo ve la ventana.
@@ -123,7 +124,7 @@ impl TunnelsWindow {
         &mut self,
         ctx: &egui::Context,
         store: &mut TunnelStore,
-        sessions: &[(Uuid, String)],
+        tree: &Tree,
         states: &HashMap<Uuid, TunnelView>,
         browsers: &[(Uuid, String, Option<u16>)],
     ) -> (bool, Vec<TunnelRequest>) {
@@ -148,7 +149,7 @@ impl TunnelsWindow {
                         ui.separator();
                         ui.vertical(|ui| {
                             ui.set_width(490.0);
-                            self.editor(ui, store, sessions, states, &mut requests);
+                            self.editor(ui, store, tree, states, &mut requests);
                         });
                     },
                 );
@@ -231,7 +232,7 @@ impl TunnelsWindow {
         &mut self,
         ui: &mut egui::Ui,
         store: &mut TunnelStore,
-        sessions: &[(Uuid, String)],
+        tree: &Tree,
         states: &HashMap<Uuid, TunnelView>,
         requests: &mut Vec<TunnelRequest>,
     ) {
@@ -249,28 +250,18 @@ impl TunnelsWindow {
                 ui.end_row();
 
                 ui.label(tr("Equipo SSH"));
-                let current = draft
-                    .session
-                    .and_then(|id| sessions.iter().find(|(sid, _)| *sid == id))
-                    .map(|(_, label)| label.as_str());
-                let text = match (current, draft.session) {
-                    (Some(label), _) => label,
-                    (None, Some(_)) => tr("(el equipo ya no existe)"),
-                    (None, None) => tr("Elige un equipo…"),
-                };
-                let text = crate::mask::names(text).into_owned();
-                egui::ComboBox::from_id_salt("tunnel_session")
-                    .selected_text(text)
-                    .width(288.0)
-                    .show_ui(ui, |ui| {
-                        if sessions.is_empty() {
-                            ui.weak(tr("No hay equipos SSH guardados"));
-                        }
-                        for (id, label) in sessions {
-                            let label = crate::mask::names(label).into_owned();
-                            ui.selectable_value(&mut draft.session, Some(*id), label);
-                        }
+                let text =
+                    host_combo::label(tree, draft.session, has_ssh).unwrap_or_else(|| match draft
+                        .session
+                    {
+                        Some(_) => tr("(el equipo ya no existe)").to_string(),
+                        None => tr("Elige un equipo…").to_string(),
                     });
+                let picked = HostCombo::new("tunnel_session", 288.0, text)
+                    .current(draft.session.as_ref())
+                    .empty(tr("No hay equipos SSH guardados"))
+                    .show(ui, || host_combo::hosts(tree, has_ssh));
+                draft.session = picked.or(draft.session);
                 ui.end_row();
 
                 ui.label(tr("Tipo"));

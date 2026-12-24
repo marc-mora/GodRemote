@@ -319,6 +319,7 @@ fn several_items_dropped_on_a_folder_of_the_other_server_land_inside_it() {
         id: uuid::Uuid::from_u128(7),
         name: "servidor-a".into(),
         detail: "pruebas".into(),
+        tags: vec![],
         protocol: "SFTP",
         favorite: false,
         recent: None,

@@ -18,9 +18,11 @@ use chrono::Local;
 use egui::RichText;
 use uuid::Uuid;
 
-use super::sftp_view::PaneHost;
+use super::host_combo::{self, HostCombo};
+use super::sftp_link::pane_protocol;
 use super::{App, util};
 use crate::i18n::tr;
+use crate::model::{Session, Tree};
 use crate::sftp::schedule::{self, CopyTask, Direction, Outcome};
 use crate::sftp::{SftpClient, SftpCmd, SftpEvent, SftpSource, SyncItem, SyncSummary, plan_sync};
 use crate::ssh::{PromptRequest, Prompter};
@@ -113,8 +115,12 @@ pub struct CopyTasksWindow {
     editing: Option<Box<CopyTask>>,
     /// Es nueva (no estaba en la lista).
     fresh: bool,
-    /// Filtro del selector de equipo.
-    host_filter: String,
+}
+
+/// Los equipos entre los que se puede copiar: los que se abren en el
+/// explorador de ficheros.
+fn has_files(session: &Session) -> bool {
+    pane_protocol(session).is_some()
 }
 
 impl CopyTasksWindow {
@@ -123,7 +129,7 @@ impl CopyTasksWindow {
         ctx: &egui::Context,
         tasks: &[CopyTask],
         runs: &HashMap<Uuid, CopyRun>,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> (bool, Option<Action>) {
         let mut open = true;
         let mut action = None;
@@ -132,7 +138,7 @@ impl CopyTasksWindow {
             .open(&mut open)
             .default_size([620.0, 460.0])
             .show(ctx, |ui| {
-                action = self.ui(ui, tasks, runs, hosts);
+                action = self.ui(ui, tasks, runs, tree);
             });
         (open, action)
     }
@@ -142,7 +148,7 @@ impl CopyTasksWindow {
         ui: &mut egui::Ui,
         tasks: &[CopyTask],
         runs: &HashMap<Uuid, CopyRun>,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> Option<Action> {
         let mut action = None;
         ui.label(tr(
@@ -151,7 +157,7 @@ impl CopyTasksWindow {
         ));
         ui.separator();
         if let Some(task) = self.editing.clone() {
-            let (close, saved) = self.editor_ui(ui, *task, hosts);
+            let (close, saved) = self.editor_ui(ui, *task, tree);
             if let Some(task) = saved {
                 action = Some(Action::Save(Box::new(task)));
             }
@@ -163,7 +169,6 @@ impl CopyTasksWindow {
         if ui.button(tr("➕ Nueva copia programada…")).clicked() {
             self.editing = Some(Box::new(CopyTask::new()));
             self.fresh = true;
-            self.host_filter.clear();
         }
         ui.add_space(4.0);
         if tasks.is_empty() {
@@ -176,7 +181,7 @@ impl CopyTasksWindow {
             .show(ui, |ui| {
                 for task in tasks {
                     let running = runs.values().find(|run| run.task == task.id);
-                    if let Some(next) = self.task_ui(ui, task, running, hosts) {
+                    if let Some(next) = self.task_ui(ui, task, running, tree) {
                         action = Some(next);
                     }
                     ui.separator();
@@ -191,7 +196,7 @@ impl CopyTasksWindow {
         ui: &mut egui::Ui,
         task: &CopyTask,
         running: Option<&CopyRun>,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
@@ -212,7 +217,6 @@ impl CopyTasksWindow {
                 if ui.small_button("✏").on_hover_text(tr("Editar")).clicked() {
                     self.editing = Some(Box::new(task.clone()));
                     self.fresh = false;
-                    self.host_filter.clear();
                 }
                 if running.is_some() {
                     if ui.small_button(tr("⏹ Cancelar")).clicked() {
@@ -223,10 +227,7 @@ impl CopyTasksWindow {
                 }
             });
         });
-        let host = hosts
-            .iter()
-            .find(|h| Some(h.id) == task.host)
-            .map(|h| h.name.clone())
+        let host = host_combo::name(tree, task.host, has_files)
             .unwrap_or_else(|| tr("equipo que ya no está en el árbol").to_string());
         ui.weak(trf!(
             "{host}:{remote} · {local} · {sentido}",
@@ -288,7 +289,7 @@ impl CopyTasksWindow {
         &mut self,
         ui: &mut egui::Ui,
         mut task: CopyTask,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> (bool, Option<CopyTask>) {
         let mut close = false;
         let mut saved = None;
@@ -310,22 +311,12 @@ impl CopyTasksWindow {
                 ui.end_row();
 
                 ui.label(tr("Equipo"));
-                let chosen = hosts.iter().find(|h| Some(h.id) == task.host);
-                egui::ComboBox::from_id_salt("copy_task_host")
-                    .width(280.0)
-                    .selected_text(match chosen {
-                        Some(host) => host.name.clone(),
-                        None => tr("Elige un equipo…").to_string(),
-                    })
-                    .show_ui(ui, |ui| {
-                        for host in hosts {
-                            ui.selectable_value(
-                                &mut task.host,
-                                Some(host.id),
-                                format!("{} · {}", host.name, host.detail),
-                            );
-                        }
-                    });
+                let text = host_combo::name(tree, task.host, has_files)
+                    .unwrap_or_else(|| tr("Elige un equipo…").to_string());
+                let picked = HostCombo::new("copy_task_host", 280.0, text)
+                    .current(task.host.as_ref())
+                    .show(ui, || host_combo::hosts(tree, has_files));
+                task.host = picked.or(task.host);
                 ui.end_row();
 
                 ui.label(tr("Carpeta del servidor"));
@@ -446,9 +437,8 @@ impl App {
         let Some(mut window) = self.copy_tasks_window.take() else {
             return;
         };
-        let hosts = self.pane_hosts();
         let tasks = self.settings.copy_tasks.clone();
-        let (open, action) = window.show(ctx, &tasks, &self.copy_runs, &hosts);
+        let (open, action) = window.show(ctx, &tasks, &self.copy_runs, &self.tree);
         if open {
             self.copy_tasks_window = Some(window);
         } else {
@@ -756,5 +746,86 @@ impl App {
     /// Abre la ventana de las copias programadas.
     pub(super) fn open_copy_tasks(&mut self) {
         self.copy_tasks_window = Some(CopyTasksWindow::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Protocol;
+    use crate::ui::host_combo::tests::{Screen, host, id_of, rows, sample};
+
+    struct Tasks {
+        window: CopyTasksWindow,
+        tasks: Vec<CopyTask>,
+        tree: Tree,
+    }
+
+    impl Tasks {
+        fn screen(tasks: Vec<CopyTask>, tree: &Tree) -> Screen<Self> {
+            let state = Self {
+                window: CopyTasksWindow::default(),
+                tasks,
+                tree: tree.clone(),
+            };
+            Screen::new(state, |state, ui| {
+                let (tasks, tree) = (&state.tasks, &state.tree);
+                state.window.ui(ui, tasks, &HashMap::new(), tree);
+            })
+        }
+    }
+
+    #[test]
+    fn a_copy_is_between_hosts_with_files() {
+        crate::mask::plain_mode(|| {
+            let mut tree = sample();
+            let mut ftp = host("descargas", "ana", "ftp.example.org", &["producción"]);
+            ftp.protocol = Protocol::Ftp;
+            ftp.port = 21;
+            tree.upsert_session(None, ftp);
+            let mut screen = Tasks::screen(vec![], &tree);
+            screen.click("➕ Nueva copia programada…");
+            screen.click("Elige un equipo…");
+            // El de escritorio remoto no, y el de FTP según la edición.
+            let all = [
+                "tienda",
+                "mostrador",
+                "correo",
+                "bastión",
+                "ficheros",
+                "descargas",
+            ];
+            let ftp = usize::from(crate::HAS_FTP);
+            assert_eq!(rows(&screen, &tree), all[..5 + ftp]);
+            screen.write("#produccion ana");
+            assert_eq!(rows(&screen, &tree)[..2], ["mostrador", "correo"]);
+            // Intro elige; el formulario sigue abierto.
+            screen.key(egui::Key::ArrowDown);
+            screen.key(egui::Key::Enter);
+            let editing = screen.state.window.editing.as_ref().expect("sigue abierto");
+            assert_eq!(editing.host, Some(id_of(&tree, "correo")));
+            assert!(screen.sees("correo") && !screen.sees("Elige un equipo…"));
+        });
+    }
+
+    #[test]
+    fn a_copy_says_which_host_it_is_of() {
+        let tree = sample();
+        let tasks = |host| CopyTask {
+            host: Some(host),
+            remote: "/srv".into(),
+            ..CopyTask::new()
+        };
+        let tasks = vec![tasks(id_of(&tree, "tienda")), tasks(Uuid::new_v4())];
+        crate::mask::plain_mode(|| {
+            let screen = Tasks::screen(tasks.clone(), &tree);
+            assert!(screen.sees("tienda:/srv"));
+            assert!(screen.sees("equipo que ya no está en el árbol:/srv"));
+        });
+        crate::mask::presenting(|| {
+            crate::mask::learn_tree(&tree);
+            let screen = Tasks::screen(tasks.clone(), &tree);
+            assert!(!screen.sees("tienda") && screen.sees("equipo-"));
+        });
     }
 }

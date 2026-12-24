@@ -296,6 +296,8 @@ fn a_folder_of_hosts_is_watched_over_persistent_connections() {
         id: session.id,
         name: session.name.clone(),
         target: session.target(),
+        search: Default::default(),
+        tags: vec![],
         endpoint: Endpoint::direct(session, creds),
     };
     let job =
@@ -716,6 +718,8 @@ fn a_folder_of_hosts_is_watched_over_persistent_connections() {
                 id: behind.id,
                 name: behind.name.clone(),
                 target: behind.target(),
+                search: Default::default(),
+                tags: vec![],
                 endpoint: Endpoint::through(
                     [(hop, Credentials::default())],
                     behind,

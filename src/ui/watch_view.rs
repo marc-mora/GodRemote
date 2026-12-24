@@ -19,9 +19,11 @@ use std::time::Duration;
 use chrono::Local;
 use uuid::Uuid;
 
-use super::sftp_view::{FileRef, PaneHost};
+use super::host_combo::{self, HostCombo, has_ssh};
+use super::sftp_view::FileRef;
 use super::{App, TabKind, util};
 use crate::i18n::tr;
+use crate::model::Tree;
 use crate::sftp::watch::{self, Alert, Look, Watched};
 use crate::ssh::{PromptRequest, Prompter};
 use crate::trf;
@@ -107,7 +109,7 @@ impl WatchWindow {
         ctx: &egui::Context,
         files: &[Watched],
         running: &BTreeSet<Uuid>,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> (bool, Option<Action>) {
         let mut open = true;
         let mut action = None;
@@ -116,7 +118,7 @@ impl WatchWindow {
             .open(&mut open)
             .default_size([640.0, 460.0])
             .show(ctx, |ui| {
-                action = self.ui(ui, files, running, hosts);
+                action = self.ui(ui, files, running, tree);
             });
         (open, action)
     }
@@ -126,7 +128,7 @@ impl WatchWindow {
         ui: &mut egui::Ui,
         files: &[Watched],
         running: &BTreeSet<Uuid>,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> Option<Action> {
         let mut action = None;
         ui.label(tr(
@@ -135,7 +137,7 @@ impl WatchWindow {
         ));
         ui.separator();
         if let Some(file) = self.editing.clone() {
-            let (close, saved) = self.editor_ui(ui, *file, hosts);
+            let (close, saved) = self.editor_ui(ui, *file, tree);
             if let Some(file) = saved {
                 action = Some(Action::Save(Box::new(file)));
             }
@@ -158,7 +160,7 @@ impl WatchWindow {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for file in files {
-                    if let Some(next) = self.file_ui(ui, file, running.contains(&file.id), hosts) {
+                    if let Some(next) = self.file_ui(ui, file, running.contains(&file.id), tree) {
                         action = Some(next);
                     }
                     ui.separator();
@@ -173,7 +175,7 @@ impl WatchWindow {
         ui: &mut egui::Ui,
         file: &Watched,
         looking: bool,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> Option<Action> {
         let mut action = None;
         ui.horizontal(|ui| {
@@ -212,11 +214,7 @@ impl WatchWindow {
                 }
             });
         });
-        let host = hosts
-            .iter()
-            .find(|host| Some(host.id) == file.host)
-            // (Con el modo presentación, tapado: véase `crate::mask`.)
-            .map(|host| crate::mask::names(&host.name).into_owned())
+        let host = host_combo::name(tree, file.host, has_ssh)
             .unwrap_or_else(|| tr("equipo que ya no está en el árbol").to_string());
         ui.weak(trf!(
             "{equipo}:{ruta} · {aviso}",
@@ -279,7 +277,7 @@ impl WatchWindow {
         &mut self,
         ui: &mut egui::Ui,
         mut file: Watched,
-        hosts: &[PaneHost],
+        tree: &Tree,
     ) -> (bool, Option<Watched>) {
         let mut close = false;
         let mut saved = None;
@@ -293,26 +291,13 @@ impl WatchWindow {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Equipo"));
-                let chosen = hosts.iter().find(|host| Some(host.id) == file.host);
-                egui::ComboBox::from_id_salt("watched_file_host")
-                    .width(300.0)
-                    .selected_text(match chosen {
-                        Some(host) => crate::mask::names(&host.name).into_owned(),
-                        None => tr("Elige un equipo…").to_string(),
-                    })
-                    .show_ui(ui, |ui| {
-                        for host in hosts {
-                            ui.selectable_value(
-                                &mut file.host,
-                                Some(host.id),
-                                format!(
-                                    "{} · {}",
-                                    crate::mask::names(&host.name),
-                                    crate::mask::target(&host.detail)
-                                ),
-                            );
-                        }
-                    });
+                let text = host_combo::name(tree, file.host, has_ssh)
+                    .unwrap_or_else(|| tr("Elige un equipo…").to_string());
+                // Vigilar un fichero es SFTP: en FTP no se puede.
+                let picked = HostCombo::new("watched_file_host", 300.0, text)
+                    .current(file.host.as_ref())
+                    .show(ui, || host_combo::hosts(tree, has_ssh));
+                file.host = picked.or(file.host);
                 ui.end_row();
 
                 ui.label(tr("Fichero del servidor"));
@@ -384,15 +369,9 @@ impl App {
         let Some(mut window) = self.watch_window.take() else {
             return;
         };
-        let hosts: Vec<PaneHost> = self
-            .pane_hosts()
-            .into_iter()
-            // Vigilar un fichero es SFTP: en FTP no se puede.
-            .filter(|host| host.protocol == "SFTP")
-            .collect();
         let files = self.watched.files.clone();
         let running: BTreeSet<Uuid> = self.watch_runs.values().map(|run| run.file).collect();
-        let (open, action) = window.show(ctx, &files, &running, &hosts);
+        let (open, action) = window.show(ctx, &files, &running, &self.tree);
         if open {
             self.watch_window = Some(window);
         } else {
@@ -713,5 +692,39 @@ impl App {
         }
         let new = Watched::new(Some(host), path);
         self.watch_window = Some(WatchWindow::editing(new, true));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Protocol;
+    use crate::ui::host_combo::tests::{Screen, host, id_of, rows, sample};
+
+    #[test]
+    fn a_file_is_watched_on_an_ssh_host() {
+        crate::mask::plain_mode(|| {
+            let mut tree = sample();
+            // Vigilar un fichero es SFTP: por FTP no se puede.
+            let mut ftp = host("descargas", "ana", "ftp.example.org", &[]);
+            ftp.protocol = Protocol::Ftp;
+            tree.upsert_session(None, ftp);
+            let file = Watched::new(Some(Uuid::new_v4()), "/etc/hosts".into());
+            let window = WatchWindow::default();
+            let state = (window, vec![file], tree.clone());
+            let mut screen = Screen::new(state, |(window, files, tree), ui| {
+                window.ui(ui, files, &BTreeSet::new(), tree);
+            });
+            assert!(screen.sees("equipo que ya no está en el árbol:/etc/hosts"));
+            screen.click("➕ Vigilar otro fichero…");
+            screen.click("Elige un equipo…");
+            let all = ["tienda", "mostrador", "correo", "bastión", "ficheros"];
+            assert_eq!(rows(&screen, &tree), all);
+            screen.write("#salto");
+            screen.key(egui::Key::Enter);
+            let editing = screen.state.0.editing.as_ref().expect("sigue abierto");
+            assert_eq!(editing.host, Some(id_of(&tree, "bastión")));
+            assert!(screen.sees("bastión"));
+        });
     }
 }

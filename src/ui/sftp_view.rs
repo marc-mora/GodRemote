@@ -4151,6 +4151,7 @@ mod tests {
             id: uuid::Uuid::from_u128(n),
             name: name.into(),
             detail: "Oficina · backup@copias:22".into(),
+            tags: vec![],
             protocol: "SFTP",
             favorite: false,
             recent: None,
@@ -4163,6 +4164,7 @@ mod tests {
                 id: uuid::Uuid::from_u128(1),
                 name: "web-02".into(),
                 detail: "Producción · deploy@web-02:22".into(),
+                tags: vec!["web".into(), "producción".into()],
                 protocol: "SFTP",
                 favorite: true,
                 recent: None,
@@ -4171,6 +4173,7 @@ mod tests {
                 id: uuid::Uuid::from_u128(2),
                 name: "copias".into(),
                 detail: "Oficina · backup@copias:22".into(),
+                tags: vec![],
                 protocol: "SFTP",
                 favorite: false,
                 recent: Some(0),
@@ -4179,6 +4182,7 @@ mod tests {
                 id: uuid::Uuid::from_u128(3),
                 name: "descargas".into(),
                 detail: "ftp@descargas:21".into(),
+                tags: vec!["producción".into()],
                 protocol: "FTP",
                 favorite: false,
                 recent: None,
@@ -5039,6 +5043,54 @@ mod tests {
             h.view.remote.sel.iter().collect::<Vec<_>>(),
             ["script-remoto.sh"]
         );
+    }
+
+    /// Con la búsqueda del árbol: las etiquetas también cuentan.
+    #[test]
+    fn the_left_pane_finds_servers_like_the_tree() {
+        crate::mask::plain_mode(|| {
+            let mut h = Harness::new();
+            h.click("🖥 Este equipo");
+            h.view.offer_hosts(hosts());
+            h.settle();
+            assert!(h.sees("🔍 Equipo o #etiqueta…"));
+            assert!(h.sees("Producción · deploy@web-02:22 · #web #producción · SFTP"));
+            // Al empezar una etiqueta se ofrecen; la lista sigue entera.
+            h.typed("#");
+            assert!(h.sees("🖧 copias") && h.sees("🖧 web-02") && h.sees("🖥 Este equipo"));
+            h.typed("PRODU");
+            assert!(!h.sees("🖧 web-02") && !h.sees("🖧 copias"));
+            h.click("#producción");
+            assert!(h.sees("🖧 web-02") && h.sees("🖧 descargas") && !h.sees("🖧 copias"));
+            // Otra palabra, que no va seguida, y sin acentos.
+            h.typed("deploy PRODUCCION");
+            assert!(h.sees("🖧 web-02") && !h.sees("🖧 descargas"));
+            h.key(egui::Key::Enter, egui::Modifiers::NONE);
+            assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(1)));
+            assert!(h.view.dialog.is_none());
+        });
+    }
+
+    /// Con el modo presentación no se enseñan ni los nombres ni las
+    /// etiquetas, y se busca por los de verdad.
+    #[test]
+    fn the_left_pane_hides_the_tags_while_presenting() {
+        crate::mask::presenting(|| {
+            use crate::mask::Kind;
+            crate::mask::learn(&[
+                (Kind::Host, "web-02".into()),
+                (Kind::User, "deploy".into()),
+                (Kind::Folder, "Producción".into()),
+            ]);
+            let mut h = Harness::new();
+            h.click("🖥 Este equipo");
+            h.view.offer_hosts(hosts());
+            h.settle();
+            assert!(!h.sees("web-02") && !h.sees("#web") && !h.sees("Producción"));
+            h.typed("#web web-02");
+            h.key(egui::Key::Enter, egui::Modifiers::NONE);
+            assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(1)));
+        });
     }
 
     #[test]

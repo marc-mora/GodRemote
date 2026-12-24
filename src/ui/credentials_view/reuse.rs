@@ -18,16 +18,22 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::super::keepass_view::Purpose;
+use super::super::tags_view::completions_ui;
 use crate::credentials::reuse::{self, Candidate, Converted};
 use crate::credentials::{self, Credential};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Session, Tree};
+use crate::tags::{self, Query, Searchable};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::vault::Vault;
 
 /// A partir de cuántas entradas el selector lleva buscador.
 const SEARCH_FROM: usize = 8;
+
+/// Lo más alto que se hace el selector.
+pub(super) const POPUP_HEIGHT: f32 = 380.0;
 
 /// Guarda el árbol donde lo guarda la aplicación.
 fn save_tree(tree: &Tree) -> anyhow::Result<()> {
@@ -70,7 +76,7 @@ fn detail(candidate: &Candidate) -> String {
         // (Sin nombre: ya se nombra por `usuario@host`.)
         String::new()
     } else {
-        candidate.target.clone()
+        mask::target(&candidate.target).into_owned()
     };
     match (candidate.passphrase, what.is_empty()) {
         (false, _) => what,
@@ -103,7 +109,7 @@ impl Choice {
 
     /// «Contraseña de «web-01»».
     fn heading(&self) -> String {
-        let name = &self.candidate.name;
+        let name = mask::names(&self.candidate.name);
         match (self.candidate.folder, self.candidate.passphrase) {
             (false, false) => trf!("Contraseña de «{name}»", name),
             (false, true) => trf!("Passphrase de «{name}»", name),
@@ -164,6 +170,8 @@ pub struct ReuseContext<'a> {
 pub struct ReusePicker {
     /// Lo que se busca en el selector.
     filter: String,
+    /// Lo que ocupa el selector sin buscar nada.
+    height: f32,
     /// La elegida, pendiente de convertir o copiar.
     chosen: Option<Choice>,
     /// Lo pedido, para quien tiene el baúl y el árbol ([`Self::apply`]).
@@ -183,6 +191,7 @@ impl ReusePicker {
     pub(super) fn popup_ui(
         &mut self,
         ui: &mut egui::Ui,
+        tree: &Tree,
         list: &[Credential],
         others: Vec<Candidate>,
         chosen: Option<Uuid>,
@@ -192,14 +201,27 @@ impl ReusePicker {
         if list.len() + others.len() >= SEARCH_FROM {
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text(tr("🔍 Buscar…"))
+                    .hint_text(tr("🔍 Nombre o #etiqueta…"))
                     .desired_width(f32::INFINITY),
             );
             if ui.memory(|m| m.focused().is_none()) {
                 search.request_focus();
             }
+            completions_ui(ui, search.id, &mut self.filter, || {
+                let given = reuse::credential_tags(tree);
+                let named = list.iter().filter_map(|c| given.get(&c.id)).flatten();
+                let theirs = others.iter().flat_map(|c| &c.tags);
+                tags::distinct(named.chain(theirs).map(String::as_str))
+            });
         }
-        let filter = self.filter.trim().to_lowercase();
+        let query = Query::parse(&self.filter);
+        // Una credencial con nombre no tiene etiquetas: valen las de quien la
+        // usa.
+        let given = if query.is_empty() {
+            BTreeMap::new()
+        } else {
+            reuse::credential_tags(tree)
+        };
         if list.is_empty() && others.is_empty() {
             ui.weak(tr(
                 "No hay credenciales: créalas en 🔐 Baúl ➡ Ver lo guardado…, o guarda \
@@ -210,15 +232,17 @@ impl ReusePicker {
         let named: Vec<&Credential> = list
             .iter()
             .filter(|c| {
-                filter.is_empty()
-                    || c.name.to_lowercase().contains(&filter)
-                    || c.username.to_lowercase().contains(&filter)
+                let tags = given.get(&c.id).into_iter().flatten();
+                query.finds(&Searchable::new(
+                    [c.name.as_str(), &c.username],
+                    tags.map(String::as_str),
+                ))
             })
             .collect();
         // (Con títulos solo si hay de las dos clases.)
         let titled = !others.is_empty();
-        let others: Vec<Candidate> = others.into_iter().filter(|c| c.matches(&filter)).collect();
-        if titled && (!named.is_empty() || (list.is_empty() && filter.is_empty())) {
+        let others: Vec<Candidate> = others.into_iter().filter(|c| c.matches(&query)).collect();
+        if titled && (!named.is_empty() || (list.is_empty() && query.is_empty())) {
             ui.label(
                 egui::RichText::new(tr("Credenciales con nombre"))
                     .small()
@@ -242,7 +266,7 @@ impl ReusePicker {
             }
         }
         if !others.is_empty() {
-            if shown > others.len() || (list.is_empty() && filter.is_empty()) {
+            if shown > others.len() || (list.is_empty() && query.is_empty()) {
                 ui.separator();
             }
             ui.label(
@@ -256,15 +280,16 @@ impl ReusePicker {
                      dos, o copiarla",
             ));
             for candidate in others {
-                let name = format!("{} {}", icon(&candidate), candidate.name);
+                let name = format!("{} {}", icon(&candidate), mask::names(&candidate.name));
                 let text = row_text(ui, &name, &detail(&candidate));
                 if ui
                     .selectable_label(false, text)
-                    .on_hover_text(&candidate.path)
+                    .on_hover_text(mask::names(&candidate.path))
                     .clicked()
                 {
                     self.message = None;
                     self.chosen = Some(Choice::new(candidate));
+                    self.filter.clear();
                     ui.close();
                 }
             }
@@ -274,6 +299,14 @@ impl ReusePicker {
                 "Nada coincide con «{filter}»",
                 filter = self.filter.trim()
             ));
+        }
+        // Al buscar no encoge: egui no lo dejaría volver a crecer, y lo que se
+        // encontrara después (al acabar de escribir una etiqueta, por
+        // ejemplo) quedaría escondido.
+        if self.filter.is_empty() {
+            self.height = ui.min_rect().height().min(POPUP_HEIGHT);
+        } else {
+            ui.set_min_height(self.height);
         }
         picked
     }
@@ -296,7 +329,7 @@ impl ReusePicker {
                     );
                 } else {
                     choice.fields_ui(ui, "picker");
-                    let name = &choice.candidate.name;
+                    let name = mask::names(&choice.candidate.name);
                     ui.weak(if choice.candidate.folder {
                         trf!(
                             "Pasa a ser una credencial con nombre que usarán esta ficha y la \

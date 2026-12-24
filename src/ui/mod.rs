@@ -23,6 +23,7 @@ pub mod folder_editor;
 pub mod follow_view;
 mod ftp_ui;
 pub mod history_view;
+mod host_combo;
 mod hosts_bulk;
 mod inventory_view;
 mod keepalive_view;
@@ -1186,11 +1187,10 @@ impl App {
         let Some(mut window) = self.tunnels_window.take() else {
             return;
         };
-        let sessions = self.tree.ssh_sessions();
         let views = self.tunnel_views();
         let browsers = self.open_browsers();
         let (open, requests) =
-            window.show(ctx, &mut self.tunnel_store, &sessions, &views, &browsers);
+            window.show(ctx, &mut self.tunnel_store, &self.tree, &views, &browsers);
         for request in requests {
             match request {
                 TunnelRequest::Start(id) => {
@@ -2159,7 +2159,7 @@ impl App {
                     // Palabras y `#etiquetas`: todas deben cumplirse.
                     let matches = crate::tags::search(&self.tree, &self.filter);
                     if matches.is_empty() {
-                        ui.weak(tr("Sin resultados."));
+                        tags_view::no_results(ui, &self.filter);
                     }
                     for s in matches {
                         session_row(ui, s, self.selected, &folders, &mut actions);
@@ -2675,14 +2675,25 @@ impl App {
     /// snippets y los túneles.
     fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![];
+        // Los equipos, sus pestañas y sus túneles llevan las etiquetas: la
+        // paleta también busca por ellas.
+        let tag_labels = crate::tags::labels(&self.tree);
+        let with_tags = |detail: String, session: Option<Uuid>| match session {
+            Some(id) => detail + &tags_view::palette_suffix(&tag_labels, id),
+            None => detail,
+        };
         for (index, tab) in self.tabs.iter().enumerate() {
             if index == self.active {
                 continue;
             }
+            let session = tab.session.as_ref();
             items.push(PaletteItem {
                 kind: mark!("Pestaña"),
                 label: tab.title.clone(),
-                detail: tab.session.as_ref().map(|s| s.target()).unwrap_or_default(),
+                detail: with_tags(
+                    session.map(|s| s.target()).unwrap_or_default(),
+                    session.map(|s| s.id),
+                ),
                 action: PaletteAction::SwitchTab(tab.id),
             });
         }
@@ -2875,8 +2886,6 @@ impl App {
         self.bar_palette_items(&mut items);
         self.workspace_palette_items(&mut items);
         self.detach_palette_items(&mut items);
-        // (Con sus etiquetas: la paleta también busca por ellas.)
-        let tag_labels = crate::tags::labels(&self.tree);
         for (id, path) in self.tree.session_paths() {
             let Some(session) = self.tree.session(id) else {
                 continue;
@@ -2884,11 +2893,9 @@ impl App {
             items.push(PaletteItem {
                 kind: mark!("Equipo"),
                 label: path,
-                detail: format!(
-                    "{} · {}{}",
-                    session.protocol.label(),
-                    session.target(),
-                    tags_view::palette_suffix(&tag_labels, id)
+                detail: with_tags(
+                    format!("{} · {}", session.protocol.label(), session.target()),
+                    Some(id),
                 ),
                 action: PaletteAction::Connect(id),
             });
@@ -2915,7 +2922,7 @@ impl App {
                 } else {
                     trf!("Iniciar {name}", name = tunnel.display_name())
                 },
-                detail: tunnel.tunnel.describe(),
+                detail: with_tags(tunnel.tunnel.describe(), tunnel.session),
                 action: if running {
                     PaletteAction::StopTunnel(tunnel.id)
                 } else {
@@ -4006,10 +4013,11 @@ impl App {
                             .hint_text(tr("usuario@host[:puerto]"))
                             .desired_width(300.0),
                     );
-                    let resp = resp.on_hover_text(tr(
-                        "También vale una orden ssh pegada entera («ssh -p 2222 -i \
-                         ~/.ssh/clave ana@equipo»): se lee, nunca se ejecuta.",
-                    ));
+                    let resp = util::hover_unless_typing(
+                        resp,
+                        tr("También vale una orden ssh pegada entera («ssh -p 2222 -i \
+                            ~/.ssh/clave ana@equipo»): se lee, nunca se ejecuta."),
+                    );
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = Some(Protocol::Ssh);
                     }

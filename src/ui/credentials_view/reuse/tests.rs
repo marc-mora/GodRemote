@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::Node;
+use crate::ui::host_combo::tests::{Screen, id_of, sample};
 
 fn setup(dir: &tempfile::TempDir) -> (Vault, Tree, Session) {
     let mut vault = Vault::create(&dir.path().join("vault.json"), "maestra").unwrap();
@@ -196,4 +197,112 @@ fn an_open_form_of_the_converted_host_uses_the_credential_too() {
     let mut other = super::super::super::editor::SessionEditor::edit(Session::default(), None);
     other.adopt_credential(&done);
     assert_eq!(other.session.credential, None);
+}
+
+/// El selector de la ficha, con la contraseña de cinco equipos y tres
+/// credenciales con nombre: una la usa «escritorio», que es de la oficina.
+fn picker_screen(dir: &tempfile::TempDir) -> Screen<(ReusePicker, Option<Uuid>, Tree, Vault)> {
+    let mut vault = Vault::create(&dir.path().join("vault.json"), "maestra").unwrap();
+    let mut tree = sample();
+    for name in ["tienda", "mostrador", "correo", "bastión", "ficheros"] {
+        let session = tree.session(id_of(&tree, name)).unwrap();
+        vault.set(&session.own_password_key(), "s3cr3to").unwrap();
+    }
+    for name in ["una", "otra"] {
+        credentials::create(&mut vault, name, "", "x").unwrap();
+    }
+    let used = credentials::create(&mut vault, "la de casa", "root", "x").unwrap();
+    let desktop = id_of(&tree, "escritorio");
+    if let Some(Node::Session(session)) = tree.find_mut(desktop) {
+        session.credential = Some(used);
+        session.tags = vec!["oficina".into()];
+    }
+    mask::learn_tree(&tree);
+    let state = (ReusePicker::default(), None, tree, vault);
+    Screen::new(state, |(picker, credential, tree, vault), ui| {
+        let own = None;
+        let context = ReuseContext { tree, own, picker };
+        let purpose = Purpose::Password;
+        super::super::picker_ui(ui, credential, purpose, Some(vault), 320.0, context);
+    })
+}
+
+const HINT: &str = "🔍 Nombre o #etiqueta…";
+
+#[test]
+fn a_credential_is_found_by_the_tags_of_who_uses_it() {
+    mask::plain_mode(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut screen = picker_screen(&dir);
+        screen.click("(sin elegir)");
+        assert!(screen.sees(HINT) && screen.sees("Guardadas en otros equipos"));
+        let shown = |screen: &Screen<_>| -> Vec<&str> {
+            let all = [
+                "una",
+                "otra",
+                "la de casa",
+                "tienda",
+                "mostrador",
+                "correo",
+                "bastión",
+                "ficheros",
+            ];
+            let texts = Screen::texts(screen);
+            let there = |name: &&str| {
+                let host = format!("🖥 {name}");
+                let is = |text: &&str| text.starts_with(*name) || text.starts_with(&host);
+                texts.iter().any(is)
+            };
+            all.into_iter().filter(there).collect()
+        };
+        assert_eq!(shown(&screen).len(), 8);
+        // Las etiquetas de sus carpetas, como en el árbol. A medias no hay
+        // nada, y lo que se encuentra después sigue cabiendo a la vista.
+        screen.write("#produ");
+        assert!(shown(&screen).is_empty() && screen.sees("#producción"));
+        screen.write("ccion");
+        assert_eq!(shown(&screen), ["tienda", "mostrador", "correo"]);
+        screen.write(" acme ana");
+        assert_eq!(shown(&screen), ["mostrador"]);
+        // Al elegir la de otro equipo, lo escrito se vacía: se decide debajo
+        // qué hacer con ella.
+        screen.click("🖥 mostrador");
+        assert!(screen.sees("Contraseña de «mostrador»") && screen.state.0.filter.is_empty());
+        screen.click("Cancelar");
+
+        // Una con nombre, por las etiquetas de quien la usa.
+        screen.click("(sin elegir)");
+        screen.write("#ofi");
+        screen.click("#oficina");
+        assert_eq!(shown(&screen), ["la de casa"]);
+        screen.click("la de casa (usuario root)");
+        let chosen = screen.state.1.expect("elegida");
+        let vault = &screen.state.3;
+        assert_eq!(credentials::get(vault, chosen).unwrap().name, "la de casa");
+        assert!(!screen.sees(HINT));
+    });
+}
+
+#[test]
+fn the_names_of_other_hosts_are_hidden_while_presenting() {
+    mask::presenting(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut screen = picker_screen(&dir);
+        screen.click("(sin elegir)");
+        let hidden = |screen: &Screen<_>| {
+            for name in ["tienda", "despliegue", "192.168.7.5", "correo", "bastión"] {
+                assert!(!Screen::sees(screen, name), "{name}");
+            }
+        };
+        hidden(&screen);
+        screen.write("tiend");
+        hidden(&screen);
+        // Se encuentra por el de verdad, y debajo también sale tapado.
+        let row = screen.texts().into_iter().find(|t| t.starts_with("🖥 "));
+        let row = row.expect("se encuentra").to_string();
+        screen.click(&row);
+        assert!(screen.sees("Contraseña de «"));
+        let below = screen.texts().join("\n");
+        assert!(!below.contains("de «tienda»"), "{below}");
+    });
 }

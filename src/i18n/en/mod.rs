@@ -28,6 +28,7 @@ mod rdp;
 mod rdp_cursor;
 mod rdp_extra;
 mod remote_editor;
+mod search_boxes;
 mod server_bar_hosts;
 mod server_details;
 mod settings_window;
@@ -89,6 +90,7 @@ pub(super) fn tables() -> &'static [Table] {
         rdp_cursor::T,
         rdp_extra::T,
         remote_editor::T,
+        search_boxes::T,
         server_bar_hosts::T,
         server_details::T,
         settings_window::T,

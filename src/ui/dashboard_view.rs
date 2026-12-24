@@ -5,11 +5,13 @@
 //! [`crate::dashboard`] en segundo plano, y es él quien pide repintar cuando
 //! llega algo nuevo.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 use uuid::Uuid;
 
+use super::tags_view::completions_ui;
 use super::util::percent;
 use crate::checks::{self, Check, CheckSpec, Pass};
 use crate::dashboard::{
@@ -20,6 +22,7 @@ use crate::dashboard::{
 use crate::i18n::tr;
 use crate::model::Tree;
 use crate::monitor::{format_kb, format_uptime};
+use crate::tags;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::ui::number::Number;
 use crate::{mark, trf};
@@ -197,6 +200,7 @@ impl DashboardWindow {
             .default_size([wide, 500.0])
             .min_size([980.0, 260.0])
             .show(ctx, |ui| {
+                let filter_id = ui.scope_id().with("filter");
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     egui::ComboBox::from_id_salt("dashboard_folder")
@@ -218,10 +222,14 @@ impl DashboardWindow {
                                 request = DashboardRequest::Start;
                             }
                         });
+                    // Lo que pide su pista, si queda sitio para lo de la
+                    // derecha.
+                    let wide = (ui.available_width() - 520.0).clamp(190.0, 222.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut view.filter)
-                            .hint_text(tr("🔍 Filtrar por nombre, dirección o estado…"))
-                            .desired_width(190.0),
+                            .id(filter_id)
+                            .hint_text(tr("🔍 Equipo, estado o #etiqueta…"))
+                            .desired_width(wide),
                     );
                     ui.checkbox(&mut view.only_problems, tr("Solo con problemas"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -250,6 +258,12 @@ impl DashboardWindow {
                             ));
                     });
                 });
+                if let Some(state) = &state {
+                    completions_ui(ui, filter_id, &mut view.filter, || {
+                        let tags = state.hosts.iter().flat_map(|host| &host.tags);
+                        tags::distinct(tags.map(String::as_str))
+                    });
+                }
                 if checks_pending {
                     ui.colored_label(
                         warn_color(),
@@ -1927,6 +1941,12 @@ impl super::App {
     fn start_dashboard(&mut self, window: &mut DashboardWindow) {
         let mut jobs = vec![];
         let mut problem = None;
+        let index = tags::Index::build(&self.tree);
+        let entries: HashMap<Uuid, &tags::Entry<'_>> = index
+            .entries
+            .iter()
+            .map(|entry| (entry.session.id, entry))
+            .collect();
         for id in window.hosts(&self.tree) {
             let Some(session) = self.tree.resolved_session(id) else {
                 continue;
@@ -1936,6 +1956,14 @@ impl super::App {
                     id,
                     name: session.display_name(),
                     target: session.target(),
+                    search: entries
+                        .get(&id)
+                        .map(|e| e.search.clone())
+                        .unwrap_or_default(),
+                    tags: entries
+                        .get(&id)
+                        .map(|e| e.tags().map(str::to_string).collect())
+                        .unwrap_or_default(),
                     endpoint,
                 }),
                 Err(e) => problem = Some(format!("{}: {e}", session.display_name())),
