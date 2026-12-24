@@ -49,6 +49,7 @@ use crate::mask;
 use crate::model::{Folder, FolderDefaults, Node, Session, Tree};
 use crate::theme::{Settings, Theme, ThemeStore};
 use crate::tunnel_manager::{SavedTunnel, TunnelStore};
+use crate::workspaces::Workspace;
 use crate::{mark, trf};
 
 // ----------------------------------------------------------------------
@@ -547,6 +548,71 @@ struct FolderItem {
     inventory: Option<Box<crate::inventory::Inventory>>,
 }
 
+/// Lo de cada pestaña de un espacio de trabajo que la 0.15 no conoce, y el
+/// campo suelto en el que va, por lo mismo que en [`FolderItem`]: ella
+/// reescribe la lista de pestañas entera.
+const TAB_DETAILS: [&str; 3] = ["carpeta_local", "carpeta_izquierda", "como_root"];
+const TAB_DETAILS_KEY: &str = "detalles_de_pestanas";
+/// De qué pestaña son: la que está en ese sitio, si sigue siendo la misma.
+const TAB_AT: &str = "pestana";
+const TAB_IS: [&str; 3] = ["sesion", "tipo", "ruta"];
+
+fn workspace_item(item: &Workspace) -> Result<Value, SyncError> {
+    let mut value = json(item)?;
+    let mut details = vec![];
+    let tabs = value.get_mut("pestanas").and_then(Value::as_array_mut);
+    for (at, tab) in tabs.into_iter().flatten().enumerate() {
+        let Some(tab) = tab.as_object_mut() else {
+            continue;
+        };
+        let mut detail: Map<String, Value> = TAB_DETAILS
+            .iter()
+            .filter_map(|name| tab.remove_entry(*name))
+            .collect();
+        if !detail.is_empty() {
+            let is = TAB_IS.iter().filter_map(|name| tab.get_key_value(*name));
+            detail.extend(is.map(|(name, value)| (name.clone(), value.clone())));
+            detail.insert(TAB_AT.into(), at.into());
+            details.push(Value::Object(detail));
+        }
+    }
+    if !details.is_empty() {
+        value[TAB_DETAILS_KEY] = details.into();
+    }
+    Ok(value)
+}
+
+/// El espacio de trabajo de un elemento, con lo suyo en cada pestaña. (Lo que
+/// era de una que ya no está se queda fuera.)
+fn workspace_of(value: &Value) -> Option<Workspace> {
+    let mut value = value.clone();
+    let details = value.as_object_mut()?.remove(TAB_DETAILS_KEY);
+    if let Some(Value::Array(details)) = details
+        && let Some(tabs) = value.get_mut("pestanas").and_then(Value::as_array_mut)
+    {
+        let mut done = BTreeSet::new();
+        for detail in &details {
+            let same = |tab: &Value| TAB_IS.iter().all(|name| tab.get(name) == detail.get(name));
+            let at = detail.get(TAB_AT).and_then(Value::as_u64);
+            // Primero en su sitio; si se han movido, la primera que sea igual.
+            let here = at.and_then(|at| usize::try_from(at).ok()).into_iter();
+            let found = here
+                .chain(0..tabs.len())
+                .find(|at| !done.contains(at) && tabs.get(*at).is_some_and(same));
+            let Some(at) = found else {
+                continue;
+            };
+            done.insert(at);
+            for name in TAB_DETAILS {
+                if let (Some(value), Some(tab)) = (detail.get(name), tabs[at].as_object_mut()) {
+                    tab.insert(name.to_string(), value.clone());
+                }
+            }
+        }
+    }
+    serde_json::from_value(value).ok()
+}
+
 fn order_key(parent: Option<Uuid>) -> String {
     match parent {
         Some(id) => format!("orden/{id}"),
@@ -638,8 +704,10 @@ fn roundtrip(key: &str, value: &Value) -> Option<Value> {
         let item: crate::views::View = serde_json::from_value(value.clone()).ok()?;
         (item.id == id).then(|| json(&item).ok()).flatten()
     } else if let Some(id) = key_id(key, "e") {
-        let item: crate::workspaces::Workspace = serde_json::from_value(value.clone()).ok()?;
-        (item.id == id).then(|| json(&item).ok()).flatten()
+        let item = workspace_of(value)?;
+        (item.id == id)
+            .then(|| workspace_item(&item).ok())
+            .flatten()
     } else if let Some(name) = key.strip_prefix("tema/") {
         let theme = Theme::from_json(&value.to_string()).ok()?;
         (theme.name == name).then(|| json(&theme).ok()).flatten()
@@ -795,7 +863,7 @@ fn read_local(dir: &Path) -> Result<LocalRead, SyncError> {
     let mut order = vec![];
     for item in &workspaces.workspaces {
         if items
-            .insert(format!("e/{}", item.id), json(item)?)
+            .insert(format!("e/{}", item.id), workspace_item(item)?)
             .is_none()
         {
             order.push(item.id.to_string());
@@ -1305,7 +1373,7 @@ fn apply_local(
             workspaces: string_list(after.get(WORKSPACE_ORDER))
                 .iter()
                 .filter_map(|id| after.get(&format!("e/{id}")))
-                .filter_map(|value| serde_json::from_value(value.clone()).ok())
+                .filter_map(workspace_of)
                 .collect(),
         };
         store.sanitize();
@@ -1665,6 +1733,7 @@ fn field_label(field: &str) -> &str {
         "sudo_contenedores" => tr("sudo para contenedores"),
         "navegador_inicio" => tr("página de inicio del navegador"),
         "pestanas" => tr("pestañas"),
+        TAB_DETAILS_KEY => tr("detalles de sus pestañas"),
         "activa" => tr("pestaña activa"),
         "mosaico" => tr("vista dividida"),
         "tuneles" => tr("túneles"),
@@ -3390,6 +3459,77 @@ mod tests {
             Ok(_) => panic!("se ha leído un fichero dañado"),
         };
         assert!(error.contains(crate::workspaces::FILE), "{error}");
+    }
+
+    /// Lo que la 0.15 no conoce de las pestañas de un espacio sobrevive a que
+    /// ella lo reescriba, y vuelve a la pestaña de la que era.
+    #[test]
+    fn what_0_15_does_not_know_of_the_tabs_of_a_workspace_is_kept() {
+        use crate::workspaces::WorkspaceStore;
+        let dir = tempfile::tempdir().unwrap();
+        let file = WorkspaceStore::file(dir.path());
+        let (web, db) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut guardia = Workspace::new("Guardia");
+        guardia.tabs = serde_json::from_value(serde_json::json!([
+            { "sesion": web, "tipo": "terminal" },
+            { "sesion": web, "tipo": "sftp", "ruta": "/srv", "carpeta_local": "~/proyecto",
+              "panel_izquierdo": db, "carpeta_izquierda": "/var/lib" },
+            { "sesion": db, "tipo": "seguir", "ruta": "/var/log/secure", "como_root": true },
+        ]))
+        .unwrap();
+        WorkspaceStore {
+            workspaces: vec![guardia.clone()],
+        }
+        .save(&file)
+        .unwrap();
+        let base = read_local(dir.path()).unwrap().items;
+        let key = format!("e/{}", guardia.id);
+        assert_eq!(roundtrip(&key, &base[&key]), Some(base[&key].clone()));
+
+        // Ella escribe las pestañas con lo que conoce, y del espacio conserva
+        // los campos que no.
+        let by_0_15 = |edit: &dyn Fn(&mut Value)| {
+            let mut items = base.clone();
+            let item = items.get_mut(&key).unwrap();
+            for tab in item["pestanas"].as_array_mut().unwrap() {
+                let tab = tab.as_object_mut().unwrap();
+                tab.retain(|name, _| !TAB_DETAILS.contains(&name.as_str()));
+            }
+            edit(item);
+            items
+        };
+        let receive = |theirs: &Items| {
+            let merged = merge(&base, &base, theirs, &none());
+            assert!(merged.conflicts.is_empty(), "{:?}", merged.conflicts);
+            apply_local(dir.path(), &base, &merged.local, &mut vec![]).unwrap();
+            WorkspaceStore::load(&file).unwrap().workspaces.remove(0)
+        };
+        assert_eq!(by_0_15(&|_| ()), base, "con solo pasar por ella ya cambia");
+        let renamed = by_0_15(&|item| item["nombre"] = "Guardia 24 h".into());
+        let back = receive(&renamed);
+        assert_eq!(back.name, "Guardia 24 h");
+        assert_eq!(back.tabs, guardia.tabs);
+
+        // Si quita una y mueve las demás, lo suyo va con cada una.
+        let moved = by_0_15(&|item| {
+            let tabs = item["pestanas"].as_array_mut().unwrap();
+            tabs.remove(1);
+            tabs.reverse();
+        });
+        let back = receive(&moved);
+        assert_eq!(
+            back.tabs,
+            [guardia.tabs[2].clone(), guardia.tabs[0].clone()]
+        );
+        // Se quita lo que era de la otra y ya no hay nada más que contar.
+        let local = |base: &Items| {
+            let mut items = read_local(dir.path()).unwrap().items;
+            overlay(&mut items, base, false);
+            items
+        };
+        let told = merge(&moved, &local(&moved), &moved, &none()).remote;
+        assert_ne!(told, moved);
+        assert_eq!(local(&told), told);
     }
 
     #[test]

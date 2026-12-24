@@ -11,6 +11,7 @@ pub(super) const T: super::Table = &[
         "buscar en las carpetas y en las notas",
         "search in folders and notes",
     ),
+    ("detalles de sus pestañas", "details of its tabs"),
     (
         "En el nombre de la carpeta de cada equipo, en el usuario que le da y en sus notas. Las \
          vistas guardadas con la 0.15 no miraban ahí, y siguen igual mientras no lo marques.",
