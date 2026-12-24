@@ -23,6 +23,7 @@ use crate::workspaces::{
 use crate::{mark, trf};
 
 /// Los espacios de trabajo y lo que se está haciendo con ellos.
+#[derive(Default)]
 pub(super) struct WorkspacesUi {
     store: WorkspaceStore,
     /// El fichero no se ha podido leer entero: por qué. (Antes de escribir
@@ -40,7 +41,34 @@ pub(super) struct WorkspacesUi {
     /// Espacio que se abre al arrancar, en cuanto el baúl esté resuelto.
     startup: Option<Uuid>,
     /// Lo que se saltó la última vez que se abrió un espacio.
-    report: Option<String>,
+    report: Option<Report>,
+}
+
+/// El aviso de lo que se saltó al abrir un espacio.
+struct Report {
+    /// Con los nombres de verdad: se tapan al pintarlo.
+    text: String,
+    /// Los que lleva. Los equipos ya no están en el árbol, y el espacio se puede
+    /// borrar: con el modo presentación no se reconocerían.
+    names: Vec<(mask::Kind, String)>,
+}
+
+impl Report {
+    /// `skipped`: lo que se ha saltado (véase [`why_skipped`]); `lost`: cómo se
+    /// llamaban las pestañas que no se han abierto.
+    fn new(workspace: &Workspace, skipped: &[String], lost: &[&str]) -> Self {
+        let tabs = lost.iter().map(|name| (mask::Kind::Tab, name.to_string()));
+        Self {
+            text: trf!(
+                "«{nombre}»: se ha saltado lo que ya no existe o no se puede abrir: {lista}",
+                nombre = real_name(workspace),
+                lista = skipped.join("; ")
+            ),
+            names: tabs
+                .chain([(mask::Kind::Workspace, workspace.name.clone())])
+                .collect(),
+        }
+    }
 }
 
 /// «Cerrar lo abierto y abrir»: las pestañas que había y el espacio.
@@ -72,6 +100,9 @@ impl WorkspacesUi {
     pub(super) fn learn_names(&self) {
         for workspace in &self.store.workspaces {
             mask::learn_name(mask::Kind::Workspace, &workspace.name);
+        }
+        if let Some(report) = &self.report {
+            mask::learn(&report.names);
         }
     }
 }
@@ -118,6 +149,29 @@ fn real_name(workspace: &Workspace) -> &str {
     match workspace.name.trim() {
         "" => tr("(sin nombre)"),
         name => name,
+    }
+}
+
+/// Cómo se llamaba una pestaña de un espacio al guardarla, si se sabe.
+fn saved_name(tab: &WorkspaceTab) -> Option<&str> {
+    let name = tab.tab.title.as_deref().unwrap_or(&tab.label).trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Por qué no se puede abrir una pestaña de un espacio, si no se puede
+/// (`missing`: su equipo ya no existe).
+fn why_skipped(tab: &WorkspaceTab, missing: bool) -> Option<String> {
+    let name = saved_name(tab).unwrap_or(tr("(sin nombre)"));
+    if missing {
+        Some(trf!("«{nombre}»: el equipo ya no existe", nombre = name))
+    } else if !reopens_kind(&tab.tab.kind) {
+        Some(trf!(
+            "«{nombre}»: esta versión no sabe abrir pestañas de tipo «{tipo}»",
+            nombre = name,
+            tipo = tab.tab.kind
+        ))
+    } else {
+        None
     }
 }
 
@@ -399,7 +453,7 @@ impl App {
                 self.settings.startup_workspace,
                 &self.workspaces.store,
                 self.workspaces.problem.as_deref(),
-                self.workspaces.report.as_deref(),
+                self.workspaces.report.as_ref().map(|r| r.text.as_str()),
             );
             if open {
                 self.workspaces.window = Some(window);
@@ -742,6 +796,7 @@ impl App {
         let alone = self.nothing_open();
         let notices_before = self.notices.given();
         let mut skipped: Vec<String> = vec![];
+        let mut lost: Vec<&str> = vec![];
         let mut opened: Vec<Option<u64>> = vec![];
         // (Abrir un espacio no es conectarse a cada equipo: no llena los
         // recientes.)
@@ -751,20 +806,9 @@ impl App {
                 .tab
                 .session
                 .is_some_and(|session| self.tree.resolved_session(session).is_none());
-            let name = match (&tab.tab.title, tab.label.trim()) {
-                (Some(title), _) => mask::tab(title).into_owned(),
-                (None, "") => tr("(sin nombre)").to_string(),
-                (None, label) => mask::tab(label).into_owned(),
-            };
-            if missing {
-                skipped.push(trf!("«{nombre}»: el equipo ya no existe", nombre = name));
-                opened.push(None);
-            } else if !reopens_kind(tab.tab.kind.as_str()) {
-                skipped.push(trf!(
-                    "«{nombre}»: esta versión no sabe abrir pestañas de tipo «{tipo}»",
-                    nombre = name,
-                    tipo = tab.tab.kind
-                ));
+            if let Some(why) = why_skipped(tab, missing) {
+                skipped.push(why);
+                lost.extend(saved_name(tab));
                 opened.push(None);
             } else {
                 opened.push(self.reopen_tab(&tab.tab));
@@ -816,24 +860,22 @@ impl App {
         }
         self.focus_active_terminal();
 
-        let name = shown_name(&workspace);
         if skipped.is_empty() {
             self.workspaces.report = None;
             // (Si al abrir algo ha fallado, ese aviso es el que importa.)
             if self.notices.given() == notices_before {
+                let name = shown_name(&workspace);
                 self.notify(
                     trf!("Espacio de trabajo «{nombre}» abierto", nombre = name),
                     false,
                 );
             }
         } else {
-            let report = trf!(
-                "«{nombre}»: se ha saltado lo que ya no existe o no se puede abrir: {lista}",
-                nombre = name,
-                lista = skipped.join("; ")
-            );
-            self.notify(report.clone(), true);
+            let report = Report::new(&workspace, &skipped, &lost);
+            self.notify(report.text.clone(), true);
             self.workspaces.report = Some(report);
+            // (El aviso puede salir ya en este fotograma.)
+            self.workspaces.learn_names();
         }
     }
 
@@ -1352,7 +1394,7 @@ impl ManagerWindow {
                     ui.add_space(4.0);
                     ui.colored_label(
                         warn_color(),
-                        trf!("Al abrir el último: {aviso}", aviso = report),
+                        trf!("Al abrir el último: {aviso}", aviso = mask::foreign(report)),
                     );
                 }
             });

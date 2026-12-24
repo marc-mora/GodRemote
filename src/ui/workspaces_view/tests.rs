@@ -564,3 +564,40 @@ fn the_palette_finds_a_hidden_workspace_by_its_real_name() {
         );
     });
 }
+
+/// Lo que se saltó al abrir el último sale tapado con el modo puesto y con sus
+/// nombres sin él, se abriera como se abriera.
+#[test]
+fn what_was_skipped_is_only_hidden_while_presenting() {
+    let mut workspace = Workspace::new("zzNoche");
+    workspace.tabs = vec![
+        serde_json::from_value(serde_json::json!({
+            "sesion": Uuid::new_v4(), "tipo": "terminal", "etiqueta": "zzretirado",
+        }))
+        .unwrap(),
+    ];
+    let open = || {
+        let tab = &workspace.tabs[0];
+        let (why, name) = (why_skipped(tab, true), saved_name(tab));
+        Report::new(&workspace, &[why.unwrap()], &[name.unwrap()])
+    };
+    for report in [mask::plain_mode(open), mask::presenting(open)] {
+        let (mut h, _, _) = manager();
+        h.scene.report = Some(report.text.clone());
+        // (El espacio ya no está guardado, y el equipo tampoco.)
+        let spaces = WorkspacesUi {
+            report: Some(report),
+            ..Default::default()
+        };
+        mask::presenting(|| {
+            spaces.learn_names();
+            h.settle();
+            assert!(h.sees("Al abrir el último") && h.sees("el equipo ya no existe"));
+            assert!(!h.sees("zz"), "{:?}", h.all_texts());
+        });
+        mask::plain_mode(|| {
+            h.settle();
+            assert!(h.sees("«zzNoche»") && h.sees("«zzretirado»"));
+        });
+    }
+}
