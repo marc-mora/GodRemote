@@ -614,11 +614,6 @@ mod tests {
         }
         assert!(open_with_system(&dir.path().join("no está")).is_err());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     /// El temporal lleva dentro lo que se iba a guardar (los equipos, el baúl
     /// cifrado): si al final no se puede, no se queda por ahí.
