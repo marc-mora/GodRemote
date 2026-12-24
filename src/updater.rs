@@ -39,7 +39,7 @@ pub use exit::finish;
 use fetch::{Client, Site};
 use manifest::{Keys, MANIFEST, MAX_SIZE, Package, SIGNATURE};
 pub use origin::{ByHand, Obstacle, Origin, Support};
-use store::{Outcome, Publishing, Ready, Record, Store, now, outcome};
+use store::{Outcome, Publishing, Ready, Record, Store, now, outcome, wait_for};
 pub use trouble::{Failure, Trouble};
 
 /// ¿Sabe esta edición descargar e instalar versiones?
@@ -999,7 +999,10 @@ fn clean(store: &Store, running: &str, keep: Option<&str>) {
 }
 
 fn clean_downloads(store: &Store, keep: Option<&str>) {
-    if let Ok(Some(_held)) = store.lock_downloads() {
+    // (Otra ventana puede estar haciendo lo mismo, que es un instante. Si lo
+    // que hace es bajar algo, ya lo recogerá ella.)
+    let turn = wait_for(Duration::from_secs(1), || store.lock_downloads());
+    if let Ok(Some(_held)) = turn {
         store.clean(keep);
     }
 }

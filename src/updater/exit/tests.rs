@@ -398,7 +398,8 @@ mod with_scripts {
         let held = bench.store.lock_program().unwrap();
         assert!(held.is_some());
         let short = Duration::from_millis(200);
-        assert!(bench.store.wait_program(short).unwrap().is_none());
+        let turn = wait_for(short, || bench.store.lock_program());
+        assert!(turn.unwrap().is_none());
         std::thread::scope(|scope| {
             let closing = scope.spawn(|| bench.close(true, false));
             std::thread::sleep(short);

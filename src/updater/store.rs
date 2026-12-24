@@ -261,19 +261,6 @@ impl Store {
         self.try_lock(&format!("{}.cambio", self.name))
     }
 
-    /// Lo mismo, esperando hasta `limit` si lo tiene otra ventana.
-    pub fn wait_program(&self, limit: Duration) -> std::io::Result<Option<File>> {
-        let end = Instant::now() + limit;
-        loop {
-            match self.lock_program() {
-                Ok(None) if Instant::now() < end => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                result => return result,
-            }
-        }
-    }
-
     fn try_lock(&self, name: &str) -> std::io::Result<Option<File>> {
         std::fs::create_dir_all(&self.dir)?;
         let lock = open_lock(&self.dir.join(name))?;
@@ -317,6 +304,21 @@ impl Store {
             if !wanted.iter().any(|version| *version == name) {
                 let _ = std::fs::remove_dir_all(&folder);
             }
+        }
+    }
+}
+
+/// Coge uno de los cerrojos de [`Store`], esperando hasta `limit` si lo tiene
+/// otra ventana.
+pub fn wait_for(
+    limit: Duration,
+    lock: impl Fn() -> std::io::Result<Option<File>>,
+) -> std::io::Result<Option<File>> {
+    let end = Instant::now() + limit;
+    loop {
+        match lock() {
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            result => return result,
         }
     }
 }

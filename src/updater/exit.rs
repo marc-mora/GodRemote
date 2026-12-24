@@ -16,7 +16,7 @@ use std::time::Duration;
 use super::install::{self, Done, Job};
 use super::manifest::{self, Keys, MANIFEST, SIGNATURE};
 use super::origin::{Origin, Support, detect};
-use super::store::{Attempt, Back, Exit, MAX_ATTEMPTS, Ready, Store, now};
+use super::store::{Attempt, Back, Exit, MAX_ATTEMPTS, Ready, Store, now, wait_for};
 use super::trouble::{Failure, Trouble};
 use crate::update_check::is_newer;
 
@@ -150,7 +150,7 @@ impl Place<'_> {
         // Desde antes de empezar hasta que se ha visto arrancar la nueva, que
         // otra ventana no recoja lo que se deja al lado del programa: es lo
         // que hay para volver atrás.
-        let turn = installs.map(|_| self.store.wait_program(TURN));
+        let turn = installs.map(|_| wait_for(TURN, || self.store.lock_program()));
         let (end, change) = match installs {
             None if order.install && origin.is_some() => (End::Postponed, None),
             None => (End::Nothing, None),
