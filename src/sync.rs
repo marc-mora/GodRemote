@@ -1058,10 +1058,22 @@ fn unknown_here(items: &Items) -> Unknown {
     unknown
 }
 
-/// Lo que no conocía la 0.15, que no lo apuntaba: lo que estrena la 0.16.
-fn unknown_to_0_15(items: &Items) -> Unknown {
-    const FIELDS: [&str; 3] = ["algoritmos_antiguos", "carpetas_y_notas", TAB_DETAILS_KEY];
-    const SETTING: &str = "a/enlaces_con_un_clic";
+/// Lo que puede no conocer quien no lo apuntaba, que es la 0.15 o una anterior:
+/// lo que estrena la 0.16 y, por si se viene de la 0.14, lo que estrenó la 0.15.
+fn unknown_before_0_16(items: &Items) -> Unknown {
+    const FIELDS: [&str; 5] = [
+        "algoritmos_antiguos",
+        "carpetas_y_notas",
+        TAB_DETAILS_KEY,
+        "wol",
+        "clave_credencial",
+    ];
+    const SETTINGS: [&str; 4] = [
+        "a/enlaces_con_un_clic",
+        "a/perfiles_red",
+        "a/avisos_sistema",
+        "a/lineas_seguidas",
+    ];
     let mut unknown = Unknown::new();
     for (key, value) in items {
         let fields: BTreeSet<String> = FIELDS
@@ -1069,7 +1081,7 @@ fn unknown_to_0_15(items: &Items) -> Unknown {
             .filter(|field| value.get(**field).is_some())
             .map(|field| field.to_string())
             .collect();
-        if !fields.is_empty() || key == SETTING {
+        if !fields.is_empty() || SETTINGS.contains(&key.as_str()) {
             unknown.insert(key.clone(), fields);
         }
     }
@@ -2725,7 +2737,7 @@ pub fn merge_local(
             let (mut base, unknown) = match state.base_for(snapshot).cloned() {
                 Some(entry) => {
                     let unknown = entry.unknown;
-                    let unknown = unknown.unwrap_or_else(|| unknown_to_0_15(&entry.items));
+                    let unknown = unknown.unwrap_or_else(|| unknown_before_0_16(&entry.items));
                     (entry.items, unknown)
                 }
                 None => (default_settings_items(), Unknown::new()),
@@ -3910,25 +3922,29 @@ mod tests {
             std::fs::write(&file, value.to_string()).unwrap();
         }
 
-        /// Lo deja todo como lo guarda la 0.15: de lo que hay en los ficheros
-        /// y en el estado, solo lo que ella conoce. (Lo acordado es de los
-        /// demás: lo conserva entero.)
+        /// Lo deja todo como lo guarda la 0.15.
         fn saved_by_0_15(&self) {
-            const NEW: [&str; 6] = [
+            self.saved_without(&[
                 "algoritmos_antiguos",
                 "carpetas_y_notas",
                 "enlaces_con_un_clic",
                 "carpeta_local",
                 "carpeta_izquierda",
                 "como_root",
-            ];
-            fn strip(value: &mut Value) {
+            ]);
+        }
+
+        /// Lo deja todo como lo guarda una versión anterior a la 0.16 que no
+        /// conoce `new`: de lo que hay en los ficheros y en el estado, solo lo
+        /// que ella conoce. (Lo acordado es de los demás: lo conserva entero.)
+        fn saved_without(&self, new: &[&str]) {
+            fn strip(value: &mut Value, new: &[&str]) {
                 match value {
                     Value::Object(object) => {
-                        object.retain(|field, _| !NEW.contains(&field.as_str()));
-                        object.values_mut().for_each(strip);
+                        object.retain(|field, _| !new.contains(&field.as_str()));
+                        object.values_mut().for_each(|value| strip(value, new));
                     }
-                    Value::Array(list) => list.iter_mut().for_each(strip),
+                    Value::Array(list) => list.iter_mut().for_each(|value| strip(value, new)),
                     _ => {}
                 }
             }
@@ -3938,7 +3954,9 @@ mod tests {
                 crate::views::FILE,
                 crate::workspaces::FILE,
             ] {
-                self.edit(name, strip);
+                if self.dir.path().join(name).exists() {
+                    self.edit(name, |value| strip(value, new));
+                }
             }
             self.edit("sync-estado.json", |state| {
                 let state = state.as_object_mut().unwrap();
@@ -4081,6 +4099,50 @@ mod tests {
             assert_eq!(left[key].get(field), None, "{key}: {field}");
         }
         assert_eq!(left[CLICKS], Value::from(true));
+    }
+
+    /// Tampoco lo que estrenó la 0.15, si se pasa de la 0.14 a la 0.16.
+    #[test]
+    fn what_0_14_does_not_know_is_not_deleted_by_jumping_over_0_15() {
+        let (a, b) = (Device::new(), Device::new());
+        let mut folder: Snapshot = serde_json::from_value(serde_json::json!({
+            "formato": FORMAT, "id": Uuid::new_v4(), "revision": 0, "dispositivo": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let mut tree = Tree::default();
+        let pc = Session {
+            wol: Some(crate::wol::Wol {
+                mac: "02:00:00:00:00:01".into(),
+                ..Default::default()
+            }),
+            key_credential: Some(Uuid::new_v4()),
+            ..host("pc-1")
+        };
+        tree.upsert_session(None, pc);
+        tree.save(&a.dir.path().join("sessions.json")).unwrap();
+        let mut settings = Settings {
+            net_profiles: vec![Default::default()],
+            follow_lines: 1_000,
+            ..Default::default()
+        };
+        settings.system_notices.enabled ^= true;
+        settings.save(&a.dir.path().join("settings.json")).unwrap();
+        a.sync(&mut folder);
+        let all = folder.items.clone();
+
+        b.sync(&mut folder);
+        assert_eq!(b.items(), all);
+        b.saved_without(&[
+            "wol",
+            "clave_credencial",
+            "perfiles_red",
+            "avisos_sistema",
+            "lineas_seguidas",
+        ]);
+        assert_ne!(b.items(), all);
+        b.sync(&mut folder);
+        assert_eq!(folder.items, all, "se ha borrado de la carpeta");
+        assert_eq!(b.items(), all, "no ha vuelto");
     }
 
     /// Lo acordado dice qué no conocía esta versión, para que la siguiente no
