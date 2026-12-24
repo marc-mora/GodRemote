@@ -127,7 +127,8 @@ pub enum Refusal {
     #[default]
     No,
     /// Iba con un código de un solo uso, que puede haberse gastado en otro
-    /// sitio: quizá valga con el siguiente.
+    /// sitio, o la conexión se ha cortado al mandarlo: quizá valga la próxima
+    /// vez.
     Maybe,
     Yes,
 }
@@ -212,9 +213,9 @@ impl Prompter {
         *self.refusal.lock().unwrap()
     }
 
-    /// Algo guardado no ha valido; con `code`, iba con un código de un solo uso.
-    fn refused(&self, code: bool) {
-        let refusal = if code { Refusal::Maybe } else { Refusal::Yes };
+    /// Algo guardado no ha valido; con `maybe`, puede que valga la próxima vez.
+    fn refused(&self, maybe: bool) {
+        let refusal = if maybe { Refusal::Maybe } else { Refusal::Yes };
         let mut worst = self.refusal.lock().unwrap();
         *worst = refusal.max(*worst);
     }
@@ -1295,6 +1296,16 @@ async fn auth_password(
                 let round = keyboard_interactive(handle, asker, Some(&password)).await?;
                 code_involved = round.code_asked;
                 outcome = round.outcome;
+            } else if remaining.is_empty() {
+                // (Corta en vez de contestar, que es lo que hace al pasarse de
+                // intentos: véase `second_factor`.)
+                if from_vault {
+                    asker.prompter.refused(true);
+                }
+                bail!(
+                    "{}",
+                    tr("El servidor ha cortado la conexión al recibir la contraseña")
+                );
             } else if !remaining.contains(&MethodKind::Password) {
                 bail!(
                     "{}",
@@ -1377,10 +1388,10 @@ async fn second_factor(
                 .await?;
             let outcome = Outcome::from(result);
             if let Outcome::Rejected(more) = &outcome {
-                // (Sin decir qué más admite no ha contestado el servidor: se ha
-                // cortado la conexión.)
-                if from_vault && !more.is_empty() {
-                    asker.prompter.refused(false);
+                // (Sin decir qué más admite, lo que hay es una conexión que se ha
+                // cortado: quizá la red, quizá el servidor, que ya no deja más.)
+                if from_vault {
+                    asker.prompter.refused(more.is_empty());
                 }
             } else {
                 if let Some(typed) = &asker.session.secrets {
@@ -1531,9 +1542,14 @@ async fn keyboard_interactive(
                         None => bail!("{}", tr("Autenticación cancelada")),
                     }
                 }
-                response = handle
+                let answered = handle
                     .authenticate_keyboard_interactive_respond(answers)
-                    .await?;
+                    .await;
+                // (Un corte aquí llega como error: véase `second_factor`.)
+                if answered.is_err() && from_vault {
+                    asker.prompter.refused(true);
+                }
+                response = answered?;
             }
         }
     }

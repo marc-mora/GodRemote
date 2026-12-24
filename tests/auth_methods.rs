@@ -15,8 +15,10 @@ use russh::{MethodKind, MethodSet};
 
 const PASSWORD: &str = "c0ntraseña-buena";
 const OTP: &str = "123456";
-/// Con esta, el servidor corta la conexión en vez de contestar.
+/// Con esta, el servidor corta la conexión en vez de contestar, y con la otra
+/// solo si se le manda por keyboard-interactive.
 const CUT: &str = "corta";
+const CUT_LATER: &str = "corta luego";
 
 #[derive(Clone)]
 struct TestServer {
@@ -81,6 +83,7 @@ impl russh::server::Handler for TestServer {
         let got: Vec<String> = response
             .map(|b| String::from_utf8_lossy(&b).to_string())
             .collect();
+        anyhow::ensure!(got[0] != CUT_LATER, "se corta");
         Ok(if user == "ana" && got == [PASSWORD, OTP] {
             Auth::Accept
         } else {
@@ -225,7 +228,8 @@ async fn password_and_keyboard_interactive() {
 
     // --- Sin nadie que conteste (un fichero vigilado, una copia) ----------
     // Solo cuenta como rechazado lo guardado que se ha enviado y no ha valido;
-    // que falte una contraseña o un código, o que se corte la conexión, no.
+    // que falte una contraseña o un código, no. Si se corta al enviarlo, quizá:
+    // es lo que hace un servidor al pasarse de intentos.
     let plain = session(start(&[MethodKind::Password]).await);
     let key = keys::generate(dir.path(), "id", KeyAlgorithm::Ed25519, "", None).unwrap();
     let with_key = Session {
@@ -233,22 +237,27 @@ async fn password_and_keyboard_interactive() {
         key_path: key.path.display().to_string(),
         ..session(start(&[MethodKind::PublicKey, MethodKind::Password]).await)
     };
-    for (server, password, refusal) in [
-        (&plain, Some("antigua"), Refusal::Yes),
-        (&plain, None, Refusal::No),
-        (&s, Some(PASSWORD), Refusal::No),
-        (&s, None, Refusal::No),
-        (&with_key, Some("antigua"), Refusal::Yes),
-        (&with_key, Some(CUT), Refusal::No),
+    for (server, password, code, asked, refusal) in [
+        (&plain, Some("antigua"), &[][..], 1, Refusal::Yes),
+        (&plain, None, &[], 1, Refusal::No),
+        (&plain, Some(CUT), &[], 0, Refusal::Maybe),
+        (&s, Some(PASSWORD), &[], 1, Refusal::No),
+        (&s, None, &[], 1, Refusal::No),
+        (&s, Some(CUT_LATER), &[OTP], 1, Refusal::Maybe),
+        (&with_key, Some("antigua"), &[], 1, Refusal::Yes),
+        (&with_key, Some(CUT), &[], 1, Refusal::Maybe),
     ] {
-        let a = answers(true, &[]);
+        let a = answers(true, code);
         let alone = prompter(a.clone());
         let creds = Credentials {
             password: password.map(Into::into),
             ..Default::default()
         };
         let result = ssh::connect(server, creds, &alone, &quiet).await;
-        assert!(result.is_err() && a.secrets_asked() == 1, "{password:?}");
+        assert!(
+            result.is_err() && a.secrets_asked() == asked,
+            "{password:?}"
+        );
         assert_eq!(alone.refusal(), refusal, "{password:?}");
     }
 }

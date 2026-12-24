@@ -947,6 +947,10 @@ pub(super) const T: super::Table = &[
         "The server does not allow password authentication",
     ),
     (
+        "El servidor ha cortado la conexión al recibir la contraseña",
+        "The server closed the connection on receiving the password",
+    ),
+    (
         "La contraseña guardada o el código de verificación fueron rechazados",
         "The saved password or the verification code was rejected",
     ),
