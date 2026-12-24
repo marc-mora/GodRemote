@@ -89,7 +89,7 @@ signature: Windows and macOS warn you the first time (see
 | **Connect to all** | Every host in a folder, a saved view, an inventory or a shared folder, in one go: a list with checkboxes, four at a time, as tiles and typing in all of them at once if you like. It can be stopped, and at the end a single notice says which ones did not get in. |
 | **Split view** | Several terminals at once, tiled; can be combined with broadcast. |
 | **Activity panel** | A single list with everything running in the background — transfers, tunnels, followed and watched files, scheduled copies, the status dashboard, browsers, a command across several hosts, "Connect to all" and the download of a new version — what failed, and a way to stop it and go where it is, with a counter in the status bar. |
-| **Presentation mode** | A switch that hides host names, user names and addresses everywhere in the interface, showing them as "host-1", and hides host notes altogether, for sharing your screen or recording a video. Connecting still uses the real data. |
+| **Presentation mode** | A switch that hides host names, user names, folder names and addresses everywhere in the interface, showing them as "host-1", and does not show tags or notes, for sharing your screen or recording a video. Connecting still uses the real data. |
 | **Workspaces** | Named sets of tabs, with their split view and, if you like, the tunnel manager's tunnels and the status dashboard, that open all at once from the menu, the palette or the command line. |
 | **SFTP** | Two panes (local / remote), recursive upload and download with progress and cancellation, create folder, rename and delete. Selecting several by dragging the mouse or with Shift+click, elevation with sudo, the detail of every error, drag and drop from the system, permissions (`chmod`), resuming half-finished transfers and syncing folders with a plan shown beforehand. Another server in the left pane to copy from one to the other (with buttons, with the menu or by dragging), sorting and filtering the lists, comparing folders (also by contents) and bookmarks. Dropping something on top of a folder in the other pane leaves it inside that folder. Following a file on the server (like `tail -F`, but without losing your place on reconnect), comparing two files line by line and copying from one to the other, and scheduled folder copies every so many minutes. It can be opened over a terminal's SSH connection, follow its folder, open a terminal in the one shown, copy paths and edit remote files with the local editor or in a tab of its own. With sudo mode on, whatever is edited there, followed or compared is also opened as root, with a visible mark. If the connection drops, it goes back to the same folder by itself and uploads what was saved meanwhile. Dates in local time. |
 | **FTP and FTPS** | Full edition only. The same two-pane browser as SFTP, with explicit or implicit FTPS (or unencrypted, with a warning), a checked certificate, resuming, permissions, syncing and comparing folders, and copying between servers, also through SSH jump hosts and the outbound proxy. |
@@ -183,8 +183,11 @@ publishing). Besides running the tests, the CI:
 4. if the packages and the tests on all three systems came out fine, adds
    the packages to the newly created release, with their checksums in
    `SHA256SUMS.txt` (or creates the **Release**, if the tag was pushed with
-   `git`); if anything failed, it publishes none of them. If
-   `docs/versiones/vX.Y.Z.md` exists, it serves as the release notes;
+   `git`); if anything failed, it publishes none of them. If it is left
+   halfway, **Re-run failed jobs** uploads only what is missing: a package
+   that is already published is not replaced and, if it is different, the step
+   fails and says which one. If `docs/versiones/vX.Y.Z.md` exists, it serves
+   as the release notes;
 5. and, last of all, uploads `actualizacion.json` and its signature,
    `actualizacion.json.sig`: what installed copies look for in order to
    [update themselves](#updating-itself).
@@ -230,8 +233,8 @@ is made only once:
 What happens if…
 
 - **The secret is missing, or there is no public key**: the version is
-  published all the same, with a warning in the run. Installed copies tell
-  you about it, but it has to be installed by hand.
+  published all the same, with a warning in the run's summary. Installed
+  copies tell you about it, but it has to be installed by hand.
 - **The key is not the right one** (another one, incomplete, with a
   passphrase): "Clave de las actualizaciones" turns red on the next push,
   with the reason. If a version is published like that, the packages come
@@ -409,11 +412,11 @@ You can't paste on the login screen, on the lock screen or in a virtual
 machine's console. The **Type** button in the header of a VNC or RDP desktop
 (with the built-in client) types for you, key by key:
 
-- **The clipboard**: the text in this computer's clipboard. With more than
-  200 characters, or with several lines, it asks first: it shows the
-  beginning, says how long it takes (about 40 characters per second) and
-  reminds you that every line break presses Enter. It types at most 5000
-  characters at a time.
+- **The clipboard**: the text in this computer's clipboard (a remote desktop
+  with nothing copied does not clear it). With more than 200 characters, or
+  with several lines, it asks first: it shows the beginning, says how long it
+  takes (about 40 characters per second) and reminds you that every line break
+  presses Enter. It types at most 5000 characters at a time.
 - **This host's password**: the one in the vault (its own or its
   credential's) or the one you typed when opening a temporary connection. It
   is only there if there is one; with the vault locked it is offered, and
@@ -450,6 +453,8 @@ host's settings come out ready (with the "private key" method if it carries
 - The **jump host** of `-J` is not made up: an SSH host in the tree with that
   host, port and user is looked for; if there is none, it connects **without a
   jump host** and says so.
+- As the host is not in the tree, GodRemote does not offer to save the
+  password in the vault when it asks for it.
 
 **⌛ Temporary connection (not saved)…** opens a form with everything a host
 has (protocol, user, authentication —a pasted key too—, port, jump hosts,
@@ -555,9 +560,11 @@ changed on the fly, without restarting. With it on:
 
 **When the window is narrow** (with or without the integrated bar), the top
 bar first gets more compact, then stops showing the name "GodRemote" and,
-if it still does not fit, wraps onto two rows: no button is ever hidden. The bar leaves the same
-space above as below, so the text is centered and not stuck to the edge
-of the screen or the window (also in detached windows).
+if it still does not fit, wraps onto two rows: no button is ever hidden. In a
+terminal's header and in the file browser's bars, what is on the right moves
+to another row if it does not fit, and so does the browser's path. The top bar
+leaves the same space above as below, so the text is centered and not stuck to
+the edge of the screen or the window (also in detached windows).
 
 ### The window opens the way you left it
 
@@ -580,8 +587,9 @@ The first time, it opens at 1280×800 with everything expanded.
   meantime. If you left it partly off an edge on purpose, it stays that way.
 - Between monitors with different scales it looks the same size, and it does
   not grow or shrink from one launch to the next.
-- A second GodRemote opened at the same time appears slightly offset from
-  the first, so as not to cover it.
+- A second GodRemote opened at the same time appears slightly offset from the
+  first, so as not to cover it. Until you move it, the position that is
+  remembered does not change.
 - On Linux with **Wayland**, which does not tell applications where they
   are, the size and whether it was maximized are remembered, but not the
   position.
@@ -629,7 +637,9 @@ host, and actions (local terminal, split view, broadcast, settings…). Type
 part of the name (several words, without accents, or some of its letters,
 skipping others: "prd" finds "producción"), choose with the arrow keys, and
 Enter opens it. Open tabs and tunnels are also found by the `#tag` of their
-host.
+host, and "New host…", as "new session". If what you choose opens a window or
+a panel to type in, the keyboard goes there; if not, it goes back to the
+terminal.
 
 | Default shortcut | Action |
 |------------------|--------|
@@ -825,6 +835,13 @@ godremote --help                         # (or --ayuda) the help; --version, the
 - **Closing with files not uploaded**: if you have saved something in your
   editor that has not reached the server, closing the tab or the application
   asks first and tells you which folder the copy stays in.
+- **One question at a time**: the ones that come up on their own (a
+  connection's password, a new server's fingerprint, a key that has changed…)
+  come up one by one. The one on screen stays and the new one waits. Enter and
+  Escape belong only to the one on top. And they do not interrupt what you are
+  typing somewhere else (a host's form, a `sudo` in the terminal): they wait
+  until you stop for a second, or until you press Enter, Escape, Tab or a
+  mouse button.
 - **Color per folder**: a color is chosen in the settings of a folder (or of
   a host), or with right-click → **Color** in the tree; its tabs show it
   under the title and in a strip above the terminal, and the tree marks it
@@ -838,10 +855,10 @@ Safeguards**; the one about files not uploaded cannot.
 
 ### Presentation mode
 
-A switch that **hides host names, user names and IP addresses everywhere in
-the interface**, showing them as `host-1`, `user-1` and `10.0.0.1`. For
-sharing your screen in a meeting, recording a video, or sending a
-screenshot when asking for help.
+A switch that **hides host names, user names, folder names and IP addresses
+everywhere in the interface**, showing them as `host-1`, `user-1`, `folder-1`
+and `10.0.0.1`. For sharing your screen in a meeting, recording a video, or
+sending a screenshot when asking for help.
 
 The mapping **is stable** for as long as GodRemote is open: the same host
 always shows up as the same `host-3`, even if you turn the mode off and on
@@ -862,18 +879,23 @@ it with the screen already shared:
   visible on purpose: nobody should work for an hour believing the names
   they see are the real ones.
 
-**What gets hidden**: the tree (hosts, folders, the tooltip with
-`user@host:port`, recents, favorites and saved views), the tab names and
-tooltips and the "All tabs" list, the split-view and broadcast menus, the
-close-tabs question, the status bar and its notices, the server info bar
-(including the name and addresses the server itself reports), the header of
-terminal and desktop tabs, the title of detached windows, the tunnel
-manager, the activity panel, a folder's status dashboard, the SFTP browser,
-followed, compared and watched files, scheduled copies, the drop-downs for
-choosing a host, jump hosts, the command history, workspaces, the preview in
-"Create several from a list…", the "Connect to all" list, desktop
-notifications, the diagnostics window and the question about a server whose
-key has changed (its name and address; not the fingerprints). The command
+**What gets hidden**: everything GodRemote paints. The tree (with recents,
+favorites and views), the tabs — their title, the one you gave them, their
+menu and their tooltip — in the main window, in the split view or detached,
+the status bar, the notices, desktop ones included, the questions when
+connecting (the password, a server that is unknown or whose key has changed;
+the fingerprints are not hidden), the lines GodRemote writes in the terminal
+("Connecting to…", an error), the server info bar with its panels, the file
+browser, followed, compared and watched files, scheduled copies, tunnels, the
+tunnelled browser, Wake-on-LAN, containers, the activity panel and the status
+dashboard, a command across several hosts, the "Connect to all" list, the
+preview in "Create several from a list…", the drop-downs for choosing a host,
+the command history, snippets, triggers, workspaces, shared folders,
+inventories, sync, vault credentials, KeePass and Bitwarden entries, the
+settings and the diagnostics window.
+
+What is not a host gets its own word: `credential-1`, `view-1`, `workspace-1`,
+`tab-1`. Tags are not shown, because they can say anything. The command
 palette and the host drop-downs show hidden rows but **still search by the
 real names**: you type the real name and the hidden row comes up.
 
@@ -884,34 +906,34 @@ shown in presentation mode.", and in the host's form you have to click
 
 **What is not hidden, and worth knowing:**
 
-- **What the terminal writes.** If the server puts its name in the
-  `prompt`, the server wrote that; hiding it would mean rewriting the
-  terminal screen. The messages GodRemote writes *inside* the terminal
-  ("Connecting to…") are not hidden either, because that screen is what goes
-  into the `.cast` recording and the session log. However, while it is on,
-  the rules that highlight IP and MAC addresses stop painting them, so as
-  not to point them out (a regular expression of yours that looks for them
-  keeps painting).
-- **Files and paths** in the browser, in followed files and in the remote
-  editor: they are content, not a host's identity (the name of the server
-  serving them *is* hidden).
+- **What the server writes in the terminal.** If it puts its name in the
+  `prompt`, the server wrote that; hiding it would mean rewriting the terminal
+  screen. The same goes for the output of a command on several hosts and for
+  the content of an open or followed file. GodRemote's own lines are hidden if
+  the mode was on when they were written; the session log and the `.cast`
+  recording get them with the real names. While it is on, the rules that
+  highlight IP and MAC addresses stop painting them, so as not to point them
+  out (a regular expression of yours that looks for them keeps painting).
+- **The names of files, containers and images**: they are content. If one
+  contains a known name (`web-01.conf`, `/home/ana`), that part is hidden.
 - **What gets copied to the clipboard**: "Copy as ssh command", a host's
-  notes, copying a panel of the server bar, copying the diagnostics report.
-  There you want the real data.
+  notes, copying a panel of the server bar, "Copy what is known about it" in
+  the status dashboard, copying the diagnostics report. There you want the
+  real data.
 - **What gets written to a file**: the session log, `.cast` recordings, the
   command history, the exported diagnostics report and the settings. The
   report has its own "Hide names and addresses" checkbox for when you send
   it to someone else.
-- **The fields you type in**: a host's form (except its notes, which appear
-  when you click **Show**, and its drop-downs for choosing another host,
-  such as jump hosts, which are hidden), the list you paste into "Create
-  several from a list…", quick connect, the tree's search box and renaming a
-  tab. They are for editing real data.
+- **The field you are typing in.** Fields with a name, an address or a path (a
+  host's form, tunnels, settings…) stay hidden until you click them; then the
+  real value shows up, which is what you edit, and it is hidden again when you
+  leave. Renaming a tab starts with an empty field: leaving it empty changes
+  nothing. What you type in quick connect, in the tree's search box, in the
+  palette or in "Create several from a list…" is visible.
 - **The network profile name** in the 🌐 piece of the status bar: that is
   where you are connecting *from* (office, home), not a server, and during
-  a demo it is useful to know which way out you are using.
-- **A few windows** that still show the real name: which ones, in "Known
-  limitations".
+  a demo it is useful to know which way out you are using. If it contains the
+  name of a host or a folder in the tree, that part is hidden.
 
 **Connecting always uses the real data**: presentation mode is about the
 screen, not about the data. The tree, the settings and the vault don't
@@ -1065,10 +1087,12 @@ and in the menu of **inventory** and **shared** folders. The number includes
 the hosts in subfolders; if there are none at all, the entry does not
 appear.
 
-- **The list** shows each host's name, subfolder and address. The ones that
-  open in a tab (SSH, Telnet, serial, RDP, VNC, SFTP and FTP) come checked;
-  the ones that open another program (RDP with the system's client) come
-  unchecked and say so. **All** and **None** check and uncheck them at once.
+- **The list** shows each host's name, subfolder and address. In a view, a
+  host that is there only because of its notes says "in the notes". The ones
+  that open in a tab (SSH, Telnet, serial, RDP, VNC, SFTP and FTP) come
+  checked; the ones that open another program (RDP with the system's client)
+  come unchecked and say so. **All** and **None** check and uncheck them at
+  once.
 - The ones marked **already connected** are reused: no second tab is opened.
 - **Lay them out as tiles** spreads them over the split view. Only terminals
   go there and 16 fit; the rest stay in their tabs. If fewer than two are
@@ -1080,12 +1104,19 @@ appear.
   again.
 
 **They go four at a time**: the next one does not start until one gets in or
-fails. A host that accepts the connection and then says nothing is given a
-minute; after that it counts as one that did not get in and the rest go on
-(its tab keeps trying). If the vault is locked, you are asked for it once
-before starting. Whatever each host asks (password, fingerprint, code) comes
-up one at a time, as always; if several go through the same new jump host, you
-are asked about its key once.
+fails. An SSH server that accepts the connection and then says nothing fails
+after 30 seconds. Any other that neither gets in nor fails is given a minute,
+not counting the time you take to answer a question; after that it counts as
+one that did not get in and the rest go on (its tab keeps trying). One that
+you fix in its tab before the batch ends counts like the rest, also for typing
+in all of them at once.
+
+If the vault is locked, you are asked for it once before starting. Whatever
+each host asks (password, fingerprint, code, and the password of an RDP that
+opens in another program) comes up one at a time: the question on screen stays
+and the next one waits. If several go through the same new jump host, you are
+asked about its key once and the answer holds for all of them, also if it is
+no.
 
 **You can stop it** at any moment: in **⏱ Activity**, which shows how many
 are done, and in the question itself while there is one on screen. The ones
@@ -1271,11 +1302,14 @@ are only told that there are some.
   right-clicking the empty space in the tree → **🔎 New view…**. They appear
   above the tree as "🔎 Name (n)" and fill themselves with the hosts that
   match the search, whatever folder they are in (a plain word also matches
-  if it is in the folder's name or in the notes, and a host that matches
-  only because of its notes says so); the hosts are not moved and nothing
-  can be created inside a view. Right-click a view: **🔌 Connect to all
-  (n)…**, **▶ Run a command on its hosts…**, **📊 Status dashboard**,
-  **✏ Edit view…** (name and search) and **🗑 Delete view…**.
+  if it is in the folder's name or in the notes, and a host that matches only
+  because of its notes says so). The ones you saved with 0.15 or earlier still
+  gather the same hosts as there, without looking in the folders or in the
+  notes, and say so on hover: change it in **✏ Edit view…**, with the **Also
+  search in folders and notes** checkbox. The hosts are not moved and nothing
+  can be created inside a view. Right-click a view: **🔌 Connect to all (n)…**,
+  **▶ Run a command on its hosts…**, **📊 Status dashboard**, **✏ Edit view…**
+  (name, search and where it looks) and **🗑 Delete view…**.
 - Tags, favorites and views travel with sync and are included in the
   backup; the recent list belongs to each computer.
 
@@ -1838,8 +1872,10 @@ the tab it came from is closed (unless another terminal of that host is
 still connected), when the connection is lost and when you quit GodRemote;
 its tunnel goes with it. The browser profile of a **temporary connection**
 is deleted when the last tab of that connection is closed, and also when you
-quit GodRemote. You can have several hosts at once, each with its own window
-and port.
+quit GodRemote. If you opened it from the containers window with its tabs
+already closed, it is deleted when the browser closes; and if GodRemote ended
+badly, the next time GodRemote starts. You can have several hosts at once,
+each with its own window and port.
 
 **Start page per host**: in the host's settings, **Tunnelled browser →
 Browser: start page**. Empty (the default), the window opens blank and you
@@ -2261,11 +2297,13 @@ dashboard of a folder and a tunnel from the tunnel manager.
   it reconnects by itself, with increasingly long waits, keeping what was on
   screen (see "SFTP: when the connection drops"). There is no retry when
   what fails is the password or the key, when the server's key has changed
-  (press **Reconnect** to compare the fingerprints), or when you close the
-  session yourself. With GodRemote minimized, dropped connections are
-  retried all the same. It is adjusted (or turned off) in **⚙ Settings →
-  Connections**; in **General** you can also ask for the tabs from last time
-  to be reopened on startup.
+  (press **Reconnect** to compare the fingerprints), when one of its jump
+  hosts is no longer in the tree, or when you close the session yourself. A
+  server that accepts the connection and does not answer the SSH greeting
+  within 30 s is given up on, instead of staying at "Connecting…". With
+  GodRemote minimized, dropped connections are retried all the same. It is
+  adjusted (or turned off) in **⚙ Settings → Connections**; in **General** you
+  can also ask for the tabs from last time to be reopened on startup.
 
 ### Keeping the connection alive (keepalive)
 
@@ -2300,9 +2338,10 @@ Many old switches, routers and servers only speak SSH algorithms that are no
 longer considered secure. GodRemote does not use them by default: the
 connection stops before anything is sent, and the message says what the
 server offers and whether allowing them fixes it. At the top of the tab,
-**Allow them for this host and reconnect** allows them in its settings and
-connects again; if the problem is with a jump host, it says which one and
-allows them for it.
+**Allow them for this host and reconnect** allows them and connects again;
+they are saved in its settings once it has connected to it and they were
+needed (if its key is rejected, the settings do not change). If the problem is
+with a jump host, it says which one and allows them for it.
 
 They can also be turned on by hand:
 
@@ -2340,10 +2379,11 @@ padlock if there is little room); hovering over it tells what the connection
 was made with, and to which host.
 
 In a quick or temporary connection, for a host in a shared folder and for
-those generated by an inventory, the button allows them in that tab only:
-there are no settings to change. The permission is not published in shared
-folders nor accepted from them, and it does not arrive when importing hosts;
-it is synced between your computers.
+those generated by an inventory, the button is **Allow them in this tab only
+and reconnect**: there are no settings to change. It also holds for whatever
+is opened from that tab. The permission is not published in shared folders nor
+accepted from them, and it does not arrive when importing hosts; it is synced
+between your computers.
 
 The hardened SSH edition does not have them: it does not show the checkbox,
 keeps whatever permission each host has and, if the connection fails because
@@ -3023,6 +3063,8 @@ connection.
   input**, which reads it with the echo off: it never goes on a command line
   or into a file, and it is **not saved** anywhere. It does not go through
   macro recording, broadcast, the command history or the session log either.
+  If sudo stops waiting for it while the window is open (`passwd_timeout`),
+  the window goes away by itself, nothing is typed and the status bar says so.
 - To really know whether the shell is root's, nothing is guessed from the
   prompt: it is asked with `id -u`, whose answer can only be a number. That
   is why you see the two lines GodRemote types in the terminal (`sudo -p … -i`
@@ -3104,14 +3146,16 @@ permissions and the transfers). While it is on, **⚠ with sudo** is shown
 next to the server's name and the button is highlighted; the same button
 turns it off.
 
-- If `sudo` asks for no password, it turns on without asking. If it does,
-  GodRemote asks for it in a window and sends it over standard input, never
-  on the command line nor in a file. **It is not stored**: it is used to
-  open the session and then forgotten. When the mode is turned off, nothing
-  is left.
-- If the user has no sudo, if the password is wrong or if OpenSSH's
-  `sftp-server` is not on the host, it says so clearly and the browser
-  stays as it was. In FTP the button does not appear.
+- If `sudo` asks for no password for the `sftp-server`, it turns on without
+  asking, even if it asks for one for everything else. If it asks for one for
+  that too, GodRemote asks for it in a window and sends it over standard
+  input, never on the command line nor in a file. **It is not stored**: it is
+  used to open the session and then forgotten. When the mode is turned off,
+  nothing is left.
+- If the user has no sudo, if sudo does not let them run the `sftp-server`, if
+  the password is wrong or if OpenSSH's `sftp-server` is not on the host, it
+  says so clearly and the browser stays as it was. In FTP the button does not
+  appear.
 - Copies between the two panes carry each pane's mode. Copying to a server
   that is not open in a pane ("🔀 Copy to another server…") does **not**
   use sudo: it opens its own session and writes as the user.
@@ -3272,9 +3316,10 @@ everything runs as the connection's user: nothing is elevated on its own.
   automatically; the pane shows the files being edited and when they were
   uploaded. If the file has also changed on the server, it is not
   overwritten: the size and date of each side are shown and you choose
-  **Upload mine**, **Fetch the server's**, **Compare** or **Decide later**.
-  The copy on this computer is not deleted while it has changes not
-  uploaded. To edit it inside GodRemote, see "Remote file editor".
+  **Upload mine**, **Fetch the server's**, **Compare** or **Decide later**. If
+  you leave them the same when comparing, there is nothing left to decide. The
+  copy on this computer is not deleted while it has changes not uploaded. To
+  edit it inside GodRemote, see "Remote file editor".
 - An SFTP pane opened from a terminal (**📂 SFTP**) can **follow the
   terminal**: it goes to the folder the shell is in. It needs the shell to
   announce it in the window title (the `bash` of Debian, Ubuntu or Fedora
@@ -3356,13 +3401,14 @@ tab comes back stopped.
 It is read over SFTP from the offset it had reached, **without running any
 command on the server**: the path travels as an argument of the protocol and
 never pasted into a shell line. If the connection drops it says so right
-there, reconnects by itself and **carries on from where it was** (that is
-what you lose when you type `tail -F` in a terminal). One followed as root
-stops and says so, leaving **▶ Follow as root**. If the server's key has
-changed when it comes back, it says so and stops following: **🔄 Reconnect**
-shows both fingerprints. If the file is truncated, or disappears and comes
-back (it has been rotated), it says so and starts over, the way `tail -F`
-does.
+there, reconnects by itself and **carries on from where it was** (that is what
+you lose when you type `tail -F` in a terminal). If what fails is the password
+or the key, or you cancel the question, it does not insist: it says so and
+waits for **🔄 Reconnect**. One followed as root stops and says so, leaving **▶
+Follow as root**. If the server's key has changed when it comes back, it says
+so and stops following: **🔄 Reconnect** shows both fingerprints. If the file
+is truncated, or disappears and comes back (it has been rotated), it says so
+and starts over, the way `tail -F` does.
 
 Setting: ⚙ Settings → **Files and logs** → "Follow files" → *Lines kept for
 each followed file* (5000 by default; the oldest are forgotten and it says how
@@ -3411,7 +3457,7 @@ someone touches it. There are three ways in:
 
 In the **👁 Watched files** window they are added with **➕ Watch another
 file…**, and for each one you pick the *Host*, the *File on the server*,
-*Look at it every* (from 1 minute to 24 hours) and *Notify* (in the status
+*Look at it every* (from 30 seconds to 24 hours) and *Notify* (in the status
 bar, with a system notice, or both). Each row has **▶ Look now**, the pencil
 to edit it, the trash can to remove it and a checkbox to pause it without
 deleting it.
@@ -3431,10 +3477,12 @@ there is no copy yet, it says so instead of failing.
 It looks **over SFTP only, without running any command on the server**. The
 looks run with GodRemote open, and if a host asks for a password that is not in
 the vault the look **does not wait for anyone**: the reason is noted and it
-carries on. When GodRemote opens, the ones that are due wait until you
-answer the vault. The list lives in `vigilados.json`, in the data folder and
-only for your user: it is **not synchronized and does not travel in shared
-folders**, so a folder someone else shares with you can never slip in a
+carries on. If the server rejects the saved password, it is not sent again on
+every look, as that could lock the account: it is tried again when you change
+it or with **▶ Look now**. When GodRemote opens, the ones that are due wait
+until you answer the vault. The list lives in `vigilados.json`, in the data
+folder and only for your user: it is **not synchronized and does not travel in
+shared folders**, so a folder someone else shares with you can never slip in a
 watched path.
 
 ### Scheduled folder copies
@@ -3460,8 +3508,10 @@ passes of the same task never overlap.** If it fails, you are told the same way
 the status dashboard's scheduled checks tell you. The connection's questions
 (a password that is not in the vault, an unknown server's key) are answered no
 and counted in the result ("a password is missing (is the vault locked?)"):
-**it never waits for anybody**. When GodRemote opens, the ones that are due
-wait until you answer the vault (open it or "Not now").
+**it never waits for anybody**. If the server rejects the saved password, it
+is not sent again on every pass either: it is tried again when you change it
+or with **▶ Run now**. When GodRemote opens, the ones that are due wait until
+you answer the vault (open it or "Not now").
 
 Local paths belong to each machine, so the tasks are stored with this
 computer's settings and are **not synced** with the others.
@@ -3661,8 +3711,11 @@ password, the same on all of them.
   mounted it retries by itself, without touching anything; with the wrong
   password or a damaged file it says so clearly, without touching anything;
   if two computers write at the same time, the one that loses notices and
-  sends its own changes again; and you are told about any "conflicted"
-  copies left by the sync service, and they can be deleted.
+  sends its own changes again; and you are told about any "conflicted" copies
+  left by the sync service, and they can be deleted. If the damaged file is
+  one of this computer's, it does not sync and says which one; once it has
+  been set aside, what it held does not count as deleted: the other computers
+  keep it and it comes back here from the folder.
 - **Changing the password or repairing a damaged file**: type the new one
   and press **Rewrite the folder with what this computer has…**; on the other
   computers, type the new one.
@@ -3723,8 +3776,9 @@ copy cannot update itself, the status bar says "⬆ Version X available".
   a minute later.
 - While the program is open, `version.json` is read again every minute: if
   another instance (for example, the portable one and the installed one,
-  which share the data folder) has already seen a new version, this one
-  shows the notice too. The version seen never goes down.
+  which share the data folder) has already seen a new version, this one shows
+  the notice too. The version seen only goes down if a query made more than
+  ten minutes later no longer finds it: it has been withdrawn.
 - The github.com certificate is checked against Mozilla's authorities and
   also against the system's (the Windows store, the macOS keychain,
   `/etc/ssl` on Linux): that way it works behind a company proxy that
@@ -3763,16 +3817,18 @@ its own**, because that would cut your sessions: the new version is
 installed when you close GodRemote. This is part of the full edition.
 
 The status bar says how it is going ("Downloading 0.17.0… 43%", "⬆ Version
-0.17.0 ready"), and the download also appears in the
-[activity panel](#activity-panel), where it can be stopped. Clicking the
-notice opens the **New version** window:
+0.17.0 ready"), and the download also appears in the [activity
+panel](#activity-panel), where it can be stopped: no window downloads it again
+on its own until GodRemote is opened again. Clicking the notice opens the
+**New version** window:
 
 - **Update and reopen** closes GodRemote, with the usual questions if there
   are open sessions or unsaved files, installs the new version and opens it
   again with the tabs you had, even if reopening them on startup is turned
-  off. Tabs of connections that are not saved do not come back.
+  off. Tabs of connections that are not saved, containers, comparisons and
+  files open in the editor do not come back.
 - **See the changes** opens that version's page in the browser.
-- **Skip this version** means it is not mentioned again until there is
+- **Skip this version** means that no window mentions it again until there is
   another one. You can change your mind in the settings with **Offer it
   again**.
 
@@ -3791,17 +3847,19 @@ which packages it has, their size and their SHA-256 checksum. GodRemote
 carries the public key of whoever publishes it, and without that signature
 it uses nothing of what it receives. It then checks that the version is
 later than yours and that the package has the size and checksum the file
-states, when it is downloaded and again right before it is installed. It
-only downloads over HTTPS from `github.com` and `githubusercontent.com`.
+states, when it is downloaded and again right before it is installed. With the
+`.deb` and the disk image, that second check is made when you press the
+button. It only downloads over HTTPS from `github.com` and
+`githubusercontent.com`.
 
 **If something goes wrong, you stay as you were.** Before the program is
 replaced, GodRemote checks that the new one works on your computer, and the
 previous one is kept next to it until the new one has been open for a few
-seconds. If the new one closes as soon as it opens after **Update and
-reopen**, the previous one comes back and the window says why. GodRemote
-does not try more than twice on its own: from then on it is up to you, with
-**Try again**. (With the Windows installer, the installer makes the change;
-if it does not finish, that is told too.)
+seconds. If the new one cannot be opened after **Update and reopen**, or
+closes as soon as it opens, the previous one comes back and the window says
+why, only once. GodRemote does not try more than twice on its own: from then
+on it is up to you, with **Try again**. (With the Windows installer, the
+installer makes the change; if it does not finish, that is told too.)
 
 Also:
 
@@ -3812,7 +3870,9 @@ Also:
   again every 15 minutes.
 - With several GodRemote windows open, only one downloads it. If one
   installs it on closing, the others say so and go on with the version they
-  had.
+  had. Skipping it or stopping the download in one holds for all of them. On
+  closing, the setting is looked at again: if it has been turned off in
+  another one, nothing you have not asked for is installed.
 
 **⚙ Settings → General → Updates** has two checkboxes. With **Download and
 install it automatically** turned off, GodRemote only tells you, and
@@ -3992,7 +4052,7 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `themes/` | The user's themes. |
 | `settings.json` | Chosen theme and the other settings, including the keyboard shortcuts (`teclado`), the keepalive, the triggers, those of the status dashboard and its scheduled checks (`panel_estado`) and the local SFTP bookmarks (`marcadores_locales`). |
 | `vistas.json` | Saved views of the tree. Synced and included in the backup. |
-| `espacios.json` | Workspaces: the tabs, split view, tunnels and dashboard of each one (identifiers, names and paths; no secrets). Synced and included in the backup. If it is damaged, it is set aside as `espacios.danado.json` before it is written over. |
+| `espacios.json` | Workspaces: the tabs, split view, tunnels and dashboard of each one (identifiers, names and paths; no secrets). Synced and included in the backup. |
 | `recientes.json` | Recent connections and the collapsed sections above the tree. It belongs to this computer: not synced or included in the backup. |
 | `inventarios.json` | State of the inventory folders on this computer (last update, last error, stopped machines). Not synced or included in the backup. |
 | `instancia.sock` | Only while a window is open, on Linux and macOS: the channel through which another invocation hands it its targets (if the path is too long, it goes in `$XDG_RUNTIME_DIR`). On Windows, `instancia` holds the name of the pipe. |
@@ -4005,10 +4065,10 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `felicitacion.json` | The last day the Christmas or New Year greeting came up (`ultima`) and whether "Don't show again" was pressed (`no_volver`). It belongs to this computer: it is not synced and is not included in the backup. |
 | `logs/` | Terminal session logs and `.cast` recordings. |
 | `command_history.json` | Command history per host. Not included in the backup. |
-| `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). Those closed with changes not uploaded stay here until you delete them. |
+| `edit/` | Temporary copies of the remote files opened with this computer's editor (**📝 Edit**). Those closed with changes not uploaded stay here until you delete them. For your user only. |
 | `macros.json` | Snippets and their shortcuts. |
 | `tunnels.json` | The tunnel manager's tunnels, with which one is the status bar's favorite (`favorito`). |
-| `navegador/` | One tunnelled-browser profile per host (`navegador/<id>/`), created for your user only. It holds that server's cookies and sessions. It is not synced and is not in the backup; it is deleted from the settings or from the host's settings. The one of a temporary connection is deleted when that connection is closed. |
+| `navegador/` | One tunnelled-browser profile per host (`navegador/<id>/`), created for your user only. It holds that server's cookies and sessions. It is not synced and is not in the backup; it is deleted from the settings or from the host's settings. The one of a temporary connection goes in `navegador/temporal-<id>/`, with an empty `.lock` next to it while it is in use, and is deleted by itself. |
 | `sync.json` | Folder, interval and name of this computer for sync. |
 | `sync-estado.json` | The last state agreed with the sync folder (the base for the merge) and the pending conflicts. |
 | `antes-de-sincronizar-*.json` | Backups taken before applying synced changes (the last 10). |
@@ -4018,6 +4078,15 @@ In the user's configuration directory (`~/.config/godremote` on Linux,
 | `vigilados.json` | Files on servers that are being watched: host, path, how often it is looked at, how to tell you, and the last thing seen of each one (date, size and sum). Saved for your user only. It is not synced and does not travel in shared folders, because it belongs to this computer. |
 | `vigilados/` | The last known copy of each watched file (up to 4 MB), so what changed can be shown. For your user only; not synced and not in the backup. |
 | `informes/` | Reports of the times GodRemote closed by itself (date, version, system and the crash's backtrace; personal paths are replaced). The last 10. It is not synced, does not go into the backup, and is not sent anywhere. `vistos.json` records which one you saw last. |
+
+**If a data file is damaged** (or comes from a newer version and is not
+understood), GodRemote starts without it and tells you once, with its name. It
+leaves the file alone until there is something to save: then it sets it aside
+as `<name>.danado-<date>-<time>.json` (for example,
+`sessions.danado-20261224-134630.json`), never over another copy, and writes
+the new one. If it cannot be set aside, it is not written over. If only some
+items are wrong, it loads the rest and does the same. A `vault.json` that is
+not understood is never replaced by a new one.
 
 The keys of SSH servers are not here but in `~/.ssh/known_hosts`, shared
 with the system's `ssh` (`known_hosts.old` is the copy from before the last
@@ -4460,8 +4529,9 @@ recovered; the rest of the configuration remains intact.
   no arcfour or blowfish ciphers and no `hmac-md5` or `hmac-sha1-96`: if a
   host only speaks those, the message says there is nothing in common. A
   group exchange of less than 2048 bits or an RSA host key of less than 1024
-  does not work either. Tested with OpenSSH 9.6 configured with only the old
-  ones, not with a real switch or router.
+  does not work either. What is allowed in one tab only does not hold for what
+  connects on its own (watched files, scheduled copies). Tested with OpenSSH
+  9.6 configured with only the old ones, not with a real switch or router.
 - **tmux**:
   - tmux and a POSIX shell (`sh`) are needed on the server. On hosts without
     them (Windows, network devices) the normal shell opens.
@@ -4979,17 +5049,17 @@ recovered; the rest of the configuration remains intact.
   sees and touches the server as root, transfers included. Copying to a
   server not open in a pane does not use it. The password is not stored: on
   turning it on again it is asked for. A root file's attributes are copied
-  with GNU `cp`: where it is missing (BusyBox, BSD), or if someone other
-  than root can write to its folder, the file is saved without them (with the
-  ACLs that folder gives to what is created in it, if it hands out any), and
-  you are told if the host uses SELinux (not tried on one that really has
-  it).
-  `chattr` flags and hard links are lost, and a file mounted in place (such
-  as `/etc/hosts` in a container) cannot be saved: you are told and it stays
-  as it was. **👁 Watched files** and comparing folders by content always run
-  as the user. Changing permissions recursively and a sync's deletions still
-  stop at the first failure, saying which. At most 100 failures are detailed
-  per operation.
+  with GNU `cp`: where it is missing (BusyBox, BSD), if sudo does not let the
+  user run `sh` (or asks for a password for that and not for the
+  `sftp-server`), or if someone other than root can write to its folder, the
+  file is saved without them (with the ACLs that folder gives to what is
+  created in it, if it hands out any), and you are told if the host uses
+  SELinux (not tried on one that really has it). `chattr` flags and hard links
+  are lost, and a file mounted in place (such as `/etc/hosts` in a container)
+  cannot be saved: you are told and it stays as it was. **👁 Watched files**
+  and comparing folders by content always run as the user. Changing
+  permissions recursively and a sync's deletions still stop at the first
+  failure, saying which. At most 100 failures are detailed per operation.
 - **Browser profiles**: the list measures the folders by walking them, so
   with a very large profile it takes a moment and, past about 200,000
   entries, it shows "more than X". It does not follow symbolic links. The
@@ -5222,9 +5292,6 @@ recovered; the rest of the configuration remains intact.
     for the failure is shown.
   - If the proxy needs a password and it is in the vault, the query fails
     while the vault is locked (it is shown and retried).
-  - The version seen never goes down: if a published version were
-    withdrawn, the notice would stay until a higher one comes out, you click
-    **Skip this version** or `version.json` is deleted.
   - With two instances open at the same time, when the 24 h are up both may
     ask (at most one extra request).
   - The technical detail of the failure is only kept in memory: after a
@@ -5240,11 +5307,13 @@ recovered; the rest of the configuration remains intact.
   - With the `.deb`, GodRemote leaves the command typed in; it does not run
     it.
   - On macOS, the system may not let the application be changed ("App
-    Management", under Privacy & Security). When closing to update, the
-    window may take a few seconds to go away, and if the new application
-    does not start, it does not go back on its own.
-  - Tabs of connections that are not saved do not come back after updating,
-    nor does what was on the terminals.
+    Management", under Privacy & Security). When closing to update, the window
+    may take a few seconds to go away, and it only goes back if the system
+    cannot open the new application; if it closes as soon as it opens, it does
+    not.
+  - Tabs of connections that are not saved, containers, comparisons and files
+    open in the editor do not come back after updating, nor does what was on
+    the terminals.
   - If Windows shuts down with GodRemote open, nothing is installed: it is
     left for the next time you close it.
   - If it is installed on closing and the new version does not open the next
@@ -5315,10 +5384,10 @@ recovered; the rest of the configuration remains intact.
 - A **temporary connection** has no command history of its own, no file
   browser bookmarks, and cannot be powered on with Wake-on-LAN: all of that
   belongs to the hosts in the tree. It is not reopened on start and does not
-  go into a workspace either, on purpose. If GodRemote crashes, the profile
-  of its browser stays: it shows up as **orphan** under **⚙ Settings →
-  Connections** and can be deleted there. And if you quit before closing the
-  external RDP client, its file stays in `rdp/`.
+  go into a workspace either, on purpose. If you quit before closing the
+  external RDP client, its file stays in `rdp/`. The browser profile of a
+  **quick connection** is not deleted by itself: it shows up as **orphan**
+  under **⚙ Settings → Connections** and can be deleted there.
 - **Wake-on-LAN** only sends to IPv4 broadcast or local-network addresses: to
   wake a host on another network its router has to forward the broadcast.
   There is no possible answer, so GodRemote can never claim the host has
@@ -5422,27 +5491,18 @@ recovered; the rest of the configuration remains intact.
   batches are counted (ones in flight are never dropped). The broadcast shows
   as "running" while it is on, even when nothing is being typed. Up to 200
   rows.
-- **Presentation mode**: it only changes what gets painted, so what the
-  terminal has already written (including the connection messages GodRemote
-  writes) does not change when you turn it on or off, and goes into the log
-  and the recording as it is. The tables in the server bar's panels
-  (processes, logged-in users, interfaces) show what the server reports and
-  are not hidden; their identity rows are. Some windows still show the real
-  name; among them, the bar of a tab in its own window, running a command on
-  several hosts, the questions when connecting (the password, an unknown
-  server), quick connections in the recent list, the browser profiles, the
-  vault's contents and its named credentials, the KeePass picker,
-  Wake-on-LAN, shared folders, sync, inventories, and a host's or folder's
-  form (those two on purpose: they are forms for editing real data). Tags
-  still show in the command palette, when completing one with `#` and when
-  hovering over the tree: if a tag carries a customer's name, it can be
-  seen. The host → "host-3" mapping lasts while GodRemote is open; on close
-  it is handed out again by walking the tree, so a tree that hasn't changed
-  gives the same numbers, and changing language with the mode on hands them
-  out afresh (the placeholders carry the word of the language in use). Names
-  and loose addresses are numbered separately: `host-2` and `10.0.0.2` may
-  be different hosts. In the diagnostics window, the numbers on screen and
-  those in the report copied with "Hide names and addresses" may not match.
+- **Presentation mode**: it only changes what gets painted, so what was
+  already written in the terminal when you turn it on (GodRemote's connection
+  messages included) does not change. A name GodRemote does not know, inside a
+  message from an outside program, is only hidden if it looks like a target:
+  `user@host`, `scheme://host`, `//host/share` or `host:/path`. The host →
+  "host-3" mapping lasts while GodRemote is open; on close it is handed out
+  again by walking the tree, so a tree that hasn't changed gives the same
+  numbers, and changing language with the mode on hands them out afresh (the
+  placeholders carry the word of the language in use). Names and loose
+  addresses are numbered separately: `host-2` and `10.0.0.2` may be different
+  hosts. In the diagnostics window, the numbers on screen and those in the
+  report copied with "Hide names and addresses" may not match.
 - **English**: the translation has been reviewed by eye, window by window,
   on Linux; it has not been reviewed by a native speaker. Error messages
   that come from the operating system or from the libraries (almost always
@@ -5479,17 +5539,17 @@ recovered; the rest of the configuration remains intact.
   version notice), what is new in 0.16 (another console, "Connect to all",
   links with one click, the highlighting rules, the question about a changed
   key, old SSH algorithms, file browsers coming back after a drop, files
-  opened as root, **Type**, the notes, the window the way you left it,
-  updating itself, the news of each version and the Christmas and New Year
-  greeting), or opening from outside (on Windows, the pipe between windows,
-  registering the schemes and the help without a console) been seen working
-  there. Their automated tests do pass on all three systems, except those
-  that need Unix servers. The built-in RDP is tested against a real Windows,
-  but only with the CI's automated test (see "Built-in RDP"). Unlocking the
-  vault with Touch ID is still experimental and has only been built; on
-  macOS, in addition, `ssh://` links do not reach the application. The AWS,
-  Azure, Google Cloud and Proxmox folders have only been tested with
-  simulated answers from their tools.
+  opened as root, **Type**, the notes, the window the way you left it, one
+  question at a time, updating itself, the news of each version and the
+  Christmas and New Year greeting), or opening from outside (on Windows, the
+  pipe between windows, registering the schemes and the help without a
+  console) been seen working there. Their automated tests do pass on all three
+  systems, except those that need Unix servers. The built-in RDP is tested
+  against a real Windows, but only with the CI's automated test (see "Built-in
+  RDP"). Unlocking the vault with Touch ID is still experimental and has only
+  been built; on macOS, in addition, `ssh://` links do not reach the
+  application. The AWS, Azure, Google Cloud and Proxmox folders have only been
+  tested with simulated answers from their tools.
 
 ## Tests
 
@@ -5552,39 +5612,39 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   deleting, JSON, shared folders); the editor's text area against 600 random
   edits, grouped and capped undo, keys and mouse; the file browser's left
   pane with a simulated client; the version notice with a simulated clock
-  (retries, querying while the application is open, "never go down", coming
-  back from sleep, a clock that goes backwards, old and future
-  `version.json` files); and parsing for the detail panels with real and
-  hostile output from `ps`, `who`, `ip`, `ifconfig` and `mount` (impossible
-  numbers, control characters, 5000 lines of 2000 characters). And from
-  0.12: the selection tied to its text (scrolling by itself up and down with
-  its speed, text copied across the scrollback, new output and the wheel
+  (retries, querying while the application is open, a withdrawn version is
+  forgotten, coming back from sleep, a clock that goes backwards, old and
+  future `version.json` files); and parsing for the detail panels with real
+  and hostile output from `ps`, `who`, `ip`, `ifconfig` and `mount`
+  (impossible numbers, control characters, 5000 lines of 2000 characters). And
+  from 0.12: the selection tied to its text (scrolling by itself up and down
+  with its speed, text copied across the scrollback, new output and the wheel
   while dragging, scrollback trimming, clearing the screen, the alternate
   screen, `Shift+click`); the Option key, AltGr and Alt with the system as a
   parameter (macOS by default and as Meta, Windows and Linux), also in the
-  remote desktop; the server info bar per host (own, folder's or general,
-  old and new JSON, paths arriving synced or shared) and the warnings
-  summary (order, "+N", trimming, the command that checks the disks run in
-  `sh`); and reusing other hosts' passwords (what goes in the list,
-  converting, copying, inheriting folders, failure when saving the tree,
-  shared folders and sync); and the settings search (accents, case, start of
-  word, synonyms, English and original, every section having its category
-  and drawing a category not changing any setting). And from 0.14: the
-  terminal's dimming (over the theme's background and over backgrounds set
-  by the application, with `inverse` and inside a selection, that it never
-  lowers the opacity and always reaches the minimum contrast) and the zoom
-  notice; the browser's selection range with the sorted and filtered list,
-  and the rectangle; the collection of errors and their trimming; the
-  building of the sudo commands only from constants, against hostile names;
-  which tunnel the status bar shows and the notices taking turns; the
-  trimming to two warnings and "+N"; the numeric fields' arrows actually
-  moved in an egui context; which entries of the editor's menu are enabled;
-  and the remote desktop's pointer, looking at what the interface asks the
-  system for in each case. And from 0.16: the Christmas and New Year
-  greeting (the dates and their edges, once a day, the cases in which it
-  does not come up, that the key and the click that dismiss it do not reach
-  what is behind, that nothing sticks out or overlaps from 760×480 to 4K in
-  both languages, and that the same moment always looks the same).
+  remote desktop; the server info bar per host (own, folder's or general, old
+  and new JSON, paths arriving synced or shared) and the warnings summary
+  (order, "+N", trimming, the command that checks the disks run in `sh`); and
+  reusing other hosts' passwords (what goes in the list, converting, copying,
+  inheriting folders, failure when saving the tree, shared folders and sync);
+  and the settings search (accents, case, start of word, synonyms, English and
+  original, every section having its category and drawing a category not
+  changing any setting). And from 0.14: the terminal's dimming (over the
+  theme's background and over backgrounds set by the application, with
+  `inverse` and inside a selection, that it never lowers the opacity and
+  always reaches the minimum contrast) and the zoom notice; the browser's
+  selection range with the sorted and filtered list, and the rectangle; the
+  collection of errors and their trimming; the building of the sudo commands
+  only from constants, against hostile names; which tunnel the status bar
+  shows and the notices taking turns; the trimming to two warnings and "+N";
+  the numeric fields' arrows actually moved in an egui context; which entries
+  of the editor's menu are enabled; and the remote desktop's pointer, looking
+  at what the interface asks the system for in each case. And from 0.16: the
+  Christmas and New Year greeting (the dates and their edges, once a day, the
+  cases in which it does not come up, that the key and the click that dismiss
+  it do not reach what is behind, that nothing sticks out or overlaps from
+  760×480 to 4K in both languages, and that the same moment always looks the
+  same).
 - `tests/auth_methods.rs`: password and keyboard-interactive against an
   in-process SSH server.
 - `tests/ssh_integration.rs`: key with passphrase, host verification, shell
@@ -5619,6 +5679,10 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   like a host saved in the chosen folder; it only carries the secret of the
   chosen method; the button is not there when editing; the row fits in both
   languages; and it connects to a real `sshd` with a pasted key.
+- `tests/temporary_traces.rs`: nothing is left of a temporary connection, with
+  the whole application without a window, a real `sshd` and a fake browser and
+  `docker`: neither its browser profile, also when it was opened from its
+  containers or on quitting, nor watched files. It has to be run as root.
 - `tests/security_keys.rs`: FIDO2 keys through the agent against a real
   `sshd`, without hardware. One part uses a fake agent with a security key
   simulated in software (including the key that does not sign) and always
@@ -5645,7 +5709,8 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   file called `aqui-$(touch MARCA)-no` (with backticks, quotes, `;`,
   newlines and something that looks like an option) **runs nothing**: the
   mark is looked for in every folder it could have landed in. And the three
-  error cases: no sudo rights, right password and wrong password.
+  error cases: no sudo rights, right password and wrong password. And that
+  what counts is the permission for the `sftp-server`, not for other commands.
 - `tests/sftp_root.rs`: editing, following and comparing as root against a
   real `sshd`, with sudo with and without a password: owner, permissions and
   attributes after saving, symbolic link, a drop with unsaved changes, wrong
@@ -5720,8 +5785,9 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   folder they are in, and on no others.
 - `tests/connect_all.rs`: "Connect to all" with the whole application, with
   no window and clicking on it, against fake hosts and a real `sshd`: four
-  at a time, stopping, reusing open tabs, tiles and broadcast, a locked
-  vault and eight hosts at once. Linux only.
+  at a time, stopping, reusing open tabs, tiles and broadcast, a locked vault,
+  eight hosts at once and that a half-typed password is not split between two
+  questions. Linux only.
 - `tests/dashboard.rs`: status dashboard against real `sshd` servers
   (several hosts, closed port, going down and coming back, connection limit,
   credentials, servers with no data, jump host).
@@ -5739,7 +5805,8 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   against a real `sshd` whose logins are counted: a single one for both, the
   same folder (with spaces and accents), `MaxSessions 1`, closing the first
   one, a drop, the tunnels, graphical applications, the agent, tmux and from
-  the file browser.
+  the file browser. And that the connection lasts for as long as anyone uses
+  it, whoever opened it.
 - `tests/tmux.rs`: tmux against a real `sshd`: listing sessions (also with
   hostile names), attaching or creating, going back to the same one after
   brutally cutting the connection, commands on connect (once when created,
@@ -5759,12 +5826,14 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
 - `tests/terminal_root.rs`: **⬆ Become root** against a real `sshd`, with a
   throwaway user: without a password, with one, with a wrong one, cancelling
   and with no right to sudo. The password does not show in the terminal, and
-  on leaving root the notice goes away.
+  on leaving root the notice goes away. A password that comes too late is not
+  typed into the shell.
 - `tests/sync_devices.rs`: sync with two configuration folders over the same
   shared folder: nothing readable in it and convergence, conflicts that wait
-  for an answer, simultaneous writes, a half-written, damaged or foreign
-  file, wrong password, missing folder, vault as a block and in conflict,
-  password change and pruning of pre-sync backups.
+  for an answer, simultaneous writes, a half-written, damaged or foreign file,
+  a damaged file on one computer that does not empty the others, wrong
+  password, missing folder, vault as a block and in conflict, password change
+  and pruning of pre-sync backups.
 - `tests/share_folders.rs`: publishing and subscribing to a folder of hosts:
   sanitizing hostile files, not overwriting other people's files,
   identifiers and own credentials, updates and coexistence with sync.
@@ -5879,6 +5948,15 @@ the "hardened SSH" edition, that is, against russh 0.65.4.
   key that dismisses it does not reach the shell and the next one does, it
   can be asked for again in the palette, and it does not come up a second
   time or when opening with a target. Linux only.
+- `tests/keyboard.rs`: the keyboard goes where it is expected, with the whole
+  application without a window and real local terminals: after clicking in a
+  bar it goes back to the terminal, what is opened from the palette keeps it,
+  and a tab in its own window does the same as the others. Linux only.
+- `tests/presentation.rs`: presentation mode in the whole application, without
+  a window and with all the data full of "zzSECRETO…" names: every window is
+  opened, the mouse hovers over everything and none of them is seen, in
+  Spanish or in English; and saving a form keeps the real names. It does not
+  run on Windows.
 - `tests/inventory.rs`: inventory folders with fake tools on the PATH
   (`aws`, `az`, `gcloud`, `ansible-inventory`) that return JSON recorded in
   the real format: creating and filling, options as separate arguments,
@@ -5979,6 +6057,8 @@ src/
   keys.rs         SSH keys and certificates
   totp.rs         TOTP codes for the second factor
   ssh.rs          connection, jump hosts, authentication and shell
+  ssh/greeting_limit.rs  the time limit of the SSH greeting: a server that
+                  accepts the connection and says nothing
   console.rs      another console over an open connection, and its folder
   known_hosts.rs  servers' keys: reading known_hosts the way ssh does and
                   changing only one server's
@@ -6005,11 +6085,12 @@ src/
                   cursors, XKB, XInput 2 and separate windows)
   xhost.rs        on-demand startup of the built-in X server
   sftp.rs         SFTP client and transfers
-  sftp/           copying between servers (also FTP), comparing folders,
-                  bookmarks, watched files (watch.rs), noticing that the
-                  connection has dropped (link.rs), files open in this
-                  computer's editor (edit.rs) and the trait shared by SFTP
-                  and FTP (RemoteFs)
+  sftp/           copying between servers (also FTP), comparing folders and
+                  files (filediff.rs), bookmarks, following a file
+                  (follow.rs), scheduled copies (schedule.rs), watched files
+                  (watch.rs), noticing that the connection has dropped
+                  (link.rs), files open in this computer's editor (edit.rs)
+                  and the trait shared by SFTP and FTP (RemoteFs)
   ftp.rs          FTP and FTPS client (full edition only)
   ftp/            FTP connection, TLS, passive mode, listings and replies
   remote_edit.rs  remote file editor: loading and saving over SFTP (the tab
@@ -6085,6 +6166,8 @@ src/
   import.rs       import from OpenSSH, PuTTY and MobaXterm
   backup.rs       configuration backup
   paths.rs        where each file of the data folder is
+  damaged.rs      damaged data files: they are set aside before being written
+                  over, and you are told once
   sync.rs         encrypted sync of the configuration between computers
   share.rs        published and followed folders of hosts
   i18n.rs         interface language; i18n/en/ holds the English tables
@@ -6126,8 +6209,20 @@ src/
                   sftp_view/here.rs ("Open terminal here" and "Copy the
                   path"), sftp_outage.rs, sftp_view/outage.rs and
                   sftp_view/edited.rs (the drop, the way back and what is
-                  edited outside) and root_files.rs (the "as root" mark and
-                  where the permission comes from)
+                  edited outside), root_files.rs (the "as root" mark and where
+                  the permission comes from), old_algorithms_view.rs (the
+                  checkbox for the old SSH algorithms and what the tab that
+                  needs them offers), highlight_view.rs (the highlighting
+                  rules), desktop_view/header.rs (a desktop's header, which
+                  does not widen the tab), desktop_view/typing.rs and
+                  type_password.rs ("Type"), modal.rs (one question at a time,
+                  and each key for only one), refocus.rs (the keyboard goes
+                  back to the tab after clicking in a bar), paste_relay.rs
+                  (pasting in the windows that are not the main one),
+                  refused.rs (what a server has rejected is not sent to it
+                  again on its own), settings_save.rs (when the settings are
+                  saved) and startup.rs (in what order everything comes up on
+                  opening)
 ```
 
 ## Privacy
