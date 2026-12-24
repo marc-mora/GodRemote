@@ -17,6 +17,7 @@ use egui::{
 };
 use uuid::Uuid;
 
+use super::main_window::MainWindow;
 use super::{App, TreeAction};
 use crate::i18n::tr;
 use crate::model::{Folder, Node, Session, Tree};
@@ -230,7 +231,9 @@ pub(super) fn folder(
     body: impl FnOnce(&mut Ui, &mut Dnd),
 ) -> egui::Response {
     let state_id = ui.make_persistent_id(f.id);
-    let mut state = CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+    // La primera vez que se pinta, como se dejó.
+    let open = !dnd.window.is_folded(f.id);
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), state_id, open);
     let shade = published(ui).and_then(|p| p.cached.look.shade(f.id));
     let sense = if dnd.enabled {
         Sense::click_and_drag()
@@ -265,6 +268,7 @@ pub(super) fn folder(
     if label.clicked() {
         state.toggle(ui);
     }
+    dnd.window.note_folder(f.id, state.is_open());
     dnd.start(&label, f.id);
     dnd.rows.push(Row {
         id: f.id,
@@ -307,10 +311,12 @@ enum Kind {
 /// Lo que hace falta para arrastrar en el árbol durante un fotograma: las
 /// filas se apuntan al pintarse y, al final, [`Dnd::finish`] decide dónde
 /// caería lo que se arrastra, lo enseña y, al soltar, pide moverlo.
-pub(super) struct Dnd {
+pub(super) struct Dnd<'a> {
     /// Se puede arrastrar: es el árbol entero (sin búsqueda).
     enabled: bool,
     rows: Vec<Row>,
+    /// Recuerda qué carpetas están plegadas.
+    window: &'a mut MainWindow,
 }
 
 /// Desde dónde, cerca del borde de arriba o de abajo, el árbol se desplaza
@@ -325,11 +331,12 @@ fn hover_id() -> Id {
     Id::unique("godremote_tree_drop_hover")
 }
 
-impl Dnd {
-    pub(super) fn new(enabled: bool) -> Self {
+impl<'a> Dnd<'a> {
+    pub(super) fn new(enabled: bool, window: &'a mut MainWindow) -> Self {
         Self {
             enabled,
             rows: vec![],
+            window,
         }
     }
 

@@ -89,13 +89,15 @@ fn run(backend: Backend, startup: godremote::launch::Startup, decorations: bool)
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("GodRemote")
         .with_app_id("godremote")
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([760.0, 480.0])
+        .with_inner_size(godremote::ui::main_window::FIRST_SIZE)
+        .with_min_inner_size(godremote::ui::main_window::MIN_SIZE)
         .with_decorations(decorations);
     // Icono de la ventana (en macOS manda el del paquete de la aplicación).
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono-256.png")) {
         viewport = viewport.with_icon(icon);
     }
+    // Como se dejó la última vez.
+    viewport = godremote::ui::main_window::restored(viewport);
     let options = eframe::NativeOptions {
         viewport,
         renderer: match backend {

@@ -31,6 +31,7 @@ mod keymap_view;
 pub mod keys_view;
 mod launch_view;
 pub mod macros_view;
+pub mod main_window;
 mod menu_bar;
 mod menu_editor;
 mod net_profile_view;
@@ -503,6 +504,8 @@ pub struct App {
     workspaces: workspaces_view::WorkspacesUi,
     /// Diagnósticos de conexión abiertos.
     diagnostics: diagnostics_view::DiagnosticsUi,
+    /// Cómo se dejó la ventana principal, para abrirla igual.
+    main_window: main_window::MainWindow,
     /// Pestañas sueltas, cada una en su propia ventana.
     detach: detach::DetachUi,
     /// Navegadores tunelizados abiertos, por equipo (véase
@@ -786,6 +789,7 @@ impl App {
             containers: Default::default(),
             workspaces: workspaces_view::WorkspacesUi::load(),
             diagnostics: Default::default(),
+            main_window: main_window::MainWindow::open(cc),
             detach: Default::default(),
             browsers: HashMap::new(),
             os_notices: Default::default(),
@@ -2152,7 +2156,8 @@ impl App {
                     tags_view::sections(ui, org, tree, self.selected, &folders, &mut actions);
                 }
                 // (Con la búsqueda activa no se arrastra.)
-                let mut dnd = tree_look_view::Dnd::new(self.filter.trim().is_empty());
+                let mut dnd =
+                    tree_look_view::Dnd::new(self.filter.trim().is_empty(), &mut self.main_window);
                 if self.tree.nodes.is_empty() {
                     ui.add_space(12.0);
                     ui.weak(tr("Aún no hay equipos."));
@@ -5402,8 +5407,9 @@ fn tree_ui(
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // También con la ventana minimizada u oculta, que no se pinta.
+        self.main_window_tick(ctx, frame);
         self.connections_tick(ctx);
         self.sync_tick(ctx);
         self.share_tick(ctx);
@@ -5624,11 +5630,13 @@ impl eframe::App for App {
         egui::Panel::bottom("status")
             .frame(chrome::bar_frame(ui.style()))
             .show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("sidebar")
+        let sidebar = egui::Panel::left("sidebar")
             .resizable(true)
-            .default_size(250.0)
-            .size_range(160.0..=480.0)
+            .default_size(self.main_window.tree_width())
+            .size_range(main_window::TREE_WIDTHS)
             .show(ui, |ui| self.sidebar(ui));
+        self.main_window
+            .note_tree_width(sidebar.response.rect.width());
         egui::CentralPanel::default().show(ui, |ui| {
             if self.tabs.is_empty() {
                 self.welcome(ui);
