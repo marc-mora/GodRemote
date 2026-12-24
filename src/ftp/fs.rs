@@ -66,10 +66,14 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
+            let mut idle = self.pool.idle.lock().unwrap_or_else(|e| e.into_inner());
             if conn.broken {
                 self.pool.open.fetch_sub(1, Ordering::SeqCst);
+                // Si se ha cortado la red, las demás están igual.
+                for other in idle.iter_mut() {
+                    other.suspect = true;
+                }
             } else {
-                let mut idle = self.pool.idle.lock().unwrap_or_else(|e| e.into_inner());
                 idle.push(conn);
             }
         }
@@ -103,7 +107,9 @@ impl Pool {
                 let Some(mut conn) = idle else {
                     break;
                 };
-                if conn.last_used.elapsed() < STALE || conn.noop().await.is_ok() {
+                let trusted = conn.last_used.elapsed() < STALE && !conn.suspect;
+                if trusted || conn.noop().await.is_ok() {
+                    conn.suspect = false;
                     return Ok(Lease {
                         conn: Some(conn),
                         pool: self.clone(),
@@ -388,6 +394,10 @@ impl RemoteFs for FtpFs {
 
     fn share(self: &Arc<Self>) -> crate::sftp::fs::AnyFs {
         crate::sftp::fs::AnyFs::Ftp(self.clone())
+    }
+
+    fn watched(&self) -> bool {
+        false
     }
 
     async fn canonicalize(&self, path: &str) -> Result<String> {

@@ -8,9 +8,11 @@
 
 use std::path::PathBuf;
 
+use super::sudo::Sudo;
 use super::{Notice, Place, SftpView};
 use crate::i18n::tr;
 use crate::sftp::join_remote;
+use crate::sftp::root::PaneLink;
 use crate::trf;
 
 /// Un fichero de uno de los paneles, tal como lo nombra la vista.
@@ -52,6 +54,20 @@ impl FileRef {
 }
 
 impl SftpView {
+    /// Si el panel de ese fichero tiene el modo sudo encendido, el enlace con
+    /// el que abrirlo también como root.
+    pub fn root_link(&self, file: &FileRef) -> Option<PaneLink> {
+        let pane = match file {
+            FileRef::Local(_) => return None,
+            FileRef::Tab(_) => &self.remote,
+            FileRef::Host { id, .. } => {
+                let left = self.left.as_deref().filter(|left| left.host.id == *id)?;
+                &left.pane
+            }
+        };
+        (pane.sudo == Sudo::On).then(|| pane.root.clone())
+    }
+
     /// El fichero `name` de la carpeta que ve ese panel.
     pub(super) fn file_ref(&self, place: Place, name: &str) -> Option<FileRef> {
         match place {

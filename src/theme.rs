@@ -1269,7 +1269,8 @@ pub struct Settings {
     /// Registro de las sesiones de terminal en ficheros.
     #[serde(rename = "registro")]
     pub log: crate::session_log::LogSettings,
-    /// Volver a conectar solo cuando un terminal pierde la conexión.
+    /// Volver a conectar solo cuando un terminal o un explorador de ficheros
+    /// pierde la conexión.
     #[serde(rename = "reconectar")]
     pub reconnect: bool,
     /// Intentos de reconexión antes de desistir.

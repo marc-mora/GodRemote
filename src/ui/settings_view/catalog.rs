@@ -366,7 +366,9 @@ impl Item {
             ],
             Item::Connection => &[
                 mark!("Conexión"),
-                mark!("Reconectar los terminales que pierdan la conexión, hasta"),
+                mark!(
+                    "Reconectar los terminales y las pestañas SFTP que pierdan la conexión, hasta"
+                ),
                 mark!(" intentos"),
                 mark!("Mantener viva la conexión: cada"),
                 mark!("Agente SSH"),

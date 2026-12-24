@@ -6,10 +6,6 @@ pub(super) const T: super::Table = &[
     // --- Ajustes (`src/ui/settings_view.rs`) ---
     ("Ajustes", "Settings"),
     ("Conexión", "Connection"),
-    (
-        "Reconectar los terminales que pierdan la conexión, hasta",
-        "Reconnect terminals that lose their connection, up to",
-    ),
     (" intentos", " attempts"),
     (
         "Con esperas cada vez más largas. No se reintenta si lo que falla es la contraseña o la clave, ni si cierras tú la sesión",
@@ -1081,10 +1077,6 @@ pub(super) const T: super::Table = &[
     ),
     ("Permisos", "Permissions"),
     ("En edición", "Being edited"),
-    (
-        "Dejar de vigilarlo y borrar la copia local",
-        "Stop watching it and delete the local copy",
-    ),
     ("Transferencias", "Transfers"),
     ("Limpiar terminadas", "Clear finished"),
     ("Error: {error}", "Error: {error}"),

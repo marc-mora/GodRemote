@@ -24,17 +24,26 @@
 //! Se imita a los contenedores (`crate::containers`): primero se prueba con
 //! `sudo -n`, y si sudo pide contraseña se pide al usuario y se manda por la
 //! entrada estándar (nunca en la línea de órdenes ni en un fichero). La
-//! contraseña se usa para arrancar ese `sftp-server` y se suelta: no se
-//! guarda ni en disco ni en memoria, así que al apagar el modo (o al cerrar
-//! la pestaña, que cierra la conexión) no queda nada.
+//! contraseña se usa para arrancar ese `sftp-server` (y el ayudante que
+//! copia lo que SFTP no sabe, véase [`super::attributes`]) y se suelta: no se
+//! guarda ni en disco ni en memoria, así que al apagar el modo no queda nada.
+//!
+//! La sesión se presta a los ficheros que se abren desde el explorador
+//! mientras está encendido (el editor, «Seguir», «Comparar»; véase
+//! [`super::root`]): así van también como root sin preguntar otra vez. Si se
+//! cierra la pestaña del explorador, la sesión dura lo que dure el último de
+//! ellos.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use russh::{ChannelMsg, Sig};
 use russh_sftp::client::SftpSession;
+use tokio::sync::watch;
 
+use super::attributes::Keeper;
+use super::link::{Ended, Listening};
 use crate::containers::{Output, explain, remote_line};
 use crate::i18n::tr;
 use crate::ssh::{Prompter, SshHandle};
@@ -58,24 +67,91 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Tope de lo que se guarda de lo que escriben las órdenes de prueba.
 const MAX_OUTPUT: usize = 64 * 1024;
 
+/// Lo que tarda una conexión, como mucho, en enterarse de su propio corte
+/// después de que se acabe la sesión que va por ella.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// Una sesión SFTP que corre como root. Al soltar la última copia se cierra.
+pub struct RootSession {
+    pub sftp: Arc<SftpSession>,
+    /// La conexión por la que va: mientras alguien tenga la sesión, no se
+    /// cierra.
+    handle: SshHandle,
+    ended: Ended,
+    /// Se ha cerrado a propósito, apagando el modo sudo.
+    dismissed: watch::Sender<bool>,
+    keeper: Keeper,
+}
+
+impl RootSession {
+    pub(super) fn keeper(&self) -> &Keeper {
+        &self.keeper
+    }
+
+    pub fn is_open(&self) -> bool {
+        !*self.dismissed.borrow() && !self.ended.now() && !self.handle.is_closed()
+    }
+
+    /// Espera a que se acabe y dice por qué.
+    pub async fn lost(&self) -> String {
+        let mut dismissed = self.dismissed.subscribe();
+        let mut ended = self.ended.clone();
+        tokio::select! {
+            _ = dismissed.wait_for(|over| *over) => {}
+            () = ended.wait() => {}
+        }
+        if *self.dismissed.borrow() {
+            return tr("Se ha apagado el modo sudo del explorador").to_string();
+        }
+        let settled = async {
+            while !self.handle.is_closed() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        match tokio::time::timeout(SETTLE, settled).await {
+            Ok(()) => tr("Se ha perdido la conexión").to_string(),
+            Err(_) => tr("El servidor ha cerrado la sesión de root").to_string(),
+        }
+    }
+
+    /// Por qué ha fallado algo que se estaba haciendo con ella, si es que se ha
+    /// acabado. (Quien estaba escribiendo puede enterarse un poco antes.)
+    pub async fn why_lost(&self) -> Option<String> {
+        tokio::time::timeout(2 * SETTLE, self.lost()).await.ok()
+    }
+
+    /// La cierra para todos los que la tengan.
+    async fn dismiss(&self) {
+        self.dismissed.send_replace(true);
+        let _ = self.sftp.close().await;
+    }
+}
+
 /// El modo sudo de una conexión: mientras está encendido, la sesión SFTP
 /// que corre como root. Todas las operaciones del explorador van por ella.
 #[derive(Default)]
 pub struct Sudo {
-    session: Mutex<Option<Arc<SftpSession>>>,
+    session: Mutex<Option<Arc<RootSession>>>,
+    /// Las que se han abierto por esta conexión con el modo apagado, para un
+    /// fichero concreto (véase [`Sudo::lend`]).
+    apart: Mutex<Vec<Weak<RootSession>>>,
 }
 
 impl Sudo {
+    fn root(&self) -> Option<Arc<RootSession>> {
+        self.session.lock().ok()?.clone()
+    }
+
     /// La sesión con sudo, si está encendido.
     pub fn session(&self) -> Option<Arc<SftpSession>> {
-        self.session.lock().ok()?.clone()
+        self.root().map(|root| root.sftp.clone())
     }
 
     pub fn is_on(&self) -> bool {
         self.session.lock().is_ok_and(|s| s.is_some())
     }
 
-    fn set(&self, session: Option<Arc<SftpSession>>) -> Option<Arc<SftpSession>> {
+    fn set(&self, session: Option<Arc<RootSession>>) -> Option<Arc<RootSession>> {
         match self.session.lock() {
             Ok(mut slot) => std::mem::replace(&mut *slot, session),
             Err(_) => None,
@@ -84,19 +160,61 @@ impl Sudo {
 
     /// Enciende el modo: arranca el `sftp-server` con sudo y lo deja puesto.
     pub async fn turn_on(&self, handle: &SshHandle, prompter: &Prompter) -> Result<()> {
-        let session = Arc::new(start(handle, prompter).await?);
+        let session = Arc::new(start(handle, prompter, None).await?);
         if let Some(old) = self.set(Some(session)) {
-            let _ = old.close().await;
+            old.dismiss().await;
         }
         Ok(())
     }
 
-    /// Lo apaga: se cierra esa sesión y el explorador vuelve a la normal.
+    /// Lo apaga: se cierra esa sesión y el explorador vuelve a la normal. Lo
+    /// que estuviera abierto con ella también se queda sin root.
     pub async fn turn_off(&self) {
         if let Some(old) = self.set(None) {
-            let _ = old.close().await;
+            old.dismiss().await;
         }
     }
+
+    /// Una sesión de root para el fichero `what`: la del modo, si está
+    /// encendido, o una aparte. Para esa, sudo puede pedir la contraseña.
+    pub(super) async fn lend(
+        &self,
+        handle: &SshHandle,
+        prompter: &Prompter,
+        what: &What,
+    ) -> Result<Arc<RootSession>> {
+        if let Some(root) = self.root().filter(|root| root.is_open()) {
+            return Ok(root);
+        }
+        let root = Arc::new(start(handle, prompter, Some(what)).await?);
+        if let Ok(mut apart) = self.apart.lock() {
+            apart.retain(|other| other.strong_count() > 0);
+            apart.push(Arc::downgrade(&root));
+        }
+        Ok(root)
+    }
+
+    /// Hay algo abierto como root por esta conexión fuera del explorador.
+    pub(super) fn is_lent(&self) -> bool {
+        // (Una copia es la del propio modo.)
+        let the_mode = self
+            .session
+            .lock()
+            .is_ok_and(|root| root.as_ref().is_some_and(|r| Arc::strong_count(r) > 1));
+        the_mode
+            || self
+                .apart
+                .lock()
+                .is_ok_and(|apart| apart.iter().any(|root| root.strong_count() > 0))
+    }
+}
+
+/// El fichero para el que se abre una sesión de root, y su equipo: se dicen al
+/// pedir la contraseña.
+#[derive(Debug, Clone)]
+pub(super) struct What {
+    pub(super) path: String,
+    pub(super) host: String,
 }
 
 /// Las órdenes para buscar el `sftp-server`: `ls` de las rutas conocidas (de
@@ -150,11 +268,17 @@ pub fn launch_line(server: &str, ask: bool) -> Option<String> {
 /// vienen a cuento; para lo demás sí vale tal cual.
 fn why(out: &Output, wrong_password: bool) -> String {
     let errors = String::from_utf8_lossy(&out.stderr);
-    let detail = errors
+    let mut said = errors
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("sudo:"))
-        .map(|line| crate::containers::shown(line, 200));
+        .filter(|line| line.starts_with("sudo:"));
+    // (Con una contraseña que no vale, antes se queja de que no le llega otra.)
+    let detail = if wrong_password {
+        said.next_back()
+    } else {
+        said.next()
+    };
+    let detail = detail.map(|line| crate::containers::shown(line, 200));
     match (wrong_password, detail) {
         (true, Some(detail)) => trf!("La contraseña de sudo no vale: {detalle}", detalle = detail),
         (true, None) => tr("La contraseña de sudo no vale").into(),
@@ -172,8 +296,30 @@ fn needs_password(stderr: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
+/// Con qué se pide la contraseña: para todo el explorador o para un fichero.
+fn question(what: Option<&What>) -> String {
+    let Some(What { path, host }) = what else {
+        return tr(
+            "sudo pide la contraseña para abrir el servidor con permisos de root. \
+             No se guarda: se usa para abrir la sesión y se olvida.",
+        )
+        .to_string();
+    };
+    // (Sale tal cual en la pantalla: con el modo presentación, tapado.)
+    trf!(
+        "sudo pide la contraseña para abrir como root {path}, en {host}. No se guarda: se usa \
+         para abrir la sesión y se olvida.",
+        path = crate::mask::names(path),
+        host = crate::mask::names(host)
+    )
+}
+
 /// Arranca un `sftp-server` como root por la conexión que se le da.
-async fn start(handle: &SshHandle, prompter: &Prompter) -> Result<SftpSession> {
+pub(super) async fn start(
+    handle: &SshHandle,
+    prompter: &Prompter,
+    what: Option<&What>,
+) -> Result<RootSession> {
     // 1. ¿Deja sudo hacerlo sin contraseña? (Como en los contenedores.)
     let probe = run(handle, &line_for(&["sudo", "-n", "--", "true"])?, None).await?;
     let ask = if probe.success() {
@@ -203,15 +349,7 @@ async fn start(handle: &SshHandle, prompter: &Prompter) -> Result<SftpSession> {
         false => None,
         true => {
             let answer = prompter
-                .secret(
-                    tr("Contraseña de sudo"),
-                    tr(
-                        "sudo pide la contraseña para abrir el servidor con permisos de root. \
-                         No se guarda: se usa para abrir la sesión y se olvida.",
-                    ),
-                    false,
-                    false,
-                )
+                .secret(tr("Contraseña de sudo"), &question(what), false, false)
                 .await
                 .ok_or_else(|| anyhow!("{}", tr("Cancelado")))?;
             let check = run(
@@ -244,17 +382,32 @@ async fn start(handle: &SshHandle, prompter: &Prompter) -> Result<SftpSession> {
             // deja al sftp-server el resto del canal.
             send_password(&channel, password).await?;
         }
-        SftpSession::new(channel.into_stream())
+        let (reader, writer) = tokio::io::split(channel.into_stream());
+        let (reader, ended) = Listening::new(reader);
+        let sftp = SftpSession::new(tokio::io::join(reader, writer))
             .await
             .map_err(|e| anyhow!("{e}"))
-            .context(tr("sudo no dejó abrir el sftp-server"))
+            .context(tr("sudo no dejó abrir el sftp-server"))?;
+        anyhow::Ok((sftp, ended))
     };
-    tokio::time::timeout(TIMEOUT, open).await.map_err(|_| {
+    let (sftp, ended) = tokio::time::timeout(TIMEOUT, open).await.map_err(|_| {
         anyhow!(
             "{}",
             trf!("sudo no contestó en {secs} s", secs = TIMEOUT.as_secs())
         )
-    })?
+    })??;
+    // 5. Lo último que se hace con la contraseña antes de soltarla.
+    let keeper = match &password {
+        Some(password) => Keeper::with_password(handle, password).await,
+        None => Keeper::free(handle),
+    };
+    Ok(RootSession {
+        sftp: Arc::new(sftp),
+        handle: handle.clone(),
+        ended,
+        dismissed: watch::Sender::new(false),
+        keeper,
+    })
 }
 
 /// La línea que manda al equipo una orden de prueba (`sudo -n true`…), con
@@ -285,7 +438,8 @@ async fn send_password(channel: &russh::Channel<russh::client::Msg>, password: &
 
 /// Ejecuta una orden en un canal propio y recoge lo que escribe (salida y
 /// errores) y su código, para poder explicar lo que pase. Si se le da una
-/// contraseña, se la manda por la entrada antes de escuchar.
+/// contraseña, se la manda por la entrada antes de escuchar, y con ella se
+/// acaba: si no vale, sudo no se queda esperando otra.
 async fn run(handle: &SshHandle, line: &str, password: Option<&str>) -> Result<Output> {
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let expired = || {
@@ -305,6 +459,7 @@ async fn run(handle: &SshHandle, line: &str, password: Option<&str>) -> Result<O
             .context(tr("No se pudo lanzar la orden"))?;
         if let Some(password) = password {
             send_password(&channel, password).await?;
+            let _ = channel.eof().await;
         }
         anyhow::Ok(channel)
     };
@@ -442,7 +597,11 @@ mod tests {
             code: Some(1),
             ..Output::default()
         };
-        let said = why(&out("sudo: 1 incorrect password attempt"), true);
+        let said = why(
+            &out("Sorry, try again.\nsudo: no password was provided\n\
+                 sudo: 1 incorrect password attempt\n"),
+            true,
+        );
         assert!(said.contains("1 incorrect password attempt"), "{said}");
         // Sin nada que contar, se dice lo que se sabe.
         assert_eq!(why(&out(""), true), "La contraseña de sudo no vale");

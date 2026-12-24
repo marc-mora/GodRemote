@@ -345,3 +345,49 @@ fn a_broken_connection_is_told_and_it_carries_on_where_it_was() {
     // Lo de después llega una sola vez y sin repetir lo de antes.
     assert_eq!(&lines[3..], ["después del corte"]);
 }
+
+/// Lo que se lee como root no se vuelve a abrir solo: cuando se acaba, se dice
+/// por qué y se deja de seguir.
+#[test]
+fn a_source_that_is_over_is_not_opened_again() {
+    struct Ending(u32);
+    impl Source for Ending {
+        async fn size(&mut self) -> Result<Option<u64>> {
+            anyhow::ensure!(self.0 > 0, "Se ha apagado el modo sudo");
+            self.0 -= 1;
+            Ok(Some(5))
+        }
+        async fn read_at(&mut self, offset: u64, _: usize) -> Result<Vec<u8>> {
+            Ok(b"hola\n"[offset as usize..].to_vec())
+        }
+        async fn revive(&mut self) -> Result<()> {
+            panic!("se ha intentado volver a abrir");
+        }
+        fn is_over(&self) -> bool {
+            self.0 == 0
+        }
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let seen = Mutex::new(vec![]);
+    let emit = |ev: FollowEvent| {
+        seen.lock().unwrap().push(match ev {
+            FollowEvent::Text(text) => text,
+            FollowEvent::Closed(why) => format!("fin: {}", why.unwrap_or_default()),
+            FollowEvent::Note(text) | FollowEvent::Restart(text) => text,
+        });
+        true
+    };
+    let timing = Timing {
+        poll: Duration::from_millis(1),
+        retries: vec![Duration::from_millis(1)],
+    };
+    let stop = AtomicBool::new(false);
+    rt.block_on(follow(Ending(3), TAIL_BYTES, &timing, &stop, &emit));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["hola\n", "fin: Se ha apagado el modo sudo"]
+    );
+}

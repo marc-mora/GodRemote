@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use egui::{Color32, RichText};
 
 use super::sftp_view::FileRef;
-use super::{App, TabKind};
+use super::{App, TabKind, root_files};
 use crate::i18n::tr;
 use crate::model::Session;
 use crate::remote_edit::{
@@ -35,6 +35,10 @@ struct Side {
     title: String,
     /// La conexión del editor (en un fichero de este equipo no hace falta).
     client: Option<EditClient>,
+    /// Se lee (y se copia en él) como root.
+    as_root: bool,
+    /// Lo que hay que contar de la copia en curso cuando termine.
+    told: Option<String>,
     loaded: Option<Loaded>,
     error: Option<String>,
     /// Guardado en marcha.
@@ -49,6 +53,8 @@ impl Side {
             file,
             title,
             client,
+            as_root: false,
+            told: None,
             loaded: None,
             error: None,
             saving: None,
@@ -151,8 +157,23 @@ impl Side {
                 }
                 EditEvent::Saved { .. } => {
                     self.saving = None;
-                    *notice = Some((tr("Copiado.").to_string(), false));
+                    *notice = Some(match self.told.take() {
+                        Some(told) => (told, true),
+                        None => (tr("Copiado.").to_string(), false),
+                    });
                     reload = true;
+                }
+                EditEvent::Notice(text) => self.told = Some(text),
+                EditEvent::RootLost(why) => {
+                    *notice = Some((
+                        trf!(
+                            "{why}, y «{fichero}» estaba abierto como root. Al copiar en él se \
+                             vuelve a pedir permiso a sudo.",
+                            why,
+                            fichero = self.file.name()
+                        ),
+                        true,
+                    ));
                 }
                 EditEvent::Changed { .. } => {
                     self.saving = None;
@@ -253,9 +274,22 @@ impl DiffView {
         format!("{} 🔀 {}", self.left.title, self.right.title)
     }
 
-    /// Icono de la pestaña.
+    /// Alguno de los dos ficheros se abre como root.
+    fn has_root(&self) -> bool {
+        self.left.as_root || self.right.as_root
+    }
+
+    pub fn tab_hint(&self) -> String {
+        root_files::tab_hint(self.has_root(), &self.hint())
+    }
+
+    /// Icono de la pestaña, con la marca de root.
     pub fn tab_icon(&self) -> &'static str {
-        "🔍"
+        if self.has_root() {
+            "⚠ root 🔍"
+        } else {
+            "🔍"
+        }
     }
 
     /// Color del punto de estado: leyendo, listo o con un fallo.
@@ -288,6 +322,29 @@ impl DiffView {
         )
     }
 
+    /// El error de un lado. En uno de root, que puede ser que la contraseña no
+    /// valiera, deja volver a intentarlo.
+    fn error_ui(ui: &mut egui::Ui, side: &mut Side) {
+        let Some(error) = &side.error else {
+            return;
+        };
+        let mut retry = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                trf!(
+                    "{path}: {error}",
+                    path = side.file.name(),
+                    error = crate::mask::message(error)
+                ),
+            );
+            retry = side.as_root && ui.button(tr("⟳ Reintentar")).clicked();
+        });
+        if retry {
+            side.load();
+        }
+    }
+
     pub(super) fn ui(&mut self, ui: &mut egui::Ui) -> Option<DiffRequest> {
         let mut request = None;
         egui::Grid::new("file_diff_paths")
@@ -302,21 +359,17 @@ impl DiffView {
                     // (El equipo, tapado con el modo presentación; la ruta
                     // del fichero, no: véase `crate::mask`.)
                     let title = crate::mask::names(&side.title).into_owned();
-                    ui.add(egui::Label::new(RichText::new(title).monospace()).truncate());
+                    ui.horizontal(|ui| {
+                        if side.as_root {
+                            root_files::badge(ui);
+                        }
+                        ui.add(egui::Label::new(RichText::new(title).monospace()).truncate());
+                    });
                     ui.end_row();
                 }
             });
-        for side in [&self.left, &self.right] {
-            if let Some(error) = &side.error {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    trf!(
-                        "{path}: {error}",
-                        path = side.file.name(),
-                        error = error.clone()
-                    ),
-                );
-            }
+        for side in [&mut self.left, &mut self.right] {
+            Self::error_ui(ui, side);
         }
         if self.left.error.is_some() || self.right.error.is_some() {
             return None;
@@ -343,7 +396,7 @@ impl DiffView {
             } else {
                 crate::theme::ok_color()
             };
-            ui.colored_label(color, text);
+            ui.colored_label(color, crate::mask::message(text));
         }
         ui.separator();
         self.rows_ui(ui);
@@ -694,13 +747,18 @@ impl App {
         if !session.protocol.is_ssh() {
             return Err(tr("Comparar ficheros necesita SFTP: esta conexión no lo es").to_string());
         }
+        let root = self.root_link(tab, &file);
+        let as_root = root.is_some();
         let source = EditSource {
             endpoint: Some(Box::new(self.endpoint_for(&session)?)),
+            root: root.map(|pane| self.root_access(pane, &session, &path)),
             ..Default::default()
         };
         let client = remote_edit::spawn(self.rt.handle(), path.clone(), source, self.asker());
         let title = format!("{} · {path}", session.display_name());
-        Ok(Side::new(file, title, Some(client)))
+        let mut side = Side::new(file, title, Some(client));
+        side.as_root = as_root;
+        Ok(side)
     }
 
     /// Comparaciones que han pedido las pestañas del explorador.
@@ -759,6 +817,60 @@ mod tests {
         let other = view("/etc/hosts", "/tmp/hosts.viejo");
         assert_eq!(other.title(), "hosts 🔀 hosts.viejo");
         assert_eq!(other.tab_icon(), "🔍");
+    }
+
+    /// Con un lado de root, la pestaña lo dice; de lo que le pase se avisa, sin
+    /// dejar de ver los dos ficheros.
+    #[test]
+    fn a_root_side_is_said_on_the_tab() {
+        let mut view = view("/etc/shadow", "/tmp/shadow");
+        assert_eq!(view.tab_hint(), view.hint());
+        let (cmd, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let (events, from_task) = std::sync::mpsc::channel();
+        view.left.as_root = true;
+        view.left.client = Some(EditClient {
+            cmd,
+            events: from_task,
+        });
+        assert_eq!(view.tab_icon(), "⚠ root 🔍");
+        assert_eq!(view.tab_hint(), format!("Como root: {}", view.hint()));
+
+        events
+            .send(EditEvent::RootLost("Se ha perdido la conexión".into()))
+            .unwrap();
+        view.poll();
+        let (text, is_error) = view.notice.clone().unwrap();
+        assert!(
+            is_error && text.contains("«shadow» estaba abierto como root"),
+            "{text}"
+        );
+        assert!(
+            view.ready() && cmds.try_recv().is_err(),
+            "nada se pide solo"
+        );
+
+        // Lo que se haya perdido al copiar sale en vez de «Copiado.», y una vez.
+        for told in [Some("Guardado, pero…"), None] {
+            view.left.saving = Some(1);
+            if let Some(told) = told {
+                events.send(EditEvent::Notice(told.into())).unwrap();
+            }
+            let stamp = Stamp {
+                size: 8,
+                mtime: None,
+            };
+            events
+                .send(EditEvent::Saved {
+                    id: 1,
+                    stamp,
+                    in_place: None,
+                })
+                .unwrap();
+            view.poll();
+            let expected = (told.unwrap_or("Copiado.").to_string(), told.is_some());
+            assert_eq!(view.notice, Some(expected));
+            assert!(matches!(cmds.try_recv(), Ok(EditCmd::Load)));
+        }
     }
 
     /// El punto de estado: leyendo, listo o con un fallo.

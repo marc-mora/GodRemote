@@ -13,7 +13,7 @@
 //! de los equipos ([`crate::ui::tree_look_view`]).
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use egui::RichText;
 use tokio::sync::oneshot;
@@ -25,17 +25,20 @@ use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
 use crate::i18n::tr;
 use crate::old_algorithms::Refused;
+use crate::sftp::root::PaneLink;
 use crate::sftp::{
     Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
 };
 use crate::tags::{self, Query, Searchable};
 use crate::trf;
+use crate::ui::Reconnect;
 use crate::ui::tags_view::completions_ui;
+use crate::ui::watch_view::Declined;
 use crate::ui::{chrome, notes_view, tree_look_view};
 
 /// Qué enseña un panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Place {
+pub(in crate::ui) enum Place {
     /// Este equipo, en el panel izquierdo.
     Local,
     /// Otro servidor, en el panel izquierdo.
@@ -64,6 +67,19 @@ pub(super) struct RemotePane {
     pub(super) loading: bool,
     /// Modo sudo de este panel (véase [`super::sudo`]).
     pub(super) sudo: Sudo,
+    /// Estaba encendido al caerse la conexión: al volver se dice que ya no.
+    pub(super) sudo_lost: bool,
+    /// Por aquí usan su sesión de root los ficheros que se abren desde él.
+    pub(super) root: PaneLink,
+    /// Carpeta a la que se quiere volver al conectar (la de la última vez, al
+    /// reabrir la pestaña); hasta llegar a ella, sigue siendo la suya.
+    pub(super) back_to: Option<String>,
+    /// Esta conexión ha llegado a estar lista.
+    pub(super) was_ready: bool,
+    /// Los intentos de volver a conectar (véase [`super::outage`]).
+    pub(super) reconnect: Option<Reconnect>,
+    /// Lo que habría preguntado el intento en curso, si va solo.
+    pub(super) declined: Option<Arc<Declined>>,
 }
 
 impl RemotePane {
@@ -80,13 +96,18 @@ impl RemotePane {
             sel: Selection::default(),
             loading: false,
             sudo: Sudo::default(),
+            sudo_lost: false,
+            root: PaneLink::default(),
+            back_to: None,
+            was_ready: false,
+            reconnect: None,
+            declined: None,
         }
     }
 
-    /// Pide el contenido de una carpeta.
+    /// Pide el contenido de una carpeta. (Sin conexión no hay quien lo dé.)
     pub(super) fn list(&mut self, path: String) {
-        self.loading = true;
-        let _ = self.client.cmd.send(SftpCmd::List(path));
+        self.loading = self.client.cmd.send(SftpCmd::List(path)).is_ok();
     }
 
     /// Una ruta del servidor con `~` expandido a la carpeta del usuario.
@@ -99,9 +120,21 @@ impl RemotePane {
         }
     }
 
-    /// La conexión está lista: se va a la carpeta pedida o a la inicial.
+    /// La conexión está lista: se va a la carpeta en la que se estaba, a la
+    /// pedida o a la inicial.
     pub(super) fn ready(&mut self, home: String) {
         self.home = home.clone();
+        self.was_ready = true;
+        self.declined = None;
+        let back = match &self.back_to {
+            Some(dir) => Some(self.expand_home(dir)),
+            None => self.known().then(|| self.path.clone()),
+        };
+        if let Some(dir) = back {
+            self.loading = true;
+            let _ = self.client.cmd.send(SftpCmd::ListNearest(dir));
+            return;
+        }
         self.path = home.clone();
         self.edit = home.clone();
         self.list(home);
@@ -114,6 +147,7 @@ impl RemotePane {
     /// Ha llegado el contenido de una carpeta.
     pub(super) fn listing(&mut self, path: String, entries: Vec<RemoteEntry>) {
         self.loading = false;
+        self.back_to = None;
         if path != self.path {
             self.sel.clear();
         }
@@ -128,6 +162,11 @@ impl RemotePane {
     pub(super) fn failed(&mut self) {
         self.loading = false;
         self.edit = self.path.clone();
+        // Ni la carpeta a la que se volvía ni ninguna de las de encima: a la
+        // inicial.
+        if self.was_ready && !self.known() && self.back_to.take().is_some() {
+            self.list(self.home.clone());
+        }
     }
 }
 
@@ -554,7 +593,8 @@ impl SftpView {
     /// El panel izquierdo con un servidor que aún no está listo: conectando
     /// o con la conexión cerrada.
     pub(super) fn left_status_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(left) = &self.left else {
+        // (Si ya se ha visto algo suyo, se sigue viendo: véase `outage`.)
+        let Some(left) = self.left.as_ref().filter(|left| !left.pane.known()) else {
             return false;
         };
         let mut retry = false;
@@ -568,7 +608,7 @@ impl SftpView {
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| {
                     ui.spinner();
-                    ui.label(status);
+                    ui.label(crate::mask::message(&status));
                     if ui.button(tr("Cancelar")).clicked() {
                         back = true;
                     }
@@ -584,7 +624,10 @@ impl SftpView {
                         Some(e) => {
                             ui.colored_label(
                                 ui.visuals().error_fg_color,
-                                trf!("Conexión cerrada: {error}", error = e),
+                                trf!(
+                                    "Conexión cerrada: {error}",
+                                    error = crate::mask::message(&e)
+                                ),
                             );
                         }
                         None => {

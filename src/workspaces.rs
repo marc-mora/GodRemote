@@ -36,6 +36,8 @@ pub const MAX_TABS: usize = 64;
 pub const MAX_NAME: usize = 80;
 const MAX_LABEL: usize = 200;
 const MAX_KIND: usize = 32;
+/// Una ruta guardada (de un fichero seguido, de la carpeta de un explorador).
+const MAX_PATH: usize = 4096;
 const MAX_TUNNELS: usize = 64;
 const MAX_PANELS: usize = 8;
 const MAX_COLUMNS: usize = 16;
@@ -193,6 +195,12 @@ impl Workspace {
                 && !crate::tmux::valid_name(name)
             {
                 tab.tab.tmux = None;
+            }
+            let saved = &mut tab.tab;
+            for path in [&mut saved.path, &mut saved.local_path, &mut saved.left_path] {
+                if path.as_ref().is_some_and(|path| path.len() > MAX_PATH) {
+                    *path = None;
+                }
             }
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
@@ -395,10 +403,13 @@ mod tests {
                 session,
                 kind: kind.into(),
                 path: None,
+                local_path: None,
                 title: None,
                 tmux: None,
                 left: None,
+                left_path: None,
                 detached: false,
+                as_root: false,
             },
             label: label.into(),
         }
@@ -427,6 +438,21 @@ mod tests {
             view: None,
         }];
         workspace
+    }
+
+    #[test]
+    fn folders_are_kept_unless_they_cannot_be_real() {
+        let mut workspace = Workspace::new("Guardia");
+        workspace.tabs = vec![tab(Some(Uuid::new_v4()), "sftp", "web-01")];
+        let saved = &mut workspace.tabs[0].tab;
+        saved.path = Some("/srv/datos".into());
+        saved.local_path = Some("~/proyecto".into());
+        saved.left_path = Some("x".repeat(MAX_PATH + 1));
+        workspace.sanitize();
+        let saved = &workspace.tabs[0].tab;
+        assert_eq!(saved.path.as_deref(), Some("/srv/datos"));
+        assert_eq!(saved.local_path.as_deref(), Some("~/proyecto"));
+        assert_eq!(saved.left_path, None);
     }
 
     #[test]

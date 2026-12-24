@@ -16,6 +16,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::keepass_view::Purpose;
+use super::sftp_view::Place;
 use super::{App, VaultDialog};
 use crate::credentials::{self, Change, Credential};
 use crate::i18n::tr;
@@ -723,6 +724,12 @@ pub(super) enum AfterUnlock {
         tab: u64,
         attempt: u32,
     },
+    /// Lo mismo con un explorador: su conexión o la de su panel izquierdo.
+    Explorer {
+        tab: u64,
+        left: bool,
+        attempt: u32,
+    },
 }
 
 impl App {
@@ -766,6 +773,13 @@ impl App {
             .any(|a| matches!(a, AfterUnlock::Reconnect { tab: t, .. } if *t == tab))
     }
 
+    /// Y la de este explorador (o la de su panel izquierdo).
+    pub(super) fn explorer_waits_for_unlock(&self, tab: u64, left: bool) -> bool {
+        self.after_unlock.iter().any(|a| {
+            matches!(a, AfterUnlock::Explorer { tab: t, left: l, .. } if (*t, *l) == (tab, left))
+        })
+    }
+
     /// Cerrado el diálogo del baúl (desbloqueado o no), se hace lo que
     /// esperaba: con el baúl, sale la credencial; sin él, se pregunta.
     pub(super) fn after_unlock_tick(&mut self) {
@@ -780,6 +794,12 @@ impl App {
                 AfterUnlock::Reconnect { tab, attempt } => {
                     if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
                         self.reconnect_tab(index, attempt);
+                    }
+                }
+                AfterUnlock::Explorer { tab, left, attempt } => {
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
+                        let place = if left { Place::Left } else { Place::Right };
+                        self.retry_explorer(index, place, attempt);
                     }
                 }
             }

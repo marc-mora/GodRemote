@@ -6,12 +6,16 @@
 //! puede prestar su sistema de ficheros a otra ([`SftpCmd::ShareFs`]) para
 //! copiar de un servidor a otro, sean SFTP o FTP.
 
+pub(crate) mod attributes;
 pub mod bookmarks;
 pub mod compare;
 mod copy;
+pub mod edit;
 pub mod filediff;
 pub mod follow;
 pub mod fs;
+mod link;
+pub mod root;
 pub mod schedule;
 pub mod sudo;
 pub mod watch;
@@ -28,6 +32,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use russh::Disconnect;
 use russh_sftp::client::SftpSession;
+use russh_sftp::client::error::Error as SftpError;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
@@ -155,6 +160,10 @@ pub struct TransferStats {
 
 pub enum SftpCmd {
     List(String),
+    /// Vuelve a una carpeta en la que ya se estaba (al reconectar, o al
+    /// reabrir la pestaña). Si ya no se puede abrir, va a la más cercana de
+    /// las que la contienen y lo cuenta con [`SftpEvent::Moved`].
+    ListNearest(String),
     Mkdir(String),
     Remove {
         path: String,
@@ -191,6 +200,24 @@ pub enum SftpCmd {
         local: PathBuf,
         remote: String,
         on_conflict: OnConflict,
+    },
+    /// Baja un fichero para editarlo con un programa de este equipo; el
+    /// resultado llega en [`SftpEvent::EditFetched`] (véase [`edit`]).
+    EditFetch {
+        id: u64,
+        remote: String,
+        local: PathBuf,
+    },
+    /// Sube lo que se ha guardado en esa copia, si el del servidor sigue
+    /// como se dejó (`expected`; `None`: esté como esté). El resultado llega
+    /// en [`SftpEvent::EditSaved`].
+    EditSave {
+        id: u64,
+        local: PathBuf,
+        remote: String,
+        expected: Option<edit::Stamp>,
+        /// La subida anterior se cortó a medias.
+        half: bool,
     },
     /// Compara dos carpetas sin tocar nada; el resultado llega en
     /// [`SftpEvent::SyncScanned`].
@@ -254,6 +281,13 @@ pub enum SftpEvent {
         path: String,
         entries: Vec<RemoteEntry>,
     },
+    /// La carpeta a la que se quería volver ([`SftpCmd::ListNearest`]) ya no
+    /// se puede abrir: se enseña `shown`, cuyo listado acaba de llegar.
+    Moved {
+        wanted: String,
+        shown: String,
+        error: String,
+    },
     /// Una operación terminó bien (conviene refrescar el listado).
     Done(String),
     Progress {
@@ -268,6 +302,16 @@ pub enum SftpEvent {
         id: u64,
         error: Option<String>,
         stats: TransferStats,
+    },
+    /// Resultado de [`SftpCmd::EditFetch`]: cómo estaba el del servidor.
+    EditFetched {
+        id: u64,
+        result: Result<edit::Stamp, edit::Failure>,
+    },
+    /// Resultado de [`SftpCmd::EditSave`].
+    EditSaved {
+        id: u64,
+        result: Result<edit::Saved, edit::Failure>,
     },
     SyncScanned {
         id: u64,
@@ -367,6 +411,53 @@ pub fn shown_error(error: &anyhow::Error) -> String {
         }
     }
     shown_text(&parts.join(": "))
+}
+
+/// Lo que se cuenta de una operación que ha fallado: si es que se ha perdido
+/// la conexión, eso, y no cómo lo llama la librería («session closed»).
+fn told(error: &anyhow::Error) -> String {
+    let gone = |sftp: &SftpError| match sftp {
+        SftpError::UnexpectedBehavior(what) => {
+            matches!(what.as_str(), "session closed" | "sender dropped")
+        }
+        _ => false,
+    };
+    let lost = error.chain().any(|cause| {
+        cause.downcast_ref::<SftpError>().is_some_and(gone)
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .and_then(|inner| inner.downcast_ref::<SftpError>())
+                .is_some_and(gone)
+    });
+    if lost {
+        return tr("Se perdió la conexión con el servidor").to_string();
+    }
+    shown_error(error)
+}
+
+/// Por qué se ha acabado una conexión, o no ha llegado a abrirse. (La librería
+/// de SSH dice solo «Disconnected» si el servidor cuelga sin más: mientras
+/// arranca, o si lo que contesta es un repetidor y detrás no hay nadie.)
+fn why_closed(error: &anyhow::Error) -> String {
+    let part = |cause: &(dyn std::error::Error + 'static)| match cause.downcast_ref() {
+        Some(russh::Error::Disconnect) => tr("El servidor cerró la conexión").to_string(),
+        _ => cause.to_string(),
+    };
+    let parts: Vec<String> = error.chain().map(part).collect();
+    parts.join(": ")
+}
+
+/// Ha contestado el servidor: que no existe, que no hay permiso… No es cosa
+/// de la conexión.
+fn refused(error: &anyhow::Error) -> bool {
+    #[cfg(feature = "ftp")]
+    if crate::ftp::reply_code(error).is_some() {
+        return true;
+    }
+    error
+        .chain()
+        .any(|cause| matches!(cause.downcast_ref(), Some(SftpError::Status(_))))
 }
 
 /// Lo mismo para un texto que ya viene hecho.
@@ -791,6 +882,19 @@ pub fn plan_sync(scan: &SyncScan, mode: SyncMode, delete: bool) -> Vec<SyncItem>
 pub(crate) type Emit = Arc<dyn Fn(SftpEvent) + Send + Sync>;
 
 pub fn spawn(rt: &tokio::runtime::Handle, source: SftpSource, prompter: Prompter) -> SftpClient {
+    spawn_asking(rt, source, prompter.clone(), prompter)
+}
+
+/// Lo mismo, conectando con otro `Prompter`: una pestaña que vuelve a
+/// conectar sola no llena la pantalla de preguntas (`connect` contesta que no
+/// a todo), pero lo que se haga después en ella sí pregunta: la contraseña de
+/// sudo, la del equipo al que se copia…
+pub fn spawn_asking(
+    rt: &tokio::runtime::Handle,
+    source: SftpSource,
+    connect: Prompter,
+    prompter: Prompter,
+) -> SftpClient {
     // (Por una conexión que ya estaba abierta, lo que ella contó.)
     let algorithms = match &source {
         SftpSource::Existing(handle) => handle.algorithms.clone(),
@@ -799,9 +903,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, source: SftpSource, prompter: Prompter
     let task_prompter = prompter.clone();
     // (Solo la conexión del explorador: con el otro prompter se conecta
     // también al equipo al que se copia.)
-    let connect = prompter.noting(&algorithms);
+    let connect = connect.noting(&algorithms);
     let client = spawn_with(rt, prompter, move |cmd_rx, emit| async move {
-        run(source, &connect, &task_prompter, cmd_rx, emit).await
+        run(source, connect, &task_prompter, cmd_rx, emit).await
     });
     SftpClient {
         algorithms,
@@ -839,7 +943,7 @@ where
             result = work => result,
             () = closed => Ok(()),
         };
-        emit(SftpEvent::Closed(result.err().map(|e| format!("{e:#}"))));
+        emit(SftpEvent::Closed(result.err().map(|e| why_closed(&e))));
     });
     SftpClient {
         cmd: cmd_tx,
@@ -850,7 +954,7 @@ where
 
 async fn run(
     source: SftpSource,
-    connect: &Prompter,
+    connect: Prompter,
     prompter: &Prompter,
     cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
     emit: Emit,
@@ -862,7 +966,7 @@ async fn run(
                 let emit = emit.clone();
                 move |s: String| emit(SftpEvent::Status(s))
             };
-            let connected = crate::ssh::connect_endpoint(&endpoint, connect, &status).await?;
+            let connected = crate::ssh::connect_endpoint(&endpoint, &connect, &status).await?;
             if !connected.to_save.is_empty() {
                 emit(SftpEvent::SaveSecrets(connected.to_save));
             }
@@ -871,19 +975,27 @@ async fn run(
     };
 
     emit(SftpEvent::Status(tr("Iniciando SFTP…").into()));
-    let sftp = Arc::new(open_session(&handle).await?);
+    let (sftp, ended) = open_watched(&handle).await?;
+    let sftp = Arc::new(sftp);
     let fs = Arc::new(fs::SftpFs::new(sftp.clone(), Some(handle.clone())));
     let ssh = SshParts {
         handle: handle.clone(),
         prompter: prompter.clone(),
+        ended: ended.clone(),
     };
-    serve(fs, Some(ssh), cmd_rx, emit).await;
+    serve(fs.clone(), Some(ssh), cmd_rx, emit).await;
 
+    // No la ha cerrado la pestaña: se ha caído.
+    let lost = ended.now();
     let _ = sftp.close().await;
-    // Con una consola abierta desde aquí la conexión sigue: la cortará ella
-    // cuando se cierre.
-    if owned && !handle.shared.tunnels.in_use().await {
+    // Con una consola abierta desde aquí, o con algún fichero abierto como
+    // root, la conexión sigue: se la queda quien la usa, y la cierra al acabar
+    // (véase [`sudo::RootSession`]).
+    if owned && !fs.sudo.is_lent() && !handle.shared.tunnels.in_use().await {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+    }
+    if lost {
+        bail!("{}", tr("Se perdió la conexión con el servidor"));
     }
     Ok(())
 }
@@ -892,11 +1004,14 @@ async fn run(
 pub(crate) struct SshParts {
     handle: SshHandle,
     prompter: Prompter,
+    /// Avisa de que la sesión se ha acabado.
+    ended: link::Ended,
 }
 
 /// Atiende las órdenes de la vista sobre un sistema de ficheros remoto ya
-/// conectado, hasta que la vista se cierra. Lo de SSH (`ssh`) solo lo hay
-/// en SFTP: sin él, esas órdenes contestan que no se admiten.
+/// conectado, hasta que la vista se cierra o se pierde la conexión. Lo de
+/// SSH (`ssh`) solo lo hay en SFTP: sin él, esas órdenes contestan que no se
+/// admiten (y una conexión perdida no se nota hasta que se usa).
 pub(crate) async fn serve<F: RemoteFs>(
     fs: Arc<F>,
     ssh: Option<SshParts>,
@@ -913,23 +1028,48 @@ pub(crate) async fn serve<F: RemoteFs>(
         (transfer, fs.clone(), cancels.clone(), emit.clone())
     };
     let unsupported = || tr("Esta conexión no lo admite (no es SFTP)").to_string();
+    // (Si lo que ha pasado es que se ha caído la conexión, lo dice quien la
+    // da por acabada, y para toda la pestaña.)
+    let ended = ssh.as_ref().map(|ssh| ssh.ended.clone());
+    let unlisted = |path: &str, e: &anyhow::Error| {
+        if !ended.as_ref().is_some_and(link::Ended::now) {
+            emit(SftpEvent::Error(trf!(
+                "No se pudo listar {path}: {error}",
+                path,
+                error = told(e)
+            )));
+        }
+    };
 
-    while let Some(cmd) = cmd_rx.recv().await {
+    let mut watched = ended.clone();
+    while let Some(cmd) = link::next_command(&mut cmd_rx, &mut watched).await {
         match cmd {
-            SftpCmd::List(path) => match list(&*fs, &path).await {
+            SftpCmd::List(path) => match reach(&*fs, || list(&*fs, &path)).await {
                 Ok((path, entries)) => emit(SftpEvent::Listing { path, entries }),
-                Err(e) => emit(SftpEvent::Error(trf!(
-                    "No se pudo listar {path}: {error}",
-                    path,
-                    error = shown_error(&e)
-                ))),
+                Err(e) => unlisted(&path, &e),
+            },
+            SftpCmd::ListNearest(wanted) => match list_nearest(&*fs, &wanted).await {
+                Ok((shown, entries, why)) => {
+                    emit(SftpEvent::Listing {
+                        path: shown.clone(),
+                        entries,
+                    });
+                    if let Some(e) = why {
+                        emit(SftpEvent::Moved {
+                            wanted,
+                            shown,
+                            error: told(&e),
+                        });
+                    }
+                }
+                Err(e) => unlisted(&wanted, &e),
             },
             SftpCmd::Mkdir(path) => match fs.create_dir(path.as_str()).await {
                 Ok(()) => emit(SftpEvent::Done(trf!("Carpeta creada: {path}", path))),
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo crear {path}: {e}",
                     path,
-                    e = shown_error(&e)
+                    e = told(&e)
                 ))),
             },
             SftpCmd::Remove { path, is_dir } => {
@@ -943,7 +1083,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                     Err(e) => emit(SftpEvent::Error(trf!(
                         "No se pudo eliminar {path}: {error}",
                         path,
-                        error = shown_error(&e)
+                        error = told(&e)
                     ))),
                 }
             }
@@ -966,7 +1106,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                                 emit(SftpEvent::FileFailed {
                                     id,
                                     path,
-                                    error: shown_error(&e),
+                                    error: told(&e),
                                 });
                             }
                         }
@@ -978,7 +1118,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                 Ok(()) => emit(SftpEvent::Done(trf!("Renombrado a {to}", to))),
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudo renombrar: {e}",
-                    e = shown_error(&e)
+                    e = told(&e)
                 ))),
             },
             SftpCmd::Chmod {
@@ -1000,7 +1140,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                 Err(e) => emit(SftpEvent::Error(trf!(
                     "No se pudieron cambiar los permisos de {path}: {error}",
                     path,
-                    error = shown_error(&e)
+                    error = told(&e)
                 ))),
             },
             SftpCmd::Cancel(id) => {
@@ -1016,7 +1156,7 @@ pub(crate) async fn serve<F: RemoteFs>(
                         let result = sudo.turn_on(&ssh.handle, &ssh.prompter).await;
                         emit(SftpEvent::Sudo {
                             on: result.is_ok(),
-                            error: result.err().map(|e| shown_error(&e)),
+                            error: result.err().map(|e| told(&e)),
                         });
                     }
                     (Some(sudo), _) => {
@@ -1064,6 +1204,34 @@ pub(crate) async fn serve<F: RemoteFs>(
                 tokio::spawn(async move {
                     let res = upload(&*fs, &local, &remote, &transfer).await;
                     transfer.finish(res, &cancels, &emit);
+                });
+            }
+            SftpCmd::EditFetch { id, remote, local } => {
+                let (transfer, fs, cancels, emit) = start(id, OnConflict::Replace);
+                tokio::spawn(async move {
+                    let result = edit::fetch(&*fs, &remote, &local, &transfer).await;
+                    cancels.lock().unwrap().remove(&id);
+                    emit(SftpEvent::EditFetched {
+                        id,
+                        result: result.map_err(|e| edit::Failure::of(&e)),
+                    });
+                });
+            }
+            SftpCmd::EditSave {
+                id,
+                local,
+                remote,
+                expected,
+                half,
+            } => {
+                let (transfer, fs, cancels, emit) = start(id, OnConflict::Replace);
+                tokio::spawn(async move {
+                    let result = edit::save(&*fs, &local, &remote, expected, half, &transfer).await;
+                    cancels.lock().unwrap().remove(&id);
+                    emit(SftpEvent::EditSaved {
+                        id,
+                        result: result.map_err(|e| edit::Failure::of(&e)),
+                    });
                 });
             }
             SftpCmd::SyncScan { id, local, remote } => {
@@ -1150,14 +1318,60 @@ pub(crate) async fn serve<F: RemoteFs>(
 
 /// Abre una sesión SFTP sobre una conexión SSH ya autenticada.
 async fn open_session(handle: &SshHandle) -> Result<SftpSession> {
+    Ok(open_watched(handle).await?.0)
+}
+
+/// Lo mismo, con el aviso de cuándo se acaba.
+async fn open_watched(handle: &SshHandle) -> Result<(SftpSession, link::Ended)> {
     let channel = handle.channel_open_session().await?;
     channel
         .request_subsystem(true, "sftp")
         .await
         .context(tr("El servidor no ofrece el subsistema SFTP"))?;
-    SftpSession::new(channel.into_stream())
+    let (reader, writer) = tokio::io::split(channel.into_stream());
+    let (reader, ended) = link::Listening::new(reader);
+    let sftp = SftpSession::new(tokio::io::join(reader, writer))
         .await
-        .map_err(|e| anyhow!("{}", trf!("No se pudo iniciar SFTP: {e}", e)))
+        .map_err(|e| anyhow!("{}", trf!("No se pudo iniciar SFTP: {e}", e)))?;
+    Ok((sftp, ended))
+}
+
+/// Una consulta al servidor. Sin nadie que vigile la conexión (en FTP), que
+/// se haya cortado se descubre al usarla: la consulta falla y la siguiente ya
+/// abre otra, así que se repite una vez. (Si ha tardado en fallar es que la
+/// red no contesta: repetirla solo haría esperar el doble.)
+async fn reach<F: RemoteFs, T, W: Future<Output = Result<T>>>(
+    fs: &F,
+    ask: impl Fn() -> W,
+) -> Result<T> {
+    let asked = std::time::Instant::now();
+    match ask().await {
+        Err(e) if !fs.watched() && !refused(&e) && asked.elapsed() < Duration::from_secs(5) => {
+            ask().await
+        }
+        result => result,
+    }
+}
+
+/// El contenido de una carpeta o, si ya no se puede abrir, el de la más
+/// cercana de las que la contienen, con el motivo.
+async fn list_nearest<F: RemoteFs>(
+    fs: &F,
+    path: &str,
+) -> Result<(String, Vec<RemoteEntry>, Option<anyhow::Error>)> {
+    let mut why = None;
+    let mut dir = path.to_string();
+    loop {
+        match reach(fs, || list(fs, &dir)).await {
+            Ok((found, entries)) => return Ok((found, entries, why)),
+            // (Si lo que falla es la conexión, más arriba pasaría igual.)
+            Err(e) if refused(&e) && parent_remote(&dir) != dir => {
+                dir = parent_remote(&dir);
+                why.get_or_insert(e);
+            }
+            Err(e) => return Err(why.unwrap_or(e)),
+        }
+    }
 }
 
 async fn list<F: RemoteFs>(fs: &F, path: &str) -> Result<(String, Vec<RemoteEntry>)> {
@@ -1314,7 +1528,7 @@ impl Transfer {
         cancels.lock().unwrap().remove(&self.id);
         emit(SftpEvent::TransferFinished {
             id: self.id,
-            error: result.err().map(|e| shown_error(&e)),
+            error: result.err().map(|e| told(&e)),
             stats: *self.stats.lock().unwrap(),
         });
     }
@@ -1347,7 +1561,7 @@ impl Transfer {
             (self.emit)(SftpEvent::FileFailed {
                 id: self.id,
                 path: path.to_string(),
-                error: shown_error(error),
+                error: told(error),
             });
         }
     }
@@ -1603,8 +1817,7 @@ async fn upload_one<F: RemoteFs>(
     t: &Transfer,
 ) -> Result<()> {
     let mut resume = false;
-    // Sin preguntas (p. ej. al guardar un fichero en edición) no hace falta
-    // consultar antes al servidor.
+    // Sin preguntas no hace falta consultar antes al servidor.
     if may_exist
         && t.on_conflict == OnConflict::Ask
         && let Ok(meta) = fs.metadata(remote).await
@@ -2075,6 +2288,20 @@ mod tests {
         let long = shown_error(&anyhow!("{}", "x".repeat(5_000)));
         assert_eq!(long.chars().count(), MAX_SHOWN_ERROR + 1);
         assert!(long.ends_with('…'), "{long}");
+    }
+
+    #[test]
+    fn a_server_that_hangs_up_is_told_in_our_words() {
+        let hung = anyhow::Error::from(russh::Error::Disconnect);
+        assert_eq!(why_closed(&hung), "El servidor cerró la conexión");
+        let jump = hung.context("en el salto pasarela");
+        let told = why_closed(&jump);
+        assert_eq!(told, "en el salto pasarela: El servidor cerró la conexión");
+        // (Se sigue intentando: puede estar arrancando.)
+        assert!(crate::ssh::worth_retrying(&told));
+        // Lo demás, tal cual.
+        let other = anyhow!("Connection refused").context("No se pudo conectar");
+        assert_eq!(why_closed(&other), format!("{other:#}"));
     }
 
     #[test]

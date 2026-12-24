@@ -150,6 +150,11 @@ pub trait RemoteFs: Send + Sync + 'static {
     fn is_closed(&self) -> bool {
         false
     }
+    /// Se sabe enseguida si la conexión se pierde. En FTP no: la que estaba
+    /// parada falla al usarla y entonces se abre otra.
+    fn watched(&self) -> bool {
+        true
+    }
 }
 
 /// SFTP sobre una conexión SSH.
@@ -353,6 +358,10 @@ impl RemoteFs for AnyFs {
 
     fn is_closed(&self) -> bool {
         each!(self, fs => fs.is_closed())
+    }
+
+    fn watched(&self) -> bool {
+        each!(self, fs => fs.watched())
     }
 
     fn sudo(&self) -> Option<&super::sudo::Sudo> {

@@ -1,7 +1,8 @@
 //! Editor de ficheros remotos, la parte sin interfaz: cargar un fichero por
 //! SFTP con sus límites, averiguar cómo está escrito (BOM, finales de línea,
 //! sangría, sintaxis), guardarlo sin dejarlo a medias y notar si ha cambiado
-//! en el servidor desde que se cargó.
+//! en el servidor desde que se cargó. Los que se abren desde un explorador con
+//! el modo sudo se leen y se guardan como root (véase [`crate::sftp::root`]).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,7 +17,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::i18n::tr;
-use crate::sftp::{join_remote, parent_remote};
+use crate::sftp::root::{Refused, RootAccess};
+use crate::sftp::sudo::RootSession;
+use crate::sftp::{attributes, join_remote, parent_remote};
 use crate::ssh::{Endpoint, Prompter, SshHandle};
 use crate::{mark, trf};
 
@@ -691,13 +694,15 @@ async fn write_all(mut file: russh_sftp::client::fs::File, data: &[u8]) -> Resul
 
 /// Escribe `data` en un fichero temporal junto a `path`, con el dueño y los
 /// permisos del original, y lo renombra encima: el fichero nunca queda a
-/// medio escribir.
+/// medio escribir. Como root (`root`) lleva también los demás atributos del
+/// original; si alguno se pierde, se devuelve lo que haya que contar.
 async fn replace_via_temp(
     sftp: &SftpSession,
+    root: Option<&RootSession>,
     path: &str,
     data: &[u8],
     original: Option<&FileAttributes>,
-) -> Result<(), NoReplace> {
+) -> Result<Option<String>, NoReplace> {
     let fatal_or = |error: SftpError, fallback: String| {
         if status_code(&error).is_some() {
             NoReplace::Fallback(fallback)
@@ -750,6 +755,10 @@ async fn replace_via_temp(
                 })?;
             }
         }
+        let lost = match root {
+            Some(root) if original.is_some() => attributes::keep(root, path, &temp).await,
+            _ => None,
+        };
         let mut file = file;
         let written = async {
             file.write_all(data).await?;
@@ -762,6 +771,16 @@ async fn replace_via_temp(
         written
             .context(tr("escribiendo el fichero temporal"))
             .map_err(NoReplace::Fatal)?;
+        // (Lo ha tocado una orden del equipo: que lleve esto y nada más.)
+        if root.is_some()
+            && let Ok(now) = file.metadata().await
+            && now.size.is_some_and(|size| size != data.len() as u64)
+        {
+            return Err(NoReplace::Fatal(anyhow!(
+                "{}",
+                tr("el fichero temporal no ha quedado como debía")
+            )));
+        }
         if let Some(mode) = original.and_then(|o| o.permissions) {
             let permissions = FileAttributes {
                 permissions: Some(mode & 0o7777),
@@ -780,7 +799,7 @@ async fn replace_via_temp(
             .context(tr("escribiendo el fichero temporal"))
             .map_err(NoReplace::Fatal)?;
         match sftp.posix_rename(temp.as_str(), path).await {
-            Ok(true) => Ok(()),
+            Ok(true) => Ok(lost),
             Ok(false) => Err(NoReplace::Fallback(
                 tr("el servidor no sabe renombrar sobre un fichero que ya existe").to_string(),
             )),
@@ -809,6 +828,44 @@ pub async fn save(
     expected: Option<Stamp>,
     overwrite: bool,
 ) -> Result<SaveOutcome> {
+    let saved = save_with(sftp, None, path, data, expected, overwrite).await?;
+    Ok(saved.0)
+}
+
+/// Lo mismo, como root. Además del resultado devuelve lo que haya que contar
+/// si se ha perdido algún atributo del original.
+///
+/// Con un fichero del sistema no se corre ningún riesgo: si no se puede cambiar
+/// el viejo por el nuevo de una vez, no se toca (a medias podría dejar el
+/// equipo sin arrancar); y si la ruta lleva ahora a otro sitio, tampoco.
+pub async fn save_as_root(
+    root: &RootSession,
+    path: &str,
+    data: &[u8],
+    expected: Option<Stamp>,
+    overwrite: bool,
+) -> Result<(SaveOutcome, Option<String>)> {
+    let real = root.sftp.canonicalize(path).await.map_err(sftp_error)?;
+    if real.as_str() != path {
+        bail!(
+            "{}",
+            trf!(
+                "ahora esa ruta es un enlace a {real}: ábrela otra vez para editar ese fichero",
+                real
+            )
+        );
+    }
+    save_with(&root.sftp, Some(root), path, data, expected, overwrite).await
+}
+
+async fn save_with(
+    sftp: &SftpSession,
+    root: Option<&RootSession>,
+    path: &str,
+    data: &[u8],
+    expected: Option<Stamp>,
+    overwrite: bool,
+) -> Result<(SaveOutcome, Option<String>)> {
     let current = match sftp.metadata(path).await {
         Ok(attrs) => Some(attrs),
         Err(e) if status_code(&e) == Some(StatusCode::NoSuchFile) => None,
@@ -821,7 +878,7 @@ pub async fn save(
     }
     let now = current.as_ref().map(Stamp::of);
     if !overwrite && now != expected {
-        return Ok(SaveOutcome::Changed(now));
+        return Ok((SaveOutcome::Changed(now), None));
     }
     if current.is_some() {
         // Sin permiso de escritura sobre el fichero no se le pasa por
@@ -830,6 +887,13 @@ pub async fn save(
             .open_with_flags(path, OpenFlags::WRITE)
             .await
             .map_err(|e| match status_code(&e) {
+                Some(StatusCode::PermissionDenied) if root.is_some() => anyhow!(
+                    "{}",
+                    tr(
+                        "ni root puede escribir en este fichero: suele ser que está protegido \
+                        contra cambios (chattr +i)"
+                    )
+                ),
                 Some(StatusCode::PermissionDenied) => {
                     anyhow!("{}", tr("no tienes permiso para escribir en este fichero"))
                 }
@@ -837,9 +901,21 @@ pub async fn save(
             })?;
         let _ = probe.close().await;
     }
-    let in_place = match replace_via_temp(sftp, path, data, current.as_ref()).await {
-        Ok(()) => None,
+    let mut lost = None;
+    let in_place = match replace_via_temp(sftp, root, path, data, current.as_ref()).await {
+        Ok(told) => {
+            lost = told;
+            None
+        }
         Err(NoReplace::Fatal(error)) => return Err(error),
+        Err(NoReplace::Fallback(why)) if root.is_some() => bail!(
+            "{}",
+            trf!(
+                "no se puede cambiar de una vez ({why}), y a medias no se deja un fichero de root. \
+                 El del servidor sigue como estaba.",
+                why
+            )
+        ),
         Err(NoReplace::Fallback(why)) => {
             let file = sftp
                 .open_with_flags(
@@ -861,7 +937,7 @@ pub async fn save(
         size: after.size.unwrap_or(data.len() as u64),
         mtime: after.mtime,
     };
-    Ok(SaveOutcome::Saved { stamp, in_place })
+    Ok((SaveOutcome::Saved { stamp, in_place }, lost))
 }
 
 /// Guarda una copia en este equipo, legible solo por el usuario: un
@@ -892,6 +968,9 @@ pub struct EditSource {
     pub pending: Option<oneshot::Receiver<SshHandle>>,
     /// Cómo conectar por cuenta propia si no hay otra o se ha caído.
     pub endpoint: Option<Box<Endpoint>>,
+    /// El fichero se abre como root: la conexión sale de aquí, y lo demás no
+    /// se usa.
+    pub root: Option<RootAccess>,
 }
 
 pub enum EditCmd {
@@ -938,6 +1017,12 @@ pub enum EditEvent {
         id: u64,
         failure: Failure,
     },
+    /// Algo que contar del guardado que termina a continuación, aunque haya
+    /// ido bien.
+    Notice(String),
+    /// Se ha acabado la sesión de root con la que se abrió, y por qué. La
+    /// siguiente orden pide otra.
+    RootLost(String),
     SaveSecrets(Vec<(String, String)>),
 }
 
@@ -972,22 +1057,46 @@ pub fn spawn(
     }
 }
 
-struct Conn {
-    handle: SshHandle,
-    sftp: SftpSession,
-    /// La conexión la abrió el editor: la cierra él.
-    owned: bool,
+enum Conn {
+    User {
+        handle: SshHandle,
+        sftp: SftpSession,
+        /// La conexión la abrió el editor: la cierra él.
+        owned: bool,
+    },
+    /// Como root. Puede ser la del explorador: se suelta, no se cierra.
+    Root(Arc<RootSession>),
 }
 
 impl Conn {
-    async fn close(self) {
-        let _ = self.sftp.close().await;
-        if self.owned {
-            let _ = self
-                .handle
-                .disconnect(Disconnect::ByApplication, "", "es")
-                .await;
+    fn is_alive(&self) -> bool {
+        match self {
+            Conn::User { handle, .. } => !handle.is_closed(),
+            Conn::Root(root) => root.is_open(),
         }
+    }
+
+    async fn close(self) {
+        if let Conn::User {
+            handle,
+            sftp,
+            owned,
+        } = self
+        {
+            let _ = sftp.close().await;
+            if owned {
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+            }
+        }
+    }
+}
+
+/// Espera a que se acabe la sesión de root que se esté usando. Con el usuario
+/// normal no hay nada que vigilar: si se cae, se vuelve a conectar al guardar.
+async fn root_lost(conn: &Option<Conn>) -> String {
+    match conn {
+        Some(Conn::Root(root)) => root.lost().await,
+        _ => std::future::pending().await,
     }
 }
 
@@ -1011,18 +1120,31 @@ async fn open_sftp(handle: &SshHandle) -> Result<SftpSession> {
 }
 
 /// Deja en `conn` una sesión SFTP viva: la que había, una nueva sobre la
-/// conexión compartida si sigue en pie o, si no, una conexión propia.
+/// conexión compartida si sigue en pie o, si no, una conexión propia. Para un
+/// fichero de root, una de root.
 async fn ensure(
     conn: &mut Option<Conn>,
     source: &mut EditSource,
     prompter: &Prompter,
     emit: &Emit,
 ) -> Result<()> {
-    if conn.as_ref().is_some_and(|c| !c.handle.is_closed()) {
+    if conn.as_ref().is_some_and(Conn::is_alive) {
         return Ok(());
     }
     if let Some(dead) = conn.take() {
         dead.close().await;
+    }
+    let status = {
+        let emit = emit.clone();
+        move |s: String| emit(EditEvent::Status(s))
+    };
+    if let Some(access) = &source.root {
+        let save = {
+            let emit = emit.clone();
+            move |secrets| emit(EditEvent::SaveSecrets(secrets))
+        };
+        *conn = Some(Conn::Root(access.open(prompter, &status, &save).await?));
+        return Ok(());
     }
     if let Some(pending) = source.pending.take() {
         // La tarea del explorador contesta enseguida, si sigue viva.
@@ -1033,7 +1155,7 @@ async fn ensure(
     if let Some(handle) = source.shared.clone().filter(|h| !h.is_closed()) {
         match open_sftp(&handle).await {
             Ok(sftp) => {
-                *conn = Some(Conn {
+                *conn = Some(Conn::User {
                     handle,
                     sftp,
                     owned: false,
@@ -1052,10 +1174,6 @@ async fn ensure(
             tr("La conexión de la pestaña de origen se ha cerrado")
         );
     };
-    let status = {
-        let emit = emit.clone();
-        move |s: String| emit(EditEvent::Status(s))
-    };
     let connected = crate::ssh::connect_endpoint(endpoint, prompter, &status).await?;
     if !connected.to_save.is_empty() {
         emit(EditEvent::SaveSecrets(connected.to_save));
@@ -1063,7 +1181,7 @@ async fn ensure(
     emit(EditEvent::Status(tr("Iniciando SFTP…").into()));
     match open_sftp(&connected.handle).await {
         Ok(sftp) => {
-            *conn = Some(Conn {
+            *conn = Some(Conn::User {
                 handle: connected.handle,
                 sftp,
                 owned: true,
@@ -1088,7 +1206,19 @@ async fn run(
     emit: Emit,
 ) {
     let mut conn: Option<Conn> = None;
-    while let Some(cmd) = cmd_rx.recv().await {
+    loop {
+        let cmd = tokio::select! {
+            biased;
+            cmd = cmd_rx.recv() => cmd,
+            why = root_lost(&conn) => {
+                conn = None;
+                emit(EditEvent::RootLost(why));
+                continue;
+            }
+        };
+        let Some(cmd) = cmd else {
+            break;
+        };
         let failed = |failure: Failure| match &cmd {
             EditCmd::Load => EditEvent::LoadFailed(failure),
             EditCmd::Save { id, .. } => EditEvent::SaveFailed { id: *id, failure },
@@ -1096,7 +1226,7 @@ async fn run(
         if let Err(e) = ensure(&mut conn, &mut source, &prompter, &emit).await {
             emit(failed(Failure {
                 message: format!("{e:#}"),
-                connection: true,
+                connection: e.downcast_ref::<Refused>().is_none(),
                 rejected: false,
             }));
             continue;
@@ -1104,8 +1234,12 @@ async fn run(
         let Some(live) = &conn else {
             continue;
         };
+        let (sftp, root) = match live {
+            Conn::User { sftp, .. } => (sftp, None),
+            Conn::Root(root) => (&*root.sftp, Some(root)),
+        };
         let result = match &cmd {
-            EditCmd::Load => load(&live.sftp, &path).await.map(|loaded| {
+            EditCmd::Load => load(sftp, &path).await.map(|loaded| {
                 path.clone_from(&loaded.path);
                 EditEvent::Loaded(Box::new(loaded))
             }),
@@ -1114,23 +1248,38 @@ async fn run(
                 data,
                 expected,
                 overwrite,
-            } => save(&live.sftp, &path, data, *expected, *overwrite)
-                .await
-                .map(|outcome| match outcome {
-                    SaveOutcome::Saved { stamp, in_place } => EditEvent::Saved {
-                        id: *id,
-                        stamp,
-                        in_place,
-                    },
-                    SaveOutcome::Changed(remote) => EditEvent::Changed { id: *id, remote },
-                }),
+            } => {
+                let saved = match root {
+                    Some(root) => save_as_root(root, &path, data, *expected, *overwrite).await,
+                    None => save(sftp, &path, data, *expected, *overwrite)
+                        .await
+                        .map(|outcome| (outcome, None)),
+                };
+                saved.map(|(outcome, lost)| {
+                    if let Some(lost) = lost {
+                        emit(EditEvent::Notice(lost));
+                    }
+                    match outcome {
+                        SaveOutcome::Saved { stamp, in_place } => EditEvent::Saved {
+                            id: *id,
+                            stamp,
+                            in_place,
+                        },
+                        SaveOutcome::Changed(remote) => EditEvent::Changed { id: *id, remote },
+                    }
+                })
+            }
         };
         match result {
             Ok(event) => emit(event),
             Err(e) => {
-                let connection = live.handle.is_closed() || is_connection_error(&e);
+                let connection = !live.is_alive() || is_connection_error(&e);
+                let message = match live {
+                    Conn::Root(root) if connection => root.why_lost().await,
+                    _ => None,
+                };
                 emit(failed(Failure {
-                    message: format!("{e:#}"),
+                    message: message.unwrap_or_else(|| format!("{e:#}")),
                     connection,
                     rejected: e.downcast_ref::<Rejected>().is_some(),
                 }));

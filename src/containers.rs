@@ -61,7 +61,7 @@ const ACTION_TIMEOUT: Duration = Duration::from_secs(90);
 /// Carpetas que se añaden al final del `PATH` en el equipo: las de las
 /// instalaciones habituales que una sesión SSH sin terminal no siempre
 /// tiene (macOS, snap, Homebrew).
-const EXTRA_PATH: &str = "/usr/local/bin:/usr/local/sbin:/snap/bin:/opt/homebrew/bin";
+pub(crate) const EXTRA_PATH: &str = "/usr/local/bin:/usr/local/sbin:/snap/bin:/opt/homebrew/bin";
 
 /// Orden de dentro del contenedor que abre bash si lo hay y si no sh.
 const SHELL_PICK: &str = "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi";

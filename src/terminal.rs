@@ -420,6 +420,10 @@ pub fn mouse_report(
 struct TermCallbacks {
     title: String,
     cwd: Option<String>,
+    /// Cuántas veces ha empezado otra shell (al reconectar), contadas desde
+    /// que cada una dice en qué carpeta está; y si se espera a que lo diga.
+    shells: u32,
+    new_shell: bool,
     /// Ha sonado la campana (BEL) desde la última vez que se miró.
     bell: bool,
     /// Respuestas que el terminal debe enviar a quien le pregunta por su
@@ -439,6 +443,13 @@ struct TermCallbacks {
     /// Si se muestran imágenes y el tamaño de la celda (para contestar a
     /// DA1, `CSI 14/16/18 t` y XTSMGRAPHICS).
     graphics: images::Graphics,
+}
+
+impl TermCallbacks {
+    /// La shell acaba de decir en qué carpeta está.
+    fn first_dir(&mut self) {
+        self.shells += u32::from(std::mem::take(&mut self.new_shell));
+    }
 }
 
 impl vt100::Callbacks for TermCallbacks {
@@ -499,12 +510,18 @@ impl vt100::Callbacks for TermCallbacks {
 
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         self.title = String::from_utf8_lossy(title).chars().take(300).collect();
+        if self.new_shell && dir_from_title(&self.title).is_some() {
+            // (La anunciada con OSC 7 es de la shell de antes.)
+            self.cwd = None;
+            self.first_dir();
+        }
     }
 
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
         // OSC 7: «file://equipo/ruta».
         if let [b"7", url] = params {
             self.cwd = dir_from_url(&String::from_utf8_lossy(url));
+            self.first_dir();
         }
         // OSC 133: la shell marca su indicador y sus órdenes.
         if let Some(mark) = crate::shell_marks::parse_osc133(params) {
@@ -1197,6 +1214,7 @@ impl TerminalView {
         self.mouse_down = None;
         self.shell.reset();
         self.watch = None;
+        self.parser.callbacks_mut().new_shell = true;
         self.tmux.restarted();
         // La shell de root de la conexión anterior ya no existe.
         self.root_reset();
@@ -1238,6 +1256,12 @@ impl TerminalView {
     pub fn working_dir(&self) -> Option<String> {
         let told = self.parser.callbacks();
         told.cwd.clone().or_else(|| dir_from_title(&told.title))
+    }
+
+    /// De qué shell es esa carpeta: el número cambia cuando el terminal se ha
+    /// reconectado y la nueva dice la suya.
+    pub fn shell_number(&self) -> u32 {
+        self.parser.callbacks().shells
     }
 
     /// Texto visible actualmente (útil para pruebas y para copiar todo).
@@ -3156,6 +3180,23 @@ mod tests {
         // OSC 7 manda sobre el título.
         feed(&mut view, b"\x1b]7;file://web/srv/datos%20nuevos\x07");
         assert_eq!(view.working_dir().as_deref(), Some("/srv/datos nuevos"));
+        // Al reconectar, la carpeta es la de antes hasta que la shell nueva
+        // dice la suya, y entonces es de otra shell.
+        assert_eq!(view.shell_number(), 0);
+        let (cmd, _sent) = mpsc::unbounded_channel();
+        let (remote, events) = std::sync::mpsc::channel();
+        view.restart(TermBackend { cmd, events }, "Reconectando");
+        remote.send(TermEvent::Connected(None)).unwrap();
+        view.poll();
+        assert_eq!(view.working_dir().as_deref(), Some("/srv/datos nuevos"));
+        assert_eq!(view.shell_number(), 0);
+        for dir in ["~", "/etc"] {
+            let title = format!("\x1b]0;root@web: {dir}\x07");
+            remote.send(TermEvent::Data(title.into_bytes())).unwrap();
+            view.poll();
+            assert_eq!(view.working_dir().as_deref(), Some(dir));
+            assert_eq!(view.shell_number(), 1);
+        }
         assert_eq!(dir_from_url("http://x/y"), None);
         assert_eq!(dir_from_title("sin arroba: /tmp"), None);
         assert_eq!(dir_from_title("u@h: no-es-ruta"), None);

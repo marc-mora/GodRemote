@@ -4,11 +4,10 @@
 //! pestaña, y guardar y repartir los marcadores (los de un servidor, con su
 //! equipo; los locales, en los ajustes).
 
-use super::sftp_view::PaneHost;
+use super::sftp_view::{PaneHost, Place};
 use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::model::{Node, Protocol, Session};
-use crate::sftp::{SftpClient, SftpSource};
 use crate::trf;
 
 /// Lo que se dice de un equipo guardado que no deja cambiar sus marcadores.
@@ -36,6 +35,7 @@ impl App {
         self.save_sftp_bookmarks();
         self.answer_left_hosts();
         self.open_left_panes();
+        self.serve_reconnect_requests();
         self.name_sftp_tabs();
         self.hand_out_sftp_bookmarks();
         self.save_ftp_choices();
@@ -150,26 +150,19 @@ impl App {
         }
     }
 
-    /// La conexión del panel izquierdo con `session`, por los mismos caminos
-    /// que al abrir su pestaña (saltos, proxy, baúl, KeePass o Bitwarden,
-    /// segundo factor…).
-    fn pane_client(&self, session: &Session) -> Result<SftpClient, String> {
-        if session.protocol == Protocol::Ftp {
-            return self.ftp_client(session);
-        }
-        let endpoint = self.endpoint_for(session)?;
-        Ok(crate::sftp::spawn(
-            self.rt.handle(),
-            SftpSource::Connect(Box::new(endpoint)),
-            self.asker(),
-        ))
-    }
-
-    /// Enseña a la izquierda de una pestaña SFTP un equipo guardado (al
-    /// reabrir las pestañas o un espacio de trabajo).
-    pub(super) fn open_left_pane(&mut self, tab: u64, host: uuid::Uuid) {
-        if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
-            self.connect_left(index, host);
+    /// Enseña a la izquierda de una pestaña SFTP un equipo guardado, en la
+    /// carpeta en la que estaba (al reabrir las pestañas o un espacio de
+    /// trabajo).
+    pub(super) fn open_left_pane(&mut self, tab: u64, host: uuid::Uuid, folder: Option<&str>) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == tab) else {
+            return;
+        };
+        self.connect_left(index, host);
+        if let Some(folder) = folder
+            && let TabKind::Sftp(view) = &mut self.tabs[index].kind
+            && view.left_session() == Some(host)
+        {
+            view.return_to(Place::Left, folder);
         }
     }
 
@@ -186,7 +179,10 @@ impl App {
         }
     }
 
-    /// Conecta el panel izquierdo de la pestaña `index` con el equipo `id`.
+    /// Conecta el panel izquierdo de la pestaña `index` con el equipo `id`,
+    /// por los mismos caminos que al abrir su pestaña (saltos, proxy, baúl,
+    /// KeePass o Bitwarden, segundo factor…). Si es el que ya enseñaba y se
+    /// había caído, sigue donde estaba.
     /// Cuenta como conectarse ahora (sale en los recientes), salvo al
     /// reabrir las pestañas de la última vez.
     fn connect_left(&mut self, index: usize, id: uuid::Uuid) {
@@ -208,7 +204,7 @@ impl App {
                 let recents = self.org.recent_hosts();
                 match self.pane_host(&session, &path, &recents) {
                     Some(host) => self
-                        .pane_client(&session)
+                        .explorer_client(&session, None, None)
                         .map(|client| (client, host, session)),
                     None => Err(tr("Ese equipo no se puede abrir en el explorador").to_string()),
                 }
@@ -219,7 +215,12 @@ impl App {
             Ok((client, host, session)) => {
                 self.note_recent(&session);
                 if let TabKind::Sftp(view) = &mut self.tabs[index].kind {
-                    view.attach_left(client, host, None);
+                    if view.left_session() == Some(id) {
+                        view.reconnect(Place::Left, client, None);
+                        view.set_retry(Place::Left, None);
+                    } else {
+                        view.attach_left(client, host, None);
+                    }
                 }
             }
             Err(e) => {

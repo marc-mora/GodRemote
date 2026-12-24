@@ -30,6 +30,8 @@ struct Harness {
     /// Lo que se ha copiado al portapapeles.
     copied: Vec<String>,
     time: f64,
+    /// Lo ancha que es la ventana.
+    width: f32,
 }
 
 impl Harness {
@@ -46,6 +48,7 @@ impl Harness {
             texts: vec![],
             copied: vec![],
             time: 0.0,
+            width: 1200.0,
         }
     }
 
@@ -83,7 +86,7 @@ impl Harness {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1200.0, 800.0),
+                egui::vec2(self.width, 800.0),
             )),
             time: Some(self.time),
             events,
@@ -896,6 +899,82 @@ fn saving_sends_the_file_as_it_was_written() {
     });
     h.settle();
     assert!(!h.view.is_modified());
+}
+
+/// Un fichero abierto como root lo dice siempre, y si se queda sin permiso no se
+/// pierde lo escrito.
+#[test]
+fn a_root_file_says_it_all_the_time() {
+    const MARK: &str = "⚠ como root";
+    let mut h = Harness::loading("/etc/shadow");
+    h.settle();
+    assert!(!h.sees(MARK) && h.view.root_hint().is_none());
+    h.view.as_root = true;
+    h.settle();
+    assert!(h.sees(MARK), "también mientras se abre");
+    h.load("/etc/shadow", b"root:*\n");
+    assert!(h.sees(MARK));
+    assert_eq!(h.view.tab_icon(), "⚠ root 📝");
+    assert_eq!(
+        h.view.root_hint().as_deref(),
+        Some("Como root: ana@10.0.0.7:22 · /etc/shadow")
+    );
+    // Entera y sin nada encima, por estrecha que sea la ventana y diga lo que
+    // diga la cabecera.
+    let mark_is_clear = |h: &mut Harness| {
+        for width in [1000.0, 900.0, 860.0, 820.0, 780.0, 700.0, 500.0, 1200.0] {
+            h.width = width;
+            h.settle();
+            let mark = h.texts.iter().find(|(text, _)| text == MARK).unwrap().1;
+            assert!(mark.left() >= 0.0 && mark.right() < width, "{mark:?}");
+            let others = h.texts.iter().filter(|(text, _)| text != MARK);
+            for (text, place) in others {
+                assert!(!place.intersects(mark), "«{text}» a {width}: {place:?}");
+            }
+        }
+    };
+    mark_is_clear(&mut h);
+    // El mismo fichero con el usuario es otra pestaña.
+    let id = h.view.session;
+    assert!(h.view.is_file(id, "/etc/shadow", true) && !h.view.is_file(id, "/etc/shadow", false));
+
+    h.type_text("x");
+    assert_eq!(h.view.tab_icon(), "⚠ root 📝 •");
+    h.sent();
+    h.event(EditEvent::RootLost("Se ha perdido la conexión".into()));
+    h.settle();
+    assert!(
+        h.sees_part("Se ha perdido la conexión, y este fichero estaba abierto como root"),
+        "{:?}",
+        h.painted()
+    );
+    assert!(h.view.is_modified() && h.view.text().starts_with('x') && h.sent().is_empty());
+
+    // Lo que haya que contar del guardado se ve, aunque fuera para cerrar.
+    let done = |id| EditEvent::Saved {
+        id,
+        stamp: Stamp {
+            size: 8,
+            mtime: None,
+        },
+        in_place: None,
+    };
+    h.view.save_and_close();
+    let (id, ..) = h.saved();
+    h.event(EditEvent::Notice("Guardado, pero…".into()));
+    h.event(done(id));
+    h.settle();
+    assert!(h.sees("Guardado, pero…") && !h.view.is_modified());
+    assert!(!h.view.close_requested);
+    assert!(h.sees_part("Guardado a las"), "{:?}", h.painted());
+    mark_is_clear(&mut h);
+    // Y no se arrastra al siguiente.
+    h.type_text("y");
+    h.view.save_and_close();
+    let (id, ..) = h.saved();
+    h.event(done(id));
+    h.settle();
+    assert!(!h.sees("Guardado, pero…") && h.view.close_requested);
 }
 
 #[test]

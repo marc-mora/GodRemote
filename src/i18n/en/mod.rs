@@ -36,10 +36,12 @@ mod rdp_cursor;
 mod rdp_extra;
 mod remote_editor;
 mod resaltado;
+mod root;
 mod search_boxes;
 mod server_bar_hosts;
 mod server_details;
 mod settings_window;
+mod sftp_cortes;
 mod sftp_drop;
 mod sftp_extra;
 mod sftp_follow;
@@ -110,9 +112,11 @@ pub(super) fn tables() -> &'static [Table] {
         remote_editor::T,
         search_boxes::T,
         resaltado::T,
+        root::T,
         server_bar_hosts::T,
         server_details::T,
         settings_window::T,
+        sftp_cortes::T,
         sftp_drop::T,
         sftp_extra::T,
         sftp_follow::T,
