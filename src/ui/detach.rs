@@ -1101,6 +1101,11 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(message).color(color)).truncate())
                             .on_hover_text(message);
                     });
+            } else {
+                // Que el aviso salga o se vaya no puede cambiar el
+                // identificador de lo que viene detrás: el terminal perdería
+                // el teclado, y el clic que hubiera a medias.
+                ui.skip_ahead_auto_ids(1);
             }
             egui::CentralPanel::default().show(ui, |ui| {
                 // El color de la carpeta o del equipo, como en la principal.
