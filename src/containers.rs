@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use russh::{ChannelMsg, Disconnect, Sig};
+use russh::{ChannelMsg, Sig};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -1759,10 +1759,7 @@ async fn run_terminal(
     }
     let _ = channel.close().await;
     tokio::task::yield_now().await;
-    // Si la ventana u otra pestaña usan la conexión, sigue viva.
-    if Arc::strong_count(&handle) == 1 {
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
-    }
+    crate::ssh::release(handle).await;
     match exit_status {
         None if !closed_by_user => bail!("{}", tr("Se perdió la conexión con el servidor")),
         Some(0) | None => Ok(()),

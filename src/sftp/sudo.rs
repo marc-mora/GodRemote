@@ -34,7 +34,7 @@
 //! cierra la pestaña del explorador, la sesión dura lo que dure el último de
 //! ellos.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -132,9 +132,6 @@ impl RootSession {
 #[derive(Default)]
 pub struct Sudo {
     session: Mutex<Option<Arc<RootSession>>>,
-    /// Las que se han abierto por esta conexión con el modo apagado, para un
-    /// fichero concreto (véase [`Sudo::lend`]).
-    apart: Mutex<Vec<Weak<RootSession>>>,
 }
 
 impl Sudo {
@@ -193,26 +190,7 @@ impl Sudo {
         if let Some(root) = self.root().filter(|root| root.is_open()) {
             return Ok(root);
         }
-        let root = Arc::new(start(handle, prompter, what).await?);
-        if let Ok(mut apart) = self.apart.lock() {
-            apart.retain(|other| other.strong_count() > 0);
-            apart.push(Arc::downgrade(&root));
-        }
-        Ok(root)
-    }
-
-    /// Hay algo abierto como root por esta conexión fuera del explorador.
-    pub(super) fn is_lent(&self) -> bool {
-        // (Una copia es la del propio modo.)
-        let the_mode = self
-            .session
-            .lock()
-            .is_ok_and(|root| root.as_ref().is_some_and(|r| Arc::strong_count(r) > 1));
-        the_mode
-            || self
-                .apart
-                .lock()
-                .is_ok_and(|apart| apart.iter().any(|root| root.strong_count() > 0))
+        Ok(Arc::new(start(handle, prompter, what).await?))
     }
 }
 

@@ -39,7 +39,7 @@ fn only_a_panel_in_sudo_mode_lends_its_root_session() {
     h.settle();
     assert_eq!(as_root(&h), [false, true, false, false]);
     // Y se le pide su sesión, para no tener que esperar al abrir algo.
-    assert!(matches!(left.sent()[..], [SftpCmd::ShareFs(_), ..]));
+    assert!(matches!(left.sent()[..], [SftpCmd::LinkFs(_), ..]));
 
     h.event(mode(true));
     left.events.send(mode(false)).unwrap();
@@ -76,7 +76,7 @@ fn the_new_connection_is_offered_after_an_outage() {
     assert!(link.is_some());
     h.lose();
     let shares = |sent: Vec<SftpCmd>| {
-        let shared = sent.iter().filter(|c| matches!(c, SftpCmd::ShareFs(_)));
+        let shared = sent.iter().filter(|c| matches!(c, SftpCmd::LinkFs(_)));
         shared.count()
     };
     h.sent();

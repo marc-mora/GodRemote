@@ -22,7 +22,7 @@ use anyhow::{Result, bail};
 use russh::Disconnect;
 use tokio::sync::oneshot;
 
-use super::fs::{AnyFs, SftpFs};
+use super::fs::SftpFs;
 use super::sudo::{RootSession, What, start};
 use super::{SftpClient, SftpCmd};
 use crate::i18n::tr;
@@ -34,13 +34,15 @@ const PANE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// El enlace con un panel del explorador, para usar su sesión de root. Se
 /// renueva cada vez que el panel enciende el modo sudo, y con él se enteran los
-/// ficheros que ya estaban abiertos. No mantiene viva la conexión del panel.
+/// ficheros que ya estaban abiertos. No mantiene viva la conexión del panel: lo
+/// que se le pide es ya una referencia débil, porque la respuesta puede quedarse
+/// sin recoger mientras no se abra nada.
 #[derive(Clone, Default)]
 pub struct PaneLink(Arc<Mutex<Link>>);
 
 #[derive(Default)]
 struct Link {
-    asked: Option<oneshot::Receiver<AnyFs>>,
+    asked: Option<oneshot::Receiver<Weak<SftpFs>>>,
     fs: Weak<SftpFs>,
 }
 
@@ -48,7 +50,7 @@ impl PaneLink {
     /// El panel acaba de encender el modo sudo con esta conexión.
     pub fn renew(&self, client: &SftpClient) {
         let (reply, asked) = oneshot::channel();
-        if client.cmd.send(SftpCmd::ShareFs(reply)).is_ok()
+        if client.cmd.send(SftpCmd::LinkFs(reply)).is_ok()
             && let Ok(mut link) = self.0.lock()
         {
             link.asked = Some(asked);
@@ -64,10 +66,10 @@ impl PaneLink {
                 match link.asked.as_mut().map(oneshot::Receiver::try_recv) {
                     Some(Err(oneshot::error::TryRecvError::Empty)) if Instant::now() < deadline => {
                     }
-                    Some(Ok(AnyFs::Sftp(fs))) => {
+                    Some(Ok(fs)) => {
                         link.asked = None;
-                        link.fs = Arc::downgrade(&fs);
-                        return Some(fs);
+                        link.fs = fs;
+                        return link.fs.upgrade();
                     }
                     _ => return link.fs.upgrade(),
                 }

@@ -30,7 +30,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use russh::Disconnect;
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -247,6 +246,9 @@ pub enum SftpCmd {
     /// Entrega el sistema de ficheros de esta tarea (SFTP o FTP), para que
     /// otra copie en él ([`RemoteTarget::Fs`]).
     ShareFs(oneshot::Sender<fs::AnyFs>),
+    /// Enlaza con el de esta tarea (solo SFTP) sin mantener viva su conexión,
+    /// para lo que se abra después como root ([`root::PaneLink`]).
+    LinkFs(oneshot::Sender<std::sync::Weak<fs::SftpFs>>),
     /// Copia ficheros o carpetas de este servidor a otro (SFTP o FTP, en
     /// los dos lados). Los datos pasan por este equipo en flujo (se leen de
     /// aquí y se escriben allí, sin fichero temporal). Un fichero que falle
@@ -964,8 +966,8 @@ async fn run(
     cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
     emit: Emit,
 ) -> Result<()> {
-    let (handle, owned) = match source {
-        SftpSource::Existing(h) => (h, false),
+    let handle = match source {
+        SftpSource::Existing(handle) => handle,
         SftpSource::Connect(endpoint) => {
             let status = {
                 let emit = emit.clone();
@@ -975,7 +977,7 @@ async fn run(
             if !connected.to_save.is_empty() {
                 emit(SftpEvent::SaveSecrets(connected.to_save));
             }
-            (connected.handle, true)
+            connected.handle
         }
     };
 
@@ -988,17 +990,13 @@ async fn run(
         prompter: prompter.clone(),
         ended: ended.clone(),
     };
-    serve(fs.clone(), Some(ssh), cmd_rx, emit).await;
+    serve(fs, Some(ssh), cmd_rx, emit).await;
 
     // No la ha cerrado la pestaña: se ha caído.
     let lost = ended.now();
     let _ = sftp.close().await;
-    // Con una consola abierta desde aquí, o con algún fichero abierto como
-    // root, la conexión sigue: se la queda quien la usa, y la cierra al acabar
-    // (véase [`sudo::RootSession`]).
-    if owned && !fs.sudo.is_lent() && !handle.shared.tunnels.in_use().await {
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
-    }
+    // La conexión puede ser de más gente, la abriera quien la abriera.
+    crate::ssh::release(handle).await;
     if lost {
         bail!("{}", tr("Se perdió la conexión con el servidor"));
     }
@@ -1186,6 +1184,11 @@ pub(crate) async fn serve<F: RemoteFs>(
             }
             SftpCmd::ShareFs(reply) => {
                 let _ = reply.send(fs.share());
+            }
+            SftpCmd::LinkFs(reply) => {
+                if let fs::AnyFs::Sftp(fs) = fs.share() {
+                    let _ = reply.send(Arc::downgrade(&fs));
+                }
             }
             SftpCmd::Download {
                 id,

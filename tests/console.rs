@@ -21,13 +21,17 @@ use std::time::{Duration, Instant};
 
 use common::{Answers, Killed, answers, find_program, free_port, is_root, prompter, start_sshd};
 use godremote::console::{Guest, Link, Place};
+use godremote::containers;
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session, Tunnel, TunnelKind};
-use godremote::sftp::{self, SftpClient, SftpCmd, SftpEvent, SftpSource};
-use godremote::ssh::{self, Credentials, Endpoint};
+use godremote::monitor;
+use godremote::remote_edit::{self, EditCmd, EditEvent, EditSource};
+use godremote::sftp::root::PaneLink;
+use godremote::sftp::{self, OnConflict, SftpClient, SftpCmd, SftpEvent, SftpSource};
+use godremote::ssh::{self, Credentials, Endpoint, SshHandle};
 use godremote::terminal::{ConnState, INITIAL_COLS, INITIAL_ROWS, TermInput, TerminalView};
 use godremote::tmux::Mode;
-use godremote::tunnels::TunnelStatus;
+use godremote::tunnels::{self, TunnelStatus};
 use godremote::xhost::{self, XHost};
 
 /// Cada prueba arranca su servidor en un puerto libre y cambia el entorno:
@@ -167,10 +171,16 @@ impl Server {
         Console::open(self.rt.handle(), session, guest, self.dir.path())
     }
 
+    fn endpoint(&self) -> Endpoint {
+        Endpoint::direct(self.session.clone(), Credentials::default())
+    }
+
     /// Un explorador de ficheros con su propia conexión, ya listo.
     fn explorer(&self) -> SftpClient {
-        let endpoint = Endpoint::direct(self.session.clone(), Credentials::default());
-        let source = SftpSource::Connect(Box::new(endpoint));
+        self.explorer_over(SftpSource::Connect(Box::new(self.endpoint())))
+    }
+
+    fn explorer_over(&self, source: SftpSource) -> SftpClient {
         let ask = prompter(answers(true, &[PASSPHRASE]));
         let explorer = sftp::spawn(self.rt.handle(), source, ask);
         let deadline = Instant::now() + LIMIT;
@@ -181,6 +191,13 @@ impl Server {
                 _ => assert!(Instant::now() < deadline, "el explorador no ha conectado"),
             }
         }
+    }
+
+    /// La conexión de ese explorador, como la pide lo que se abre desde él.
+    fn lent_by(&self, explorer: &SftpClient) -> SshHandle {
+        let (reply, lent) = tokio::sync::oneshot::channel();
+        assert!(explorer.cmd.send(SftpCmd::Share(reply)).is_ok());
+        lent.blocking_recv().expect("presta su conexión")
     }
 
     /// «Abrir terminal aquí» en ese explorador.
@@ -731,6 +748,166 @@ fn from_the_explorer_it_uses_its_connection_and_outlives_it() {
     });
     drop(explorer);
     wait_for("se corta la conexión", || server.connections().is_empty());
+}
+
+/// Que ese explorador sigue vivo.
+fn lists(explorer: &SftpClient, path: &str) {
+    explorer.cmd.send(SftpCmd::List(path.into())).unwrap();
+    wait_for("el explorador sigue", || {
+        match explorer.events.recv_timeout(Duration::from_secs(1)) {
+            Ok(SftpEvent::Closed(error)) => panic!("el explorador se ha cerrado: {error:?}"),
+            event => matches!(event, Ok(SftpEvent::Listing { .. })),
+        }
+    });
+}
+
+/// La conexión es de todos los que la usan, la abriera quien la abriera: cerrar
+/// el explorador del que salió no corta a nadie, y se cierra con el último.
+#[test]
+fn a_connection_lasts_as_long_as_anyone_uses_it() {
+    let Some(server) = Server::start(&[], "") else {
+        return;
+    };
+    let rt = server.rt.handle();
+    // Lo que se abre por la conexión del explorador, y cómo se sabe que sigue.
+    // Al soltarlo, se cierra.
+    type StillWorks<'a> = Box<dyn FnMut() + 'a>;
+    let another_explorer = |handle: SshHandle| -> StillWorks {
+        let other = server.explorer_over(SftpSource::Existing(handle));
+        Box::new(move || lists(&other, "/"))
+    };
+    let container = |handle: SshHandle| -> StillWorks {
+        let (line, ask) = ("exec cat".into(), prompter(answers(true, &[])));
+        let endpoint = server.endpoint();
+        let backend =
+            containers::spawn_remote_terminal(rt, Some(handle), endpoint, line, ask, 80, 24);
+        let mut view = TerminalView::new(backend);
+        wait_for("conecta el contenedor", || {
+            view.poll();
+            view.is_connected()
+        });
+        let mut round = 0;
+        Box::new(move || {
+            round += 1;
+            let text = format!("vuelta {round}");
+            view.apply_input(&TermInput::Bytes(format!("{text}\r").into_bytes()));
+            wait_for("contesta el contenedor", || {
+                view.poll();
+                assert!(!matches!(view.state, ConnState::Closed(_)), "cerrado");
+                view.contents().contains(&text)
+            });
+        })
+    };
+    // (Con su barra de información, que va por la misma conexión sin contar por
+    // ella: dura lo que el terminal.)
+    let console = |handle: SshHandle| -> StillWorks {
+        let config = monitor::ServerBar {
+            interval: 1,
+            ..Default::default()
+        };
+        let mut bar = monitor::spawn(rt, handle.clone(), &config, Arc::new(|| {}));
+        let guest = Guest {
+            link: Link::Open(handle),
+            place: None,
+            chosen: false,
+        };
+        let mut console = server.console(server.session.clone(), Some(guest));
+        Box::new(move || {
+            assert_eq!(console.run("echo sigue"), "sigue");
+            // (Puede haber una muestra de antes: se esperan dos.)
+            for _ in 0..2 {
+                bar.stats = None;
+                wait_for("contesta la barra", || {
+                    bar.poll();
+                    assert_eq!(bar.error, None);
+                    bar.stats.is_some()
+                });
+            }
+        })
+    };
+    let file = server.path("fichero.txt");
+    std::fs::write(&file, "uno\n").unwrap();
+    let editor = |handle: SshHandle| -> StillWorks {
+        let source = EditSource {
+            shared: Some(handle),
+            ..Default::default()
+        };
+        let path = file.to_str().unwrap().to_string();
+        let client = remote_edit::spawn(rt, path, source, prompter(answers(true, &[])));
+        Box::new(move || {
+            client.cmd.send(EditCmd::Load).unwrap();
+            wait_for("lee el editor", || {
+                match client.events.recv_timeout(Duration::from_secs(1)) {
+                    Ok(EditEvent::LoadFailed(failure)) => panic!("{failure:?}"),
+                    event => matches!(event, Ok(EditEvent::Loaded(_))),
+                }
+            });
+        })
+    };
+    // (Lo que hace un navegador que sale por el equipo.)
+    let proxy = |handle: SshHandle| -> StillWorks {
+        let tunnel = tunnels().remove(0);
+        let port = tunnel.listen_port;
+        let set = rt.block_on(tunnels::start(&handle, &[tunnel], Arc::new(|_, _| {})));
+        Box::new(move || {
+            let _keep = &set;
+            assert_eq!(through(port).as_deref(), Some("eco:hola"));
+        })
+    };
+    type Opens<'a> = &'a dyn Fn(SshHandle) -> StillWorks<'a>;
+    let kinds: [(&str, Opens); 5] = [
+        ("otro explorador", &another_explorer),
+        ("un contenedor", &container),
+        ("una consola", &console),
+        ("el editor", &editor),
+        ("un navegador", &proxy),
+    ];
+    for (what, open) in kinds {
+        let before = server.logins();
+        let owner = server.explorer();
+        // (Encender el modo sudo deja esto apuntado aunque no se abra nada.)
+        let link = PaneLink::default();
+        link.renew(&owner);
+        let mut still_works = open(server.lent_by(&owner));
+        still_works();
+        drop(owner);
+        std::thread::sleep(Duration::from_millis(500));
+        still_works();
+        assert_eq!(server.connections().len(), 1, "{what}");
+        assert_eq!(server.logins(), before + 1, "{what}");
+        drop(still_works);
+        wait_for(&format!("{what} cierra la conexión"), || {
+            server.connections().is_empty()
+        });
+        drop(link);
+    }
+
+    // Y al revés, y sin nadie más: ni lo que estuviera copiando ni ese apunte la
+    // dejan abierta.
+    let big = server.path("grande");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
+    let owner = server.explorer();
+    let link = PaneLink::default();
+    link.renew(&owner);
+    drop(another_explorer(server.lent_by(&owner)));
+    lists(&owner, "/");
+    let copy = SftpCmd::Download {
+        id: 1,
+        remote: big.to_str().unwrap().into(),
+        local: server.path("copia"),
+        on_conflict: OnConflict::Replace,
+    };
+    owner.cmd.send(copy).unwrap();
+    wait_for("empieza a copiar", || {
+        let event = owner.events.recv_timeout(Duration::from_secs(1));
+        matches!(event, Ok(SftpEvent::Progress { .. }))
+    });
+    drop(owner);
+    wait_for("se cierra la conexión", || server.connections().is_empty());
+    drop(link);
 }
 
 // ----------------------------------------------------------------------

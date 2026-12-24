@@ -77,11 +77,6 @@ impl Carried {
             running: None,
         }
     }
-
-    /// Queda alguna consola en la conexión (con túneles o sin ellos).
-    pub(crate) async fn in_use(&self) -> bool {
-        self.0.lock().await.strong_count() > 0
-    }
 }
 
 /// Pone en marcha los túneles de una sesión sobre una conexión ya abierta.

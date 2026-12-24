@@ -75,6 +75,18 @@ impl std::ops::Deref for SshConnection {
 /// Conexión SSH autenticada, compartible entre terminal, SFTP y túneles.
 pub type SshHandle = Arc<SshConnection>;
 
+/// Quien ha terminado con una conexión la suelta aquí. Es de todos los que
+/// guardan la suya (consolas, exploradores, contenedores, navegadores, ficheros
+/// abiertos como root, lo que aún se esté copiando…), la abriera quien la
+/// abriera: solo el último se la cierra al servidor.
+pub(crate) async fn release(handle: SshHandle) {
+    // (Si los dos últimos la sueltan a la vez, ninguno se ve solo; entonces se
+    // cierra ella al quedarse sin nadie.)
+    if Arc::strong_count(&handle) == 1 {
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
+    }
+}
+
 pub struct SecretAnswer {
     pub value: String,
     /// El usuario pidió guardar el secreto en el baúl.
@@ -2298,10 +2310,7 @@ async fn run_shell(
     // Los túneles dejan de aceptar conexiones y sueltan su referencia.
     drop(tunnel_set);
     tokio::task::yield_now().await;
-    // Si SFTP comparte la conexión, sigue viva; si no, se cierra aquí.
-    if Arc::strong_count(&handle) == 1 {
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
-    }
+    release(handle).await;
     // La shell del servidor se ha ido sola por llevar un rato sin teclear
     // nada (TMOUT de bash, autologout…): el keepalive no lo evita.
     if !closed_by_user && tail.idle_logout() {

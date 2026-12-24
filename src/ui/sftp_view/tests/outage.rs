@@ -56,7 +56,7 @@ impl Harness {
         // (Si estaba con sudo, además se renueva el enlace de lo que se abrió
         // como root.)
         match &self.sent()[..] {
-            [SftpCmd::ListNearest(dir)] | [SftpCmd::ListNearest(dir), SftpCmd::ShareFs(_)] => {
+            [SftpCmd::ListNearest(dir)] | [SftpCmd::ListNearest(dir), SftpCmd::LinkFs(_)] => {
                 dir.clone()
             }
             sent => panic!("se esperaba volver a una carpeta ({} órdenes)", sent.len()),
