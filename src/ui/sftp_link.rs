@@ -154,7 +154,7 @@ impl App {
         Ok(crate::sftp::spawn(
             self.rt.handle(),
             SftpSource::Connect(Box::new(endpoint)),
-            self.prompter.clone(),
+            self.asker(),
         ))
     }
 

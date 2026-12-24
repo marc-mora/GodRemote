@@ -68,6 +68,10 @@ fn quiet_prompter(declined: Arc<Declined>, waker: crate::ssh::Waker) -> Prompter
                     declined.secret.store(true, Ordering::Relaxed);
                     let _ = reply.send(None);
                 }
+                // (No llega: véase `Prompter::attended`.)
+                PromptRequest::ChangedKey { reply, .. } => {
+                    let _ = reply.send(false);
+                }
             }
         }
     });

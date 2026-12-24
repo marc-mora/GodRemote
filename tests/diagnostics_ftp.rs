@@ -306,7 +306,11 @@ mod ftp {
         let report = run.diagnose(ftpd.session(), Some(PASSWORD), true);
         let cert = step(&report, "Certificado TLS");
         assert_eq!(cert.status, Status::Fail, "{}", report.text(false));
-        assert!(has_line(&report, "Certificado TLS", "HA CAMBIADO"));
+        assert!(has_line(
+            &report,
+            "Certificado TLS",
+            "El guardado para este equipo es otro: SHA256:"
+        ));
         assert!(report.step("Autenticación").is_none());
         assert!(!ftpd.server_log().contains("USER root"), "no se envió nada");
         assert_eq!(report.verdict.as_ref().unwrap().0, Status::Fail);

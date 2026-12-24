@@ -470,11 +470,8 @@ impl App {
                     Ok(endpoint) => endpoint,
                     Err(e) => return self.notify(e, true),
                 };
-                let source = follow::RemoteSource::new(
-                    path.clone(),
-                    Box::new(endpoint),
-                    self.prompter.clone(),
-                );
+                let source =
+                    follow::RemoteSource::new(path.clone(), Box::new(endpoint), self.asker());
                 (
                     format!("{name} · {}", session.display_name()),
                     format!("{} · {path}", session.display_name()),
@@ -511,7 +508,7 @@ impl App {
             Ok(endpoint) => endpoint,
             Err(e) => return self.notify(e, true),
         };
-        let source = follow::RemoteSource::new(path, Box::new(endpoint), self.prompter.clone());
+        let source = follow::RemoteSource::new(path, Box::new(endpoint), self.asker());
         let client = follow::spawn(
             self.rt.handle(),
             source,

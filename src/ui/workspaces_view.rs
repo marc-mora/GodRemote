@@ -311,7 +311,7 @@ impl App {
         if self.vault_dialog.is_none()
             && let Some(id) = self.workspaces.startup.take()
         {
-            self.open_workspace_now(id);
+            self.by_itself(|app| app.open_workspace_now(id));
         }
     }
 

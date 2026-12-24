@@ -906,7 +906,7 @@ impl App {
                 Err(e) => return self.notify(e, true),
             },
         };
-        let explorer = Explorer::start(self.rt.handle(), source, self.prompter.clone());
+        let explorer = Explorer::start(self.rt.handle(), source, self.asker());
         self.containers.next_window += 1;
         let serial = self.containers.next_window;
         self.containers
@@ -1015,7 +1015,7 @@ impl App {
                     shared,
                     self.endpoint_for(session)?,
                     line,
-                    self.prompter.clone(),
+                    self.asker(),
                     INITIAL_COLS,
                     INITIAL_ROWS,
                 ))

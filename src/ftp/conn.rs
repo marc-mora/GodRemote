@@ -14,6 +14,7 @@ use tokio_rustls::client::TlsStream;
 use super::passive;
 use super::reply::{self, Reply};
 use super::tls::{self, TlsSetup};
+use crate::changed_key::ChangedKey;
 use crate::i18n::tr;
 use crate::model::FtpSecurity;
 use crate::ssh::{NetStream, Prompter, Route};
@@ -726,7 +727,8 @@ pub(crate) fn parse_pwd(text: &str) -> Option<String> {
 
 /// Decide si se confía en el certificado del servidor: si lo firma una
 /// autoridad conocida para este nombre, sí; si no, por su huella, como en
-/// RDP (se pregunta la primera vez y se rechaza si cambia).
+/// RDP: se pregunta la primera vez y, si cambia, se corta con un
+/// [`ChangedKey`].
 async fn check_certificate(
     tls: &TlsStream<NetStream>,
     setup: &TlsSetup,
@@ -772,22 +774,10 @@ async fn check_certificate(
                 .with_context(|| trf!("guardando en {path}", path = known_hosts.display()))?;
             Ok((der, true))
         }
-        TrustStatus::Changed { expected } => bail!(
-            "{}",
-            trf!(
-                "¡EL CERTIFICADO TLS DE {host}:{port} HA CAMBIADO! Puede ser un intento de \
-                 suplantación (ataque de intermediario) o que el servidor haya renovado su \
-                 certificado. Huella recibida: {fingerprint}. Huella recordada: {expected}. \
-                 Si el cambio es legítimo, elimina la entrada «{entry}:{port}» de {file} y \
-                 vuelve a conectar.",
-                host,
-                port,
-                fingerprint,
-                expected,
-                entry = host.to_lowercase(),
-                file = known_hosts.display()
-            )
-        ),
+        TrustStatus::Changed { expected } => {
+            trace!("el certificado no es el recordado");
+            Err(ChangedKey::certificate(host, port, expected, fingerprint).into())
+        }
     }
 }
 

@@ -51,6 +51,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_rustls::client::TlsStream;
 
+use crate::changed_key::{self, ChangedKey};
 use crate::desktop::{
     CursorShape, DesktopBackend, DesktopEvent, DesktopInput, Framebuffer, SharedFrame,
 };
@@ -565,7 +566,17 @@ async fn connect(
     // Como mucho: una reconexión tras preguntar al usuario y otra por cada
     // contraseña rechazada. El tope es solo una salvaguarda.
     for _ in 0..(MAX_PASSWORD_ATTEMPTS + 2) {
-        match attempt(&target, &mut secret).await? {
+        let outcome = loop {
+            match attempt(&target, &mut secret).await {
+                Ok(outcome) => break outcome,
+                // Si es que el certificado no es el guardado, se pregunta con
+                // esa conexión ya cerrada y, si se sustituye, se abre otra.
+                Err(e) => {
+                    changed_key::settle(e, session, false, &emit.prompter, &status).await?;
+                }
+            }
+        };
+        match outcome {
             Attempt::Connected(mut established) => {
                 established._route = Some(target.route);
                 return Ok(*established);
@@ -807,22 +818,10 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
                 .with_context(|| trf!("guardando en {path}", path = known_hosts.display()))?;
             asked = true;
         }
-        TrustStatus::Changed { expected } => bail!(
-            "{}",
-            trf!(
-                "¡EL CERTIFICADO TLS DE {host}:{port} HA CAMBIADO! Puede ser un intento de \
-                 suplantación (ataque de intermediario) o que el servidor haya renovado su \
-                 certificado. Huella recibida: {fingerprint}. Huella recordada: {expected}. \
-                 Si el cambio es legítimo, elimina la entrada «{entry}:{port}» de {file} y \
-                 vuelve a conectar.",
-                host,
-                port,
-                fingerprint,
-                expected,
-                entry = host.to_lowercase(),
-                file = known_hosts.display()
-            )
-        ),
+        TrustStatus::Changed { expected } => {
+            trace!("el certificado no es el recordado");
+            return Err(ChangedKey::certificate(host, port, expected, fingerprint).into());
+        }
     }
 
     let user = &target.user;

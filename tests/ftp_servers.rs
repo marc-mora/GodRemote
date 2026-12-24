@@ -19,14 +19,14 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use common::vsftpd::{Ftpd, Mode, PASSWORD, USER, generate_certificate};
-use common::{Answers, answers, find_program, prompter, start_sshd};
+use common::{Answers, answers, answers_to_change, find_program, prompter, start_sshd};
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, FtpSecurity, Session};
 use godremote::sftp::{
     ConflictAnswer, ConflictChoice, Features, OnConflict, RemoteEntry, SftpClient, SftpCmd,
     SftpEvent, SyncMode, SyncOp, SyncScan, SyncSummary, TransferStats, plan_sync,
 };
-use godremote::ssh::{Credentials, Endpoint};
+use godremote::ssh::{Credentials, Endpoint, Prompter};
 
 /// Cada prueba arranca su vsftpd y usa el mismo servicio PAM: van de una
 /// en una.
@@ -107,14 +107,33 @@ impl Client {
         secrets: &[&str],
         via: Option<Endpoint>,
     ) -> Self {
-        let rt = tokio::runtime::Runtime::new().unwrap();
         let answers = answers(true, secrets);
+        let prompter = prompter(answers.clone());
+        Self::spawn_with(session, password, via, answers, prompter)
+    }
+
+    /// Como lo abre quien está delante, que contesta `replace` si el
+    /// certificado no es el guardado.
+    fn spawn_attended(session: Session, password: Option<&str>, replace: bool) -> Self {
+        let answers = answers_to_change(false, replace, &[]);
+        let prompter = prompter(answers.clone()).attended();
+        Self::spawn_with(session, password, None, answers, prompter)
+    }
+
+    fn spawn_with(
+        session: Session,
+        password: Option<&str>,
+        via: Option<Endpoint>,
+        answers: std::sync::Arc<Answers>,
+        prompter: Prompter,
+    ) -> Self {
+        let rt = tokio::runtime::Runtime::new().unwrap();
         let client = godremote::ftp::spawn(
             rt.handle(),
             session,
             password.map(str::to_string),
             via,
-            prompter(answers.clone()),
+            prompter,
         );
         Self {
             client,
@@ -666,25 +685,60 @@ fn wrong_password_is_asked_again_and_saved() {
 }
 
 #[test]
-fn changed_certificate_is_rejected() {
-    let Some(mut env) = Env::start(Mode::Explicit) else {
-        return;
-    };
-    let mut c = Client::spawn(env.session(), Some(PASSWORD), &[]);
-    c.ready();
-    drop(c);
-    // El mismo servidor con otro certificado: posible suplantación.
-    assert!(generate_certificate(env.dir.path(), "otro"));
-    let port = env.port();
-    env.launch(port, "otro");
-    let mut c = Client::spawn(env.session(), Some(PASSWORD), &[]);
-    let error = c.closed().unwrap_or_default();
-    assert!(error.contains("HA CAMBIADO"), "{error}");
-    assert_eq!(c.answers.hosts(), 0, "no se pregunta: se rechaza");
-    assert!(
-        !env.server_log().contains("PASS"),
-        "no se envió la contraseña"
-    );
+fn changed_certificate_is_only_replaced_by_whoever_is_waiting() {
+    for mode in [Mode::Explicit, Mode::Implicit] {
+        let Some(mut env) = Env::start(mode) else {
+            return;
+        };
+        let known = godremote::paths::tls_known_hosts_file();
+        let mut c = Client::spawn(env.session(), Some(PASSWORD), &[]);
+        c.ready();
+        drop(c);
+        let before = std::fs::read(&known).unwrap();
+        // El mismo servidor con otro certificado: posible suplantación.
+        assert!(generate_certificate(env.dir.path(), "otro"));
+        let port = env.port();
+        env.launch(port, "otro");
+
+        // Si nadie espera la conexión, se para sin preguntar.
+        let mut c = Client::spawn(env.session(), Some(PASSWORD), &[]);
+        let error = c.closed().unwrap_or_default();
+        assert!(error.contains("no es el que tenías guardado"), "{error}");
+        assert_eq!((c.answers.hosts(), c.answers.changed().len()), (0, 0));
+
+        // A quien la espera se le enseñan las dos huellas; si cancela, todo
+        // queda como estaba.
+        let mut c = Client::spawn_attended(env.session(), Some(PASSWORD), false);
+        let error = c.closed().unwrap_or_default();
+        assert!(error.contains("no lo has sustituido"), "{error}");
+        let changed = c.answers.changed();
+        let [change] = &changed[..] else {
+            panic!("{changed:?}");
+        };
+        assert!(change.certificate && !change.hop);
+        assert_eq!((change.host.as_str(), change.port), ("127.0.0.1", port));
+        assert_ne!(change.saved, vec![change.received.clone()]);
+        assert_eq!(std::fs::read(&known).unwrap(), before);
+        assert!(
+            !env.server_log().contains("PASS"),
+            "no se envió la contraseña"
+        );
+
+        // Si lo sustituye, conecta y ya no se pregunta más: ni en las demás
+        // conexiones de esta sesión ni al volver a entrar.
+        let mut c = Client::spawn_attended(env.session(), Some(PASSWORD), true);
+        c.ready();
+        assert_eq!(c.answers.changed(), changed);
+        exercise(&env, &mut c);
+        assert_eq!(c.answers.changed().len(), 1);
+        drop(c);
+        let saved = std::fs::read_to_string(&known).unwrap();
+        assert!(saved.contains(&change.received.fingerprint), "{saved}");
+        assert!(!saved.contains(&change.saved[0].fingerprint), "{saved}");
+        let mut c = Client::spawn(env.session(), Some(PASSWORD), &[]);
+        c.ready();
+        assert_eq!((c.answers.hosts(), c.answers.changed().len()), (0, 0));
+    }
 }
 
 #[test]

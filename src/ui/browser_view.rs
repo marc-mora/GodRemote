@@ -172,13 +172,7 @@ impl App {
             url,
             no_address_bar: self.settings.browser.no_address_bar,
         };
-        let running = browser::spawn(
-            self.rt.handle(),
-            source,
-            program,
-            launch,
-            self.prompter.clone(),
-        );
+        let running = browser::spawn(self.rt.handle(), source, program, launch, self.asker());
         self.browsers
             .insert(session.id, BrowserRun { running, name, tab });
     }

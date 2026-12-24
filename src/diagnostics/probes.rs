@@ -610,17 +610,8 @@ async fn tls_certificate(stream: NetStream, host: &str, port: u16, peer: Option<
             .warned(),
         Ok(TrustStatus::Changed { expected }) => done
             .line(trf!(
-                "¡EL CERTIFICADO TLS DE {host}:{port} HA CAMBIADO! Puede ser un intento de \
-                 suplantación (ataque de intermediario) o que el servidor haya renovado su \
-                 certificado. Huella recibida: {fingerprint}. Huella recordada: {expected}. \
-                 Si el cambio es legítimo, elimina la entrada «{entry}:{port}» de {file} y \
-                 vuelve a conectar.",
-                host = v(host),
-                port,
-                fingerprint,
-                expected,
-                entry = v(host.to_lowercase()),
-                file = v(file.display())
+                "El guardado para este equipo es otro: {fingerprint}",
+                fingerprint = expected
             ))
             .hint(
                 tr(
@@ -628,8 +619,9 @@ async fn tls_certificate(stream: NetStream, host: &str, port: u16, peer: Option<
                      alguien se hace pasar por el servidor.",
                 ),
                 tr(
-                    "Pregunta al administrador si el certificado ha cambiado antes de volver a \
-                     conectar.",
+                    "Pregunta al administrador si el certificado ha cambiado. Si es así, \
+                     conéctate a ese equipo: se te enseñarán las dos huellas y podrás sustituir \
+                     el guardado. Si no, no conectes.",
                 ),
             )
             .failed(),

@@ -1691,12 +1691,7 @@ impl App {
             TabKind::Sftp(view) => source.pending = view.share_connection(),
             _ => {}
         }
-        let client = remote_edit::spawn(
-            self.rt.handle(),
-            path.clone(),
-            source,
-            self.prompter.clone(),
-        );
+        let client = remote_edit::spawn(self.rt.handle(), path.clone(), source, self.asker());
         let view = TextEditorView::new(client, path, &session);
         let title = format!("{} · {}", view.file_name(), session.display_name());
         self.push_tab(title, Some(session), TabKind::Editor(Box::new(view)));

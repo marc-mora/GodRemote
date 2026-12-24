@@ -698,10 +698,6 @@ pub(super) const T: super::Table = &[
     ),
     ("guardando en {path}", "saving to {path}"),
     (
-        "¡EL CERTIFICADO TLS DE {host}:{port} HA CAMBIADO! Puede ser un intento de suplantación (ataque de intermediario) o que el servidor haya renovado su certificado. Huella recibida: {fingerprint}. Huella recordada: {expected}. Si el cambio es legítimo, elimina la entrada «{entry}:{port}» de {file} y vuelve a conectar.",
-        "THE TLS CERTIFICATE OF {host}:{port} HAS CHANGED! This may be an impersonation attempt (man-in-the-middle attack), or the server may have renewed its certificate. Fingerprint received: {fingerprint}. Fingerprint remembered: {expected}. If the change is legitimate, remove the entry “{entry}:{port}” from {file} and connect again.",
-    ),
-    (
         "El servidor exige autenticación de red (NLA): indica el usuario en la sesión",
         "The server requires network level authentication (NLA): enter the user in the session",
     ),
@@ -900,10 +896,6 @@ pub(super) const T: super::Table = &[
     (
         "Clave de host rechazada por el usuario",
         "Host key rejected by the user",
-    ),
-    (
-        "¡LA CLAVE DEL HOST HA CAMBIADO! Puede ser un ataque de intermediario o que el servidor se haya reinstalado. Huella recibida: {fingerprint}. Si el cambio es legítimo, elimina la línea {line} de {file} y vuelve a conectar.",
-        "THE HOST KEY HAS CHANGED! This may be a man-in-the-middle attack, or the server may have been reinstalled. Fingerprint received: {fingerprint}. If the change is legitimate, remove line {line} from {file} and connect again.",
     ),
     (
         "error leyendo known_hosts: {e}",

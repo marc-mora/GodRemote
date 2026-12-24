@@ -10,6 +10,7 @@ mod backend;
 mod base;
 mod bitwarden;
 mod browser;
+mod changed_key;
 mod checks;
 mod containers;
 mod credentials;
@@ -71,6 +72,7 @@ pub(super) fn tables() -> &'static [Table] {
         base::T,
         bitwarden::T,
         browser::T,
+        changed_key::T,
         checks::T,
         containers::T,
         credentials::T,

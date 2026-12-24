@@ -2,7 +2,8 @@
 //! usan certificados autofirmados (lo habitual en RDP).
 //!
 //! La primera vez se pregunta al usuario y se recuerda la huella; si más
-//! adelante el certificado cambia, la conexión se rechaza.
+//! adelante el certificado cambia, la conexión se para y es él quien decide si
+//! se sustituye (véase [`crate::changed_key`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -542,12 +542,6 @@ pub(super) const T: super::Table = &[
         "{algorithm} key fingerprint:",
     ),
     (
-        "Comprueba la huella con el administrador del servidor. Si confías, se recordará y la \
-         conexión se rechazará si cambia.",
-        "Check the fingerprint with the server administrator. If you trust it, it will be \
-         remembered and the connection will be refused if it changes.",
-    ),
-    (
         "Comprueba la huella con el administrador del servidor. Si confías, se guardará en \
          known_hosts y se avisará si cambia.",
         "Check the fingerprint with the server administrator. If you trust it, it will be saved \

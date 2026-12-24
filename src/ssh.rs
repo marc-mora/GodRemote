@@ -15,8 +15,10 @@ use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::changed_key::{self, Change, ChangedKey};
 use crate::i18n::tr;
 use crate::keys::{CertInfo, CertValidity};
+use crate::known_hosts;
 use crate::model::{AuthMethod, Session};
 use crate::terminal::{TermBackend, TermCmd, TermEvent};
 use crate::totp::Totp;
@@ -75,6 +77,13 @@ pub enum PromptRequest {
         fingerprint: String,
         reply: oneshot::Sender<bool>,
     },
+    /// El servidor no enseña la clave (o el certificado) que se guardó:
+    /// ¿sustituirla? Solo llega de una conexión que alguien está esperando
+    /// (véase [`Prompter::attended`]).
+    ChangedKey {
+        change: Change,
+        reply: oneshot::Sender<bool>,
+    },
     /// Pedir una contraseña / passphrase / respuesta.
     Secret {
         title: String,
@@ -93,6 +102,8 @@ pub struct Prompter {
     /// Aviso que se antepone, una sola vez, a la siguiente pregunta de un
     /// secreto (véase [`Prompter::with_preface`]).
     preface: Option<Arc<Mutex<Option<String>>>>,
+    /// Hay alguien esperando esta conexión (véase [`Prompter::attended`]).
+    attended: bool,
 }
 
 impl Prompter {
@@ -101,7 +112,32 @@ impl Prompter {
             tx,
             waker,
             preface: None,
+            attended: false,
         }
+    }
+
+    /// El mismo canal, para una conexión que el usuario acaba de pedir y está
+    /// esperando: solo a él se le pregunta si sustituye la clave de un
+    /// servidor que ha cambiado. Sin esto, la conexión falla y dice que hay
+    /// que conectarse a mano, que es lo que toca en lo que se conecta solo.
+    pub fn attended(&self) -> Self {
+        Self {
+            attended: true,
+            ..self.clone()
+        }
+    }
+
+    /// El mismo canal, para lo que venga después de esa conexión sin que lo
+    /// pida nadie: una reconexión, otra conexión más de la misma sesión.
+    pub fn unattended(&self) -> Self {
+        Self {
+            attended: false,
+            ..self.clone()
+        }
+    }
+
+    pub fn is_attended(&self) -> bool {
+        self.attended
     }
 
     /// El mismo canal, pero la siguiente pregunta de un secreto empezará
@@ -109,9 +145,8 @@ impl Prompter {
     /// esperaba (la contraseña no ha podido salir de KeePass, por ejemplo).
     pub fn with_preface(&self, notice: String) -> Self {
         Self {
-            tx: self.tx.clone(),
-            waker: self.waker.clone(),
             preface: Some(Arc::new(Mutex::new(Some(notice)))),
+            ..self.clone()
         }
     }
 
@@ -139,6 +174,21 @@ impl Prompter {
             port,
             algorithm,
             fingerprint,
+            reply,
+        });
+        if sent.is_err() {
+            return false;
+        }
+        self.wake();
+        rx.await.unwrap_or(false)
+    }
+
+    /// Enseña que un servidor ha cambiado de clave (o de certificado) y
+    /// pregunta si se sustituye la guardada.
+    pub async fn confirm_changed_key(&self, change: &Change) -> bool {
+        let (reply, rx) = oneshot::channel();
+        let sent = self.tx.send(PromptRequest::ChangedKey {
+            change: change.clone(),
             reply,
         });
         if sent.is_err() {
@@ -326,7 +376,7 @@ impl Route {
                 vec![],
             )),
             Some(endpoint) => {
-                let connected = connect_endpoint(endpoint, prompter, status)
+                let connected = connect_chain(endpoint, true, prompter, status)
                     .await
                     .with_context(|| {
                         trf!("en el salto {name}", name = endpoint.session.display_name())
@@ -464,12 +514,7 @@ impl client::Handler for ClientHandler {
                 )
             }
         };
-        let known = russh::keys::known_hosts::check_known_hosts_path(
-            &self.host,
-            self.port,
-            key,
-            &self.known_hosts,
-        );
+        let known = known_hosts::check(&self.known_hosts, &self.host, self.port, key);
         // El diagnóstico anota la clave y puede aceptar una desconocida
         // solo para esa conexión, sin preguntar ni guardarla.
         if let Some(probe) = &self.probe
@@ -478,8 +523,8 @@ impl client::Handler for ClientHandler {
             return Ok(true);
         }
         match known {
-            Ok(true) => Ok(true),
-            Ok(false) => {
+            Ok(known_hosts::Status::Known) => Ok(true),
+            Ok(known_hosts::Status::Unknown) => {
                 let accepted = self
                     .prompter
                     .confirm_host_key(
@@ -492,27 +537,19 @@ impl client::Handler for ClientHandler {
                 if !accepted {
                     bail!("{}", tr("Clave de host rechazada por el usuario"));
                 }
-                russh::keys::known_hosts::learn_known_hosts_path(
-                    &self.host,
-                    self.port,
-                    key,
-                    &self.known_hosts,
-                )
-                .with_context(|| trf!("guardando en {path}", path = self.known_hosts.display()))?;
+                known_hosts::learn(&self.known_hosts, &self.host, self.port, key).with_context(
+                    || trf!("guardando en {path}", path = self.known_hosts.display()),
+                )?;
                 Ok(true)
             }
-            Err(russh::keys::Error::KeyChanged { line }) => bail!(
-                "{}",
-                trf!(
-                    "¡LA CLAVE DEL HOST HA CAMBIADO! Puede ser un ataque de intermediario \
-                     o que el servidor se haya reinstalado. Huella recibida: {fingerprint}. \
-                     Si el cambio es legítimo, elimina la línea {line} de {file} y vuelve a \
-                     conectar.",
-                    fingerprint = key.fingerprint(HashAlg::Sha256),
-                    line,
-                    file = self.known_hosts.display()
-                )
-            ),
+            // La conexión se para aquí. Si se pregunta, es ya sin ella: véase
+            // `connect_via`.
+            Ok(known_hosts::Status::Changed(saved)) => {
+                Err(ChangedKey::ssh(&self.host, self.port, &saved, key).into())
+            }
+            Ok(known_hosts::Status::Revoked) => {
+                Err(ChangedKey::revoked(&self.host, self.port, key).into())
+            }
             Err(e) => Err(anyhow!("{}", trf!("error leyendo known_hosts: {e}", e))),
         }
     }
@@ -660,7 +697,7 @@ pub async fn connect(
     prompter: &Prompter,
     status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<Connected> {
-    connect_via(session, creds, None, prompter, status).await
+    connect_via(session, creds, None, false, prompter, status).await
 }
 
 /// Conecta con un destino pasando por sus saltos (bastiones), si los tiene.
@@ -669,16 +706,26 @@ pub fn connect_endpoint<'a>(
     prompter: &'a Prompter,
     status: &'a (dyn Fn(String) + Send + Sync),
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Connected>> + Send + 'a>> {
+    connect_chain(endpoint, false, prompter, status)
+}
+
+/// Lo mismo, diciendo si el último equipo es a su vez un salto (`hop`): el
+/// camino de un RDP o de un VNC, o un tramo del de otro equipo.
+fn connect_chain<'a>(
+    endpoint: &'a Endpoint,
+    hop: bool,
+    prompter: &'a Prompter,
+    status: &'a (dyn Fn(String) + Send + Sync),
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Connected>> + Send + 'a>> {
     Box::pin(async move {
         let mut to_save = vec![];
         let jump = match &endpoint.via {
             Some(via) => {
-                let connected =
-                    connect_endpoint(via, prompter, status)
-                        .await
-                        .with_context(|| {
-                            trf!("en el salto {name}", name = via.session.display_name())
-                        })?;
+                let connected = connect_chain(via, true, prompter, status)
+                    .await
+                    .with_context(|| {
+                        trf!("en el salto {name}", name = via.session.display_name())
+                    })?;
                 to_save.extend(connected.to_save);
                 Some(connected.handle)
             }
@@ -688,6 +735,7 @@ pub fn connect_endpoint<'a>(
             &endpoint.session,
             endpoint.creds.clone(),
             jump,
+            hop,
             prompter,
             status,
         )
@@ -713,6 +761,7 @@ async fn connect_via(
     session: &Session,
     creds: Credentials,
     jump: Option<SshHandle>,
+    hop: bool,
     prompter: &Prompter,
     status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<Connected> {
@@ -726,9 +775,38 @@ async fn connect_via(
     // El usuario lo ponía una credencial del baúl que no se ha podido leer.
     let asked = crate::credentials::ask_username(session, prompter).await;
     let session = asked.as_ref().unwrap_or(session);
-    let host = session.host.trim().to_string();
 
-    let (mut handle, shared) = match &jump {
+    let (mut handle, shared) = loop {
+        match greet(session, jump.as_ref(), prompter, status).await {
+            Ok(greeted) => break greeted,
+            // Si es que no enseña la clave guardada, se pregunta con esa
+            // conexión ya cerrada (comprobar una huella lleva más de lo que
+            // espera un servidor) y, si se sustituye, se abre otra.
+            Err(e) => changed_key::settle(e, session, hop, prompter, status).await?,
+        }
+    };
+
+    let to_save = authenticate(&mut handle, session, creds, prompter, status, 3).await?;
+
+    Ok(Connected {
+        handle: Arc::new(SshConnection {
+            handle,
+            shared,
+            _jump: jump,
+        }),
+        to_save,
+    })
+}
+
+/// Llega hasta el equipo (directamente o desde el salto) y hace el saludo SSH.
+async fn greet(
+    session: &Session,
+    jump: Option<&SshHandle>,
+    prompter: &Prompter,
+    status: &(dyn Fn(String) + Send + Sync),
+) -> Result<(client::Handle<ClientHandler>, Arc<ConnShared>)> {
+    let host = session.host.trim().to_string();
+    match jump {
         // A través del bastión: un canal TCP directo hace de transporte.
         Some(jump) => {
             status(trf!("Saltando hacia {host}…", host = describe(session)));
@@ -746,7 +824,7 @@ async fn connect_via(
                         )
                     )
                 })?;
-            handshake(session, channel.into_stream(), prompter, None).await?
+            handshake(session, channel.into_stream(), prompter, None).await
         }
         None => {
             status(trf!("Conectando a {host}…", host = describe(session)));
@@ -754,20 +832,9 @@ async fn connect_via(
             let stream =
                 crate::proxy::dial(&host, session.port, session.bypass_proxy, CONNECT_TIMEOUT)
                     .await?;
-            handshake(session, stream, prompter, None).await?
+            handshake(session, stream, prompter, None).await
         }
-    };
-
-    let to_save = authenticate(&mut handle, session, creds, prompter, status, 3).await?;
-
-    Ok(Connected {
-        handle: Arc::new(SshConnection {
-            handle,
-            shared,
-            _jump: jump,
-        }),
-        to_save,
-    })
+    }
 }
 
 /// Saludo SSH sobre un flujo ya abierto (TCP directo, a través del proxy o
@@ -785,12 +852,17 @@ where
 {
     // Keepalive del equipo (o de su carpeta, o el de los ajustes). Sin
     // `inactivity_timeout`: véase `crate::keepalive`.
-    let config = Arc::new(crate::keepalive::for_session(session).ssh_config());
+    let mut config = crate::keepalive::for_session(session).ssh_config();
+    let host = session.host.trim().to_string();
+    let known_hosts = crate::paths::known_hosts_file();
+    let offered = config.preferred.key.to_mut();
+    known_hosts::prefer_saved(&known_hosts, &host, session.port, offered);
+    let config = Arc::new(config);
     let shared = Arc::new(ConnShared::default());
     let handler = ClientHandler {
-        host: session.host.trim().to_string(),
+        host,
         port: session.port,
-        known_hosts: crate::paths::known_hosts_file(),
+        known_hosts,
         prompter: prompter.clone(),
         shared: shared.clone(),
         probe,

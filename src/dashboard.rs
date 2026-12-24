@@ -1896,6 +1896,11 @@ async fn connect(
                             declined.secret |= answer.is_none();
                             let _ = reply.send(answer);
                         }
+                        // (No llega: el panel no es una conexión que alguien
+                        // esté esperando; véase `Prompter::attended`.)
+                        PromptRequest::ChangedKey { reply, .. } => {
+                            let _ = reply.send(false);
+                        }
                     }
                     // El tiempo que tarde el usuario no cuenta.
                     deadline = tokio::time::Instant::now() + shared.options.connect_timeout;

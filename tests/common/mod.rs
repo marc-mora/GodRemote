@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use godremote::changed_key::Change;
 use godremote::ssh::{PromptRequest, Prompter, SecretAnswer};
 
 #[cfg(unix)]
@@ -12,11 +13,16 @@ pub mod vsftpd;
 /// Respuestas automáticas a las preguntas que hace una conexión.
 pub struct Answers {
     pub accept_host: bool,
+    /// Si se sustituye lo guardado de un servidor que ha cambiado de clave.
+    /// (Solo se pregunta con [`Prompter::attended`].)
+    pub replace: bool,
     pub secrets: Mutex<Vec<String>>,
     pub host_prompts: AtomicUsize,
     pub secret_prompts: AtomicUsize,
     /// Textos de las preguntas recibidas.
     pub messages: Mutex<Vec<String>>,
+    /// Lo que se ha enseñado de cada servidor que ha cambiado de clave.
+    pub changes: Mutex<Vec<Change>>,
 }
 
 impl Answers {
@@ -27,15 +33,27 @@ impl Answers {
     pub fn secrets_asked(&self) -> usize {
         self.secret_prompts.load(Ordering::SeqCst)
     }
+
+    pub fn changed(&self) -> Vec<Change> {
+        self.changes.lock().unwrap().clone()
+    }
 }
 
 pub fn answers(accept_host: bool, secrets: &[&str]) -> Arc<Answers> {
+    answers_to_change(accept_host, false, secrets)
+}
+
+/// Lo mismo, diciendo también si se sustituye lo guardado de un servidor que
+/// ha cambiado de clave (o de certificado).
+pub fn answers_to_change(accept_host: bool, replace: bool, secrets: &[&str]) -> Arc<Answers> {
     Arc::new(Answers {
         accept_host,
+        replace,
         secrets: Mutex::new(secrets.iter().map(|s| s.to_string()).collect()),
         host_prompts: AtomicUsize::new(0),
         secret_prompts: AtomicUsize::new(0),
         messages: Mutex::new(vec![]),
+        changes: Mutex::new(vec![]),
     })
 }
 
@@ -51,6 +69,10 @@ pub fn prompter(answers: Arc<Answers>) -> Prompter {
                     assert!(fingerprint.starts_with("SHA256:"));
                     answers.host_prompts.fetch_add(1, Ordering::SeqCst);
                     let _ = reply.send(answers.accept_host);
+                }
+                PromptRequest::ChangedKey { change, reply } => {
+                    answers.changes.lock().unwrap().push(change);
+                    let _ = reply.send(answers.replace);
                 }
                 PromptRequest::Secret { reply, message, .. } => {
                     answers.secret_prompts.fetch_add(1, Ordering::SeqCst);

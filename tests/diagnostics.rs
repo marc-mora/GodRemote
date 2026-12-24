@@ -208,7 +208,7 @@ fn diagnostics_against_sshd() {
     assert!(report.step("TCP").is_none());
     assert!(!report.text(true).contains("no-existe.invalid"));
 
-    // --- Clave de host cambiada: se rechaza con el aviso de siempre.
+    // --- Clave de host cambiada: se dice cuál había, y no se sigue.
     let saved = std::fs::read(&known_hosts).unwrap();
     let other = keys::generate(dir.path(), "otra_clave", KeyAlgorithm::Ed25519, "", None).unwrap();
     let other_key = russh::keys::PublicKey::from_openssh(&other.public_openssh).unwrap();
@@ -222,25 +222,40 @@ fn diagnostics_against_sshd() {
     .report;
     let host_key = step(&report, "Clave del servidor");
     assert_eq!(host_key.status, Status::Fail, "{}", report.text(false));
+    let old = other_key.fingerprint(russh::keys::HashAlg::Sha256);
     assert!(
         host_key
             .lines
             .iter()
-            .any(|l| l.contains("LA CLAVE DEL HOST HA CAMBIADO")),
+            .any(|l| l.contains(&format!("La guardada en known_hosts es otra: {old}"))),
         "{:?}",
         host_key.lines
     );
+    // El consejo es conectar y decidir allí, no tocar el fichero a mano.
+    let advice = host_key.advice.as_deref().unwrap();
     assert!(
-        host_key
-            .advice
-            .as_deref()
-            .unwrap()
-            .contains("ssh-keygen -R")
+        advice.contains("conéctate a ese equipo") && !advice.contains("ssh-keygen"),
+        "{advice}"
     );
     assert_eq!(step(&report, "Saludo SSH").status, Status::Ok);
     assert!(report.step("Métodos de autenticación").is_none());
-    // El aviso nombra el fichero: al ocultar, es una ruta más.
-    assert!(!report.text(true).contains(known_hosts.to_str().unwrap()));
+    // Y una marcada como revocada tampoco vale, aunque sea la suya.
+    let mut revoked = b"@revoked * ".to_vec();
+    revoked.extend(saved.split_inclusive(|b| *b == b' ').skip(1).flatten());
+    std::fs::write(&known_hosts, revoked).unwrap();
+    let report = diagnose(Plan::new(
+        session("web", Protocol::Ssh),
+        Credentials::default(),
+    ))
+    .report;
+    let host_key = step(&report, "Clave del servidor");
+    assert_eq!(host_key.status, Status::Fail, "{}", report.text(false));
+    assert!(
+        host_key.lines.iter().any(|l| l.contains("@revoked")),
+        "{:?}",
+        host_key.lines
+    );
+    assert!(report.step("Métodos de autenticación").is_none());
     std::fs::write(&known_hosts, saved).unwrap();
 
     // --- Contraseña incorrecta: un solo intento, sin preguntar otra, y la

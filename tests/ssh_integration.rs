@@ -427,7 +427,8 @@ fn ssh_shell_and_sftp_end_to_end() {
         .expect("debe fallar");
     assert!(format!("{err:#}").contains("rechazó la clave"), "{err:#}");
 
-    // 7. La clave del host cambia -> se rechaza la conexión sin preguntar.
+    // 7. La clave del host cambia -> se rechaza la conexión sin preguntar, que
+    //    es lo que toca si no la espera nadie (véase `changed_key.rs`).
     let impostor = keys::generate(dir.path(), "impostor", KeyAlgorithm::Ed25519, "", None).unwrap();
     let pub_parts: Vec<&str> = impostor.public_openssh.split_whitespace().collect();
     std::fs::write(
@@ -440,6 +441,7 @@ fn ssh_shell_and_sftp_end_to_end() {
         .block_on(ssh::connect(&session, creds, &prompter(a.clone()), &quiet))
         .err()
         .expect("debe fallar");
-    assert!(format!("{err:#}").contains("HA CAMBIADO"), "{err:#}");
-    assert_eq!(a.hosts(), 0);
+    let err = format!("{err:#}");
+    assert!(err.contains("no es la que tenías guardada"), "{err}");
+    assert_eq!((a.hosts(), a.changed().len()), (0, 0));
 }

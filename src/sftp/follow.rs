@@ -13,7 +13,8 @@
 //! avise.
 //!
 //! **Cortes y rotación.** Si falla la lectura se avisa en la propia ventana,
-//! se vuelve a conectar y se sigue desde el mismo desplazamiento. Si el
+//! se vuelve a conectar y se sigue desde el mismo desplazamiento (salvo que
+//! el servidor haya cambiado de clave: entonces se deja de seguir). Si el
 //! fichero se queda más corto que lo ya leído (lo han truncado) o desaparece
 //! y vuelve (lo han rotado), se dice y se empieza de nuevo por el principio.
 //!
@@ -379,8 +380,12 @@ impl RemoteSource {
     async fn connect(&mut self) -> Result<&SftpSession> {
         if self.session.is_none() {
             let status = |_: String| {};
+            // La primera conexión la acaba de pedir el usuario; las demás, tras
+            // un corte, se hacen solas y ya no las espera nadie.
+            let after = self.prompter.unattended();
+            let prompter = std::mem::replace(&mut self.prompter, after);
             let connected =
-                crate::ssh::connect_endpoint(&self.endpoint, &self.prompter, &status).await?;
+                crate::ssh::connect_endpoint(&self.endpoint, &prompter, &status).await?;
             let channel = connected.handle.channel_open_session().await?;
             channel
                 .request_subsystem(true, "sftp")
@@ -520,6 +525,17 @@ fn decode(buffer: &mut Vec<u8>, bytes: &[u8]) -> String {
     }
 }
 
+/// Si el fallo es que el servidor ha cambiado de clave, lo cuenta y termina:
+/// no es un corte y reintentarlo no lo arregla.
+fn given_up(error: &anyhow::Error, emit: &impl Fn(FollowEvent) -> bool) -> bool {
+    if !crate::changed_key::is_changed_key(error) {
+        return false;
+    }
+    let text = crate::sftp::shown_error(error);
+    let _ = emit(FollowEvent::Note(text.clone())) && emit(FollowEvent::Closed(Some(text)));
+    true
+}
+
 /// Sigue el fichero hasta que se pide parar o no se puede avisar más.
 /// `start_tail` son los bytes del final con los que se empieza.
 pub async fn follow<S: Source>(
@@ -554,6 +570,7 @@ pub async fn follow<S: Source>(
                 tokio::time::sleep(poll).await;
                 continue;
             }
+            Err(e) if given_up(&e, emit) => return,
             Err(e) => {
                 let text = trf!(
                     "Se ha perdido la conexión: {error}",
@@ -571,16 +588,20 @@ pub async fn follow<S: Source>(
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                if source.revive().await.is_ok() {
-                    failures = 0;
-                    told = None;
-                    let at = offset.unwrap_or(0);
-                    if !emit(FollowEvent::Note(trf!(
-                        "Conexión recuperada: se sigue desde el byte {at}.",
-                        at
-                    ))) {
-                        return;
+                match source.revive().await {
+                    Ok(()) => {
+                        failures = 0;
+                        told = None;
+                        let at = offset.unwrap_or(0);
+                        if !emit(FollowEvent::Note(trf!(
+                            "Conexión recuperada: se sigue desde el byte {at}.",
+                            at
+                        ))) {
+                            return;
+                        }
                     }
+                    Err(e) if given_up(&e, emit) => return,
+                    Err(_) => {}
                 }
                 continue;
             }

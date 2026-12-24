@@ -15,6 +15,7 @@ use tokio::net::TcpStream;
 
 use super::{Done, Kind, Plan, Recorder, Status, describe, duration_text, lock, probes, v};
 use crate::i18n::tr;
+use crate::known_hosts;
 use crate::model::{AuthMethod, Protocol, Session};
 use crate::proxy::ProxyConfig;
 use crate::ssh::{ClientHandler, Credentials, NetStream, Prompter};
@@ -67,7 +68,9 @@ struct KeySeen {
 enum Verdict {
     Known,
     Unknown,
-    Changed,
+    /// Las huellas de las que hay guardadas.
+    Changed(Vec<String>),
+    Revoked,
     Unreadable(String),
 }
 
@@ -95,12 +98,18 @@ impl Probe {
     pub fn note_host_key(
         &self,
         key: &russh::keys::PublicKey,
-        known: &Result<bool, russh::keys::Error>,
+        known: &std::io::Result<known_hosts::Status>,
     ) -> bool {
+        let fingerprint = |key: &russh::keys::PublicKey| {
+            key.fingerprint(russh::keys::HashAlg::Sha256).to_string()
+        };
         let verdict = match known {
-            Ok(true) => Verdict::Known,
-            Ok(false) => Verdict::Unknown,
-            Err(russh::keys::Error::KeyChanged { .. }) => Verdict::Changed,
+            Ok(known_hosts::Status::Known) => Verdict::Known,
+            Ok(known_hosts::Status::Unknown) => Verdict::Unknown,
+            Ok(known_hosts::Status::Changed(saved)) => {
+                Verdict::Changed(saved.iter().map(fingerprint).collect())
+            }
+            Ok(known_hosts::Status::Revoked) => Verdict::Revoked,
             Err(e) => Verdict::Unreadable(e.to_string()),
         };
         let accept = verdict == Verdict::Unknown && self.accept_unknown_once;
@@ -110,7 +119,7 @@ impl Probe {
         }
         seen.key = Some(KeySeen {
             algorithm: key.algorithm().to_string(),
-            fingerprint: key.fingerprint(russh::keys::HashAlg::Sha256).to_string(),
+            fingerprint: fingerprint(key),
             verdict,
         });
         accept
@@ -915,7 +924,7 @@ async fn ssh_link(
     let key_failed = error.is_some()
         && (certificate
             || noted.key.as_ref().is_some_and(|key| match key.verdict {
-                Verdict::Changed | Verdict::Unreadable(_) => true,
+                Verdict::Changed(_) | Verdict::Revoked | Verdict::Unreadable(_) => true,
                 Verdict::Unknown => !probe.accept_unknown_once,
                 Verdict::Known => false,
             }));
@@ -1055,19 +1064,37 @@ async fn ssh_link(
                     ),
                 );
             }
-            Verdict::Changed => {
+            Verdict::Changed(saved) => {
                 done.status = Status::Fail;
-                done = done.line(v(error.clone().unwrap_or_default())).hint(
+                for fingerprint in saved {
+                    done = done.line(trf!(
+                        "La guardada en known_hosts es otra: {fingerprint}",
+                        fingerprint
+                    ));
+                }
+                done = done.hint(
                     tr(
                         "La clave del servidor no es la que se guardó: o el servidor se ha \
                          reinstalado o ha cambiado de clave, o alguien se hace pasar por él.",
                     ),
                     tr(
-                        "Pregunta al administrador si la clave ha cambiado. Si es así, quita la \
-                         línea antigua de known_hosts (ssh-keygen -R equipo) y vuelve a \
-                         conectar; si no, no conectes.",
+                        "Pregunta al administrador si la clave ha cambiado. Si es así, conéctate \
+                         a ese equipo: se te enseñarán las dos huellas y podrás sustituir la \
+                         guardada. Si no, no conectes.",
                     ),
                 );
+            }
+            Verdict::Revoked => {
+                done.status = Status::Fail;
+                done = done
+                    .line(tr("Está marcada como revocada (@revoked) en known_hosts"))
+                    .hint(
+                        tr(
+                            "Alguien ha marcado esa clave como no válida: GodRemote no la acepta, \
+                             y el ssh del sistema tampoco.",
+                        ),
+                        tr("Pregunta al administrador del servidor qué clave tiene que enseñar."),
+                    );
             }
             Verdict::Unreadable(e) => {
                 done.status = Status::Fail;

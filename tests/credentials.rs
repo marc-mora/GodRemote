@@ -45,6 +45,7 @@ fn prompter(answer: Option<&'static str>) -> (Prompter, Asked) {
                 PromptRequest::HostKey { reply, .. } => {
                     let _ = reply.send(true);
                 }
+                PromptRequest::ChangedKey { .. } => {}
                 PromptRequest::Secret {
                     message,
                     allow_save,
@@ -221,6 +222,7 @@ fn hosts_and_folders_share_a_vault_credential() {
                     PromptRequest::HostKey { reply, .. } => {
                         let _ = reply.send(true);
                     }
+                    PromptRequest::ChangedKey { .. } => {}
                     PromptRequest::Secret {
                         message,
                         echo,

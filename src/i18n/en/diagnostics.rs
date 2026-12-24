@@ -370,10 +370,6 @@ pub(super) const T: super::Table = &[
         "The server's key is not the one that was saved: either the server was reinstalled or changed its key, or someone is impersonating it.",
     ),
     (
-        "Pregunta al administrador si la clave ha cambiado. Si es así, quita la línea antigua de known_hosts (ssh-keygen -R equipo) y vuelve a conectar; si no, no conectes.",
-        "Ask the administrator whether the key has changed. If it has, remove the old line from known_hosts (ssh-keygen -R host) and connect again; if not, do not connect.",
-    ),
-    (
         "No se ha podido leer el fichero known_hosts.",
         "The known_hosts file could not be read.",
     ),
@@ -750,10 +746,6 @@ pub(super) const T: super::Table = &[
     (
         "El certificado del servidor no es el que se guardó: o se ha renovado, o alguien se hace pasar por el servidor.",
         "The server's certificate is not the one that was saved: either it was renewed, or someone is impersonating the server.",
-    ),
-    (
-        "Pregunta al administrador si el certificado ha cambiado antes de volver a conectar.",
-        "Ask the administrator whether the certificate has changed before connecting again.",
     ),
     ("Puerto serie: {device}", "Serial port: {device}"),
     ("El puerto existe", "The port exists"),

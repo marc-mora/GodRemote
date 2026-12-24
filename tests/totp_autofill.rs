@@ -236,6 +236,7 @@ fn prompter(human: Arc<Human>) -> Prompter {
                 PromptRequest::HostKey { reply, .. } => {
                     let _ = reply.send(true);
                 }
+                PromptRequest::ChangedKey { .. } => {}
                 PromptRequest::Secret { reply, message, .. } => {
                     human.asked.lock().unwrap().push(message.clone());
                     let value = if message.contains("Verification code") {

@@ -698,12 +698,7 @@ impl App {
             endpoint: Some(Box::new(self.endpoint_for(&session)?)),
             ..Default::default()
         };
-        let client = remote_edit::spawn(
-            self.rt.handle(),
-            path.clone(),
-            source,
-            self.prompter.clone(),
-        );
+        let client = remote_edit::spawn(self.rt.handle(), path.clone(), source, self.asker());
         let title = format!("{} · {path}", session.display_name());
         Ok(Side::new(file, title, Some(client)))
     }

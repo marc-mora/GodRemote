@@ -7,6 +7,7 @@ pub mod backdrop_view;
 pub mod bitwarden_view;
 pub mod browser_view;
 pub mod cast_view;
+mod changed_key_view;
 pub(crate) mod chrome;
 mod containers_view;
 pub mod copy_tasks_view;
@@ -283,6 +284,9 @@ enum ActivePrompt {
         fingerprint: String,
         reply: Option<oneshot::Sender<bool>>,
     },
+    /// Un servidor que no enseña la clave guardada (véase
+    /// `changed_key_view`).
+    ChangedKey(changed_key_view::Question),
     Secret {
         title: String,
         message: String,
@@ -300,6 +304,7 @@ impl ActivePrompt {
     fn abandoned(&self) -> bool {
         match self {
             ActivePrompt::HostKey { reply, .. } => reply.as_ref().is_none_or(|r| r.is_closed()),
+            ActivePrompt::ChangedKey(question) => question.abandoned(),
             ActivePrompt::Secret { reply, .. } => reply.as_ref().is_none_or(|r| r.is_closed()),
         }
     }
@@ -358,7 +363,11 @@ pub struct App {
     tabs: Vec<Tab>,
     active: usize,
     next_tab_id: u64,
+    /// El canal de las preguntas. Lo que abre el usuario no lo usa tal cual,
+    /// sino por `asker` (véase `changed_key_view`).
     prompter: Prompter,
+    /// Se está abriendo algo que no ha pedido nadie (véase `by_itself`).
+    on_its_own: bool,
     prompt_rx: Receiver<PromptRequest>,
     prompts: VecDeque<ActivePrompt>,
     notice_tx: Sender<(String, bool)>,
@@ -692,6 +701,7 @@ impl App {
             rt,
             term_tools: term_tools::TermTools::new(&settings, &tree),
             prompter: Prompter::new(prompt_tx, waker.clone()),
+            on_its_own: false,
             waker,
             tree,
             vault: None,
@@ -930,7 +940,7 @@ impl App {
                 self.rt.handle(),
                 session,
                 self.route_for(session)?,
-                self.prompter.clone(),
+                self.asker(),
                 INITIAL_COLS,
                 INITIAL_ROWS,
             ),
@@ -939,7 +949,7 @@ impl App {
             _ => crate::ssh::spawn_shell(
                 self.rt.handle(),
                 self.endpoint_for(session)?,
-                self.prompter.clone(),
+                self.asker(),
                 INITIAL_COLS,
                 INITIAL_ROWS,
             ),
@@ -1060,12 +1070,8 @@ impl App {
             .filter(|session| session.protocol.is_ssh())
             .ok_or(tr("El equipo SSH del túnel ya no existe"))?;
         let endpoint = self.endpoint_for(&session)?;
-        let running = crate::tunnel_manager::spawn(
-            self.rt.handle(),
-            endpoint,
-            saved.tunnel,
-            self.prompter.clone(),
-        );
+        let running =
+            crate::tunnel_manager::spawn(self.rt.handle(), endpoint, saved.tunnel, self.asker());
         self.tunnel_runs.insert(
             id,
             TunnelRun {
@@ -1090,7 +1096,7 @@ impl App {
                 .map(|t| t.id)
                 .collect();
             for id in ids {
-                if let Err(e) = self.start_tunnel(id) {
+                if let Err(e) = self.by_itself(|app| app.start_tunnel(id)) {
                     let name = self
                         .tunnel_store
                         .get(id)
@@ -1132,7 +1138,7 @@ impl App {
             }
         }
         for (id, attempt) in due {
-            match self.start_tunnel(id) {
+            match self.by_itself(|app| app.start_tunnel(id)) {
                 Ok(()) => {
                     if let Some(run) = self.tunnel_runs.get_mut(&id) {
                         run.retry = Some(Reconnect {
@@ -1329,7 +1335,7 @@ impl App {
     fn reconnect_tab(&mut self, index: usize, attempt: u32) {
         let max = self.settings.reconnect_attempts;
         let message = trf!("[Reconectando… intento {attempt} de {max}]", attempt, max);
-        match self.restart_terminal(index, &message) {
+        match self.by_itself(|app| app.restart_terminal(index, &message)) {
             Ok(()) => {
                 self.tabs[index].reconnect = Some(Reconnect {
                     attempt,
@@ -1423,9 +1429,11 @@ impl App {
             }
             // (Reabrirlas no es conectarse ahora: no cambia los recientes.)
             self.org.restoring = true;
-            for tab in &saved.tabs {
-                self.reopen_tab(tab);
-            }
+            self.by_itself(|app| {
+                for tab in &saved.tabs {
+                    app.reopen_tab(tab);
+                }
+            });
             self.org.restoring = false;
             if !self.tabs.is_empty() {
                 self.active = saved.active.min(self.tabs.len() - 1);
@@ -1591,7 +1599,7 @@ impl App {
                 Err(e) => return self.notify(e, true),
             },
         };
-        let client = crate::sftp::spawn(self.rt.handle(), source, self.prompter.clone());
+        let client = crate::sftp::spawn(self.rt.handle(), source, self.asker());
         self.push_tab(
             format!("{} (SFTP)", session.display_name()),
             Some(session),
@@ -1628,7 +1636,7 @@ impl App {
                 session.clone(),
                 password,
                 via,
-                self.prompter.clone(),
+                self.asker(),
             ),
             #[cfg(feature = "rdp-integrado")]
             _ => crate::rdp_client::spawn_via(
@@ -1637,7 +1645,7 @@ impl App {
                 password,
                 self.desktop_size(session),
                 via,
-                self.prompter.clone(),
+                self.asker(),
             ),
             #[cfg(not(feature = "rdp-integrado"))]
             _ => {
@@ -4773,6 +4781,13 @@ impl App {
         while self.prompts.front().is_some_and(ActivePrompt::abandoned) {
             self.prompts.pop_front();
         }
+        if let Some(ActivePrompt::ChangedKey(question)) = self.prompts.front_mut() {
+            if question.show(ctx) {
+                self.prompts.pop_front();
+                self.focus_active_terminal();
+            }
+            return;
+        }
         let vault_open = self.vault.is_some();
         let Some(prompt) = self.prompts.front_mut() else {
             return;
@@ -4814,7 +4829,7 @@ impl App {
                     ui.weak(if is_certificate {
                         tr(
                             "Comprueba la huella con el administrador del servidor. Si confías, \
-                             se recordará y la conexión se rechazará si cambia.",
+                             se recordará y se avisará si cambia.",
                         )
                     } else {
                         tr(
@@ -4838,6 +4853,8 @@ impl App {
                         }
                     });
                 }
+                // (Tiene su propia ventana: véase arriba.)
+                ActivePrompt::ChangedKey(_) => {}
                 ActivePrompt::Secret {
                     title,
                     message,
@@ -5434,6 +5451,9 @@ impl eframe::App for App {
                     fingerprint,
                     reply: Some(reply),
                 },
+                PromptRequest::ChangedKey { change, reply } => {
+                    ActivePrompt::ChangedKey(changed_key_view::Question::new(change, reply))
+                }
                 PromptRequest::Secret {
                     title,
                     message,

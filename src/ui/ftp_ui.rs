@@ -122,7 +122,7 @@ impl App {
                 session.clone(),
                 password,
                 via,
-                self.prompter.clone(),
+                self.asker(),
             ))
         }
     }

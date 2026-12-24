@@ -40,6 +40,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use self::conn::{Control, Login, Params};
+use crate::changed_key;
 use crate::i18n::tr;
 use crate::model::{FtpSecurity, Session};
 use crate::sftp::{Emit, SftpClient, SftpCmd, SftpEvent};
@@ -166,6 +167,7 @@ async fn run(
     }
 
     let login = FirstLogin {
+        session: &session,
         params: &params,
         route: &route,
         prompter: &prompter,
@@ -198,6 +200,7 @@ async fn run(
 
 /// La primera conexión: es la que pregunta (certificado, contraseña).
 struct FirstLogin<'a> {
+    session: &'a Session,
     params: &'a Params,
     route: &'a Arc<Route>,
     prompter: &'a Prompter,
@@ -206,8 +209,17 @@ struct FirstLogin<'a> {
 }
 
 impl FirstLogin<'_> {
+    /// Abre una conexión. Si el servidor no enseña el certificado guardado,
+    /// se pregunta con ella ya cerrada y, si se sustituye, se abre otra.
     async fn open(&self) -> Result<(Control, bool)> {
-        Control::open(self.params, self.route.clone(), self.prompter, self.status).await
+        loop {
+            match Control::open(self.params, self.route.clone(), self.prompter, self.status).await {
+                Ok(opened) => return Ok(opened),
+                Err(e) => {
+                    changed_key::settle(e, self.session, false, self.prompter, self.status).await?;
+                }
+            }
+        }
     }
 
     /// Conecta y entra. Devuelve la conexión, la contraseña que ha valido y

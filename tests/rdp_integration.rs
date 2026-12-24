@@ -15,11 +15,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Answers, answers, prompter};
+use common::{Answers, answers, answers_to_change, prompter};
 use godremote::desktop::{
     DesktopBackend, DesktopCursor, DesktopEvent, DesktopInput, KeyCode, MouseButton,
 };
 use godremote::model::{Protocol, Session};
+use godremote::ssh::Prompter;
 use godremote::{paths, rdp_client, trust};
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
@@ -309,12 +310,21 @@ struct Rig {
 
 impl Rig {
     fn connect(&self, password: Option<&str>, a: &Arc<Answers>) -> DesktopBackend {
+        self.connect_with(password, prompter(a.clone()))
+    }
+
+    /// Como lo abre quien está delante esperando.
+    fn connect_attended(&self, password: Option<&str>, a: &Arc<Answers>) -> DesktopBackend {
+        self.connect_with(password, prompter(a.clone()).attended())
+    }
+
+    fn connect_with(&self, password: Option<&str>, prompter: Prompter) -> DesktopBackend {
         rdp_client::spawn(
             self.rt.handle(),
             self.session.clone(),
             password.map(str::to_string),
             (800, 600),
-            prompter(a.clone()),
+            prompter,
         )
     }
 
@@ -806,22 +816,42 @@ fn rdp_embedded_client_end_to_end() {
     assert_eq!(a.secrets_asked(), 2);
     assert!(seen.saved.is_empty());
 
-    // 11. El certificado recordado es otro: se rechaza sin preguntar nada
-    //     (ni confianza ni contraseña) y sin tocar lo recordado.
+    // 11. El certificado recordado es otro. Si nadie espera la conexión, se
+    //     para sin preguntar nada (ni confianza ni contraseña).
     let genuine = std::fs::read_to_string(&known).unwrap();
     let forged = format!("SHA256:{}", "0".repeat(64));
     trust::remember(&known, "127.0.0.1", port, &forged).unwrap();
     let a = answers(true, &[PASSWORD]);
     let seen = wait_outcome(&rig.connect(None, &a));
     let error = seen.closed.flatten().expect("debe fallar");
-    assert!(
-        error.contains("HA CAMBIADO") && error.contains("tls_known_hosts.json"),
-        "{error}"
-    );
-    assert!(error.contains(&forged), "{error}");
+    assert!(error.contains("no es el que tenías guardado"), "{error}");
+    assert_eq!((a.hosts(), a.secrets_asked(), a.changed().len()), (0, 0, 0));
+
+    //     A quien la espera se le enseñan las dos huellas. Si cancela, no se
+    //     toca lo recordado.
+    let a = answers_to_change(true, false, &[PASSWORD]);
+    let seen = wait_outcome(&rig.connect_attended(None, &a));
+    let error = seen.closed.flatten().expect("debe fallar");
+    assert!(error.contains("no lo has sustituido"), "{error}");
     assert_eq!((a.hosts(), a.secrets_asked()), (0, 0));
+    let changed = a.changed();
+    let [change] = &changed[..] else {
+        panic!("{changed:?}");
+    };
+    assert!(change.certificate && !change.hop);
+    assert_eq!(change.name, rig.session.display_name());
+    assert_eq!(change.saved[0].fingerprint, forged);
+    assert!(genuine.contains(&change.received.fingerprint), "{genuine}");
     assert!(std::fs::read_to_string(&known).unwrap().contains(&forged));
-    std::fs::write(&known, genuine).unwrap();
+
+    //     Si lo sustituye, conecta (y la contraseña se pide después).
+    let a = answers_to_change(false, true, &[PASSWORD]);
+    let backend = rig.connect_attended(None, &a);
+    let seen = wait_outcome(&backend);
+    assert!(seen.connected, "cierre inesperado: {:?}", seen.closed);
+    assert_eq!((a.hosts(), a.secrets_asked(), a.changed().len()), (0, 1, 1));
+    assert_eq!(std::fs::read_to_string(&known).unwrap(), genuine);
+    close(&backend);
 
     //     Sin usuario no hay con qué autenticarse ante un servidor con NLA:
     //     se dice sin preguntar nada.

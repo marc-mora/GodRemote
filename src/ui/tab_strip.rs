@@ -278,7 +278,7 @@ impl App {
                 Ok(endpoint) => crate::sftp::spawn(
                     self.rt.handle(),
                     crate::sftp::SftpSource::Connect(Box::new(endpoint)),
-                    self.prompter.clone(),
+                    self.asker(),
                 ),
                 Err(e) => return self.notify(e, true),
             }
