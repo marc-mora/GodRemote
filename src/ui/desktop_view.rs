@@ -884,8 +884,11 @@ impl DesktopView {
                     }
                 }
                 DesktopEvent::Connected => self.state = DesktopState::Connected,
+                // Que el de allí esté vacío no es haber copiado nada: el de
+                // aquí se queda como está. (Los servidores VNC lo mandan así
+                // al conectar si no tienen nada copiado.)
                 DesktopEvent::ClipboardText(text) => {
-                    if self.clipboard {
+                    if self.clipboard && !text.is_empty() {
                         self.remote_clipboard = Some(text);
                     }
                 }
@@ -1190,7 +1193,7 @@ impl Drop for DesktopView {
 mod tests {
     use super::*;
 
-    use crate::desktop::{CursorFrame, CursorImage};
+    use crate::desktop::{CursorFrame, CursorImage, Framebuffer};
     use std::sync::Arc;
 
     fn image_cursor(frames: &[u32]) -> DesktopCursor {
@@ -1616,5 +1619,44 @@ mod tests {
             relay(&mut keys, &[Event::Paste("sincronizado".into())]),
             vec![DesktopInput::ClipboardText("sincronizado".into())]
         );
+    }
+
+    /// Lo que se copia en el servidor llega al portapapeles de aquí. Que no
+    /// tenga nada copiado, no: borraría lo que hubiera.
+    #[test]
+    fn an_empty_clipboard_from_the_other_side_erases_nothing() {
+        let (input, _orders) = tokio::sync::mpsc::unbounded_channel();
+        let (session, events) = std::sync::mpsc::channel();
+        let backend = DesktopBackend {
+            input,
+            events,
+            frame: Framebuffer::shared(800, 500),
+        };
+        let mut view = DesktopView::new(backend, true);
+        let ctx = egui::Context::default();
+        let copied = |view: &mut DesktopView| -> Vec<String> {
+            let mut output = ctx.run_ui(Default::default(), |ui| view.ui(ui));
+            output.textures_delta.clear();
+            let commands = output.platform_output.commands.iter();
+            commands
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let send = |text: &str| {
+            let event = DesktopEvent::ClipboardText(text.into());
+            session.send(event).unwrap();
+        };
+        session.send(DesktopEvent::Connected).unwrap();
+        send("");
+        assert!(copied(&mut view).is_empty());
+        send("lo de allí");
+        assert_eq!(copied(&mut view), ["lo de allí"]);
+        // Ni si es lo último que dice.
+        send("otra cosa");
+        send("");
+        assert_eq!(copied(&mut view), ["otra cosa"]);
     }
 }
