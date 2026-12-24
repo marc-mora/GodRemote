@@ -178,7 +178,9 @@ impl State {
     }
 
     fn is_requested(&self, version: &str) -> bool {
-        self.requested.as_deref() == Some(version)
+        // (Si está saltada es que se ha dicho después, quizá en otra ventana:
+        // pedirla la quita de ahí, véase `Updater::download`.)
+        self.requested.as_deref() == Some(version) && self.record.skipped != version
     }
 
     /// El último paso lo tiene que dar el usuario: porque esta copia es así,
@@ -200,19 +202,21 @@ impl State {
     fn ready(&self, version: &str) -> Option<&Ready> {
         let ready = self.record.ready.as_ref()?;
         // (Con el ajuste apagado, lo que se bajó solo ya no cuenta.)
-        (ready.version == version && (self.auto || ready.requested)).then_some(ready)
+        (ready.version == version
+            && self.record.skipped != version
+            && (self.auto || ready.requested))
+            .then_some(ready)
     }
 
     /// ¿Hay que bajar esa versión, si no está ya?
     fn wants(&self, version: &str) -> bool {
-        if self.newer.as_deref() != Some(version) {
+        if self.newer.as_deref() != Some(version) || self.record.skipped == version {
             return false;
         }
         if self.is_requested(version) {
             return true;
         }
         self.auto
-            && self.record.skipped != version
             && self.stopped.as_deref() != Some(version)
             // (Lo que va a instalar el usuario no se «intenta».)
             && (!self.record.exhausted(version) || self.by_hand().is_some())
@@ -251,7 +255,7 @@ impl State {
         // (Mientras no se sabe qué puede hacer esta copia, que es un
         // instante, no se dice nada: lo que se dijera cambiaría enseguida.)
         let support = self.support.as_ref()?;
-        if self.record.skipped == *version && !self.is_requested(version) {
+        if self.record.skipped == *version {
             return None;
         }
         let phase = if self.installing {
@@ -508,7 +512,7 @@ impl Updater {
     pub fn skipped(&self) -> Option<String> {
         let state = self.shared.lock();
         let version = state.newer.as_ref()?;
-        (state.record.skipped == *version && !state.is_requested(version)).then(|| version.clone())
+        (state.record.skipped == *version).then(|| version.clone())
     }
 
     /// El paquete ya comprobado, para lo que tiene que hacer el usuario.
@@ -521,6 +525,17 @@ impl Updater {
 
     /// «Descargar y actualizar»: la quiere, diga lo que diga el ajuste.
     pub fn download(&self) {
+        // Vale lo último que se diga: si se había saltado, aunque fuera en
+        // otra ventana, ya no.
+        let (version, here) = {
+            let state = self.shared.lock();
+            (state.newer.clone(), state.record.skipped.clone())
+        };
+        let store = self.shared.store.as_ref();
+        let skipped = [Some(here), store.map(|store| store.record().skipped)];
+        if version.is_some() && skipped.contains(&version) {
+            self.offer_again();
+        }
         let mut state = self.shared.lock();
         state.requested = state.newer.clone();
         state.stopped = None;
@@ -699,18 +714,27 @@ impl Task {
     }
 
     /// Baja una versión y apunta cómo ha ido. Se deja a medias si mientras
-    /// tanto deja de hacer falta («Parar», el ajuste…).
+    /// tanto deja de hacer falta («Parar», el ajuste, que se salte en otra
+    /// ventana…).
     async fn fetch(&self, version: &str) {
         let result = {
             let mut work = std::pin::pin!(self.download(version));
+            let mut glance = tokio::time::interval(Duration::from_secs(CLOSE_GLANCE));
+            glance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     result = &mut work => break Some(result),
-                    _ = self.shared.wake.notified() => {
-                        if !self.shared.lock().wants(version) {
-                            break None;
-                        }
-                    }
+                    _ = self.shared.wake.notified() => {}
+                    _ = glance.tick() => {}
+                }
+                let store = self.store.clone();
+                let read = blocking(move || store.record()).await;
+                let mut state = self.shared.lock();
+                if let Some(record) = read {
+                    state.record = record;
+                }
+                if !state.wants(version) {
+                    break None;
                 }
             }
         };
@@ -747,6 +771,9 @@ impl Task {
                 }
             }
         }
+        // (La ventana donde se ha saltado no ha podido borrar lo que se
+        // estaba bajando aquí.)
+        state.unwanted |= state.record.skipped == version;
         drop(state);
         (self.waker)();
     }
@@ -833,7 +860,10 @@ impl Task {
         let store = self.store.clone();
         blocking(move || {
             store.update(|record| {
-                record.ready = Some(ready);
+                // (Mientras se bajaba se ha podido saltar en otra ventana.)
+                if record.skipped != ready.version {
+                    record.ready = Some(ready);
+                }
                 record.publishing = None;
                 record.clone()
             })

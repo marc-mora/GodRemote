@@ -211,6 +211,18 @@ mod with_scripts {
     }
 
     #[test]
+    fn what_was_skipped_is_never_installed() {
+        let bench = Bench::new(&program("0.17.0", 0));
+        let skip = |record: &mut super::super::super::store::Record| {
+            record.skipped = "0.17.0".into();
+        };
+        bench.store.update(skip).unwrap();
+        assert_eq!(bench.close(true, false), End::Nothing);
+        assert_eq!(bench.version(), "0.16.0");
+        assert_eq!(bench.store.record().attempt, None);
+    }
+
+    #[test]
     fn updating_and_opening_again() {
         let bench = Bench::new(&program("0.17.0", 0));
         assert_eq!(bench.close(true, true), End::Installed);

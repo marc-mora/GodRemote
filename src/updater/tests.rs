@@ -472,6 +472,55 @@ fn a_skipped_version_is_not_talked_about() {
     reaches(&third, Phase::Ready);
 }
 
+/// Lo que se dice en una ventana vale también para la que la está bajando.
+#[test]
+fn a_version_skipped_in_another_window_is_not_installed() {
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let one = bench.told(true);
+    until("empieza", || bench.asked() == 3);
+    let other = bench.told(true);
+    reaches(&other, Phase::Elsewhere);
+    other.skip();
+    assert_eq!(other.status(), None);
+    // Aquí se deja de bajar, sin esperar a que acabe.
+    one.look();
+    until("deja de bajarla", || one.status().is_none());
+    until("no deja nada", || !bench.store().folder(NEW).exists());
+    one.leave(None);
+    assert_eq!(bench.store().record().exit, None);
+
+    // Ni aunque acabe de llegar antes de que se vuelva a mirar, y también si
+    // aquí se había pedido.
+    let bench = Bench::published();
+    let Reply::Bytes(package) = sized(PACKAGE) else {
+        unreachable!()
+    };
+    let late = Reply::Late(Duration::from_millis(500), package);
+    bench.world.set(&url(FILE), late);
+    let one = bench.told(false);
+    reaches(&one, Phase::Offered);
+    one.download();
+    until("empieza", || bench.asked() == 3);
+    let store = bench.store();
+    let skip = |record: &mut Record| {
+        record.skipped = NEW.into();
+        record.ready = None;
+    };
+    store.update(skip).unwrap();
+    until("acaba", || one.status().is_none());
+    until("no deja nada", || !store.folder(NEW).exists());
+    assert_eq!(store.record().ready, None);
+
+    // Vale lo último que se diga: si se vuelve a pedir, se baja.
+    bench.publish();
+    one.download();
+    assert!(reaches(&one, Phase::Ready).requested);
+    assert_eq!(store.record().skipped, "");
+    one.leave(None);
+    assert!(store.record().exit.unwrap().install);
+}
+
 #[test]
 fn two_windows_do_not_download_it_twice() {
     let bench = Bench::published();

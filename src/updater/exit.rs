@@ -157,10 +157,11 @@ impl Place<'_> {
         // que se cierren a la vez) y el intento se cuenta también antes: si
         // algo lo corta, la próxima vez se sabe que lo hubo.
         let taken = self.store.update(|record| {
-            let ready = record
-                .ready
-                .take()
-                .filter(|ready| is_newer(&ready.version, self.running))?;
+            // (Lo que se ha saltado no se instala, tampoco si otra ventana
+            // acabó de bajarlo después.)
+            let ready = record.ready.take().filter(|ready| {
+                is_newer(&ready.version, self.running) && ready.version != record.skipped
+            })?;
             let requested = reopen || ready.requested;
             let before = record
                 .attempt

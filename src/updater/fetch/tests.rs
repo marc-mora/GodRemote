@@ -10,6 +10,8 @@ pub enum Reply {
     Bytes(Vec<u8>),
     /// Estos bytes, y se queda callado sin cerrar.
     Stall(Vec<u8>),
+    /// Estos bytes, y cierra; pero se lo piensa un rato.
+    Late(Duration, Vec<u8>),
 }
 
 /// Unos cuantos servidores de mentira: por equipo y ruta, qué contestan.
@@ -90,6 +92,10 @@ impl World {
                             Reply::Stall(bytes) => {
                                 let _ = theirs.write_all(&bytes).await;
                                 std::future::pending::<()>().await;
+                            }
+                            Reply::Late(wait, bytes) => {
+                                tokio::time::sleep(wait).await;
+                                let _ = theirs.write_all(&bytes).await;
                             }
                         }
                     });
