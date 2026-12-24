@@ -457,9 +457,11 @@ fn rdp_embedded_client_end_to_end() {
 
     // 4. Ratón: el puntero se mueve en el servidor X. Se pasa primero por la
     //    zona sin ventanas, que tiene otro puntero, porque el servidor solo
-    //    avisa cuando cambia.
+    //    avisa cuando cambia. Y dos veces, porque del primer cambio no avisa
+    //    nunca, y del segundo no siempre. Cada vez a un sitio distinto: si
+    //    le consta que ya está ahí (y se entera con retraso), no lo mueve.
     let mut cursors: Vec<DesktopCursor> = Vec::new();
-    for (x, y) in [(1000, 750), (321, 123)] {
+    for (x, y) in [(1000, 750), (300, 100), (1010, 740), (321, 123)] {
         backend
             .input
             .send(DesktopInput::PointerMove { x, y })
