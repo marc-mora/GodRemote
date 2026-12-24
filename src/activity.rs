@@ -456,6 +456,12 @@ impl Registry {
         self.dismissed.insert(source);
     }
 
+    /// Su fuente la retira, esté como esté: ni ha terminado ni ha fallado
+    /// nada que haya que enseñar.
+    pub fn withdraw(&mut self, source: Source) {
+        self.entries.remove(&source);
+    }
+
     /// Quita todo lo terminado (lo que acabó bien y lo que falló).
     pub fn clear_finished(&mut self) {
         let finished: Vec<Source> = self

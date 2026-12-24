@@ -281,6 +281,36 @@ fn a_cancelled_exit_forgets_about_reopening() {
     assert_eq!(still_leaving(asking, false, after(64_000)), None);
 }
 
+/// En el panel de actividad, «Ha terminado» es que ha llegado entera.
+#[test]
+fn a_download_that_is_stopped_says_so_in_the_activity_panel() {
+    let downloading = status(Phase::Downloading {
+        done: 12 << 20,
+        total: 27 << 20,
+    });
+    let row = activity_row(Some(&downloading), None).unwrap();
+    assert!(row.how.is_running() && row.can_stop);
+    // Parada, o saltada mientras se bajaba.
+    for now in [Some(status(Phase::Offered)), None] {
+        let stopped = activity_row(now.as_ref(), Some(row.clone())).unwrap();
+        assert_eq!(stopped.how, crate::activity::How::Done);
+        assert_eq!(stopped.detail, "Parado");
+        assert_eq!((stopped.progress, stopped.can_stop), (row.progress, false));
+        // Y así se queda, hasta que se vuelva a bajar.
+        let later = activity_row(now.as_ref(), Some(stopped.clone()));
+        assert_eq!(later.as_ref(), Some(&stopped));
+        let again = activity_row(Some(&downloading), later).unwrap();
+        assert!(again.how.is_running() && again.detail.is_empty());
+    }
+    // Ha llegado, ha fallado o aún se está publicando: de eso no queda fila.
+    let mut failure = status(Phase::Offered);
+    failure.problem = failed(Trouble::Cut, false, Some(NOW + 900));
+    for other in [status(Phase::Ready), failure, status(Phase::Publishing)] {
+        assert_eq!(activity_row(Some(&other), Some(row.clone())), None);
+    }
+    assert!(arrived(&status(Phase::Ready)) && !arrived(&status(Phase::Offered)));
+}
+
 #[test]
 fn a_window_that_takes_long_to_close_comes_back_too() {
     let start = Instant::now();

@@ -45,8 +45,8 @@ pub(super) struct UpdateUi {
     leaving: Leaving,
     /// Se pidió, pero hay otra ventana de GodRemote abierta.
     blocked: bool,
-    /// Se estaba bajando la última vez que se miró.
-    downloading: bool,
+    /// Su fila en el panel de actividad ([`activity_row`]).
+    row: Option<Item>,
 }
 
 impl UpdateUi {
@@ -72,7 +72,7 @@ impl UpdateUi {
             came_back: tabs.is_some(),
             leaving: Leaving::default(),
             blocked: false,
-            downloading: false,
+            row: None,
         };
         (update, tabs)
     }
@@ -342,14 +342,14 @@ impl App {
         self.update.updater.sync(newer.as_deref(), auto);
 
         let status = self.update.updater.status();
-        let phase = status.as_ref().map(|status| status.phase);
-        let downloading = matches!(phase, Some(Phase::Downloading { .. }));
-        if self.update.downloading && !downloading && phase != Some(Phase::Ready) {
-            // Se ha parado o ha fallado: el panel de actividad daría por
-            // terminada una descarga que no lo está.
-            self.activity.forget(Source::Update);
+        let before = self.update.row.take();
+        let was_there = before.is_some();
+        self.update.row = activity_row(status.as_ref(), before);
+        if was_there && self.update.row.is_none() && !status.as_ref().is_some_and(arrived) {
+            // El panel de actividad daría por terminada una descarga que no
+            // lo está.
+            self.activity.withdraw(Source::Update);
         }
-        self.update.downloading = downloading;
 
         if self.update.tell && status.as_ref().is_some_and(to_tell) && self.startup_settled() {
             self.update.tell = false;
@@ -532,19 +532,9 @@ impl App {
         }
     }
 
-    /// Su fila en el panel de actividad, mientras se descarga.
+    /// Su fila en el panel de actividad, si la hay.
     pub(super) fn update_items(&self, items: &mut Vec<Item>) {
-        let Some(status) = self.update.updater.status() else {
-            return;
-        };
-        if let Phase::Downloading { done, total } = status.phase {
-            let what = trf!("GodRemote {version}", version = status.version);
-            let mut item = Item::new(Source::Update, what).stoppable();
-            if total > 0 {
-                item = item.bytes(done, total);
-            }
-            items.push(item);
-        }
+        items.extend(self.update.row.clone());
     }
 
     pub(super) fn stop_update(&mut self) {
@@ -558,6 +548,40 @@ impl App {
 /// aquella ya no viene a cuento.
 fn to_tell(status: &Status) -> bool {
     status.phase == Phase::Installing || status.problem.as_ref().is_some_and(|p| p.installing)
+}
+
+/// Ya se ha bajado entera.
+fn arrived(status: &Status) -> bool {
+    matches!(
+        status.phase,
+        Phase::Ready | Phase::Installing | Phase::Installed
+    )
+}
+
+/// Su fila en el panel de actividad: mientras se descarga y, si se para, cómo
+/// se quedó. `before` es la de la vuelta anterior.
+fn activity_row(status: Option<&Status>, before: Option<Item>) -> Option<Item> {
+    if let Some(status) = status
+        && let Phase::Downloading { done, total } = status.phase
+    {
+        let what = trf!("GodRemote {version}", version = status.version);
+        let item = Item::new(Source::Update, what).stoppable();
+        return Some(if total > 0 {
+            item.bytes(done, total)
+        } else {
+            item
+        });
+    }
+    let before = before?;
+    if !before.how.is_running() {
+        return Some(before);
+    }
+    // (Lo que falla se cuenta en la barra de estado, y se vuelve a intentar.)
+    let stopped = status.is_none_or(|status| {
+        let failed = status.problem.as_ref().is_some_and(|p| !p.installing);
+        status.phase == Phase::Offered && !failed
+    });
+    stopped.then(|| before.detail(tr("Parado")).done())
 }
 
 /// «Actualizar y volver a abrir», desde que se pulsa hasta que la ventana
