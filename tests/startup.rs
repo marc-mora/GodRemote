@@ -373,7 +373,8 @@ fn a_new_installation_has_no_news() {
 }
 
 /// Las que usan una clave con la passphrase en el baúl fallaban al arrancar,
-/// y su fallo contaba como su pasada.
+/// y su fallo contaba como su pasada. Y una contraseña guardada que ya no vale
+/// la mandaban a la vez todos los ficheros vigilados de su equipo.
 #[test]
 fn copies_and_watched_files_wait_for_the_vault() {
     let Some(f) = Fixture::new() else { return };
@@ -393,7 +394,11 @@ fn copies_and_watched_files_wait_for_the_vault() {
     .unwrap();
     let authorized = dir.path().join("authorized_keys");
     std::fs::write(&authorized, format!("{}\n", key.public_openssh)).unwrap();
-    let (_sshd, port, _log) = start_sshd(dir.path(), &authorized, "Subsystem sftp internal-sftp");
+    let (_sshd, port, log) = start_sshd(
+        dir.path(),
+        &authorized,
+        "Subsystem sftp internal-sftp\nMatch all\nPasswordAuthentication yes",
+    );
     let host_key = std::fs::read_to_string(dir.path().join("host_key.pub")).unwrap();
     let host_key: Vec<&str> = host_key.split_whitespace().take(2).collect();
     std::fs::write(
@@ -409,15 +414,18 @@ fn copies_and_watched_files_wait_for_the_vault() {
     std::fs::create_dir_all(&copied).unwrap();
     std::fs::write(origin.join("informe.txt"), "hola").unwrap();
 
-    let id = Uuid::new_v4();
+    let (id, stale) = (Uuid::new_v4(), Uuid::new_v4());
     let host = json!({
         "type": "session", "id": id, "name": "servidor", "protocol": "Ssh",
         "host": "127.0.0.1", "port": port, "username": String::from_utf8_lossy(&user).trim(),
         "auth": "Key", "key_path": key.path.display().to_string(),
     });
+    let mut other = host.clone();
+    other["id"] = json!(stale);
+    other["auth"] = json!("Password");
     std::fs::write(
         f.file("sessions.json"),
-        json!({"nodes": [&host]}).to_string(),
+        json!({"nodes": [&host, &other]}).to_string(),
     )
     .unwrap();
     let task = CopyTask {
@@ -430,32 +438,46 @@ fn copies_and_watched_files_wait_for_the_vault() {
     let mut vault = f.used(json!({"copias_programadas": [task]}));
     let session: godremote::model::Session = serde_json::from_value(host).unwrap();
     vault.set(&session.passphrase_key(), passphrase).unwrap();
+    let session: godremote::model::Session = serde_json::from_value(other).unwrap();
+    vault
+        .set(&session.password_key(), "la de hace un año")
+        .unwrap();
     drop(vault);
-    Watchlist {
-        files: vec![Watched::new(
-            Some(id),
-            origin.join("informe.txt").display().to_string(),
-        )],
+    let mut files = vec![];
+    for host in [id, stale] {
+        for name in ["uno.txt", "dos.txt", "tres.txt"] {
+            std::fs::write(origin.join(name), "hola").unwrap();
+            let path = origin.join(name).display().to_string();
+            files.push(Watched::new(Some(host), path));
+        }
     }
-    .save(&f.file("vigilados.json"))
-    .unwrap();
+    Watchlist { files }.save(&f.file("vigilados.json")).unwrap();
     godremote::whats_new::mark_seen(f.home.path()).unwrap();
 
     let task = || read_json(&f.file("settings.json"))["copias_programadas"][0].clone();
-    let watched = || Watchlist::load(&f.file("vigilados.json")).files.remove(0);
+    let watched = || Watchlist::load(&f.file("vigilados.json")).files;
+    let looked = || watched().iter().filter(|file| file.last.is_some()).count();
 
     let _window = f.start(&[]);
     pause(4000);
     assert_eq!(task()["ultima"], Value::Null, "{}", task());
-    assert_eq!(watched().last, None, "{:?}", watched());
+    assert_eq!(looked(), 0, "{:?}", watched());
 
     f.unlock("las dos pasadas", || {
-        !task()["ultima"].is_null() && watched().last.is_some()
+        !task()["ultima"].is_null() && looked() == 6
     });
     assert_eq!(task()["ultimo_resultado"]["bien"], true, "{}", task());
     let copy = std::fs::read_to_string(copied.join("informe.txt")).unwrap();
     assert_eq!(copy, "hola");
-    let watched = watched();
-    assert_eq!(watched.trouble, None);
-    assert_eq!(watched.seen.map(|seen| seen.size), Some(4));
+    for file in watched() {
+        if file.host == Some(id) {
+            assert_eq!(file.trouble, None);
+            assert_eq!(file.seen.map(|seen| seen.size), Some(4));
+        } else {
+            let trouble = file.trouble.unwrap();
+            assert!(trouble.contains("no se vuelve a mandar sola"), "{trouble}");
+        }
+    }
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches("Failed password").count(), 1, "{log}");
 }
