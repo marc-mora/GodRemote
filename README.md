@@ -583,7 +583,9 @@ vez se abre a 1280×800 y con todo desplegado.
 - Entre monitores de distinta escala se ve igual de grande, y no crece ni
   encoge de un arranque a otro.
 - Un segundo GodRemote abierto a la vez sale un poco apartado del primero,
-  para no taparlo. Mientras no lo muevas, no cambia el sitio que se recuerda.
+  para no taparlo, y avisa: cada uno guarda sus datos enteros, así que lo que
+  cambies en los dos a la vez se puede perder (queda lo que guarde el último).
+  Mientras no lo muevas, no cambia el sitio que se recuerda.
 - En Linux con **Wayland**, que no dice a las aplicaciones dónde están, se
   recuerdan el tamaño y si estaba maximizada, pero no el sitio.
 - Es de cada equipo (`ventana-principal.json`): no se sincroniza ni entra en
@@ -3715,6 +3717,9 @@ sincronización, la misma en todos.
   es un fichero de este equipo, no se sincroniza y se dice cuál es; una vez
   apartado, lo que tenía no cuenta como borrado: los demás equipos lo
   conservan y aquí vuelve de la carpeta.
+- **Se pueden actualizar de uno en uno**: un equipo con una versión anterior
+  no enseña lo que aún no conoce, pero lo deja en la carpeta, y le aparece al
+  actualizarse.
 - **Cambiar la contraseña o reparar un fichero dañado**: escribe la nueva y
   pulsa **Reescribir la carpeta con lo de este equipo…**; en los demás
   equipos, escribe la nueva.

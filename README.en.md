@@ -592,8 +592,9 @@ The first time, it opens at 1280×800 with everything expanded.
 - Between monitors with different scales it looks the same size, and it does
   not grow or shrink from one launch to the next.
 - A second GodRemote opened at the same time appears slightly offset from the
-  first, so as not to cover it. Until you move it, the position that is
-  remembered does not change.
+  first, so as not to cover it, and warns you: each one saves its data whole,
+  so what you change in both at the same time may be lost (the last one to save
+  wins). Until you move it, the position that is remembered does not change.
 - On Linux with **Wayland**, which does not tell applications where they
   are, the size and whether it was maximized are remembered, but not the
   position.
@@ -3725,6 +3726,9 @@ password, the same on all of them.
   one of this computer's, it does not sync and says which one; once it has
   been set aside, what it held does not count as deleted: the other computers
   keep it and it comes back here from the folder.
+- **You can update them one at a time**: a computer with an earlier version
+  does not show what it does not know yet, but leaves it in the folder, and
+  gets it when it is updated.
 - **Changing the password or repairing a damaged file**: type the new one
   and press **Rewrite the folder with what this computer has…**; on the other
   computers, type the new one.
