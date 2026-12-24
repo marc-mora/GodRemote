@@ -117,7 +117,7 @@ async fn serve(
 ) -> Result<()> {
     let (host, port) = match tunnel.kind {
         TunnelKind::Dynamic => match socks5_request(&mut socket).await {
-            Ok(target) => target,
+            Ok((host, port)) => (known_name(host), port),
             Err(e) => return Err(e),
         },
         _ => (tunnel.target_host.trim().to_string(), tunnel.target_port),
@@ -141,6 +141,19 @@ async fn serve(
     let mut stream = channel.into_stream();
     tokio::io::copy_bidirectional(&mut socket, &mut stream).await?;
     Ok(())
+}
+
+/// El nombre con el que se le pide un equipo al servidor. `app.localhost` y
+/// los demás de esa forma son siempre la propia máquina, pero lo saben los
+/// navegadores: muchos servidores no encuentran ese nombre, así que se les
+/// pide `localhost`. (La página lo sigue viendo entero: va en la petición.)
+fn known_name(host: String) -> String {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    if name.ends_with(".localhost") {
+        "localhost".to_string()
+    } else {
+        host
+    }
 }
 
 /// Negociación SOCKS5 (sin autenticación, solo CONNECT). Devuelve el destino.
@@ -245,6 +258,25 @@ mod tests {
             let task = tokio::spawn(async move { socks5_request(&mut server).await });
             client.write_all(bytes).await.unwrap();
             assert!(task.await.unwrap().is_err());
+        }
+    }
+
+    /// Los nombres de `localhost` se piden de la forma que entiende
+    /// cualquier servidor; los demás, tal cual.
+    #[test]
+    fn localhost_names_are_asked_as_localhost() {
+        for host in ["app.localhost", "a.b.LocalHost", "app.localhost."] {
+            assert_eq!(known_name(host.into()), "localhost", "{host}");
+        }
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "milocalhost",
+            "localhost.lan",
+            "web",
+        ] {
+            assert_eq!(known_name(host.into()), host);
         }
     }
 }

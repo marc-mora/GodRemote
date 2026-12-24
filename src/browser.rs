@@ -15,6 +15,10 @@
 //! recibiría solo la dirección y descartaría todas las banderas, proxy
 //! incluido, y el tráfico saldría fuera del túnel.
 //!
+//! Eso mismo sirve para abrir en él otra dirección (un enlace pulsado en un
+//! terminal): se lanza otra vez con su perfil, le deja el recado al que está
+//! abierto y termina.
+//!
 //! GodRemote no empaqueta ningún navegador, no toca las peticiones y no
 //! mira qué puertos tiene abiertos el servidor.
 
@@ -26,6 +30,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use russh::Disconnect;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use crate::i18n::tr;
@@ -533,10 +538,9 @@ pub struct Launch {
     pub no_address_bar: bool,
 }
 
-/// Banderas con las que se lanza el navegador (sin el nombre del programa).
-/// `socks` es el puerto del proxy SOCKS5 en 127.0.0.1.
-pub fn flags(launch: &Launch, socks: u16) -> Vec<String> {
-    let mut args = vec![
+/// Las que hacen falta siempre, se abra lo que se abra.
+fn common_flags(launch: &Launch, socks: u16) -> Vec<String> {
+    vec![
         // Imprescindible: sin perfil propio, un navegador ya abierto se
         // quedaría solo con la dirección y descartaría el proxy.
         format!("--user-data-dir={}", launch.profile.display()),
@@ -553,7 +557,13 @@ pub fn flags(launch: &Launch, socks: u16) -> Vec<String> {
         "--hide-crash-restore-bubble".to_string(),
         "--disable-sync".to_string(),
         "--disable-features=Translate".to_string(),
-    ];
+    ]
+}
+
+/// Banderas con las que se lanza el navegador (sin el nombre del programa).
+/// `socks` es el puerto del proxy SOCKS5 en 127.0.0.1.
+pub fn flags(launch: &Launch, socks: u16) -> Vec<String> {
+    let mut args = common_flags(launch, socks);
     let clean = launch.no_address_bar && !launch.url.is_empty();
     if clean {
         args.push(format!("--app={}", launch.url));
@@ -566,10 +576,19 @@ pub fn flags(launch: &Launch, socks: u16) -> Vec<String> {
     args
 }
 
-/// Lanza el navegador con su perfil y su proxy.
-fn start_browser(program: &Path, launch: &Launch, socks: u16) -> Result<Child> {
+/// Banderas para abrir `url` en un navegador que ya lo está: con el mismo
+/// perfil, y sin pedir otra ventana, la abre en una pestaña más de la suya.
+/// El proxy va también por si se acaba de cerrar y es este el que se queda.
+pub fn link_flags(launch: &Launch, socks: u16, url: &str) -> Vec<String> {
+    let mut args = common_flags(launch, socks);
+    args.push(url.to_string());
+    args
+}
+
+/// Lanza el navegador con esas banderas.
+fn start_browser(program: &Path, flags: Vec<String>) -> Result<Child> {
     let child = Command::new(program)
-        .args(flags(launch, socks))
+        .args(flags)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -614,19 +633,30 @@ enum Event {
     Status(String),
     Open(u16),
     SaveSecrets(Vec<(String, String)>),
+    /// No se pudo abrir otra dirección en él, que sigue como estaba.
+    Trouble(String),
     Closed(Option<String>),
 }
+
+/// Los procesos del navegador de un equipo: el suyo y los que se lanzan
+/// después para dejarle una dirección, que terminan enseguida (o, si justo
+/// se había cerrado, pasan a ser el suyo).
+type Processes = Arc<Mutex<Vec<Child>>>;
 
 /// Un navegador tunelizado abierto (o que lo estuvo).
 pub struct RunningBrowser {
     events: std::sync::mpsc::Receiver<Event>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    /// El proceso del navegador, para poder matarlo desde aquí (al salir de
-    /// GodRemote el runtime de tokio puede irse antes que su tarea).
-    child: Arc<Mutex<Option<Child>>>,
+    /// Las direcciones que se le piden una vez abierto.
+    links: UnboundedSender<String>,
+    /// Sus procesos, para poder matarlos desde aquí (al salir de GodRemote
+    /// el runtime de tokio puede irse antes que su tarea).
+    processes: Processes,
     pub state: BrowserState,
     /// Secretos pendientes de guardar en el baúl (los recoge la app).
     pub secrets_to_save: Vec<(String, String)>,
+    /// Direcciones que no se han podido abrir: por qué (lo cuenta la app).
+    pub troubles: Vec<String>,
 }
 
 impl RunningBrowser {
@@ -641,10 +671,17 @@ impl RunningBrowser {
                 }
                 Event::Open(port) => self.state = BrowserState::Open(port),
                 Event::SaveSecrets(secrets) => self.secrets_to_save.extend(secrets),
+                Event::Trouble(error) => self.troubles.push(error),
                 Event::Closed(None) => self.state = BrowserState::Closed,
                 Event::Closed(Some(error)) => self.state = BrowserState::Failed(error),
             }
         }
+    }
+
+    /// Abre otra dirección en este navegador (o, si aún se está abriendo, en
+    /// cuanto pueda). `false`: se acaba de cerrar y ya no la atiende.
+    pub fn open(&self, url: &str) -> bool {
+        self.links.send(url.to_string()).is_ok()
     }
 
     /// Cierra el navegador y su túnel.
@@ -652,7 +689,7 @@ impl RunningBrowser {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        kill(&self.child);
+        kill(&self.processes);
     }
 
     /// Abriéndose o abierto.
@@ -678,14 +715,33 @@ impl Drop for RunningBrowser {
     }
 }
 
-/// Mata el proceso del navegador, si sigue vivo.
-fn kill(child: &Arc<Mutex<Option<Child>>>) {
-    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(child) = guard.as_mut() {
+fn lock(processes: &Processes) -> std::sync::MutexGuard<'_, Vec<Child>> {
+    processes.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Mata los procesos del navegador que sigan vivos.
+fn kill(processes: &Processes) {
+    for mut child in lock(processes).drain(..) {
         let _ = child.kill();
         let _ = child.wait();
     }
-    *guard = None;
+}
+
+/// El navegador sigue abierto: queda vivo alguno de sus procesos. (Los que
+/// ya han terminado se olvidan.)
+fn is_alive(processes: &Processes) -> bool {
+    let mut processes = lock(processes);
+    processes.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+    !processes.is_empty()
+}
+
+/// Con el navegador ya cerrado: una dirección que se le acabara de pedir. Si
+/// no queda ninguna, deja de atenderlas (véase [`RunningBrowser::open`]).
+fn last_link(links: &mut UnboundedReceiver<String>) -> Option<String> {
+    links.try_recv().ok().or_else(|| {
+        links.close();
+        links.try_recv().ok()
+    })
 }
 
 /// Abre el túnel SOCKS5 sobre la conexión y lanza el navegador.
@@ -698,16 +754,17 @@ pub fn spawn(
 ) -> RunningBrowser {
     let (event_tx, event_rx) = std::sync::mpsc::channel();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let (links, asked) = tokio::sync::mpsc::unbounded_channel();
     let waker = prompter.waker();
-    let child: Arc<Mutex<Option<Child>>> = Default::default();
-    let shared = child.clone();
+    let processes = Processes::default();
+    let shared = processes.clone();
     rt.spawn(async move {
         let emit = move |event: Event| {
             let _ = event_tx.send(event);
             waker();
         };
         let result = run(
-            source, &program, &launch, &prompter, &emit, stop_rx, &shared,
+            source, &program, &launch, &prompter, &emit, stop_rx, asked, &shared,
         )
         .await;
         kill(&shared);
@@ -716,9 +773,11 @@ pub fn spawn(
     RunningBrowser {
         events: event_rx,
         stop: Some(stop_tx),
-        child,
+        links,
+        processes,
         state: BrowserState::Starting(tr("Conectando…").into()),
         secrets_to_save: vec![],
+        troubles: vec![],
     }
 }
 
@@ -771,7 +830,8 @@ async fn run(
     prompter: &Prompter,
     emit: &(dyn Fn(Event) + Send + Sync),
     mut stop: tokio::sync::oneshot::Receiver<()>,
-    child: &Arc<Mutex<Option<Child>>>,
+    mut links: UnboundedReceiver<String>,
+    processes: &Processes,
 ) -> Result<()> {
     // 1. La conexión SSH: la del terminal, si sigue viva, o una propia.
     let (handle, own) = match source {
@@ -795,26 +855,27 @@ async fn run(
     let (set, port) = socks_proxy(&handle).await?;
 
     // 3. El navegador, con su perfil y ese proxy.
-    let outcome = match start_browser(program, launch, port) {
+    let open_link = |url: &str| match start_browser(program, link_flags(launch, port, url)) {
+        Ok(process) => lock(processes).push(process),
+        Err(e) => emit(Event::Trouble(format!("{e:#}"))),
+    };
+    let outcome = match start_browser(program, flags(launch, port)) {
         Err(e) => Err(e),
         Ok(process) => {
-            *child.lock().unwrap_or_else(|e| e.into_inner()) = Some(process);
+            lock(processes).push(process);
             emit(Event::Open(port));
             // Abierto hasta que se cierre su ventana, se pare desde
             // GodRemote o se caiga la conexión.
             loop {
                 tokio::select! {
                     _ = &mut stop => break Ok(()),
+                    Some(url) = links.recv() => open_link(&url),
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {
-                        let exited = {
-                            let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-                            match guard.as_mut() {
-                                Some(process) => process.try_wait().ok().flatten().is_some(),
-                                None => true,
+                        if !is_alive(processes) {
+                            match last_link(&mut links) {
+                                Some(url) => open_link(&url),
+                                None => break Ok(()),
                             }
-                        };
-                        if exited {
-                            break Ok(());
                         }
                         if handle.is_closed() {
                             break Err(anyhow::anyhow!(
@@ -829,7 +890,8 @@ async fn run(
     };
 
     // 4. Al cerrarse, el túnel se va con él (y la conexión, si es propia).
-    kill(child);
+    drop(links);
+    kill(processes);
     drop(set);
     tokio::task::yield_now().await;
     if own && !handle.is_closed() {
@@ -887,6 +949,34 @@ mod tests {
         let args = flags(&launch("", true), 1);
         assert!(args.contains(&"--new-window".to_string()));
         assert!(!args.iter().any(|a| a.starts_with("--app")));
+    }
+
+    /// Otra dirección en un navegador ya abierto: con el mismo perfil, para
+    /// que la reciba él, y sin pedirle otra ventana. Y con el mismo proxy,
+    /// por si se acaba de cerrar.
+    #[test]
+    fn a_link_goes_to_the_same_profile_and_proxy() {
+        let url = "http://localhost:3000/x?a=1&b=2#c";
+        for home in ["", "https://localhost:8006"] {
+            for no_address_bar in [false, true] {
+                let args = link_flags(&launch(home, no_address_bar), 41234, url);
+                for needed in [
+                    "--user-data-dir=/datos/navegador/abc",
+                    "--proxy-server=socks5://127.0.0.1:41234",
+                    "--proxy-bypass-list=<-loopback>",
+                ] {
+                    assert!(args.iter().any(|a| a == needed), "{needed} en {args:?}");
+                }
+                assert!(
+                    !args
+                        .iter()
+                        .any(|a| a == "--new-window" || a.starts_with("--app"))
+                );
+                // La dirección, entera y al final; y ninguna más.
+                assert_eq!(args.last().unwrap(), url);
+                assert_eq!(args.iter().filter(|a| !a.starts_with("--")).count(), 1);
+            }
+        }
     }
 
     #[test]
