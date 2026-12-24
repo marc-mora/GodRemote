@@ -721,6 +721,8 @@ pub struct DesktopView {
     /// Tamaño del escritorio remoto, en píxeles.
     size: (u32, u32),
     pub secrets_to_save: Vec<(String, String)>,
+    /// Lo que cuentan sus saltos de sus algoritmos SSH (lo pone la app).
+    pub algorithms: crate::old_algorithms::Notes,
     /// Teclado: lo que está pulsado en el equipo remoto.
     keys: KeyRelay,
     buttons: [bool; 3],
@@ -764,6 +766,7 @@ impl DesktopView {
             texture_epoch: 0,
             size: (0, 0),
             secrets_to_save: vec![],
+            algorithms: Default::default(),
             keys: KeyRelay::default(),
             buttons: [false; 3],
             last_pointer: None,

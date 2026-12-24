@@ -477,6 +477,19 @@ pub struct Session {
     /// Keepalive propio (sin él, el de su carpeta o el de los ajustes).
     #[serde(rename = "keepalive", skip_serializing_if = "Option::is_none")]
     pub keepalive: Option<crate::keepalive::Keepalive>,
+    /// Permitir con este equipo los algoritmos SSH antiguos (véase
+    /// [`crate::old_algorithms`]). Sin valor propio, lo que diga su carpeta;
+    /// sin ninguno, no. No viaja en las carpetas compartidas.
+    #[serde(
+        rename = "algoritmos_antiguos",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub old_algorithms: Option<bool>,
+    /// Equipos (este o sus saltos) a los que se les permiten solo en la
+    /// pestaña de esta sesión, porque su ficha no se puede cambiar. Solo en
+    /// memoria.
+    #[serde(skip)]
+    pub old_algorithms_here: Vec<Uuid>,
     /// La contraseña (o la passphrase) es la de esta credencial guardada en
     /// el baúl (véase [`crate::credentials`]): solo se guarda su
     /// identificador. No viaja en las carpetas compartidas.
@@ -545,6 +558,8 @@ impl Default for Session {
             bookmarks: vec![],
             tmux: None,
             keepalive: None,
+            old_algorithms: None,
+            old_algorithms_here: vec![],
             credential: None,
             browser_url: String::new(),
             wol: None,
@@ -774,6 +789,13 @@ pub struct FolderDefaults {
     /// Keepalive de los equipos que no tengan el suyo.
     #[serde(rename = "keepalive", skip_serializing_if = "Option::is_none")]
     pub keepalive: Option<crate::keepalive::Keepalive>,
+    /// Si se permiten los algoritmos SSH antiguos con los equipos que no lo
+    /// digan ellos mismos.
+    #[serde(
+        rename = "algoritmos_antiguos",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub old_algorithms: Option<bool>,
     /// Credencial guardada del baúl de esa autenticación (véase
     /// [`Session::credential`]).
     #[serde(rename = "credencial", skip_serializing_if = "Option::is_none")]
@@ -803,6 +825,8 @@ pub struct Inherited {
     pub tmux: Option<(String, crate::tmux::Mode)>,
     /// (carpeta, keepalive de sus equipos).
     pub keepalive: Option<(String, crate::keepalive::Keepalive)>,
+    /// (carpeta, si permite los algoritmos SSH antiguos).
+    pub old_algorithms: Option<(String, bool)>,
     /// (carpeta, configuración de la barra de sus equipos).
     pub server_bar: Option<(String, crate::monitor::ServerBar)>,
 }
@@ -954,6 +978,11 @@ impl Tree {
         }
         let mut path = vec![];
         expand(self, session, &mut vec![], &mut path)?;
+        for hop in &mut path {
+            if session.old_algorithms_here.contains(&hop.id) {
+                hop.old_algorithms = Some(true);
+            }
+        }
         Ok(path)
     }
 
@@ -1013,6 +1042,11 @@ impl Tree {
             {
                 out.keepalive = Some((name.clone(), keepalive));
             }
+            if out.old_algorithms.is_none()
+                && let Some(allowed) = d.old_algorithms
+            {
+                out.old_algorithms = Some((name.clone(), allowed));
+            }
             if out.server_bar.is_none()
                 && let Some(bar) = &d.server_bar
             {
@@ -1036,6 +1070,9 @@ impl Tree {
         let mut auth_done = !out.inherit_auth || !out.protocol.is_ssh();
         let mut jumps_done = !out.inherit_jumps;
         let mut backdrop_done = out.backdrop.is_some();
+        if out.old_algorithms_here.contains(&out.id) {
+            out.old_algorithms = Some(true);
+        }
         for folder in self.ancestors(parent) {
             let d = &folder.defaults;
             if !username_done && !d.username.trim().is_empty() {
@@ -1078,6 +1115,9 @@ impl Tree {
             if out.keepalive.is_none() {
                 out.keepalive = d.keepalive;
             }
+            if out.old_algorithms.is_none() {
+                out.old_algorithms = d.old_algorithms;
+            }
             if d.server_info == Some(false) {
                 out.server_info = false;
             }
@@ -1094,6 +1134,19 @@ impl Tree {
     pub fn resolved_session(&self, id: Uuid) -> Option<Session> {
         let session = self.session(id)?;
         Some(self.resolve(session, self.parent_of(id)))
+    }
+
+    /// Lo que permite ahora `session` de los algoritmos SSH antiguos: lo de su
+    /// pestaña o, si está en el árbol, lo que digan su ficha y sus carpetas,
+    /// que pueden haber cambiado desde que se abrió.
+    pub fn old_algorithms(&self, session: &Session) -> Option<bool> {
+        if session.old_algorithms_here.contains(&session.id) {
+            return Some(true);
+        }
+        match self.resolved_session(session.id) {
+            Some(saved) => saved.old_algorithms,
+            None => session.old_algorithms,
+        }
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -1461,6 +1514,7 @@ mod tests {
                 keepass: None,
                 bitwarden: None,
                 keepalive: None,
+                old_algorithms: None,
                 credential: None,
                 tmux: None,
             };
@@ -1665,6 +1719,117 @@ mod tests {
         // Justo en el límite sí vale.
         long.jumps.pop();
         assert_eq!(tree.jump_path(&long).unwrap().len(), MAX_JUMPS);
+    }
+
+    fn allow(tree: &mut Tree, id: Uuid, value: Option<bool>) {
+        match tree.find_mut(id).unwrap() {
+            Node::Folder(f) => f.defaults.old_algorithms = value,
+            Node::Session(s) => s.old_algorithms = value,
+        }
+    }
+
+    #[test]
+    fn old_algorithms_are_allowed_by_the_host_or_by_its_folder() {
+        let mut tree = Tree::default();
+        let switches = tree.add_folder(None, "Switches");
+        let floor = tree.add_folder(Some(switches), "Planta 2");
+        let switch = session("sw-1");
+        tree.upsert_session(Some(floor), switch.clone());
+        let allowed = |tree: &Tree| tree.resolved_session(switch.id).unwrap().old_algorithms;
+
+        // De fábrica nadie los permite, y no se escribe nada.
+        assert_eq!(allowed(&tree), None);
+        assert_eq!(tree.inherited(Some(floor)).old_algorithms, None);
+        let json = serde_json::to_string(&tree).unwrap();
+        assert!(!json.contains("algoritmos_antiguos"), "{json}");
+
+        // Los permite la carpeta de arriba; una de en medio puede decir que no,
+        // y el equipo manda sobre todas.
+        allow(&mut tree, switches, Some(true));
+        assert_eq!(allowed(&tree), Some(true));
+        assert_eq!(
+            tree.inherited(Some(floor)).old_algorithms,
+            Some(("Switches".into(), true))
+        );
+        allow(&mut tree, floor, Some(false));
+        assert_eq!(allowed(&tree), Some(false));
+        assert_eq!(
+            tree.inherited(Some(floor)).old_algorithms,
+            Some(("Planta 2".into(), false))
+        );
+        allow(&mut tree, switch.id, Some(true));
+        assert_eq!(allowed(&tree), Some(true));
+
+        // Cada equipo de la cadena, el suyo: el salto no se lo da al destino ni
+        // al revés.
+        let mut target = session("destino");
+        target.jumps = vec![switch.id];
+        tree.upsert_session(None, target.clone());
+        assert_eq!(
+            tree.jump_path(&target).unwrap()[0].old_algorithms,
+            Some(true)
+        );
+        assert_eq!(tree.old_algorithms(&target), None);
+        allow(&mut tree, switch.id, None);
+        allow(&mut tree, target.id, Some(true));
+        let path = tree.jump_path(&tree.resolved_session(target.id).unwrap());
+        assert_eq!(path.unwrap()[0].old_algorithms, Some(false));
+
+        // Se guarda y se recupera.
+        let json = serde_json::to_string(&tree).unwrap();
+        assert_eq!(json.matches("\"algoritmos_antiguos\":true").count(), 2);
+        assert_eq!(json.matches("\"algoritmos_antiguos\":false").count(), 1);
+        assert_eq!(serde_json::from_str::<Tree>(&json).unwrap(), tree);
+    }
+
+    #[test]
+    fn old_algorithms_allowed_in_a_tab_stay_in_it() {
+        let mut tree = Tree::default();
+        let hop = session("salto");
+        let mut target = session("destino");
+        target.jumps = vec![hop.id];
+        tree.upsert_session(None, hop.clone());
+        tree.upsert_session(None, target.clone());
+
+        // Con el salto, solo en esta pestaña.
+        let mut tab = tree.resolved_session(target.id).unwrap();
+        tab.old_algorithms_here = vec![hop.id];
+        assert_eq!(tree.jump_path(&tab).unwrap()[0].old_algorithms, Some(true));
+        assert_eq!(tree.old_algorithms(&tab), None);
+        // Y con su equipo, diga lo que diga la ficha.
+        allow(&mut tree, target.id, Some(false));
+        tab.old_algorithms_here.push(target.id);
+        assert_eq!(tree.old_algorithms(&tab), Some(true));
+        // (El diagnóstico resuelve la ficha con lo que permite la pestaña.)
+        let mut raw = tree.session(target.id).unwrap().clone();
+        raw.old_algorithms_here = tab.old_algorithms_here.clone();
+        assert_eq!(tree.resolve(&raw, None).old_algorithms, Some(true));
+        // No se guarda ni pasa a las demás.
+        let json = serde_json::to_string(&tab).unwrap();
+        assert!(!json.contains("here"), "{json}");
+        let path = tree.jump_path(&tree.resolved_session(target.id).unwrap());
+        assert_eq!(path.unwrap()[0].old_algorithms, None);
+    }
+
+    #[test]
+    fn a_tab_uses_what_its_host_allows_now() {
+        let mut tree = Tree::default();
+        let folder = tree.add_folder(None, "Switches");
+        let switch = session("sw-1");
+        tree.upsert_session(Some(folder), switch.clone());
+        let tab = tree.resolved_session(switch.id).unwrap();
+        assert_eq!(tree.old_algorithms(&tab), None);
+        // Se permiten (o se quitan) con la pestaña ya abierta.
+        allow(&mut tree, folder, Some(true));
+        assert_eq!(tree.old_algorithms(&tab), Some(true));
+        allow(&mut tree, switch.id, Some(false));
+        assert_eq!(tree.old_algorithms(&tab), Some(false));
+
+        // Una conexión que no está en el árbol lleva lo suyo.
+        let mut quick = session("rápida");
+        assert_eq!(tree.old_algorithms(&quick), None);
+        quick.old_algorithms = Some(true);
+        assert_eq!(tree.old_algorithms(&quick), Some(true));
     }
 
     #[test]

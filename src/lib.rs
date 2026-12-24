@@ -37,6 +37,7 @@ pub mod menu_layout;
 pub mod model;
 pub mod monitor;
 pub mod net_profile;
+pub mod old_algorithms;
 pub mod os_unlock;
 pub mod palette;
 pub mod paths;
@@ -86,6 +87,11 @@ pub const HAS_EMBEDDED_RDP: bool = cfg!(feature = "rdp-integrado");
 /// `true` si esta compilación sabe conectarse por FTP y FTPS (la edición
 /// «SSH reforzada» no lleva TLS ni FTP).
 pub const HAS_FTP: bool = cfg!(feature = "ftp");
+
+/// `true` si esta compilación puede hablar los algoritmos SSH antiguos con
+/// los equipos que los tengan permitidos (la edición «SSH reforzada», no:
+/// véase [`old_algorithms`]).
+pub const HAS_OLD_ALGORITHMS: bool = cfg!(feature = "algoritmos-antiguos");
 
 /// Versión de la librería SSH (russh) con la que se ha compilado.
 pub const RUSSH_VERSION: &str = env!("GODREMOTE_RUSSH_VERSION");

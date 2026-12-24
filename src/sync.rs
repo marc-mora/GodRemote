@@ -523,6 +523,16 @@ struct FolderItem {
     name: String,
     #[serde(default, skip_serializing_if = "FolderDefaults::is_empty")]
     defaults: FolderDefaults,
+    /// [`FolderDefaults::old_algorithms`], que aquí va por su cuenta. Un equipo
+    /// con la 0.15 reescribe `defaults` entero con lo que ella conoce, y así se
+    /// perdería; un campo suelto que no entiende lo conserva (véase
+    /// [`overlay`]).
+    #[serde(
+        default,
+        rename = "algoritmos_antiguos",
+        skip_serializing_if = "Option::is_none"
+    )]
+    old_algorithms: Option<bool>,
     /// La definición de una carpeta de inventario (su contenido no viaja).
     #[serde(
         default,
@@ -685,7 +695,11 @@ fn tree_items(tree: &Tree, excluded: &BTreeSet<Uuid>, items: &mut Items) -> Resu
                     json(&FolderItem {
                         id: f.id,
                         name: f.name.clone(),
-                        defaults: f.defaults.clone(),
+                        defaults: FolderDefaults {
+                            old_algorithms: None,
+                            ..f.defaults.clone()
+                        },
+                        old_algorithms: f.defaults.old_algorithms,
                         inventory: f.inventory.clone(),
                     })?,
                 ),
@@ -1006,7 +1020,10 @@ fn build_tree(items: &Items) -> Tree {
                     nodes.push(Node::Folder(Folder {
                         id: item.id,
                         name: item.name,
-                        defaults: item.defaults,
+                        defaults: FolderDefaults {
+                            old_algorithms: item.old_algorithms,
+                            ..item.defaults
+                        },
                         inventory: item.inventory,
                         children: children(items, Some(item.id), depth + 1),
                     }));
@@ -1533,6 +1550,7 @@ fn field_label(field: &str) -> &str {
         "tuneles" => tr("túneles"),
         "paneles" => tr("paneles de estado"),
         "keepalive" => "keepalive",
+        "algoritmos_antiguos" => tr("algoritmos SSH antiguos"),
         "credencial" => tr("credencial del baúl"),
         "clave_credencial" => tr("clave privada pegada en el baúl"),
         "wol" => tr("encendido (Wake-on-LAN)"),
@@ -2820,6 +2838,7 @@ mod tests {
                 id: *id,
                 name: format!("n{index}"),
                 defaults: Default::default(),
+                old_algorithms: None,
                 inventory: None,
             })
             .unwrap();
@@ -3418,6 +3437,33 @@ mod tests {
         assert_eq!(merged.pushed, 1);
         // El árbol local se reconstruye sin lo que no se entiende.
         assert_eq!(names(&build_tree(&merged.local)), ["a"]);
+    }
+
+    /// La 0.15 no conoce los algoritmos SSH antiguos. Un campo suelto que no
+    /// entiende lo conserva (lo prueba `what_this_version_does_not_understand_is_kept`),
+    /// pero lo que no entiende de los valores de una carpeta lo pierde.
+    #[test]
+    fn older_versions_keep_the_permission_for_old_algorithms() {
+        let mut tree = Tree::default();
+        let switches = tree.add_folder(None, "Switches");
+        let switch = host("sw-1");
+        tree.upsert_session(Some(switches), switch.clone());
+        edit(&mut tree, switch.id, |s| s.old_algorithms = Some(false));
+        if let Some(Node::Folder(f)) = tree.find_mut(switches) {
+            f.defaults.username = "admin".into();
+            f.defaults.old_algorithms = Some(true);
+        }
+        let flat = items(&tree);
+        let folder = &flat[&format!("c/{switches}")];
+        assert_eq!(folder["algoritmos_antiguos"], Value::from(true));
+        assert_eq!(
+            folder["defaults"],
+            serde_json::json!({ "username": "admin" })
+        );
+        let switch = &flat[&format!("s/{}", switch.id)];
+        assert_eq!(switch["algoritmos_antiguos"], Value::from(false));
+        // Y al volver está donde estaba.
+        assert_eq!(build_tree(&flat), tree);
     }
 
     #[test]

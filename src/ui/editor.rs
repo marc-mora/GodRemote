@@ -307,12 +307,19 @@ impl SessionEditor {
         }
         if self.session.protocol.uses_network() {
             self.jumps_ui(ui, tree);
-            let inherited = tree.inherited(self.parent).keepalive;
+            let inherited = tree.inherited(self.parent);
             super::keepalive_view::host_section(
                 ui,
                 &mut self.session.keepalive,
-                inherited.as_ref(),
+                inherited.keepalive.as_ref(),
             );
+            if self.session.protocol.is_ssh() {
+                super::old_algorithms_view::host_ui(
+                    ui,
+                    &mut self.session.old_algorithms,
+                    inherited.old_algorithms.as_ref(),
+                );
+            }
             if !self.temporary {
                 // Encender un equipo que no está en el árbol no tiene
                 // sentido: la entrada del menú es la de su ficha guardada.

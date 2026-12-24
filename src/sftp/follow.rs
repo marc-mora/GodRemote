@@ -525,10 +525,12 @@ fn decode(buffer: &mut Vec<u8>, bytes: &[u8]) -> String {
     }
 }
 
-/// Si el fallo es que el servidor ha cambiado de clave, lo cuenta y termina:
-/// no es un corte y reintentarlo no lo arregla.
+/// Si el fallo es que el servidor ha cambiado de clave o que no hay algoritmos
+/// en común con él, lo cuenta y termina: no es un corte y reintentarlo no lo
+/// arregla.
 fn given_up(error: &anyhow::Error, emit: &impl Fn(FollowEvent) -> bool) -> bool {
-    if !crate::changed_key::is_changed_key(error) {
+    if !crate::changed_key::is_changed_key(error) && crate::old_algorithms::refused(error).is_none()
+    {
         return false;
     }
     let text = crate::sftp::shown_error(error);

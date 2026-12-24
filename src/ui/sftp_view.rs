@@ -2171,6 +2171,7 @@ impl SftpView {
         let features = pane.features;
         let loading = pane.loading;
         let sudo_state = pane.sudo;
+        let algorithms = pane.client.algorithms.clone();
         let names: Vec<String> = pane.sel.names();
         let one = (names.len() == 1).then(|| names[0].clone());
         let one_file = one
@@ -2196,6 +2197,7 @@ impl SftpView {
                 ui.spinner();
             }
             sudo::badge(ui, sudo_state);
+            super::old_algorithms_view::badge(ui, &algorithms);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
@@ -3341,7 +3343,11 @@ mod tests {
         fn connecting() -> Self {
             let (cmd, cmds) = tokio::sync::mpsc::unbounded_channel();
             let (events, rx) = std::sync::mpsc::channel();
-            let client = SftpClient { cmd, events: rx };
+            let client = SftpClient {
+                cmd,
+                events: rx,
+                algorithms: Default::default(),
+            };
             Self {
                 ctx: egui::Context::default(),
                 view: SftpView::new(client),
@@ -4204,8 +4210,12 @@ mod tests {
         fn attach_left(&mut self, host: PaneHost) -> LeftFake {
             let (cmd, cmds) = tokio::sync::mpsc::unbounded_channel();
             let (events, rx) = std::sync::mpsc::channel();
-            self.view
-                .attach_left(SftpClient { cmd, events: rx }, host, None);
+            let client = SftpClient {
+                cmd,
+                events: rx,
+                algorithms: Default::default(),
+            };
+            self.view.attach_left(client, host, None);
             self.settle();
             let fake = LeftFake { cmds, events };
             fake.events

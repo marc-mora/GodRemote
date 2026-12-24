@@ -23,6 +23,7 @@ use super::select::Selection;
 use super::sudo::Sudo;
 use super::{Dialog, SftpState, SftpView, TransferKind, TransferRow, TransferState, ftp};
 use crate::i18n::tr;
+use crate::old_algorithms::Refused;
 use crate::sftp::{
     Features, OnConflict, RemoteEntry, RemoteTarget, SftpClient, SftpCmd, join_remote,
 };
@@ -188,6 +189,15 @@ fn last_folder(id: Uuid) -> Option<String> {
     last.iter()
         .find(|(other, _)| *other == id)
         .map(|(_, path)| path.clone())
+}
+
+/// El equipo con el que no se ha podido por sus algoritmos SSH, con la
+/// conexión ya cerrada.
+fn refused(state: &SftpState, client: &SftpClient) -> Option<Refused> {
+    match state {
+        SftpState::Closed(_) => client.algorithms.refused(),
+        _ => None,
+    }
 }
 
 /// Un botón con aspecto de desplegable: el texto y un triángulo a la
@@ -512,6 +522,18 @@ impl SftpView {
         {
             self.open_host_picker(None);
         }
+    }
+
+    /// Con qué equipo no se ha podido conectar la pestaña porque no hay
+    /// algoritmos SSH en común (véase [`crate::old_algorithms`]).
+    pub fn refused(&self) -> Option<Refused> {
+        refused(&self.state, &self.remote.client)
+    }
+
+    /// Lo mismo, el panel izquierdo.
+    pub fn left_refused(&self) -> Option<Refused> {
+        let left = self.left.as_ref()?;
+        refused(&left.state, &left.pane.client)
     }
 
     /// El panel izquierdo con un servidor que aún no está listo: conectando

@@ -17,6 +17,7 @@ use super::{Done, Kind, Plan, Recorder, Status, describe, duration_text, lock, p
 use crate::i18n::tr;
 use crate::known_hosts;
 use crate::model::{AuthMethod, Protocol, Session};
+use crate::old_algorithms;
 use crate::proxy::ProxyConfig;
 use crate::ssh::{ClientHandler, Credentials, NetStream, Prompter};
 use crate::trf;
@@ -938,10 +939,17 @@ async fn ssh_link(
         done = done.line(trf!("El servidor se presenta como «{id}»", id = v(id)));
     }
     if done.status == Status::Fail {
-        if let Some(error) = &error {
+        let refused = match &result {
+            Err(HandshakeError::Failed(e)) => old_algorithms::refused(e),
+            _ => None,
+        };
+        if let Some(error) = error.as_ref().filter(|_| refused.is_none()) {
             done = done.line(v(error));
         }
-        done = if banner.id.is_some() {
+        done = if let Some(refused) = refused {
+            let (problem, remedy) = refused.explain();
+            done.line(refused.offers()).hint(problem, remedy)
+        } else if banner.id.is_some() {
             done.hint(
                 tr(
                     "El servidor se ha presentado, pero el intercambio de claves no ha \
@@ -983,13 +991,16 @@ async fn ssh_link(
                 if name == "none" || aead {
                     tr("incluido en el cifrado").to_string()
                 } else {
-                    name.to_string()
+                    old_algorithms::label(name)
                 }
             };
+            let kex = old_algorithms::label(&names.kex);
+            let host_key = old_algorithms::label(&names.host_key);
+            let cipher = old_algorithms::label(&names.cipher);
             let mut done = Done::new(Status::Info)
-                .line(trf!("Intercambio de claves: {name}", name = names.kex))
-                .line(trf!("Clave de host: {name}", name = names.host_key))
-                .line(trf!("Cifrado: {name}", name = names.cipher));
+                .line(trf!("Intercambio de claves: {name}", name = kex))
+                .line(trf!("Clave de host: {name}", name = host_key))
+                .line(trf!("Cifrado: {name}", name = cipher));
             done = if names.mac_out == names.mac_in {
                 done.line(trf!("MAC: {name}", name = mac(&names.mac_out)))
             } else {

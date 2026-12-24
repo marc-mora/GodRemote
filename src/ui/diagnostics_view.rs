@@ -409,6 +409,7 @@ impl App {
                 // integrado…).
                 raw.protocol = session.protocol;
                 raw.rdp.embedded = session.rdp.embedded;
+                raw.old_algorithms_here = session.old_algorithms_here;
                 let parent = self.tree.parent_of(session.id);
                 self.open_diagnostics(raw, parent, Some(error));
             }
@@ -514,6 +515,7 @@ mod tests {
         TabKind::Sftp(Box::new(super::super::SftpView::new(SftpClient {
             cmd,
             events,
+            algorithms: Default::default(),
         })))
     }
 

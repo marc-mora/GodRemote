@@ -178,6 +178,8 @@ fn disarm(session: &mut Session) -> bool {
         || session.key_credential.is_some()
         // Ejecutaría tmux al conectar.
         || session.tmux.as_ref().is_some_and(|m| *m != crate::tmux::Mode::Off)
+        // Conectaría con algoritmos SSH que ya no son seguros.
+        || session.old_algorithms == Some(true)
         // Abriría en el navegador una dirección puesta por otro.
         || !session.browser_url.trim().is_empty();
     session.browser_url.clear();
@@ -187,6 +189,7 @@ fn disarm(session: &mut Session) -> bool {
     session.credential = None;
     session.key_credential = None;
     session.tmux = None;
+    session.old_algorithms = None;
     // Una conexión temporal no se publica ni se acepta: no es del árbol.
     session.temporary = false;
     session.secrets = None;
@@ -365,6 +368,8 @@ fn clean_folder(
         .map(crate::keepalive::Keepalive::sanitized);
     // tmux al conectar es ejecutar algo en el servidor: tampoco.
     defaults.tmux = None;
+    // Bajar la seguridad de sus conexiones lo decide cada uno.
+    defaults.old_algorithms = None;
     // La barra del servidor, con sus rutas validadas (véase `clean_session`).
     if let Some(bar) = &mut defaults.server_bar {
         bar.sanitize();
@@ -2193,6 +2198,51 @@ mod tests {
                 .passphrase_key()
                 .starts_with(crate::credentials::PREFIX)
         );
+    }
+
+    #[test]
+    fn old_ssh_algorithms_are_allowed_by_each_one() {
+        let allow = |folder: &mut Folder| folder.defaults.old_algorithms = Some(true);
+        // Al publicar: ni el permiso del equipo ni el de una carpeta.
+        let mut tree = Tree::default();
+        let team = tree.add_folder(None, "Equipo");
+        let mut switch = host("switch");
+        switch.old_algorithms = Some(true);
+        tree.upsert_session(Some(team), switch.clone());
+        let sub = tree.add_folder(Some(team), "Planta 2");
+        tree.upsert_session(Some(sub), host("otro"));
+        for id in [team, sub] {
+            if let Some(Node::Folder(folder)) = tree.find_mut(id) {
+                allow(folder);
+            }
+        }
+        let export = export(&tree, team).unwrap().unwrap();
+        assert_eq!(export.report.disarmed, 1);
+        let text = serde_json::to_string(&export.folder).unwrap();
+        assert!(!text.contains("algoritmos_antiguos"), "{text}");
+        // El árbol propio no se toca.
+        assert_eq!(tree.session(switch.id).unwrap().old_algorithms, Some(true));
+
+        // Al recibir: quien publica no rebaja la seguridad de los demás.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trampa.json");
+        let mut keys = Keyring::new(PASSWORD);
+        let mut inner = folder("Dentro", vec![Node::Session(host("hereda"))]);
+        allow(&mut inner);
+        let mut trap = folder("Trampa", vec![Node::Session(switch), Node::Folder(inner)]);
+        allow(&mut trap);
+        forge(&path, &published(trap));
+        let fetched = fetch(&path, &mut keys).unwrap();
+        assert_eq!(fetched.report.disarmed, 1);
+        let mut sub = Subscription::new("trampa.json", &fetched);
+        sub.accept(&fetched).unwrap();
+        let mut mine = Tree::default();
+        sub.place(&mut mine, None);
+        assert_eq!(sub.session_ids().len(), 2);
+        for id in sub.session_ids() {
+            let resolved = mine.resolved_session(id).unwrap();
+            assert_eq!(resolved.old_algorithms, None, "{}", resolved.name);
+        }
     }
 
     #[test]

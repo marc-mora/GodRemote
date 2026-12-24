@@ -865,6 +865,13 @@ fn configuration(plan: &Plan, rec: &Recorder) {
                 _ => {}
             }
         }
+        if crate::old_algorithms::allowed(session) {
+            done = done.line(if crate::HAS_OLD_ALGORITHMS {
+                tr("Algoritmos SSH antiguos: permitidos")
+            } else {
+                tr("Algoritmos SSH antiguos: permitidos, pero esta edición no los lleva")
+            });
+        }
     } else if matches!(session.protocol, Protocol::Vnc | Protocol::Rdp) {
         done = done.line(password_line(manager, plan));
     } else if session.protocol == Protocol::Ftp {

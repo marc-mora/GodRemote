@@ -734,9 +734,11 @@ pub fn ssh_command(session: &Session, tree: &crate::model::Tree) -> Result<SshCo
         words.push("-i".into());
         words.push(quote(session.key_path.trim()));
     }
+    let mut old_algorithms = crate::old_algorithms::allowed(session);
     // Los saltos, en orden y con los que cada salto necesite a su vez.
     match tree.jump_path(session) {
         Ok(path) if !path.is_empty() => {
+            old_algorithms |= path.iter().any(crate::old_algorithms::allowed);
             let hops: Vec<String> = path.iter().map(hop_target).collect();
             if hops.len() > 1 {
                 notes.push(tr(
@@ -810,6 +812,9 @@ pub fn ssh_command(session: &Session, tree: &crate::model::Tree) -> Result<SshCo
     }
     if !session.on_connect.trim().is_empty() {
         notes.push(tr("Las órdenes que se envían al conectar no van en la orden.").into());
+    }
+    if old_algorithms {
+        notes.push(tr("El permiso para los algoritmos SSH antiguos no va en la orden.").into());
     }
     if session.protocol == Protocol::Sftp {
         notes
@@ -1344,6 +1349,27 @@ mod tests {
         let command = ssh_command(&pasted, &tree).unwrap();
         assert!(!command.text.contains("-i"), "{}", command.text);
         assert!(command.notes.iter().any(|n| n.contains("baúl")));
+
+        // Ni va el permiso para los algoritmos antiguos: el suyo o el de un
+        // salto.
+        let says = |session: &Session, tree: &crate::model::Tree| {
+            let command = ssh_command(session, tree).unwrap();
+            command.notes.iter().any(|n| n.contains("antiguos"))
+        };
+        assert!(!says(&password, &tree));
+        let switch = Session {
+            old_algorithms: Some(true),
+            ..password.clone()
+        };
+        assert!(says(&switch, &tree));
+        let behind = Session {
+            id: uuid::Uuid::new_v4(),
+            jumps: vec![switch.id],
+            ..password.clone()
+        };
+        let mut switches = crate::model::Tree::default();
+        switches.upsert_session(None, switch);
+        assert!(says(&behind, &switches));
 
         // Lo que no cabe en una orden ssh no se copia: se dice.
         for protocol in [

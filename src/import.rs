@@ -843,6 +843,22 @@ Include conf.d/*
         assert_eq!(openssh("# vacío\n", None).count(), 0);
     }
 
+    /// Quien importa un equipo que ya los usaba en otro programa los permite
+    /// aquí él mismo, si le hacen falta.
+    #[test]
+    fn old_ssh_algorithms_are_not_imported() {
+        let text = "Host switch\n\
+                    HostName 10.0.0.2\n\
+                    KexAlgorithms +diffie-hellman-group1-sha1\n\
+                    HostKeyAlgorithms +ssh-rsa\n\
+                    Ciphers +aes128-cbc,3des-cbc\n\
+                    MACs +hmac-sha1\n";
+        let imported = openssh(text, None);
+        let switch = sessions(&imported.nodes)[0];
+        assert_eq!(switch.host, "10.0.0.2");
+        assert_eq!(switch.old_algorithms, None);
+    }
+
     #[test]
     fn putty_registry_export() {
         let text = r#"Windows Registry Editor Version 5.00

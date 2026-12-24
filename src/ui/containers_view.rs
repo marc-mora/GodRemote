@@ -16,6 +16,7 @@ use crate::containers::{
 };
 use crate::i18n::tr;
 use crate::model::{Node, Session};
+use crate::old_algorithms::Notes;
 use crate::ssh::SshHandle;
 use crate::terminal::{INITIAL_COLS, INITIAL_ROWS, TermBackend, TerminalView};
 use crate::theme::{ok_color, warn_color};
@@ -990,11 +991,13 @@ impl App {
             .filter(|handle| !handle.is_closed())
     }
 
+    /// La conexión del terminal de un contenedor y dónde cuenta sus
+    /// algoritmos SSH.
     fn container_backend(
         &self,
         spec: &ShellSpec,
         shared: Option<SshHandle>,
-    ) -> Result<TermBackend, String> {
+    ) -> Result<(TermBackend, Notes), String> {
         let not_allowed = || tr("La orden lleva caracteres no admitidos").to_string();
         match &spec.host {
             None => {
@@ -1005,20 +1008,26 @@ impl App {
                     INITIAL_COLS,
                     INITIAL_ROWS,
                 )
+                .map(|backend| (backend, Notes::default()))
                 .map_err(|e| format!("{e:#}"))
             }
             Some(session) => {
                 let line =
                     containers::remote_line(&spec.argv, spec.sudo).ok_or_else(not_allowed)?;
-                Ok(containers::spawn_remote_terminal(
+                let algorithms = shared
+                    .as_ref()
+                    .map(|connection| connection.algorithms.clone())
+                    .unwrap_or_default();
+                let backend = containers::spawn_remote_terminal(
                     self.rt.handle(),
                     shared,
                     self.endpoint_for(session)?,
                     line,
-                    self.asker(),
+                    self.asker().noting(&algorithms),
                     INITIAL_COLS,
                     INITIAL_ROWS,
-                ))
+                );
+                Ok((backend, algorithms))
             }
         }
     }
@@ -1028,8 +1037,9 @@ impl App {
     /// demás (búsqueda, registro, difusión, vista dividida).
     fn open_container_tab(&mut self, spec: ShellSpec, shared: Option<SshHandle>) {
         match self.container_backend(&spec, shared) {
-            Ok(backend) => {
+            Ok((backend, algorithms)) => {
                 let mut view = TerminalView::new(backend);
+                view.algorithms = algorithms;
                 if let Some(host) = &spec.host {
                     view.set_backdrop(host.backdrop.as_ref());
                 }
@@ -1058,9 +1068,11 @@ impl App {
         let id = self.tabs.get(index)?.id;
         let spec = self.containers.shells.get(&id)?.clone();
         let shared = self.live_container_handle(spec.host.as_ref());
-        Some(self.container_backend(&spec, shared).map(|backend| {
+        let started = self.container_backend(&spec, shared);
+        Some(started.map(|(backend, algorithms)| {
             if let Some(TabKind::Terminal(term)) = self.tabs.get_mut(index).map(|t| &mut t.kind) {
                 term.restart(backend, message);
+                term.algorithms = algorithms;
             }
         }))
     }

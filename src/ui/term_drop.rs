@@ -497,7 +497,11 @@ mod tests {
     fn client() -> SftpClient {
         let (cmd, _) = tokio::sync::mpsc::unbounded_channel();
         let (_, events) = std::sync::mpsc::channel();
-        SftpClient { cmd, events }
+        SftpClient {
+            cmd,
+            events,
+            algorithms: Default::default(),
+        }
     }
 
     /// Lo que se suelta espera a saber la carpeta de inicio, y entonces se

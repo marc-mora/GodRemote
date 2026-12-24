@@ -343,6 +343,8 @@ impl Default for Features {
 pub struct SftpClient {
     pub cmd: mpsc::UnboundedSender<SftpCmd>,
     pub events: std::sync::mpsc::Receiver<SftpEvent>,
+    /// Lo que cuenta la conexión de sus algoritmos SSH.
+    pub algorithms: crate::old_algorithms::Notes,
 }
 
 /// Lo que se le dice al usuario de un error, listo para enseñarlo. Los
@@ -789,10 +791,22 @@ pub fn plan_sync(scan: &SyncScan, mode: SyncMode, delete: bool) -> Vec<SyncItem>
 pub(crate) type Emit = Arc<dyn Fn(SftpEvent) + Send + Sync>;
 
 pub fn spawn(rt: &tokio::runtime::Handle, source: SftpSource, prompter: Prompter) -> SftpClient {
+    // (Por una conexión que ya estaba abierta, lo que ella contó.)
+    let algorithms = match &source {
+        SftpSource::Existing(handle) => handle.algorithms.clone(),
+        SftpSource::Connect(_) => Default::default(),
+    };
     let task_prompter = prompter.clone();
-    spawn_with(rt, prompter, move |cmd_rx, emit| async move {
-        run(source, &task_prompter, cmd_rx, emit).await
-    })
+    // (Solo la conexión del explorador: con el otro prompter se conecta
+    // también al equipo al que se copia.)
+    let connect = prompter.noting(&algorithms);
+    let client = spawn_with(rt, prompter, move |cmd_rx, emit| async move {
+        run(source, &connect, &task_prompter, cmd_rx, emit).await
+    });
+    SftpClient {
+        algorithms,
+        ..client
+    }
 }
 
 /// Arranca en segundo plano la tarea de una pestaña del explorador (de
@@ -821,11 +835,13 @@ where
     SftpClient {
         cmd: cmd_tx,
         events: ev_rx,
+        algorithms: Default::default(),
     }
 }
 
 async fn run(
     source: SftpSource,
+    connect: &Prompter,
     prompter: &Prompter,
     cmd_rx: mpsc::UnboundedReceiver<SftpCmd>,
     emit: Emit,
@@ -837,7 +853,7 @@ async fn run(
                 let emit = emit.clone();
                 move |s: String| emit(SftpEvent::Status(s))
             };
-            let connected = crate::ssh::connect_endpoint(&endpoint, prompter, &status).await?;
+            let connected = crate::ssh::connect_endpoint(&endpoint, connect, &status).await?;
             if !connected.to_save.is_empty() {
                 emit(SftpEvent::SaveSecrets(connected.to_save));
             }

@@ -236,7 +236,7 @@ impl App {
     /// nombre y el mismo color, porque solo se cambia su conexión. Los
     /// terminales van por el mismo camino que la reconexión automática
     /// (`App::restart_terminal`).
-    fn reconnect_tab_now(&mut self, index: usize) {
+    pub(super) fn reconnect_tab_now(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index).filter(|tab| offers_reconnect(tab)) else {
             return;
         };

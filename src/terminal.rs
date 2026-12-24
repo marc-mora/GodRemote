@@ -834,6 +834,8 @@ pub struct TerminalView {
     pub state: ConnState,
     /// Conexión SSH subyacente (para abrir SFTP sobre ella).
     pub ssh: Option<SshHandle>,
+    /// Lo que cuenta la conexión de sus algoritmos SSH (lo pone la app).
+    pub algorithms: crate::old_algorithms::Notes,
     /// Secretos pendientes de guardar en el baúl (los recoge la app).
     pub secrets_to_save: Vec<(String, String)>,
     /// Estado de los túneles de la sesión (por índice).
@@ -974,6 +976,7 @@ impl TerminalView {
             rows: INITIAL_ROWS,
             state: ConnState::Connecting,
             ssh: None,
+            algorithms: Default::default(),
             secrets_to_save: vec![],
             tunnels: vec![],
             selection: None,

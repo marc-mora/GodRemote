@@ -20,6 +20,7 @@ use crate::i18n::tr;
 use crate::keys::{CertInfo, CertValidity};
 use crate::known_hosts;
 use crate::model::{AuthMethod, Session};
+use crate::old_algorithms;
 use crate::terminal::{TermBackend, TermCmd, TermEvent};
 use crate::totp::Totp;
 use crate::trf;
@@ -40,6 +41,8 @@ pub struct ConnShared {
     /// servidor aceptó el reenvío: sin él no se atienden los canales de
     /// agente que abra.
     pub agent_forward: Mutex<Option<crate::agent::AgentKind>>,
+    /// Los algoritmos acordados en el saludo.
+    pub agreed: Mutex<Option<old_algorithms::Agreed>>,
 }
 
 /// Conexión SSH autenticada. Mantiene vivo el salto (bastión) por el que
@@ -47,6 +50,8 @@ pub struct ConnShared {
 pub struct SshConnection {
     handle: client::Handle<ClientHandler>,
     pub shared: Arc<ConnShared>,
+    /// Lo que se ha contado de sus algoritmos y de los de sus saltos.
+    pub algorithms: old_algorithms::Notes,
     _jump: Option<SshHandle>,
 }
 
@@ -104,6 +109,9 @@ pub struct Prompter {
     preface: Option<Arc<Mutex<Option<String>>>>,
     /// Hay alguien esperando esta conexión (véase [`Prompter::attended`]).
     attended: bool,
+    /// Dónde se anotan los algoritmos de lo que se conecte con él (véase
+    /// [`Prompter::noting`]).
+    algorithms: Option<old_algorithms::Notes>,
 }
 
 impl Prompter {
@@ -113,6 +121,7 @@ impl Prompter {
             waker,
             preface: None,
             attended: false,
+            algorithms: None,
         }
     }
 
@@ -138,6 +147,16 @@ impl Prompter {
 
     pub fn is_attended(&self) -> bool {
         self.attended
+    }
+
+    /// El mismo canal, para una conexión de la que alguien quiere saber con
+    /// qué algoritmos se ha hecho o por cuáles no ha podido hacerse (véase
+    /// [`old_algorithms::Notes`]).
+    pub fn noting(&self, notes: &old_algorithms::Notes) -> Self {
+        Self {
+            algorithms: Some(notes.clone()),
+            ..self.clone()
+        }
     }
 
     /// El mismo canal, pero la siguiente pregunta de un secreto empezará
@@ -563,6 +582,7 @@ impl client::Handler for ClientHandler {
         if let Some(probe) = &self.probe {
             probe.note_algorithms(names);
         }
+        *self.shared.agreed.lock().unwrap() = Some(names.into());
         Ok(())
     }
 
@@ -776,15 +796,25 @@ async fn connect_via(
     let asked = crate::credentials::ask_username(session, prompter).await;
     let session = asked.as_ref().unwrap_or(session);
 
+    // (Sin nadie que lo pida, van con la conexión: las de sus saltos.)
+    let algorithms = prompter
+        .algorithms
+        .clone()
+        .or_else(|| jump.as_ref().map(|jump| jump.algorithms.clone()))
+        .unwrap_or_default();
     let (mut handle, shared) = loop {
         match greet(session, jump.as_ref(), prompter, status).await {
             Ok(greeted) => break greeted,
             // Si es que no enseña la clave guardada, se pregunta con esa
             // conexión ya cerrada (comprobar una huella lleva más de lo que
             // espera un servidor) y, si se sustituye, se abre otra.
-            Err(e) => changed_key::settle(e, session, hop, prompter, status).await?,
+            Err(e) => {
+                algorithms.failed(&e);
+                changed_key::settle(e, session, hop, prompter, status).await?
+            }
         }
     };
+    algorithms.greeted(session, shared.agreed.lock().unwrap().clone());
 
     let to_save = authenticate(&mut handle, session, creds, prompter, status, 3).await?;
 
@@ -792,6 +822,7 @@ async fn connect_via(
         handle: Arc::new(SshConnection {
             handle,
             shared,
+            algorithms,
             _jump: jump,
         }),
         to_save,
@@ -840,7 +871,8 @@ async fn greet(
 /// Saludo SSH sobre un flujo ya abierto (TCP directo, a través del proxy o
 /// un canal desde un salto): versiones, intercambio de claves y verificación
 /// de la clave del servidor contra `known_hosts`. `probe` solo lo da el
-/// diagnóstico de conexión, para anotar lo que se ve.
+/// diagnóstico de conexión, para anotar lo que se ve. Si no hay algoritmos en
+/// común, el error es un [`old_algorithms::Refused`].
 pub async fn handshake<S>(
     session: &Session,
     stream: S,
@@ -853,6 +885,7 @@ where
     // Keepalive del equipo (o de su carpeta, o el de los ajustes). Sin
     // `inactivity_timeout`: véase `crate::keepalive`.
     let mut config = crate::keepalive::for_session(session).ssh_config();
+    old_algorithms::apply(session, &mut config);
     let host = session.host.trim().to_string();
     let known_hosts = crate::paths::known_hosts_file();
     let offered = config.preferred.key.to_mut();
@@ -867,8 +900,11 @@ where
         shared: shared.clone(),
         probe,
     };
-    let handle = client::connect_stream(config, stream, handler).await?;
-    Ok((handle, shared))
+    let greeting = old_algorithms::Greeting::default();
+    match client::connect_stream(config.clone(), greeting.listen(stream), handler).await {
+        Ok(handle) => Ok((handle, shared)),
+        Err(e) => Err(greeting.explain(e, session, &config.preferred)),
+    }
 }
 
 /// Autentica una conexión ya saludada con el método del equipo y, si el
@@ -2084,7 +2120,7 @@ async fn run_shell(
 /// ¿Merece reintentar sola una conexión que ha acabado con este error? Un
 /// corte de red, sí. Un fallo de autenticación o de confianza en el servidor,
 /// no: repetirlo no lo arregla y varios intentos fallidos seguidos pueden
-/// bloquear la cuenta.
+/// bloquear la cuenta. Tampoco si no hay algoritmos en común.
 ///
 /// Se decide por palabras del mensaje, que es lo único que le llega a quien
 /// pregunta (la reconexión de los terminales, el gestor de túneles, el panel
@@ -2094,7 +2130,7 @@ async fn run_shell(
 /// de traducciones (`i18n/en/backend.rs`), vigila que cada mensaje se
 /// clasifique igual en todos.
 pub fn worth_retrying(error: &str) -> bool {
-    const PERMANENT: [&str; 15] = [
+    const PERMANENT: [&str; 17] = [
         // En español…
         "autenticación",
         "cancelad",
@@ -2104,6 +2140,7 @@ pub fn worth_retrying(error: &str) -> bool {
         "certificado",
         "known_hosts",
         "rechaz",
+        "algoritmo",
         // …y en inglés.
         "authentication",
         "cancelled",
@@ -2112,6 +2149,7 @@ pub fn worth_retrying(error: &str) -> bool {
         "agent",
         "certificate",
         "reject",
+        "algorithm",
     ];
     let error = error.to_lowercase();
     !PERMANENT.iter().any(|word| error.contains(word))

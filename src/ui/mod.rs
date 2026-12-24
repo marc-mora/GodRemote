@@ -38,6 +38,7 @@ mod net_profile_view;
 /// Campos numéricos con flechas para subir y bajar (en vez del
 /// `DragValue` de egui a secas).
 pub mod number;
+mod old_algorithms_view;
 mod option_key_view;
 pub mod os_unlock_view;
 pub mod palette_view;
@@ -90,6 +91,7 @@ use crate::desktop::DesktopBackend;
 use crate::i18n::tr;
 use crate::macros::MacroStore;
 use crate::model::{AuthMethod, Node, Protocol, Session, Tree};
+use crate::old_algorithms::Notes;
 use crate::sftp::SftpSource;
 use crate::ssh::{Credentials, Endpoint, PromptRequest, Prompter, SecretAnswer, SshHandle, Waker};
 use crate::terminal::{
@@ -912,6 +914,7 @@ impl App {
     fn endpoint_for(&self, session: &Session) -> Result<Endpoint, String> {
         let mut session = session.clone();
         crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        session.old_algorithms = self.tree.old_algorithms(&session);
         let session = &session;
         Ok(Endpoint {
             session: session.clone(),
@@ -922,7 +925,9 @@ impl App {
 
     /// Crea el terminal de una sesión según su protocolo.
     fn new_terminal(&self, session: &Session) -> Result<TerminalView, String> {
-        let mut view = TerminalView::new(self.terminal_backend(session)?);
+        let algorithms = Notes::default();
+        let mut view = TerminalView::new(self.terminal_backend(session, &algorithms)?);
+        view.algorithms = algorithms;
         view.set_backdrop(session.backdrop.as_ref());
         // Órdenes al conectar: solo por SSH (en Telnet o serie se
         // escribirían en la pregunta del usuario o de la contraseña).
@@ -933,14 +938,20 @@ impl App {
         Ok(view)
     }
 
-    /// Abre la conexión de un terminal según el protocolo de la sesión.
-    fn terminal_backend(&self, session: &Session) -> Result<TermBackend, String> {
+    /// Abre la conexión de un terminal según el protocolo de la sesión. En
+    /// `algorithms` contará los que usa por SSH.
+    fn terminal_backend(
+        &self,
+        session: &Session,
+        algorithms: &Notes,
+    ) -> Result<TermBackend, String> {
+        let prompter = self.asker().noting(algorithms);
         Ok(match session.protocol {
             Protocol::Telnet => crate::telnet::spawn_session(
                 self.rt.handle(),
                 session,
                 self.route_for(session)?,
-                self.asker(),
+                prompter,
                 INITIAL_COLS,
                 INITIAL_ROWS,
             ),
@@ -949,7 +960,7 @@ impl App {
             _ => crate::ssh::spawn_shell(
                 self.rt.handle(),
                 self.endpoint_for(session)?,
-                self.asker(),
+                prompter,
                 INITIAL_COLS,
                 INITIAL_ROWS,
             ),
@@ -970,9 +981,11 @@ impl App {
         if let Some(TabKind::Terminal(term)) = self.tabs.get(index).map(|t| &t.kind) {
             term.tmux.resume(&mut session);
         }
-        let backend = self.terminal_backend(&session)?;
+        let algorithms = Notes::default();
+        let backend = self.terminal_backend(&session, &algorithms)?;
         if let Some(TabKind::Terminal(term)) = self.tabs.get_mut(index).map(|t| &mut t.kind) {
             term.restart(backend, message);
+            term.algorithms = algorithms;
         }
         Ok(())
     }
@@ -1630,14 +1643,12 @@ impl App {
             .as_ref()
             .and_then(|v| v.get(&session.password_key()).map(str::to_string));
         let via = self.route_for(session)?;
+        let algorithms = Notes::default();
+        let prompter = self.asker().noting(&algorithms);
         let backend: DesktopBackend = match session.protocol {
-            Protocol::Vnc => crate::vnc::spawn_via(
-                self.rt.handle(),
-                session.clone(),
-                password,
-                via,
-                self.asker(),
-            ),
+            Protocol::Vnc => {
+                crate::vnc::spawn_via(self.rt.handle(), session.clone(), password, via, prompter)
+            }
             #[cfg(feature = "rdp-integrado")]
             _ => crate::rdp_client::spawn_via(
                 self.rt.handle(),
@@ -1645,16 +1656,17 @@ impl App {
                 password,
                 self.desktop_size(session),
                 via,
-                self.asker(),
+                prompter,
             ),
             #[cfg(not(feature = "rdp-integrado"))]
             _ => {
-                let _ = (password, via);
+                let _ = (password, via, prompter);
                 return Err(tr("Esta edición no incluye el cliente RDP integrado").into());
             }
         };
         let clipboard = session.protocol == Protocol::Vnc || session.rdp.clipboard;
         let mut view = DesktopView::new(backend, clipboard);
+        view.algorithms = algorithms;
         // El escritorio RDP sigue al tamaño de la pestaña, si así se quiere.
         view.follow_size = session.protocol == Protocol::Rdp && session.rdp.follows_tab_size();
         view.set_ctrl_alt_end(session.protocol == Protocol::Rdp);
@@ -3542,6 +3554,7 @@ impl App {
         let mut maximize = None;
         let mut reconnect = None;
         let mut close = None;
+        let mut allow = None;
         let mut bar_request = None;
         for (n, &index) in tiles.iter().enumerate() {
             let rect = egui::Rect::from_min_size(
@@ -3557,6 +3570,7 @@ impl App {
                 continue;
             };
             let tab_id = tab.id;
+            let offer = old_algorithms_view::offer(tab, &self.tree);
             let TabKind::Terminal(term) = &mut tab.kind else {
                 continue;
             };
@@ -3590,6 +3604,12 @@ impl App {
                             {
                                 reconnect = Some(index);
                             }
+                            if let Some(offer) = offer
+                                && offer.small_button(ui)
+                            {
+                                allow = Some((tab_id, offer));
+                            }
+                            old_algorithms_view::terminal_badge(ui, term);
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
@@ -3683,6 +3703,9 @@ impl App {
                 Ok(()) => self.tabs[index].reconnect = None,
                 Err(e) => self.notify(e, true),
             }
+        }
+        if let Some((tab, offer)) = allow {
+            self.allow_old_algorithms(tab, offer);
         }
         if let Some(index) = maximize {
             self.active = index;
@@ -4092,6 +4115,7 @@ impl App {
         };
         // Cada pestaña tiene su propio espacio de ids (foco, scroll…).
         let tab_id = tab.id;
+        let allow = old_algorithms_view::offer(tab, &self.tree).filter(|offer| offer.banner(ui));
         ui.push_id(tab_id, |ui| match &mut tab.kind {
             TabKind::Terminal(term) => {
                 ui.horizontal(|ui| {
@@ -4146,6 +4170,7 @@ impl App {
                     if let Some(s) = &tab.session {
                         // (Con el modo presentación, tapado: `crate::mask`.)
                         ui.weak(crate::mask::target(&s.target()).into_owned());
+                        old_algorithms_view::terminal_badge(ui, term);
                         detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
@@ -4500,6 +4525,9 @@ impl App {
                             crate::mask::target(&s.target())
                         ));
                     }
+                    if view.state == DesktopState::Connected {
+                        old_algorithms_view::badge(ui, &view.algorithms);
+                    }
                     if let Some((w, h)) = view.remote_size() {
                         ui.weak(format!("{w}×{h}"));
                         // Ctrl+Alt+Supr, la tecla Windows y la distribución.
@@ -4521,6 +4549,9 @@ impl App {
         }
         if let Some(error) = diagnose {
             self.diagnose_active_tab(error);
+        }
+        if let Some(offer) = allow {
+            self.allow_old_algorithms(tab_id, offer);
         }
 
         if reconnect && let Some(session) = self.tabs[self.active].session.clone() {

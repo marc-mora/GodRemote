@@ -184,7 +184,13 @@ impl App {
     /// reabrir las pestañas de la última vez.
     fn connect_left(&mut self, index: usize, id: uuid::Uuid) {
         let opened = match self.tree.resolved_session(id) {
-            Some(session) => {
+            Some(mut session) => {
+                // (Lo que la pestaña permite solo en ella, también aquí.)
+                if let Some(tab) = &self.tabs[index].session {
+                    session
+                        .old_algorithms_here
+                        .clone_from(&tab.old_algorithms_here);
+                }
                 let path = self
                     .tree
                     .session_paths()

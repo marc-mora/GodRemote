@@ -128,7 +128,12 @@ keepass = { version = "0.17", features = ["save_kdbx4"] }
 tempfile = "3"
 
 [features]
-default = ["rdp-integrado", "aviso-versiones", "ftp"]
+default = ["rdp-integrado", "aviso-versiones", "ftp", "algoritmos-antiguos"]
+# Permitir, equipo a equipo, los algoritmos SSH que ya no se consideran
+# seguros (switches y routers viejos). `russh/des` es solo el cifrado
+# 3des-cbc, con el crate `des` que ya usa VNC. La edición «SSH reforzada» no
+# lo lleva.
+algoritmos-antiguos = ["russh/des"]
 # Aviso de versión nueva: una consulta HTTPS a github.com como mucho una vez
 # al día (al arrancar o con la aplicación abierta; tras un fallo se reintenta
 # antes) y desactivable. La edición «SSH reforzada» no lo lleva.

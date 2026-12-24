@@ -40,6 +40,8 @@ pub struct FolderEditor {
     tmux: Option<crate::tmux::Mode>,
     /// Keepalive de sus equipos (sin él, el de los ajustes).
     keepalive: Option<crate::keepalive::Keepalive>,
+    /// Si permite a sus equipos los algoritmos SSH antiguos.
+    old_algorithms: Option<bool>,
     /// Credencial guardada del baúl de la autenticación que define.
     credential: Option<Uuid>,
     /// «Guardar como credencial del baúl…» y el nombre pedido.
@@ -99,6 +101,7 @@ impl FolderEditor {
             tags_ui: Default::default(),
             tmux: d.tmux.clone(),
             keepalive: d.keepalive,
+            old_algorithms: d.old_algorithms,
             credential: d.credential,
             save_as: Default::default(),
             new_credential: None,
@@ -158,6 +161,7 @@ impl FolderEditor {
             tags: self.tags.clone(),
             tmux: self.tmux.clone(),
             keepalive: self.keepalive,
+            old_algorithms: self.old_algorithms,
             credential,
         }
     }
@@ -286,6 +290,12 @@ impl FolderEditor {
                 super::server_bar::folder_section(ui, self.id, &mut self.server_bar);
                 super::tmux_view::folder_ui(ui, &mut self.tmux);
                 super::keepalive_view::folder_ui(ui, &mut self.keepalive);
+                let inherited = tree.inherited(self.parent).old_algorithms;
+                super::old_algorithms_view::folder_ui(
+                    ui,
+                    &mut self.old_algorithms,
+                    inherited.as_ref(),
+                );
                 super::util::tab_color_ui(
                     ui,
                     tr("Marcar con un color las pestañas de estos equipos"),

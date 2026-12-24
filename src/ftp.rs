@@ -78,10 +78,16 @@ pub fn spawn(
     via: Option<Endpoint>,
     prompter: Prompter,
 ) -> SftpClient {
-    let task_prompter = prompter.clone();
-    crate::sftp::spawn_with(rt, prompter, move |cmd_rx, emit| async move {
+    // (Los de sus saltos.)
+    let algorithms = Default::default();
+    let task_prompter = prompter.noting(&algorithms);
+    let client = crate::sftp::spawn_with(rt, prompter, move |cmd_rx, emit| async move {
         run(session, password, via, task_prompter, cmd_rx, emit).await
-    })
+    });
+    SftpClient {
+        algorithms,
+        ..client
+    }
 }
 
 async fn run(

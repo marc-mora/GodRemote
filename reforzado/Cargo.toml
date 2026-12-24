@@ -106,10 +106,10 @@ tempfile = "3"
 # Solo para pruebas: permite EFRAME_SCREENSHOT_TO=archivo.png
 screenshot = ["eframe/__screenshot"]
 
-# El código pregunta por `rdp-integrado`, `aviso-versiones` y `ftp`, que
-# esta edición no tiene.
+# El código pregunta por `rdp-integrado`, `aviso-versiones`, `ftp` y
+# `algoritmos-antiguos`, que esta edición no tiene.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rdp-integrado", "aviso-versiones", "ftp"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rdp-integrado", "aviso-versiones", "ftp", "algoritmos-antiguos"))'] }
 
 [[test]]
 name = "auth_methods"

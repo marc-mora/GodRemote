@@ -44,6 +44,8 @@ pub struct FollowView {
     /// Han llegado líneas desde la última vez que se preguntó (para marcar
     /// la pestaña cuando no se ve).
     news: bool,
+    /// Lo que cuenta la conexión de sus algoritmos SSH (lo pone la app).
+    pub algorithms: crate::old_algorithms::Notes,
 }
 
 impl FollowView {
@@ -60,6 +62,7 @@ impl FollowView {
             notice: None,
             tail: true,
             news: false,
+            algorithms: Default::default(),
         }
     }
 
@@ -118,6 +121,7 @@ impl FollowView {
             notice: None,
             tail: true,
             news: false,
+            algorithms: Default::default(),
         }
     }
 
@@ -210,6 +214,9 @@ impl FollowView {
                     .clicked()
                 {
                     stop = true;
+                }
+                if self.is_following() {
+                    super::old_algorithms_view::badge(ui, &self.algorithms);
                 }
             });
         });
@@ -446,6 +453,7 @@ impl App {
             .to_string();
         let lines = self.settings.follow_lines;
         let waker = self.prompter.waker();
+        let algorithms = Default::default();
         let (title, detail, client) = match session.clone() {
             None => (
                 name,
@@ -470,8 +478,8 @@ impl App {
                     Ok(endpoint) => endpoint,
                     Err(e) => return self.notify(e, true),
                 };
-                let source =
-                    follow::RemoteSource::new(path.clone(), Box::new(endpoint), self.asker());
+                let prompter = self.asker().noting(&algorithms);
+                let source = follow::RemoteSource::new(path.clone(), Box::new(endpoint), prompter);
                 (
                     format!("{name} · {}", session.display_name()),
                     format!("{} · {path}", session.display_name()),
@@ -479,7 +487,8 @@ impl App {
                 )
             }
         };
-        let view = FollowView::new(path, detail, client, lines);
+        let mut view = FollowView::new(path, detail, client, lines);
+        view.algorithms = algorithms;
         self.push_tab(title, session, TabKind::Follow(Box::new(view)));
     }
 
@@ -508,7 +517,9 @@ impl App {
             Ok(endpoint) => endpoint,
             Err(e) => return self.notify(e, true),
         };
-        let source = follow::RemoteSource::new(path, Box::new(endpoint), self.asker());
+        let algorithms = Default::default();
+        let prompter = self.asker().noting(&algorithms);
+        let source = follow::RemoteSource::new(path, Box::new(endpoint), prompter);
         let client = follow::spawn(
             self.rt.handle(),
             source,
@@ -518,6 +529,7 @@ impl App {
         let lines = self.settings.follow_lines;
         if let Some(TabKind::Follow(view)) = self.tabs.get_mut(index).map(|tab| &mut tab.kind) {
             view.restart(client, lines);
+            view.algorithms = algorithms;
         }
     }
 
