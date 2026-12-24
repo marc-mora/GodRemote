@@ -354,18 +354,28 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Deshace el cambio: el de antes, que está en `aside`, vuelve a su sitio.
 pub fn go_back(program: &Path, aside: &Path) -> std::io::Result<()> {
-    if cfg!(windows) {
-        let failed = beside(program, FRESH);
-        let _ = std::fs::remove_file(&failed);
-        rename(program, &failed)?;
-        rename(aside, program).inspect_err(|_| {
-            let _ = rename(&failed, program);
-        })?;
-        let _ = std::fs::remove_file(&failed);
-        Ok(())
-    } else {
-        std::fs::rename(aside, program)
-    }
+    let bundle = bundle_of(program);
+    let (current, failed) = match &bundle {
+        // La aplicación de macOS se cambió entera.
+        Some(bundle) => (bundle.as_path(), hidden_beside(bundle, FRESH)),
+        None if cfg!(windows) => (program, beside(program, FRESH)),
+        // Un ejecutable suelto ocupa el sitio de otro de una vez.
+        None => return std::fs::rename(aside, program),
+    };
+    // Lo demás no se puede poner encima: antes se aparta el que falla.
+    let discard = || {
+        let _ = match bundle {
+            Some(_) => std::fs::remove_dir_all(&failed),
+            None => std::fs::remove_file(&failed),
+        };
+    };
+    discard();
+    rename(current, &failed)?;
+    rename(aside, current).inspect_err(|_| {
+        let _ = rename(&failed, current);
+    })?;
+    discard();
+    Ok(())
 }
 
 /// Borra lo que haya quedado al lado del programa: el de antes, una vez que

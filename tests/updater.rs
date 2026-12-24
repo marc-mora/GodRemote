@@ -96,7 +96,13 @@ fn build(version: &str, code: i32) -> Option<Vec<u8>> {
 /// Lo deja en su sitio y ejecutable.
 fn place_program(path: &Path, data: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, data).unwrap();
+    // (En Windows, el que hubiera puede seguir cogido un momento: por el
+    // proceso que acaba de terminar o por un antivirus.)
+    let deadline = Instant::now() + PATIENCE;
+    while let Err(error) = std::fs::write(path, data) {
+        assert!(Instant::now() < deadline, "{}: {error}", path.display());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -495,7 +501,7 @@ fn nothing_changes_if_the_package_is_not_right() {
     let mut data = std::fs::read(&package).unwrap();
     let middle = data.len() / 2;
     data[middle] ^= 1;
-    std::fs::write(&package, data).unwrap();
+    place_program(&package, &data);
     failed(Trouble::Damaged);
     // Bien firmado, pero lo que lleva dentro no es esa versión, o no se puede
     // ejecutar.

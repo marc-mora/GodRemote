@@ -510,6 +510,22 @@ mod with_scripts {
         }
 
         #[test]
+        fn the_whole_application_goes_back() {
+            let bundle = Bundle::new("0.17.0");
+            let program = bundle.app.join("Contents/MacOS").join(PROGRAM);
+            let aside = bundle.install().unwrap();
+            go_back(&program, &aside).unwrap();
+            assert_eq!(bundle.program(), "#!/bin/sh\necho viejo\n");
+            assert_eq!(bundle.apps(), ["GodRemote.app"]);
+            // Si ya no está la de antes, se queda la que hay.
+            bundle.install().unwrap();
+            std::fs::remove_dir_all(&aside).unwrap();
+            assert!(go_back(&program, &aside).is_err());
+            assert_eq!(bundle.program(), answering("0.17.0"));
+            assert_eq!(bundle.apps(), ["GodRemote.app"]);
+        }
+
+        #[test]
         fn if_the_system_says_no_nothing_changes() {
             let broken = |change: &dyn Fn(&mut Bundle), trouble: Trouble, steps: &str| {
                 let mut bundle = Bundle::new("0.17.0");

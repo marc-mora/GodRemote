@@ -260,6 +260,10 @@ impl State {
             Phase::Installed
         } else if self.ready(version).is_some() {
             Phase::Ready
+        } else if self.elsewhere && self.wants(version) {
+            // (Antes que lo de abajo: cada poco se mira si ya se puede
+            // bajar, y mientras se mira no hay nada nuevo que contar.)
+            Phase::Elsewhere
         } else if let Some((_, done, total)) =
             self.downloading.as_ref().filter(|(v, ..)| v == version)
         {
@@ -267,8 +271,6 @@ impl State {
                 done: *done,
                 total: *total,
             }
-        } else if self.elsewhere && self.wants(version) {
-            Phase::Elsewhere
         } else if self.publishing(version) && self.wants(version) {
             Phase::Publishing
         } else {
@@ -686,7 +688,6 @@ impl Task {
     fn begin(&self, state: &mut State) -> Step {
         let step = state.decide(now());
         if let Step::Fetch(version) = &step {
-            state.elsewhere = false;
             state.downloading = Some((version.clone(), 0, 0));
         }
         step
@@ -710,6 +711,7 @@ impl Task {
         };
         let mut state = self.shared.lock();
         state.downloading = None;
+        state.elsewhere = matches!(result, Some(Ok(None)));
         match result {
             // Se ha parado.
             None => {}
@@ -718,10 +720,7 @@ impl Task {
                 state.trouble = None;
                 state.retry_at = 0;
             }
-            Some(Ok(None)) => {
-                state.elsewhere = true;
-                state.retry_at = now() + CLOSE_GLANCE;
-            }
+            Some(Ok(None)) => state.retry_at = now() + CLOSE_GLANCE,
             Some(Err(failure)) => {
                 if failure.trouble == Trouble::Missing
                     && state
@@ -769,6 +768,7 @@ impl Task {
         let Some(_lock) = lock else {
             return Ok(None);
         };
+        self.shared.lock().elsewhere = false;
 
         let folder = self.store.folder(version);
         let keys = self.options.keys.clone();

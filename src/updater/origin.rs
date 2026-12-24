@@ -256,7 +256,8 @@ fn classify(facts: &Facts) -> Support {
     }
 }
 
-/// ¿Es una carpeta de compilación de cargo (`target/debug`…)?
+/// ¿Es una carpeta de compilación de cargo (`target/debug`…), o donde
+/// `cargo install` ha dejado GodRemote?
 fn is_cargo_folder(folder: &Path) -> bool {
     [".fingerprint", ".cargo-lock", ".cargo-build-lock", "incremental"]
         .iter()
@@ -266,6 +267,12 @@ fn is_cargo_folder(folder: &Path) -> bool {
             .ancestors()
             .take(4)
             .any(|dir| dir.join(".rustc_info.json").exists())
+        // `cargo install` pone los programas en `bin`, y al lado de esa
+        // carpeta apunta cuáles.
+        || folder
+            .parent()
+            .and_then(|root| std::fs::read_to_string(root.join(".crates.toml")).ok())
+            .is_some_and(|list| list.contains(PROGRAM))
 }
 
 /// ¿Se puede escribir ahí? La única forma de saberlo en todos los sistemas
@@ -604,5 +611,20 @@ mod tests {
                 Support::None(Obstacle::NoKey)
             );
         }
+    }
+
+    #[test]
+    fn what_cargo_installs_is_an_own_build() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let list = root.path().join(".crates.toml");
+        // Un paquete de los publicados, en la misma carpeta que otras cosas
+        // que sí ha instalado cargo.
+        std::fs::write(&list, "[v1]\n\"ripgrep 14.1.1 (registry)\" = [\"rg\"]\n").unwrap();
+        assert!(!is_cargo_folder(&bin));
+        let own = format!("[v1]\n\"godremote 0.16.0 (path)\" = [\"{PROGRAM}\"]\n");
+        std::fs::write(&list, own).unwrap();
+        assert!(is_cargo_folder(&bin));
     }
 }

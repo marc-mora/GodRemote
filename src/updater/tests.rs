@@ -479,6 +479,13 @@ fn two_windows_do_not_download_it_twice() {
     let updater = bench.told(true);
     reaches(&updater, Phase::Elsewhere);
     assert_eq!(bench.asked(), 0);
+    // Cada vez que vuelve a mirar si ya puede, lo que se ve no cambia.
+    for _ in 0..200 {
+        updater.shared.lock().retry_at = 0;
+        updater.look();
+        std::thread::sleep(Duration::from_micros(200));
+        assert_eq!(updater.status().unwrap().phase, Phase::Elsewhere);
+    }
     // Acaba, y se nota también aquí.
     let folder = bench.store().folder(NEW);
     std::fs::create_dir_all(&folder).unwrap();
