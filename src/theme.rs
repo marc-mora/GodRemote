@@ -988,6 +988,14 @@ impl Applied {
     }
 }
 
+#[cfg(test)]
+impl Theme {
+    /// La paleta del terminal de este tema, sin aplicarlo.
+    pub(crate) fn terminal_palette(&self) -> TermPalette {
+        Applied::from_theme(self).terminal
+    }
+}
+
 static CURRENT: RwLock<Option<Applied>> = RwLock::new(None);
 
 /// Tipos de letra del tema activo que no se pudieron cargar.

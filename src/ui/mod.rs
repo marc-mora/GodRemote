@@ -22,6 +22,7 @@ pub mod fleet_view;
 pub mod folder_editor;
 pub mod follow_view;
 mod ftp_ui;
+mod highlight_view;
 pub mod history_view;
 mod hosts_bulk;
 mod inventory_view;

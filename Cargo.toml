@@ -50,6 +50,11 @@ libz-sys = { version = "1", default-features = false, features = ["static"], opt
 keepass = "0.17"
 portable-pty = "0.9"
 rand = "0.10"
+# Expresiones regulares de las reglas de resaltado (Rust puro, MIT o
+# Apache-2.0). Su motor es lineal, sin vuelta atrás: una expresión mala no
+# cuelga la ventana. De Unicode, solo lo que hace falta: \w, \d, \s, \b y no
+# distinguir mayúsculas.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 rfd = "0.18.0"
 # OJO: con IronRDP en el árbol, Cargo resuelve russh 0.65.1 (y ssh-key rc.11)
 # en lugar de la 0.65.4. sspi y picky, de los que depende ironrdp-connector,
