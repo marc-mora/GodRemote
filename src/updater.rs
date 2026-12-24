@@ -122,7 +122,8 @@ pub struct Status {
 pub struct Welcome {
     /// Las pestañas que había al pulsar «Actualizar y volver a abrir».
     pub tabs: Option<serde_json::Value>,
-    /// Se pidió actualizar y no se ha podido: hay que contarlo.
+    /// Se pidió actualizar y no se ha podido: hay que contarlo, si no se ha
+    /// hecho ya ([`Updater::told`]).
     pub failed: bool,
 }
 
@@ -570,9 +571,34 @@ impl Updater {
         self.change(|record| record.skipped.clear());
     }
 
-    /// Un cambio del usuario: se escribe en el acto (la ventana puede
-    /// cerrarse justo después).
+    /// Ya se ha contado que no se pudo instalar lo que se pidió: la próxima
+    /// vez que se abra GodRemote no se repite (véase [`Welcome::failed`]).
+    pub fn told(&self) {
+        let untold = |record: &Record| {
+            let attempt = record.attempt.as_ref();
+            attempt.is_some_and(|a| a.requested && a.failure().is_some())
+        };
+        if untold(&self.shared.lock().record) {
+            drop(self.write(|record| {
+                if let Some(attempt) = &mut record.attempt {
+                    attempt.requested = false;
+                }
+            }));
+        }
+    }
+
+    /// Un cambio del usuario.
     fn change(&self, change: impl Fn(&mut Record)) {
+        let mut state = self.write(change);
+        state.unwanted = state.newer.as_ref() == Some(&state.record.skipped);
+        state.requested = None;
+        state.stopped = None;
+        self.shared.wake.notify_one();
+    }
+
+    /// Cambia lo guardado. Se escribe en el acto (la ventana puede cerrarse
+    /// justo después).
+    fn write(&self, change: impl Fn(&mut Record)) -> MutexGuard<'_, State> {
         let written = self.shared.store.as_ref().and_then(|store| {
             store
                 .update(|record| {
@@ -586,10 +612,7 @@ impl Updater {
             Some(record) => state.record = record,
             None => change(&mut state.record),
         }
-        state.unwanted = state.newer.as_ref() == Some(&state.record.skipped);
-        state.requested = None;
-        state.stopped = None;
-        self.shared.wake.notify_one();
+        state
     }
 
     /// ¿Hay otra ventana abierta que impida instalarla ahora? (Solo pasa con

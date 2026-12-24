@@ -240,6 +240,28 @@ fn what_is_already_being_installed_cannot_be_skipped() {
 }
 
 #[test]
+fn the_window_only_opens_by_itself_to_tell_what_went_wrong() {
+    // Otra versión, que no se ha intentado; o la misma, que ya se prepara.
+    for phase in [
+        Phase::Offered,
+        Phase::Downloading { done: 0, total: 0 },
+        Phase::Ready,
+    ] {
+        assert!(!to_tell(&status(phase)), "{phase:?}");
+    }
+    let mut offline = status(Phase::Offered);
+    offline.problem = failed(Trouble::Cut, false, None);
+    assert!(!to_tell(&offline), "no es de instalarla");
+    let mut back = status(Phase::Ready);
+    back.problem = failed(Trouble::Crashed, true, None);
+    assert!(to_tell(&back));
+    assert!(
+        to_tell(&status(Phase::Installing)),
+        "espera a que se cierre"
+    );
+}
+
+#[test]
 fn a_cancelled_exit_forgets_about_reopening() {
     let start = Instant::now();
     let after = |millis| start + Duration::from_millis(millis);

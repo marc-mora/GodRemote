@@ -674,9 +674,34 @@ fn after_two_failed_attempts_it_only_warns() {
     reaches(&updater, Phase::Ready);
     assert!(bench.store().record().ready.unwrap().requested);
 
-    // Lo que se pidió a mano y no salió se cuenta nada más abrir.
+    // Lo que se pidió a mano y no salió se cuenta nada más abrir…
     attempts(0, true);
     assert!(bench.open(true).1.failed);
+    let (updater, welcome) = bench.open(true);
+    assert!(welcome.failed, "aún no se ha contado");
+    updater.sync(Some(NEW), true);
+    assert!(reaches(&updater, Phase::Ready).problem.unwrap().installing);
+    // … una vez. El motivo se sigue sabiendo.
+    updater.told();
+    let (updater, welcome) = bench.open(true);
+    assert!(!welcome.failed, "ya se contó");
+    updater.sync(Some(NEW), true);
+    assert!(reaches(&updater, Phase::Ready).problem.unwrap().installing);
+    // Si aún no se sabe qué pasó, no se da por contado.
+    let store = bench.store();
+    store
+        .update(|record| {
+            record.attempt = Some(Attempt {
+                version: NEW.into(),
+                from: RUNNING.into(),
+                requested: true,
+                ..Attempt::default()
+            });
+        })
+        .unwrap();
+    let (updater, _) = bench.open(true);
+    updater.told();
+    assert!(store.record().attempt.unwrap().requested);
 }
 
 #[test]

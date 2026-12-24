@@ -352,7 +352,7 @@ impl App {
         }
         self.update.downloading = downloading;
 
-        if self.update.tell && status.is_some() && self.startup_settled() {
+        if self.update.tell && status.as_ref().is_some_and(to_tell) && self.startup_settled() {
             self.update.tell = false;
             self.update.window = true;
         }
@@ -410,6 +410,9 @@ impl App {
             self.close_update_window();
             return;
         };
+        if status.problem.as_ref().is_some_and(|p| p.installing) {
+            self.update.updater.told();
+        }
         let mut open = true;
         let mut action = None;
         egui::Window::new(tr("Versión nueva"))
@@ -529,6 +532,14 @@ impl App {
     pub(super) fn stop_update(&mut self) {
         self.update.updater.stop();
     }
+}
+
+/// Se pidió actualizar y no ha salido: ¿hay ya algo que contar? Puede que el
+/// instalador siga en marcha (y que esté esperando a que se cierre esta
+/// ventana). Y si entretanto ha salido otra versión, lo que pasara con
+/// aquella ya no viene a cuento.
+fn to_tell(status: &Status) -> bool {
+    status.phase == Phase::Installing || status.problem.as_ref().is_some_and(|p| p.installing)
 }
 
 /// ¿Se sigue cerrando la ventana para actualizar? `asking`: hay una pregunta
