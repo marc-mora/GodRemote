@@ -394,3 +394,52 @@ fn sudo_asks_for_the_password_and_says_when_it_cannot() {
     assert!(error.contains("La contraseña de sudo no vale"), "{error}");
     assert!(list(&client, &secret).is_err());
 }
+
+/// Una regla de sudo puede decir algo distinto del `sftp-server` que de las
+/// demás órdenes: lo que vale es lo que diga de él.
+#[test]
+fn what_counts_is_what_sudo_says_of_the_sftp_server() {
+    let Some(env) = Env::start() else {
+        return;
+    };
+    let server = sftp_server().unwrap();
+    let secret = env.dir.path().join("de-root");
+    std::fs::create_dir(&secret).unwrap();
+    std::fs::write(secret.join("solo-root.txt"), "x").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let free = format!("ALL=(root) NOPASSWD: {server}");
+    let asking = format!("ALL=(root) PASSWD: {server}");
+    for (rules, asked) in [
+        // Solo él, sin contraseña.
+        (vec![free.as_str()], 0),
+        // Todo con contraseña, menos él.
+        (vec!["ALL=(ALL:ALL) ALL", &free], 0),
+        // Solo él, con contraseña.
+        (vec![&asking], 1),
+        // Todo sin contraseña, menos él.
+        (vec!["ALL=(ALL:ALL) NOPASSWD: ALL", &asking], 1),
+    ] {
+        env.user.sudo_rules(&rules);
+        let answers = answers(true, &[PASSWORD]);
+        let client = sftp::spawn(
+            env.rt.handle(),
+            SftpSource::Connect(Box::new(env.endpoint.clone())),
+            prompter(answers.clone()),
+        );
+        wait(&client, |ev| {
+            matches!(ev, SftpEvent::Ready { .. }).then_some(())
+        });
+        assert_eq!(set_sudo(&client, true), Ok(()), "{rules:?}");
+        assert_eq!(answers.secrets_asked(), asked, "{rules:?}");
+        assert_eq!(list(&client, &secret).unwrap(), ["solo-root.txt"]);
+    }
+
+    // Con derecho a otra cosa, la contraseña es buena y no es lo que falla.
+    env.user.sudo_rules(&["ALL=(root) /usr/bin/id"]);
+    let client = env.connect(&[PASSWORD]);
+    let error = set_sudo(&client, true).expect_err("no puede lanzarlo");
+    assert!(
+        error.contains("sudo no lo permite") && error.contains(server),
+        "{error}"
+    );
+}

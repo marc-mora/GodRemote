@@ -273,20 +273,30 @@ pub fn launch_line(server: &str, ask: bool) -> Option<String> {
 /// No se usa `explain(out, true)` de los contenedores porque su consejo
 /// para el caso de la contraseña habla de docker y podman, que aquí no
 /// vienen a cuento; para lo demás sí vale tal cual.
-fn why(out: &Output, wrong_password: bool) -> String {
+///
+/// Con `asked`, se le ha dado una contraseña.
+fn why(out: &Output, asked: bool) -> String {
     let errors = String::from_utf8_lossy(&out.stderr);
+    // La contraseña puede ser buena y no tener derecho a esto. Lo dice en la
+    // misma línea en la que la ha pedido.
+    let forbidden = errors.lines().find(|line| {
+        ["sudoers", "not allowed", "no está autorizado"]
+            .iter()
+            .any(|words| line.contains(words))
+    });
+    if asked && let Some(line) = forbidden {
+        let detail = line.rsplit(": ").next().unwrap_or(line);
+        let detail = crate::containers::shown(detail, 200);
+        return trf!("sudo no lo permite: {detalle}", detalle = detail);
+    }
     let mut said = errors
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("sudo:"));
     // (Con una contraseña que no vale, antes se queja de que no le llega otra.)
-    let detail = if wrong_password {
-        said.next_back()
-    } else {
-        said.next()
-    };
+    let detail = if asked { said.next_back() } else { said.next() };
     let detail = detail.map(|line| crate::containers::shown(line, 200));
-    match (wrong_password, detail) {
+    match (asked, detail) {
         (true, Some(detail)) => trf!("La contraseña de sudo no vale: {detalle}", detalle = detail),
         (true, None) => tr("La contraseña de sudo no vale").into(),
         (false, Some(detail)) => trf!("sudo no lo permite: {detalle}", detalle = detail),
@@ -327,17 +337,7 @@ pub(super) async fn start(
     prompter: &Prompter,
     what: &What,
 ) -> Result<RootSession> {
-    // 1. ¿Deja sudo hacerlo sin contraseña? (Como en los contenedores.)
-    let probe = run(handle, &line_for(&["sudo", "-n", "--", "true"])?, None).await?;
-    let ask = if probe.success() {
-        false
-    } else if needs_password(&String::from_utf8_lossy(&probe.stderr)) {
-        true
-    } else {
-        bail!("{}", why(&probe, false));
-    };
-
-    // 2. ¿Dónde está el sftp-server de este equipo?
+    // 1. ¿Dónde está el sftp-server de este equipo?
     let found = run(handle, &probe_line()?, None).await?;
     let server = server_path(&String::from_utf8_lossy(&found.stdout)).ok_or_else(|| {
         anyhow!(
@@ -348,6 +348,23 @@ pub(super) async fn start(
             )
         )
     })?;
+    let line = |ask| {
+        launch_line(server, ask)
+            .ok_or_else(|| anyhow!("{}", tr("La orden lleva caracteres no admitidos")))
+    };
+
+    // 2. ¿Deja sudo lanzarlo sin contraseña? Se prueba con él mismo, que con
+    //    la entrada cerrada termina sin hacer nada, y no con otra orden: hay
+    //    reglas que piden la contraseña para unas y no para otras, o que solo
+    //    permiten esta.
+    let probe = run(handle, &line(false)?, None).await?;
+    let ask = if probe.success() {
+        false
+    } else if needs_password(&String::from_utf8_lossy(&probe.stderr)) {
+        true
+    } else {
+        bail!("{}", why(&probe, false));
+    };
 
     // 3. Si hace falta, se pide la contraseña y se comprueba que vale (así
     //    se puede decir qué pasa: lo que escribe sudo no llega por el canal
@@ -359,12 +376,7 @@ pub(super) async fn start(
                 .secret(tr("Contraseña de sudo"), &question(what), false, false)
                 .await
                 .ok_or_else(|| anyhow!("{}", tr("Cancelado")))?;
-            let check = run(
-                handle,
-                &line_for(&["sudo", "-k", "-S", "--", "true"])?,
-                Some(&answer.value),
-            )
-            .await?;
+            let check = run(handle, &line(true)?, Some(&answer.value)).await?;
             if !check.success() {
                 bail!("{}", why(&check, true));
             }
@@ -373,8 +385,7 @@ pub(super) async fn start(
     };
 
     // 4. Y se lanza, hablándole el mismo protocolo SFTP.
-    let line = launch_line(server, ask)
-        .ok_or_else(|| anyhow!("{}", tr("La orden lleva caracteres no admitidos")))?;
+    let line = line(ask)?;
     let open = async {
         let channel = handle
             .channel_open_session()
@@ -417,14 +428,6 @@ pub(super) async fn start(
     })
 }
 
-/// La línea que manda al equipo una orden de prueba (`sudo -n true`…), con
-/// la misma forma que las de los contenedores.
-fn line_for(argv: &[&str]) -> Result<String> {
-    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-    remote_line(&argv, false)
-        .ok_or_else(|| anyhow!("{}", tr("La orden lleva caracteres no admitidos")))
-}
-
 /// La orden que busca el `sftp-server`.
 fn probe_line() -> Result<String> {
     remote_line(&probe_argv(), false)
@@ -445,8 +448,9 @@ async fn send_password(channel: &russh::Channel<russh::client::Msg>, password: &
 
 /// Ejecuta una orden en un canal propio y recoge lo que escribe (salida y
 /// errores) y su código, para poder explicar lo que pase. Si se le da una
-/// contraseña, se la manda por la entrada antes de escuchar, y con ella se
-/// acaba: si no vale, sudo no se queda esperando otra.
+/// contraseña, se la manda por la entrada antes de escuchar. Y ahí se acaba lo
+/// que va a leer: si no vale, sudo no se queda esperando otra, y un
+/// `sftp-server` termina.
 async fn run(handle: &SshHandle, line: &str, password: Option<&str>) -> Result<Output> {
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let expired = || {
@@ -466,8 +470,8 @@ async fn run(handle: &SshHandle, line: &str, password: Option<&str>) -> Result<O
             .context(tr("No se pudo lanzar la orden"))?;
         if let Some(password) = password {
             send_password(&channel, password).await?;
-            let _ = channel.eof().await;
         }
+        let _ = channel.eof().await;
         anyhow::Ok(channel)
     };
     let mut channel = tokio::time::timeout_at(deadline, open)
@@ -614,6 +618,15 @@ mod tests {
         assert_eq!(why(&out(""), true), "La contraseña de sudo no vale");
         let said = why(&out("ana is not in the sudoers file."), false);
         assert!(said.contains("not in the sudoers file"), "{said}");
+        // Que no tenga derecho no quiere decir que la contraseña no valga.
+        for said_by_sudo in [
+            "ana is not in the sudoers file.",
+            "Sorry, user ana is not allowed to execute '/usr/lib/x' as root on web-01.",
+        ] {
+            let prompted = format!("[sudo] password for ana: {said_by_sudo}\n");
+            let expected = format!("sudo no lo permite: {said_by_sudo}");
+            assert_eq!(why(&out(&prompted), true), expected);
+        }
 
         // Caracteres de control, de los que invierten la escritura, y de
         // más: nada de eso llega tal cual.
