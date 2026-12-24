@@ -809,13 +809,22 @@ where
 {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+    let ready = Arc::new(AtomicBool::new(false));
+    let is_ready = ready.clone();
     let emit: Emit = Arc::new(move |ev| {
+        if matches!(ev, SftpEvent::Ready { .. }) {
+            is_ready.store(true, Ordering::Relaxed);
+        }
         let _ = ev_tx.send(ev);
         prompter.wake();
     });
     let work = task(cmd_rx, emit.clone());
+    let closed = crate::ssh::closed_before_ready(cmd_tx.downgrade(), ready);
     rt.spawn(async move {
-        let result = work.await;
+        let result = tokio::select! {
+            result = work => result,
+            () = closed => Ok(()),
+        };
         emit(SftpEvent::Closed(result.err().map(|e| format!("{e:#}"))));
     });
     SftpClient {

@@ -4,6 +4,7 @@
 //! Raw, CopyRect, Hextile y ZRLE. La conexión VNC **no va cifrada**.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -315,16 +316,21 @@ fn spawn_full(
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
     let frame = Framebuffer::shared(1, 1);
+    let ready = Arc::new(AtomicBool::new(false));
     let emit: Emit = {
-        let prompter = prompter.clone();
+        let (prompter, ready) = (prompter.clone(), ready.clone());
         Arc::new(move |ev| {
+            if matches!(ev, DesktopEvent::Connected) {
+                ready.store(true, Ordering::Relaxed);
+            }
             let _ = ev_tx.send(ev);
             prompter.wake();
         })
     };
     let task_frame = frame.clone();
+    let closed = crate::ssh::closed_before_ready(input_tx.downgrade(), ready);
     rt.spawn(async move {
-        let result = connect_and_run(
+        let work = connect_and_run(
             &session,
             password,
             via,
@@ -333,8 +339,11 @@ fn spawn_full(
             input_rx,
             task_frame,
             emit.clone(),
-        )
-        .await;
+        );
+        let result = tokio::select! {
+            result = work => result,
+            () = closed => Ok(()),
+        };
         emit(DesktopEvent::Closed(result.err().map(|e| format!("{e:#}"))));
     });
     DesktopBackend {
