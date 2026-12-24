@@ -1376,8 +1376,10 @@ async fn second_factor(
                 .authenticate_password(asker.user, password.clone())
                 .await?;
             let outcome = Outcome::from(result);
-            if matches!(outcome, Outcome::Rejected(_)) {
-                if from_vault {
+            if let Outcome::Rejected(more) = &outcome {
+                // (Sin decir qué más admite no ha contestado el servidor: se ha
+                // cortado la conexión.)
+                if from_vault && !more.is_empty() {
                     asker.prompter.refused(false);
                 }
             } else {

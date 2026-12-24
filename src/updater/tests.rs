@@ -486,18 +486,35 @@ fn turning_the_setting_off_stops_it_too() {
     until("no deja nada a medias", || bench.folder().is_empty());
 }
 
-/// Las demás ventanas lo saben, aunque guarden encima sus ajustes; al volver a
-/// abrir GodRemote manda lo que digan los ajustes.
+/// Las demás ventanas lo saben, aunque guarden encima sus ajustes, y dejan de
+/// bajarla. Al volver a abrir GodRemote manda lo que digan los ajustes.
 #[test]
 fn turning_the_setting_off_is_told_to_the_other_windows() {
-    let bench = Bench::new();
+    let bench = Bench::published();
+    bench.world.set(&url(FILE), stalled());
+    let one = bench.told(true);
+    until("empieza", || bench.asked() == 3);
     let updater = bench.told(true);
     assert!(!bench.store().record().off);
     for auto in [false, true, false] {
         updater.sync(Some(NEW), auto);
         assert_eq!(bench.store().record().off, !auto);
     }
-    drop(updater);
+    one.look();
+    until("para", || phase(&one) == Some(Phase::Offered));
+    assert_eq!(one.status().unwrap().problem, None);
+    until("no deja nada a medias", || bench.folder().is_empty());
+    // Se abre otra, que lo lee apagado: sigue así.
+    let (_third, _) = bench.open(false);
+    assert!(bench.store().record().off);
+    // Y si se vuelve a encender, se baja.
+    bench.publish();
+    updater.sync(Some(NEW), true);
+    reaches(&updater, Phase::Ready);
+    one.look();
+    reaches(&one, Phase::Ready);
+
+    updater.sync(Some(NEW), false);
     let _again = bench.open(true);
     assert!(!bench.store().record().off);
 }

@@ -576,6 +576,12 @@ impl MainWindow {
         std::mem::take(&mut self.unsaid)
     }
 
+    /// La ventana se está cerrando: el GodRemote que se abra ahora (la versión
+    /// nueva, en macOS) ya no es el segundo.
+    pub(super) fn let_go(&mut self) {
+        self._claim = None;
+    }
+
     /// Dónde tiene que quedar la ventana con los monitores que hay hoy.
     fn aim(&mut self, monitors: &[Monitor]) -> Option<Place> {
         // (Maximizada taparía a la otra de todas formas.)
@@ -737,10 +743,18 @@ impl MainWindow {
         self.saved.place = Some(place);
     }
 
-    /// Olvida las carpetas que ya no existen. (Con el árbol vacío no se
-    /// toca nada: puede que no se haya podido leer.)
+    /// Olvida las carpetas que ya no existen. (Con el árbol vacío no se toca
+    /// nada: puede que no se haya podido leer. Ni si las que faltan pueden
+    /// volver.)
     fn forget_missing(&mut self, tree: &Tree) {
-        if !tree.nodes.is_empty() && !self.saved.folded.is_empty() {
+        let sessions = self
+            .file
+            .as_deref()
+            .map(|file| file.with_file_name("sessions.json"));
+        if !tree.nodes.is_empty()
+            && !self.saved.folded.is_empty()
+            && !sessions.is_some_and(|file| crate::damaged::may_come_back(&file))
+        {
             let all: BTreeSet<Uuid> = tree.folder_paths().into_iter().map(|(id, _)| id).collect();
             self.saved.folded.retain(|id| all.contains(id));
         }

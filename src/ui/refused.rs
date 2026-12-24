@@ -38,8 +38,9 @@ pub(super) struct Refused {
 }
 
 impl Refused {
-    /// Huella de adónde se va, por dónde y con qué secretos guardados; `None`
-    /// si no hay ninguno, que entonces no hay nada que se pueda rechazar.
+    /// Huella de adónde se va, por dónde, cómo se entra y con qué secretos
+    /// guardados; `None` si no hay ninguno, que entonces no hay nada que se
+    /// pueda rechazar.
     pub(super) fn mark(&self, endpoint: &Endpoint) -> Option<Mark> {
         let route: Vec<_> = std::iter::successors(Some(endpoint), |hop| hop.via.as_deref())
             .map(|hop| {
@@ -51,13 +52,14 @@ impl Refused {
                 );
                 (
                     (&session.host, session.port, &session.username),
+                    (session.auth as u8, &session.key_path, &creds.private_key),
                     (&creds.password, &creds.passphrase),
                     creds.totp.as_ref().map(Totp::fingerprint),
                     managed,
                 )
             })
             .collect();
-        let saved = route.iter().any(|(_, secrets, totp, managed)| {
+        let saved = route.iter().any(|(_, _, secrets, totp, managed)| {
             *secrets != (&None, &None) || totp.is_some() || *managed != (None, None)
         });
         saved.then(|| self.key.hash_one(&route))
@@ -122,6 +124,16 @@ mod tests {
         assert!(refused.holds(refused.mark(&to("db", Some("vieja")))));
         assert!(!refused.holds(refused.mark(&to("db", Some("nueva")))));
         assert!(!refused.holds(refused.mark(&to("web", Some("vieja")))));
+        // Y si se entra de otra manera (con otra clave, por ejemplo), también.
+        let mut with_key = to("db", Some("vieja"));
+        with_key.session.key_path = "~/.ssh/nueva".into();
+        assert!(!refused.holds(refused.mark(&with_key)));
+        with_key.session.key_path.clear();
+        with_key.creds.private_key = Some("otra".into());
+        assert!(!refused.holds(refused.mark(&with_key)));
+        with_key.creds.private_key = None;
+        with_key.session.auth = crate::model::AuthMethod::Agent;
+        assert!(!refused.holds(refused.mark(&with_key)));
         // A mano sí se puede probar. Si no hay red sigue igual; si entra,
         // vuelve a ir sola.
         assert_eq!(refused.note(old, Refusal::No, false), None);

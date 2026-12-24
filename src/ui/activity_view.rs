@@ -575,7 +575,7 @@ impl App {
         }
         // Una mirada en marcha, y el último problema de cada fichero
         // vigilado (que es lo que hay que ver aunque no se esté mirando).
-        let looking: Vec<Uuid> = self.watch_runs.values().map(|run| run.file()).collect();
+        let looking: Vec<Uuid> = self.watch_runs.files().collect();
         for file in &self.watched.files {
             let item =
                 Item::new(Source::Watch(file.id), file.name()).host(self.host_name(file.host));

@@ -7,15 +7,16 @@
 //! baúl, la clave de un servidor desconocido) se contestan que no y se
 //! cuentan en el resultado: algo que se hace solo nunca se queda esperando a
 //! nadie, lo mismo que en `copy_tasks_view`. Y una contraseña guardada que el
-//! servidor rechaza no se vuelve a enviar sola (véase `refused`).
+//! servidor rechaza no se vuelve a enviar sola (véase `refused`), ni la envían a
+//! la vez todos los ficheros del mismo equipo ([`WatchRuns::trying`]).
 //!
 //! El reloj es el de las comprobaciones programadas: aquí solo se pregunta
 //! en cada fotograma a qué fichero le toca ([`watch::due_now`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use uuid::Uuid;
@@ -28,7 +29,7 @@ use crate::i18n::tr;
 use crate::mask;
 use crate::model::Tree;
 use crate::sftp::watch::{self, Alert, Look, Watched};
-use crate::ssh::{PromptRequest, Prompter};
+use crate::ssh::{PromptRequest, Prompter, Refusal};
 use crate::trf;
 use crate::ui::util::masked_field;
 
@@ -48,21 +49,45 @@ struct Done {
     copy_failed: Option<String>,
 }
 
+/// Las miradas en marcha.
+#[derive(Default)]
+pub(super) struct WatchRuns {
+    runs: HashMap<Uuid, WatchRun>,
+    /// Cuándo acabó la última de cada equipo sin que se rechazara lo guardado.
+    fine: HashMap<Uuid, Instant>,
+}
+
+/// Lo que vale haber visto que a un equipo se le manda bien lo guardado: menos
+/// de lo que tardan en volver a tocarles a sus ficheros.
+const FINE_FOR: Duration = Duration::from_secs(20);
+
+impl WatchRuns {
+    /// Los ficheros que se están mirando.
+    pub(super) fn files(&self) -> impl Iterator<Item = Uuid> {
+        self.runs.values().map(|run| run.file)
+    }
+
+    /// Se está probando lo guardado con otro fichero de ese equipo: los demás
+    /// esperan a ver si vale, que todos a la vez podrían bloquear la cuenta.
+    fn trying(&self, host: Uuid) -> bool {
+        let fine = self
+            .fine
+            .get(&host)
+            .is_some_and(|at| at.elapsed() < FINE_FOR);
+        let trying = |run: &WatchRun| run.host == host && run.sent.is_some();
+        !fine && self.runs.values().any(trying)
+    }
+}
+
 /// Una mirada en marcha.
-pub(super) struct WatchRun {
+struct WatchRun {
     file: Uuid,
+    host: Uuid,
     done: std::sync::mpsc::Receiver<Done>,
     declined: Arc<Declined>,
     /// Lo guardado con lo que se conecta, y con qué se sabe si ha valido.
     sent: Option<Mark>,
     prompter: Prompter,
-}
-
-impl WatchRun {
-    /// Fichero vigilado que se está mirando (para el panel de actividad).
-    pub(super) fn file(&self) -> Uuid {
-        self.file
-    }
 }
 
 /// Un `Prompter` que contesta que no a todo y lo anota.
@@ -386,7 +411,7 @@ impl App {
             return;
         };
         let files = self.watched.files.clone();
-        let running: BTreeSet<Uuid> = self.watch_runs.values().map(|run| run.file).collect();
+        let running: BTreeSet<Uuid> = self.watch_runs.files().collect();
         let (open, action) = window.show(ctx, &files, &running, &self.tree);
         if open {
             self.watch_window = Some(window);
@@ -474,7 +499,7 @@ impl App {
         if !self.startup_opened() {
             return;
         }
-        let running: BTreeSet<Uuid> = self.watch_runs.values().map(|run| run.file).collect();
+        let running: BTreeSet<Uuid> = self.watch_runs.files().collect();
         let now = Local::now().timestamp();
         for id in watch::due_now(&self.watched.files, &running, now) {
             self.start_look(id, false);
@@ -484,12 +509,15 @@ impl App {
     /// Mira un fichero vigilado (por su propia conexión). `asked`: lo ha
     /// pedido el usuario.
     fn start_look(&mut self, id: Uuid, asked: bool) {
-        if self.watch_runs.values().any(|run| run.file == id) {
+        if self.watch_runs.files().any(|file| file == id) {
             return;
         }
         let Some(file) = self.watched.get(id).cloned() else {
             return;
         };
+        if !asked && file.host.is_some_and(|host| self.watch_runs.trying(host)) {
+            return;
+        }
         let session = file.host.and_then(|host| self.tree.resolved_session(host));
         let Some(session) = session else {
             return self.finish_look(
@@ -542,10 +570,11 @@ impl App {
             });
             waker();
         });
-        self.watch_runs.insert(
+        self.watch_runs.runs.insert(
             Uuid::new_v4(),
             WatchRun {
                 file: id,
+                host: session.id,
                 done,
                 declined,
                 sent,
@@ -556,18 +585,21 @@ impl App {
 
     /// Recoge lo que mandan las miradas en marcha.
     fn poll_watch_runs(&mut self) {
-        let keys: Vec<Uuid> = self.watch_runs.keys().copied().collect();
+        let keys: Vec<Uuid> = self.watch_runs.runs.keys().copied().collect();
         for key in keys {
-            let Some(run) = self.watch_runs.get(&key) else {
+            let Some(run) = self.watch_runs.runs.get(&key) else {
                 continue;
             };
             let Ok(done) = run.done.try_recv() else {
                 continue;
             };
-            let Some(run) = self.watch_runs.remove(&key) else {
+            let Some(run) = self.watch_runs.runs.remove(&key) else {
                 continue;
             };
             let refusal = run.prompter.refusal();
+            if refusal == Refusal::No {
+                self.watch_runs.fine.insert(run.host, Instant::now());
+            }
             let refused = self.refused.note(run.sent, refusal, done.entered);
             // Una contraseña que no vale, o una pregunta sin contestar, explican
             // mejor el fallo que lo que diga la conexión.
@@ -735,6 +767,33 @@ mod tests {
     use super::*;
     use crate::model::Protocol;
     use crate::ui::host_combo::tests::{Screen, host, id_of, rows, sample};
+
+    /// Con lo guardado va primero un fichero y, si le vale, los demás de su
+    /// equipo. Hasta la vuelta siguiente, que puede haber cambiado.
+    #[test]
+    fn the_files_of_a_host_do_not_all_send_the_password_at_once() {
+        let (host, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let run = |sent| WatchRun {
+            file: Uuid::new_v4(),
+            host,
+            done: std::sync::mpsc::channel().1,
+            declined: Arc::default(),
+            sent,
+            prompter: quiet_prompter(Arc::default(), Arc::new(|| {})),
+        };
+        let mut looks = WatchRuns::default();
+        looks.runs.insert(Uuid::new_v4(), run(None));
+        assert!(!looks.trying(host), "no se manda nada guardado");
+        looks.runs.insert(Uuid::new_v4(), run(Some(7)));
+        assert!(looks.trying(host));
+        assert!(!looks.trying(other));
+        looks.fine.insert(host, Instant::now());
+        assert!(!looks.trying(host));
+        if let Some(before) = Instant::now().checked_sub(FINE_FOR) {
+            looks.fine.insert(host, before);
+            assert!(looks.trying(host));
+        }
+    }
 
     #[test]
     fn a_file_is_watched_on_an_ssh_host() {

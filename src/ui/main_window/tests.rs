@@ -740,11 +740,11 @@ fn only_the_second_one_says_that_there_is_another() {
     assert!(!first.news_of_another());
     assert!(second.news_of_another());
     assert!(!second.news_of_another());
-    // Cerrado el primero, el siguiente está solo. (Y en la prueba de arranque
-    // cada uno va por su cuenta.)
-    let file = first.file.clone();
-    drop((first, second));
-    assert!(!MainWindow::load(file).news_of_another());
+    // Cerrado el primero, el siguiente está solo; también el que abre él mismo
+    // al irse. (Y en la prueba de arranque cada uno va por su cuenta.)
+    drop(second);
+    first.let_go();
+    assert!(!MainWindow::load(first.file.clone()).news_of_another());
     assert!(!MainWindow::load(None).news_of_another());
 }
 
@@ -1147,12 +1147,18 @@ fn folders_that_no_longer_exist_are_forgotten() {
         panel.window.note_tree_width(300.0);
         panel.wait();
         assert_eq!(panel.folded(), ids(&[2, 3]));
-        // La borran: la próxima vez que se guarda algo, se olvida.
+        // Falta una, pero hay una copia apartada que aún se puede recuperar.
+        let copy = panel.dir.path().join("sessions.danado-1.json");
+        std::fs::write(&copy, "").unwrap();
         panel.tree = tree;
         panel.tree.nodes.remove(1);
         panel.wait();
         panel.click_on("Casa");
-        assert_eq!(panel.folded(), ids(&[2, 4]));
+        assert_eq!(panel.folded(), ids(&[2, 3, 4]));
+        // La han borrado: la próxima vez que se guarda algo, se olvida.
+        std::fs::remove_file(copy).unwrap();
+        panel.click_on("Balanceadores");
+        assert_eq!(panel.folded(), ids(&[4]));
     });
 }
 

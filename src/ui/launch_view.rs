@@ -260,8 +260,14 @@ impl App {
                 shown.user = user.trim().to_string();
             }
             // (Con el modo presentación, tapada: véase `crate::mask`. Lo que se
-            // abre es `confirm.address`.)
-            shown.user = mask::user(&shown.user).into_owned();
+            // abre es `confirm.address`. Mientras se escribe el usuario no se
+            // apunta, que sería cada trozo: lo apunta su campo al dejarlo.)
+            shown.user = if ui.ctx().text_edit_focused() {
+                mask::names(&shown.user)
+            } else {
+                mask::user(&shown.user)
+            }
+            .into_owned();
             shown.host = mask::host(&shown.host).into_owned();
             shown.path = shown.path.map(|path| mask::names(&path).into_owned());
             egui::Frame::group(ui.style()).show(ui, |ui| {

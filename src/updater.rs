@@ -213,8 +213,14 @@ impl State {
         // (Con el ajuste apagado, lo que se bajó solo ya no cuenta.)
         (ready.version == version
             && self.record.skipped != version
-            && (self.auto || ready.requested))
+            && (self.is_auto() || ready.requested))
             .then_some(ready)
+    }
+
+    /// Se baja y se instala sola: lo dice el ajuste de esta ventana, y en otra
+    /// no se ha apagado.
+    fn is_auto(&self) -> bool {
+        self.auto && !self.record.off
     }
 
     /// ¿Hay que bajar esa versión, si no está ya?
@@ -225,7 +231,7 @@ impl State {
         if self.is_requested(version) {
             return true;
         }
-        self.auto
+        self.is_auto()
             && self.record.stopped != version
             // (Lo que va a instalar el usuario no se «intenta».)
             && (!self.record.exhausted(version) || self.by_hand().is_some())
@@ -444,6 +450,7 @@ impl Updater {
                 let settled = store.update(|record| {
                     let failed = outcome(record, options.running) == Outcome::Failed;
                     record.settle(options.running);
+                    record.off = !options.auto;
                     let welcome = Welcome {
                         tabs: record.take_back(now()),
                         failed: failed && record.attempt.as_ref().is_some_and(|a| a.requested),
@@ -499,6 +506,7 @@ impl Updater {
         drop(state);
         if turned {
             drop(self.write(|record| record.off = !auto));
+            self.shared.wake.notify_one();
         }
     }
 

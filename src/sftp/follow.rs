@@ -407,6 +407,7 @@ impl RemoteSource {
             let connected = crate::ssh::connect_endpoint(&self.endpoint, &prompter, &status)
                 .await
                 .inspect_err(|e| self.over = !crate::ssh::worth_retrying(&format!("{e:#}")))?;
+            crate::dashboard::remember(&mut self.endpoint, &connected.to_save);
             self.secrets.extend(connected.to_save);
             let channel = connected.handle.channel_open_session().await?;
             channel

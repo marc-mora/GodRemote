@@ -1867,7 +1867,7 @@ async fn host_loop(
 
 /// Recuerda en el equipo los secretos recién validados que el usuario pidió
 /// guardar: la próxima reconexión no tendrá que preguntarlos.
-fn remember(endpoint: &mut Endpoint, saved: &[(String, String)]) {
+pub(crate) fn remember(endpoint: &mut Endpoint, saved: &[(String, String)]) {
     let mut hop = Some(endpoint);
     while let Some(current) = hop {
         for (key, value) in saved {

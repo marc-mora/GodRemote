@@ -6,6 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{answers, prompter};
+use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session};
 use godremote::ssh::{self, Credentials, Refusal};
 use godremote::temporary::Secrets;
@@ -14,6 +15,8 @@ use russh::{MethodKind, MethodSet};
 
 const PASSWORD: &str = "c0ntraseña-buena";
 const OTP: &str = "123456";
+/// Con esta, el servidor corta la conexión en vez de contestar.
+const CUT: &str = "corta";
 
 #[derive(Clone)]
 struct TestServer {
@@ -31,7 +34,20 @@ impl russh::server::Server for TestServer {
 impl russh::server::Handler for TestServer {
     type Error = anyhow::Error;
 
+    /// Vale cualquier clave, y después hace falta la contraseña.
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        _key: russh::server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(Auth::Reject {
+            proceed_with_methods: Some(MethodSet::from(&[MethodKind::Password][..])),
+            partial_success: true,
+        })
+    }
+
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        anyhow::ensure!(password != CUT, "se corta");
         if !self.allow_password {
             return Ok(Auth::Reject {
                 proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
@@ -209,13 +225,21 @@ async fn password_and_keyboard_interactive() {
 
     // --- Sin nadie que conteste (un fichero vigilado, una copia) ----------
     // Solo cuenta como rechazado lo guardado que se ha enviado y no ha valido;
-    // que falte una contraseña o un código, no.
+    // que falte una contraseña o un código, o que se corte la conexión, no.
     let plain = session(start(&[MethodKind::Password]).await);
+    let key = keys::generate(dir.path(), "id", KeyAlgorithm::Ed25519, "", None).unwrap();
+    let with_key = Session {
+        auth: AuthMethod::Key,
+        key_path: key.path.display().to_string(),
+        ..session(start(&[MethodKind::PublicKey, MethodKind::Password]).await)
+    };
     for (server, password, refusal) in [
         (&plain, Some("antigua"), Refusal::Yes),
         (&plain, None, Refusal::No),
         (&s, Some(PASSWORD), Refusal::No),
         (&s, None, Refusal::No),
+        (&with_key, Some("antigua"), Refusal::Yes),
+        (&with_key, Some(CUT), Refusal::No),
     ] {
         let a = answers(true, &[]);
         let alone = prompter(a.clone());

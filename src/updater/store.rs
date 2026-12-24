@@ -378,7 +378,6 @@ impl Record {
             self.skipped.clear();
         }
         self.stopped.clear();
-        self.off = false;
         if self.publishing.as_ref().is_some_and(|p| stale(&p.version)) {
             self.publishing = None;
         }

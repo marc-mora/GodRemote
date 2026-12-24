@@ -599,7 +599,7 @@ pub struct App {
     /// su ventana y las miradas en marcha.
     watched: crate::sftp::watch::Watchlist,
     watch_window: Option<watch_view::WatchWindow>,
-    watch_runs: HashMap<uuid::Uuid, watch_view::WatchRun>,
+    watch_runs: watch_view::WatchRuns,
     /// Contraseñas guardadas que lo que se conecta solo ya no vuelve a probar.
     refused: refused::Refused,
     /// Visor de lo guardado en el baúl.
@@ -945,7 +945,7 @@ impl App {
             )
             .unwrap_or_default(),
             watch_window: None,
-            watch_runs: HashMap::new(),
+            watch_runs: Default::default(),
             refused: Default::default(),
             vault_window: None,
             last_activity: Instant::now(),
@@ -5932,6 +5932,7 @@ impl eframe::App for App {
         // antes que lo de abajo, que puede abrir ya la versión nueva.
         self.discard_temporary_browsers();
         self.browsers.clear();
+        self.main_window.let_go();
         self.update_leave();
     }
 

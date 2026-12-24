@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 use egui::RichText;
 use uuid::Uuid;
 
-use super::refused::Mark;
+use super::refused::{Mark, REFUSED};
 use super::{App, TreeAction};
 use crate::damaged;
 use crate::i18n::tr;
 use crate::inventory::{
-    self, AddressChoice, Failure, FolderState, Harvest, Inventory, LocalState, SourceKind,
-    StoppedChoice, Tools,
+    self, AddressChoice, Failure, FailureKind, FolderState, Harvest, Inventory, LocalState,
+    SourceKind, StoppedChoice, Tools,
 };
 use crate::mask;
 use crate::model::{Folder, Node, Protocol, Session, Tree};
@@ -330,10 +330,12 @@ impl App {
         let folders = inventory::folders(&self.tree);
         self.inventory.any = !folders.is_empty();
         // Lo de las carpetas que ya no están se olvida (salvo que el árbol
-        // haya llegado vacío: quizá no se pudo leer).
+        // haya llegado vacío, quizá porque no se pudo leer, o pueda volver).
         let ids: HashSet<Uuid> = folders.iter().map(|(id, ..)| *id).collect();
         let before = self.inventory.state.folders.len();
-        if !self.tree.nodes.is_empty() {
+        if !self.tree.nodes.is_empty()
+            && !crate::damaged::may_come_back(&crate::paths::sessions_file())
+        {
             self.inventory
                 .state
                 .folders
@@ -447,20 +449,28 @@ impl App {
                 Ok(endpoint) => {
                     let mark = self.refused.mark(&endpoint);
                     if !interactive && self.refused.holds(mark) {
-                        // (Sigue a la vista por qué no se pudo la última vez.)
-                        return;
-                    }
-                    let prompter = if interactive {
-                        self.prompter.clone()
+                        // (Puede haberlo visto otro: una copia, un vigilado.)
+                        let failure = Failure {
+                            kind: FailureKind::Connection,
+                            tool: "ssh".into(),
+                            command: endpoint.session.display_name(),
+                            code: None,
+                            detail: tr(REFUSED).into(),
+                        };
+                        send(Err(failure), vec![]);
                     } else {
-                        silent_prompter(self.waker.clone())
-                    };
-                    sent = mark.map(|mark| (mark, prompter.clone()));
-                    self.rt.spawn(async move {
-                        let (result, secrets) =
-                            inventory::proxmox::harvest(endpoint, prompter, definition).await;
-                        send(result, secrets);
-                    });
+                        let prompter = if interactive {
+                            self.prompter.clone()
+                        } else {
+                            silent_prompter(self.waker.clone())
+                        };
+                        sent = mark.map(|mark| (mark, prompter.clone()));
+                        self.rt.spawn(async move {
+                            let (result, secrets) =
+                                inventory::proxmox::harvest(endpoint, prompter, definition).await;
+                            send(result, secrets);
+                        });
+                    }
                 }
                 Err(failure) => send(Err(failure), vec![]),
             }
