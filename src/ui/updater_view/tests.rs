@@ -282,6 +282,26 @@ fn a_cancelled_exit_forgets_about_reopening() {
 }
 
 #[test]
+fn a_window_that_takes_long_to_close_comes_back_too() {
+    let start = Instant::now();
+    let after = |millis| start + Duration::from_millis(millis);
+    let mut leaving = Leaving {
+        at: Some(start),
+        closing: false,
+    };
+    // Se cierra en el fotograma siguiente, pero hasta acabar espera a los
+    // navegadores de las conexiones temporales.
+    leaving.frame(false, true, after(40));
+    assert!(leaving.left(false, after(4_200)));
+    // Antes tenía algo que preguntar: el cierre se cancela y, si se contesta
+    // que no, al cerrarla más tarde no se vuelve a abrir.
+    leaving.frame(true, false, after(60));
+    leaving.frame(false, false, after(5_000));
+    leaving.frame(false, true, after(20_000));
+    assert!(!leaving.left(false, after(20_010)));
+}
+
+#[test]
 fn the_command_for_a_deb_is_ready_to_run() {
     let path = std::env::temp_dir().join("una carpeta").join("l'app.deb");
     let command = deb_command(&path).unwrap();

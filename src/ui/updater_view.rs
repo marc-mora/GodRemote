@@ -41,9 +41,8 @@ pub(super) struct UpdateUi {
     open_image: bool,
     /// Las pestañas del arranque son las que había antes de actualizar.
     came_back: bool,
-    /// Se ha pedido «Actualizar y volver a abrir»: la última vez que se vio
-    /// que la ventana se estaba cerrando o preguntando algo.
-    leaving: Option<Instant>,
+    /// Se ha pedido «Actualizar y volver a abrir».
+    leaving: Leaving,
     /// Se pidió, pero hay otra ventana de GodRemote abierta.
     blocked: bool,
     /// Se estaba bajando la última vez que se miró.
@@ -71,7 +70,7 @@ impl UpdateUi {
             tell: welcome.failed,
             open_image: welcome.failed,
             came_back: tabs.is_some(),
-            leaving: None,
+            leaving: Leaving::default(),
             blocked: false,
             downloading: false,
         };
@@ -401,7 +400,7 @@ impl App {
 
     /// La ventana, en cada fotograma.
     pub(super) fn update_window_ui(&mut self, ctx: &egui::Context) {
-        self.update_leaving();
+        self.update_leaving(ctx);
         if !self.update.window {
             return;
         }
@@ -428,7 +427,7 @@ impl App {
         if let Some(action) = action {
             self.update_action(action, &status.version);
             if action == Action::Reopen && !self.update.blocked {
-                self.update.leaving = Some(Instant::now());
+                self.update.leaving.at = Some(Instant::now());
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -492,19 +491,25 @@ impl App {
 
     /// Olvida «Actualizar y volver a abrir» si se ha contestado que no a la
     /// pregunta de salir: la versión nueva se queda para cuando se cierre.
-    fn update_leaving(&mut self) {
+    fn update_leaving(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|i| i.viewport().close_requested());
         let asking = self.pending_quit.is_some()
             || self.quit_confirmed
             || self.editors.quit_after_save
             || self.editors.asking();
-        self.update.leaving = still_leaving(self.update.leaving, asking, Instant::now());
+        self.update.leaving.frame(asking, closing, Instant::now());
     }
 
     /// La ventana se ha cerrado: deja encargado instalar lo que haya listo
     /// y, si se ha pedido, volver a abrir GodRemote con estas pestañas.
     pub(super) fn update_leave(&mut self) {
-        let leaving = still_leaving(self.update.leaving, self.quit_confirmed, Instant::now());
-        let tabs = leaving.and_then(|_| serde_json::to_value(self.tabs_snapshot()).ok());
+        let back = self
+            .update
+            .leaving
+            .left(self.quit_confirmed, Instant::now());
+        let tabs = back
+            .then(|| serde_json::to_value(self.tabs_snapshot()).ok())
+            .flatten();
         self.update.updater.leave(tabs);
         // En macOS, con «Salir de GodRemote» (⌘Q) el sistema termina el
         // proceso al volver de aquí, y `main` no llega a seguir. (Si se
@@ -542,8 +547,37 @@ fn to_tell(status: &Status) -> bool {
     status.phase == Phase::Installing || status.problem.as_ref().is_some_and(|p| p.installing)
 }
 
+/// «Actualizar y volver a abrir», desde que se pulsa hasta que la ventana
+/// acaba de cerrarse.
+#[derive(Debug, Default)]
+struct Leaving {
+    /// La última vez que se vio que la ventana se estaba cerrando o
+    /// preguntando algo.
+    at: Option<Instant>,
+    /// Se está cerrando ya: nadie se ha arrepentido.
+    closing: bool,
+}
+
+impl Leaving {
+    /// En cada fotograma. `closing`: se está cerrando en este. (Si aún hay
+    /// algo que preguntar, el cierre se cancela en el mismo fotograma, y en
+    /// el siguiente ya no consta.)
+    fn frame(&mut self, asking: bool, closing: bool, now: Instant) {
+        self.at = still_leaving(self.at, asking, now);
+        self.closing = closing;
+    }
+
+    /// Con la ventana ya cerrada: ¿hay que volver a abrirla?
+    fn left(&self, confirmed: bool, now: Instant) -> bool {
+        // Desde que empieza a cerrarse hasta aquí pueden pasar varios
+        // segundos: se espera a que terminen los navegadores de las
+        // conexiones temporales, para borrar su perfil.
+        still_leaving(self.at, confirmed || self.closing, now).is_some()
+    }
+}
+
 /// ¿Se sigue cerrando la ventana para actualizar? `asking`: hay una pregunta
-/// en pantalla o ya se ha contestado que sí.
+/// en pantalla, ya se ha contestado que sí o se está cerrando.
 fn still_leaving(leaving: Option<Instant>, asking: bool, now: Instant) -> Option<Instant> {
     let at = leaving?;
     if asking {
