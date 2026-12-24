@@ -522,6 +522,9 @@ fn digest(value: Option<&Value>) -> String {
     }
 }
 
+/// El campo de los valores de una carpeta, en [`FolderItem`].
+const DEFAULTS: &str = "defaults";
+
 /// Carpeta del árbol, sin sus hijos.
 #[derive(Serialize, Deserialize)]
 struct FolderItem {
@@ -1059,27 +1062,51 @@ fn unknown_here(items: &Items) -> Unknown {
 }
 
 /// Lo que puede no conocer quien no lo apuntaba, que es la 0.15 o una anterior:
-/// lo que estrena la 0.16 y, por si se viene de la 0.14, lo que estrenó la 0.15.
+/// lo que estrena la 0.16 y, por si se viene de más atrás, lo que han estrenado
+/// las demás desde la 0.10.
 fn unknown_before_0_16(items: &Items) -> Unknown {
-    const FIELDS: [&str; 5] = [
+    const FIELDS: [&str; 10] = [
         "algoritmos_antiguos",
         "carpetas_y_notas",
         TAB_DETAILS_KEY,
+        // La 0.15.
         "wol",
         "clave_credencial",
+        // La 0.13, la 0.12, la 0.11 y la 0.10.
+        "navegador_inicio",
+        "barra",
+        "keepalive",
+        "credencial",
+        "bitwarden",
     ];
-    const SETTINGS: [&str; 4] = [
+    const SETTINGS: [&str; 11] = [
         "a/enlaces_con_un_clic",
+        // La 0.15.
         "a/perfiles_red",
         "a/avisos_sistema",
         "a/lineas_seguidas",
+        // La 0.11 y la 0.10.
+        "a/teclado",
+        "a/barra_superior",
+        "a/marcas_arbol",
+        "a/keepalive",
+        "a/espacio_al_arrancar",
+        "a/integracion_terminal",
+        "a/imagenes_terminal",
     ];
+    // Los valores de una carpeta, si no conocía ninguno: no los apunta. (Con
+    // alguno que sí, la suya los reescribe enteros: véase `FolderItem`.)
+    let defaults = |value: &Value| {
+        let defaults = value.get(DEFAULTS).and_then(Value::as_object);
+        defaults.is_some_and(|all| all.keys().all(|field| FIELDS.contains(&field.as_str())))
+    };
     let mut unknown = Unknown::new();
     for (key, value) in items {
         let fields: BTreeSet<String> = FIELDS
-            .iter()
-            .filter(|field| value.get(**field).is_some())
-            .map(|field| field.to_string())
+            .into_iter()
+            .filter(|field| value.get(*field).is_some())
+            .chain(defaults(value).then_some(DEFAULTS))
+            .map(str::to_string)
             .collect();
         if !fields.is_empty() || SETTINGS.contains(&key.as_str()) {
             unknown.insert(key.clone(), fields);
@@ -4101,9 +4128,10 @@ mod tests {
         assert_eq!(left[CLICKS], Value::from(true));
     }
 
-    /// Tampoco lo que estrenó la 0.15, si se pasa de la 0.14 a la 0.16.
+    /// Tampoco lo que han estrenado las de en medio, si se pasa a la 0.16 desde
+    /// una más antigua que la 0.15.
     #[test]
-    fn what_0_14_does_not_know_is_not_deleted_by_jumping_over_0_15() {
+    fn what_an_older_version_does_not_know_is_not_deleted_by_jumping_to_this_one() {
         let (a, b) = (Device::new(), Device::new());
         let mut folder: Snapshot = serde_json::from_value(serde_json::json!({
             "formato": FORMAT, "id": Uuid::new_v4(), "revision": 0, "dispositivo": Uuid::new_v4(),
@@ -4116,9 +4144,25 @@ mod tests {
                 ..Default::default()
             }),
             key_credential: Some(Uuid::new_v4()),
+            browser_url: "https://intranet.example/".into(),
+            server_bar: Some(Default::default()),
+            keepalive: Some(crate::keepalive::Keepalive {
+                interval: 45,
+                max: 2,
+            }),
+            credential: Some(Uuid::new_v4()),
+            bitwarden: Some(crate::bitwarden::BitwardenRef {
+                item: Uuid::new_v4(),
+                ..Default::default()
+            }),
             ..host("pc-1")
         };
         tree.upsert_session(None, pc);
+        // Una carpeta con valores que no conocía.
+        let switches = tree.add_folder(None, "Switches");
+        if let Some(Node::Folder(f)) = tree.find_mut(switches) {
+            f.defaults.server_bar = Some(Default::default());
+        }
         tree.save(&a.dir.path().join("sessions.json")).unwrap();
         let mut settings = Settings {
             net_profiles: vec![Default::default()],
@@ -4126,23 +4170,58 @@ mod tests {
             ..Default::default()
         };
         settings.system_notices.enabled ^= true;
+        settings.keyboard.right_click_paste ^= true;
+        settings
+            .top_bar
+            .set_entries(vec![crate::menu_layout::Entry::separator()]);
+        settings.tree_marks ^= true;
+        settings.keepalive.interval = 77;
+        settings.startup_workspace = Some(Uuid::new_v4());
+        settings.term_integration.result_marks ^= true;
+        settings.term_images ^= true;
         settings.save(&a.dir.path().join("settings.json")).unwrap();
         a.sync(&mut folder);
         let all = folder.items.clone();
 
         b.sync(&mut folder);
         assert_eq!(b.items(), all);
-        b.saved_without(&[
-            "wol",
-            "clave_credencial",
-            "perfiles_red",
-            "avisos_sistema",
-            "lineas_seguidas",
-        ]);
-        assert_ne!(b.items(), all);
-        b.sync(&mut folder);
-        assert_eq!(folder.items, all, "se ha borrado de la carpeta");
-        assert_eq!(b.items(), all, "no ha vuelto");
+        // Lo que no conocía cada una, de la 0.14 hacia atrás.
+        let news: [&[&str]; 4] = [
+            &[
+                "wol",
+                "clave_credencial",
+                "perfiles_red",
+                "avisos_sistema",
+                "lineas_seguidas",
+            ],
+            &["navegador_inicio"],
+            &["barra"],
+            &[
+                "keepalive",
+                "credencial",
+                "teclado",
+                "barra_superior",
+                "marcas_arbol",
+            ],
+        ];
+        let older = [
+            "bitwarden",
+            "espacio_al_arrancar",
+            "integracion_terminal",
+            "imagenes_terminal",
+        ];
+        let mut unknown = vec![];
+        for new in news.into_iter().chain([&older[..]]) {
+            unknown.extend(new);
+            b.saved_without(&unknown);
+            assert_ne!(b.items(), all, "{unknown:?}");
+            b.sync(&mut folder);
+            assert_eq!(
+                folder.items, all,
+                "se ha borrado de la carpeta: {unknown:?}"
+            );
+            assert_eq!(b.items(), all, "no ha vuelto: {unknown:?}");
+        }
     }
 
     /// Lo acordado dice qué no conocía esta versión, para que la siguiente no
