@@ -1759,9 +1759,7 @@ impl App {
             matches!(&tab.kind, TabKind::Editor(view)
                 if view.is_file(session.id, &path, root.is_some()))
         }) {
-            self.active = index;
-            self.focus_active_terminal();
-            return;
+            return self.show_tab(index);
         }
         let as_root = root.is_some();
         let mut source = EditSource {

@@ -138,7 +138,9 @@ impl App {
     }
 
     /// «No volver a avisar para este equipo» en el aviso de FTP sin cifrar
-    /// (el de la pestaña o el de su panel izquierdo).
+    /// (el de la pestaña o el de su panel izquierdo). Se guarda en el equipo
+    /// y se apunta también en su pestaña, que es la que vuelve a conectar:
+    /// un equipo que no está en el árbol no tiene otro sitio.
     pub(super) fn save_ftp_choices(&mut self) {
         let mut changed = false;
         for tab in &mut self.tabs {
@@ -146,7 +148,12 @@ impl App {
                 continue;
             };
             let right = std::mem::take(&mut view.requests.plain_ok)
-                .then(|| tab.session.as_ref().map(|s| s.id))
+                .then(|| {
+                    tab.session.as_mut().map(|session| {
+                        session.ftp.plain_ok = true;
+                        session.id
+                    })
+                })
                 .flatten();
             let left = std::mem::take(&mut view.requests.left_plain_ok)
                 .then(|| view.left_session())

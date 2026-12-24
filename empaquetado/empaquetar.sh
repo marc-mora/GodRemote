@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepara los paquetes de una versión de GodRemote a partir de los
-# ejecutables ya compiladas las dos ediciones.
+# Prepara los paquetes de una versión de GodRemote a partir de los ejecutables
+# de las dos ediciones, ya compilados.
 #
 #   empaquetado/empaquetar.sh <linux|macos|windows> <carpeta-binarios> <salida>
 #

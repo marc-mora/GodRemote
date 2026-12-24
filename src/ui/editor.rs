@@ -1286,12 +1286,6 @@ impl SessionEditor {
         let mut session = tree.resolve(&s, self.parent);
         let own_auth = session.secret_owner.is_none();
         let secrets = self.typed_secrets(&s, own_auth)?;
-        if !secrets.private_key.is_empty() {
-            // Lo que se eligiera antes para la passphrase de un fichero.
-            session.keepass = None;
-            session.bitwarden = None;
-            session.credential = None;
-        }
         // Sin secreto no hay con qué rellenar el código.
         session.totp_autofill = secrets.totp.is_some();
         session.secrets = secrets.held();
@@ -1339,6 +1333,13 @@ impl SessionEditor {
         // otra, no se usa (y su hueco en el baúl es el de la credencial).
         if !uses_key(&s) {
             s.key_credential = None;
+        } else if s.key_credential.is_some() || s.secrets.is_some() {
+            // Trae su propia passphrase. Lo que se eligiera antes para la de
+            // un fichero ya no se ve en la ficha, y al conectar la de KeePass
+            // o la de Bitwarden pisaría la suya.
+            s.keepass = None;
+            s.bitwarden = None;
+            s.credential = None;
         }
         // La página de inicio del navegador: solo http y https.
         s.browser_url = crate::browser::check_url(&s.browser_url)?;
@@ -1417,5 +1418,50 @@ impl SessionEditor {
         }
         self.session = s;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un equipo que entra con la clave de un fichero, y cuya passphrase
+    /// sale de KeePass.
+    fn with_key_file() -> Session {
+        Session {
+            name: "web-01".into(),
+            host: "10.0.0.9".into(),
+            username: "ana".into(),
+            auth: AuthMethod::Key,
+            key_path: "~/.ssh/id_ed25519".into(),
+            keepass: Some(crate::keepass::KeePassRef {
+                file: "~/claves.kdbx".into(),
+                entry: Uuid::new_v4(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pasted_key_forgets_where_the_passphrase_of_a_file_came_from() {
+        let tree = Tree::default();
+        let mut form = SessionEditor::edit(with_key_file(), None);
+        assert!(form.normalized(&tree).unwrap().keepass.is_some());
+        // Con una clave pegada, KeePass pisaría su passphrase al conectar (y
+        // la ficha ya no lo enseña, así que no se podría quitar).
+        form.session.key_credential = Some(Uuid::new_v4());
+        assert!(form.normalized(&tree).unwrap().keepass.is_none());
+        form.session.keepass = None;
+        form.session.credential = Some(Uuid::new_v4());
+        assert!(form.normalized(&tree).unwrap().credential.is_none());
+        // Con contraseña, la clave pegada no cuenta y lo suyo se queda.
+        form.session = Session {
+            auth: AuthMethod::Password,
+            key_credential: Some(Uuid::new_v4()),
+            ..with_key_file()
+        };
+        let saved = form.normalized(&tree).unwrap();
+        assert!(saved.keepass.is_some() && saved.key_credential.is_none());
     }
 }
