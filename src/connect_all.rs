@@ -13,7 +13,6 @@ use uuid::Uuid;
 
 use crate::i18n::tr;
 use crate::model::{Node, Protocol, Session, Tree};
-use crate::tags::Found;
 use crate::trf;
 use crate::views::View;
 
@@ -139,7 +138,7 @@ pub fn list(tree: &Tree, source: &Source, embedded_rdp: bool) -> Vec<Listed> {
             }
         }
         Source::View(view) => {
-            let found = Found::new(tree, &view.query);
+            let found = view.found(tree);
             walk(&tree.nodes, None, "", &mut |session, parent, folder| {
                 if found.contains(session.id) {
                     add(session, parent, folder, found.only_in_notes(session.id));
