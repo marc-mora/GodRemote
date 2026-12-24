@@ -110,6 +110,8 @@ impl Fixture {
             .unwrap()
             .extend(settings.as_object().unwrap().clone());
         std::fs::write(self.file("settings.json"), all.to_string()).unwrap();
+        // (La felicitación de estas fechas taparía lo que se mira.)
+        std::fs::write(self.file("felicitacion.json"), r#"{"no_volver": true}"#).unwrap();
         godremote::vault::Vault::create(&self.file("vault.json"), PASSWORD).unwrap()
     }
 
