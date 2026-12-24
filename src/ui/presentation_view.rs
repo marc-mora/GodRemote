@@ -19,7 +19,7 @@ pub(super) fn settings_section(ui: &mut egui::Ui, settings: &mut Settings) -> bo
         .on_hover_text(tr(
             "Para compartir la pantalla en una reunión, grabar un vídeo o pedir ayuda: en toda la \
              aplicación salen «equipo-1», «usuario-1» y direcciones como 10.0.0.1, siempre las \
-             mismas para el mismo equipo.",
+             mismas para el mismo equipo. Las notas de los equipos no se enseñan.",
         ))
         .changed();
     ui.weak(tr(

@@ -16,6 +16,8 @@ pub(in crate::ui) struct Screen<S> {
     size: egui::Vec2,
     /// Textos a la vista en el último fotograma y dónde.
     texts: Vec<(String, egui::Rect)>,
+    /// Lo que se ha ido copiando al portapapeles.
+    pub copied: Vec<String>,
     time: f64,
 }
 
@@ -35,6 +37,7 @@ impl<S> Screen<S> {
             show: Box::new(show),
             size,
             texts: vec![],
+            copied: vec![],
             time: 0.0,
         };
         screen.settle();
@@ -52,6 +55,11 @@ impl<S> Screen<S> {
         let (show, state) = (&mut self.show, &mut self.state);
         let mut output = self.ctx.run_ui(input, |ui| show(state, ui));
         output.textures_delta.clear();
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied.push(text.clone());
+            }
+        }
         fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
                 egui::Shape::Text(text) => {
@@ -214,6 +222,14 @@ pub(in crate::ui) fn id_of(tree: &Tree, name: &str) -> Uuid {
         .find(|session| session.name == name)
         .map(|session| session.id)
         .unwrap_or_else(|| panic!("no hay ningún equipo {name:?}"))
+}
+
+/// Le pone notas a un equipo.
+pub(in crate::ui) fn note(tree: &mut Tree, name: &str, notes: &str) {
+    let id = id_of(tree, name);
+    if let Some(Node::Session(session)) = tree.find_mut(id) {
+        session.notes = notes.into();
+    }
 }
 
 /// Los equipos que ofrece el desplegable abierto, de arriba abajo. (Una fila
@@ -380,6 +396,60 @@ fn each_row_says_which_host_it_is() {
         ] {
             assert!(screen.texts().contains(&row), "{row}: {:?}", screen.texts());
         }
+    });
+}
+
+/// También se encuentra por las notas y, como en la lista no se ven, se dice
+/// cuando es solo por ellas.
+#[test]
+fn a_host_found_by_its_notes_says_so() {
+    let with_notes = || {
+        let mut tree = sample();
+        note(
+            &mut tree,
+            "bastión",
+            "Rack 14\nAvisar a operaciones antes de reiniciar",
+        );
+        note(&mut tree, "correo", "El correo de Acme, en el rack 9");
+        tree
+    };
+    crate::mask::plain_mode(|| {
+        let mut screen = opened(Window::new(with_notes()));
+        assert!(!screen.sees("en las notas"));
+        screen.write("reiniciar rack");
+        assert_eq!(listed(&screen), ["bastión"]);
+        assert!(screen.sees("bastiónen las notas · root@salto.example.org:2222 · #salto"));
+        // La nota no se enseña; solo se dice que sale por ella.
+        assert!(!screen.sees("operaciones"));
+        screen.key(egui::Key::Enter);
+        assert_eq!(picked(&screen), ["bastión"]);
+
+        // De los que cumplen lo escrito, solo el que sale por la nota.
+        let mut screen = opened(Window::new(with_notes()));
+        screen.write("acme");
+        assert_eq!(listed(&screen), ["tienda", "mostrador", "correo"]);
+        let marked = |screen: &Screen<Window>| -> Vec<String> {
+            let rows = screen.texts().into_iter();
+            let marked = rows.filter(|text| text.contains("en las notas"));
+            marked.map(str::to_string).collect()
+        };
+        assert_eq!(
+            marked(&screen),
+            ["correoen las notas · Clientes · ana@correo.example.org · #producción"]
+        );
+        // Y si las palabras ya están en lo que se ve, ninguno.
+        let mut screen = opened(Window::new(with_notes()));
+        screen.write("clientes correo");
+        assert_eq!(listed(&screen), ["correo"]);
+        assert!(marked(&screen).is_empty());
+    });
+    // Con el modo presentación se encuentra igual, y sigue sin enseñarse.
+    crate::mask::presenting(|| {
+        let tree = with_notes();
+        mask::learn_tree(&tree);
+        let mut screen = opened(Window::new(tree));
+        screen.write("operaciones");
+        assert!(screen.sees("en las notas") && !screen.sees("bastión"));
     });
 }
 

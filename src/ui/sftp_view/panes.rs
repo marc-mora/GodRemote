@@ -9,7 +9,8 @@
 //! La vista no conoce el árbol de equipos: pide a la aplicación la lista
 //! para elegir ([`super::Requests::left_hosts`]) y la conexión del elegido
 //! ([`super::Requests::open_left`], que contesta con
-//! [`SftpView::attach_left`]).
+//! [`SftpView::attach_left`]). Lo único que mira por su cuenta son las notas
+//! de los equipos ([`crate::ui::tree_look_view`]).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -28,8 +29,8 @@ use crate::sftp::{
 };
 use crate::tags::{self, Query, Searchable};
 use crate::trf;
-use crate::ui::chrome;
 use crate::ui::tags_view::completions_ui;
+use crate::ui::{chrome, notes_view, tree_look_view};
 
 /// Qué enseña un panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -525,6 +526,7 @@ impl SftpView {
         if selector.on_hover_text(hint).clicked() {
             self.open_host_picker(None);
         }
+        notes_view::tab_button(ui, self.left_session());
     }
 
     /// El panel izquierdo con un servidor que aún no está listo: conectando
@@ -636,7 +638,9 @@ impl SftpView {
         completions_ui(ui, field.id, &mut picker.filter, || {
             tags::distinct(hosts.iter().flat_map(|h| h.tags.iter().map(String::as_str)))
         });
-        // La misma búsqueda que en el árbol.
+        // La misma búsqueda que en el árbol. (Las notas se buscan aparte, que
+        // esto se hace en cada fotograma y pueden ser largas.)
+        let noted = tree_look_view::searched(ui.ctx(), &picker.filter).unwrap_or_default();
         let query = Query::parse(&picker.filter);
         let matches = |host: &PaneHost| {
             query.is_empty()
@@ -665,7 +669,9 @@ impl SftpView {
                     });
                     return;
                 };
-                let shown: Vec<&PaneHost> = hosts.iter().filter(|h| matches(h)).collect();
+                let in_notes = |h: &PaneHost| !matches(h) && noted.only_in_notes(h.id);
+                let shown: Vec<&PaneHost> =
+                    hosts.iter().filter(|h| matches(h) || in_notes(h)).collect();
                 if enter
                     && !query.is_empty()
                     && let Some(first) = shown.first()
@@ -681,24 +687,23 @@ impl SftpView {
                                 current == Some(host.id),
                                 format!("🖧 {}", crate::mask::names(&host.name)),
                             );
+                            let target = crate::mask::target(&host.detail);
                             // (Una etiqueta puede llevar el nombre de un
                             // cliente: con el modo presentación, no sale.)
-                            let tags = if host.tags.is_empty() || crate::mask::on() {
+                            let tags = if crate::mask::on() {
                                 String::new()
                             } else {
-                                format!(" · {}", tags::label(&host.tags))
+                                tags::label(&host.tags)
                             };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "{}{tags} · {}",
-                                        crate::mask::target(&host.detail),
-                                        host.protocol
-                                    ))
-                                    .weak(),
-                                )
-                                .truncate(),
-                            );
+                            let mut detail = vec![
+                                notes_view::found_by_notes(in_notes(host)),
+                                &target,
+                                &tags,
+                                host.protocol,
+                            ];
+                            detail.retain(|part| !part.is_empty());
+                            let detail = RichText::new(detail.join(" · ")).weak();
+                            ui.add(egui::Label::new(detail).truncate());
                             resp
                         })
                         .inner;

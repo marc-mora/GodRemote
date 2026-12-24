@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use super::super::keepass_view::Purpose;
 use super::super::tags_view::completions_ui;
+use super::super::{notes_view, tree_look_view};
 use crate::credentials::reuse::{self, Candidate, Converted};
 use crate::credentials::{self, Credential};
 use crate::i18n::tr;
@@ -241,7 +242,17 @@ impl ReusePicker {
             .collect();
         // (Con títulos solo si hay de las dos clases.)
         let titled = !others.is_empty();
-        let others: Vec<Candidate> = others.into_iter().filter(|c| c.matches(&query)).collect();
+        // Los equipos se encuentran también por sus notas. (Aquí se busca en
+        // cada fotograma, y las notas no se pueden recorrer tanto.)
+        let noted = tree_look_view::searched(ui.ctx(), &self.filter).unwrap_or_default();
+        let others: Vec<(Candidate, bool)> = others
+            .into_iter()
+            .filter_map(|candidate| {
+                let found = candidate.matches(&query);
+                let in_notes = !found && noted.only_in_notes(candidate.owner);
+                (found || in_notes).then_some((candidate, in_notes))
+            })
+            .collect();
         if titled && (!named.is_empty() || (list.is_empty() && query.is_empty())) {
             ui.label(
                 egui::RichText::new(tr("Credenciales con nombre"))
@@ -279,9 +290,14 @@ impl ReusePicker {
                      elegir una puedes convertirla en una credencial con nombre que usen los \
                      dos, o copiarla",
             ));
-            for candidate in others {
+            for (candidate, in_notes) in others {
                 let name = format!("{} {}", icon(&candidate), mask::names(&candidate.name));
-                let text = row_text(ui, &name, &detail(&candidate));
+                let mut about = vec![
+                    notes_view::found_by_notes(in_notes).to_string(),
+                    detail(&candidate),
+                ];
+                about.retain(|part| !part.is_empty());
+                let text = row_text(ui, &name, &about.join(" · "));
                 if ui
                     .selectable_label(false, text)
                     .on_hover_text(mask::names(&candidate.path))

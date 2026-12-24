@@ -38,10 +38,10 @@ pub(super) const T: super::Table = &[
     (
         "Para compartir la pantalla en una reunión, grabar un vídeo o pedir ayuda: en toda la \
          aplicación salen «equipo-1», «usuario-1» y direcciones como 10.0.0.1, siempre las mismas \
-         para el mismo equipo.",
+         para el mismo equipo. Las notas de los equipos no se enseñan.",
         "For sharing your screen in a meeting, recording a video or asking for help: everywhere \
          in the application you get \"host-1\", \"user-1\" and addresses like 10.0.0.1, always \
-         the same ones for the same host.",
+         the same ones for the same host. Host notes are not shown.",
     ),
     (
         "Solo cambia lo que se ve. Se conecta siempre con los datos de verdad, y tampoco cambian \

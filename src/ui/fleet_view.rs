@@ -2,6 +2,7 @@
 //! y ver, de cada uno, lo que contesta.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -11,9 +12,11 @@ use crate::fleet_groups::{self, Diff, DiffLine, Group, GroupKind, Op};
 use crate::i18n::{decimal, tr};
 use crate::macros::MacroStore;
 use crate::model::Tree;
+use crate::tags::Found;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::ui::number::Number;
+use crate::ui::{notes_view, tree_look_view};
 
 /// Lo que la ventana pide a la aplicación.
 pub enum FleetRequest {
@@ -113,10 +116,11 @@ impl FleetWindow {
         });
     }
 
-    /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
-    /// vista.
-    fn hosts(&self, tree: &Tree) -> Vec<(Uuid, String)> {
-        crate::views::ssh_hosts(tree, self.folder, self.view.as_ref())
+    /// Los equipos que cumplen la vista, si es para una.
+    fn in_view(&self, ctx: &egui::Context, tree: &Tree) -> Option<Arc<Found>> {
+        let query = &self.view.as_ref()?.query;
+        let found = tree_look_view::searched(ctx, query);
+        Some(found.unwrap_or_else(|| Arc::new(Found::new(tree, query))))
     }
 
     /// Devuelve si la ventana sigue abierta y lo que haya que hacer.
@@ -128,7 +132,10 @@ impl FleetWindow {
     ) -> (bool, FleetRequest) {
         let mut open = true;
         let mut request = FleetRequest::None;
-        let hosts = self.hosts(tree);
+        // Los equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
+        // vista.
+        let in_view = self.in_view(ctx, tree);
+        let hosts = crate::views::ssh_hosts_among(tree, self.folder, in_view.as_deref());
         let running = self.run.as_ref().is_some_and(|run| !run.is_finished());
         self.regroup(ctx);
         egui::Window::new(tr("Ejecutar en varios equipos"))
@@ -193,7 +200,7 @@ impl FleetWindow {
                     |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(300.0);
-                            self.host_list(ui, &hosts, running);
+                            self.host_list(ui, &hosts, in_view.as_deref(), running);
                         });
                         ui.separator();
                         ui.vertical(|ui| {
@@ -208,7 +215,13 @@ impl FleetWindow {
         (open, request)
     }
 
-    fn host_list(&mut self, ui: &mut egui::Ui, hosts: &[(Uuid, String)], running: bool) {
+    fn host_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        hosts: &[(Uuid, String)],
+        in_view: Option<&Found>,
+        running: bool,
+    ) {
         ui.horizontal(|ui| {
             ui.strong(match &self.run {
                 Some(run) => trf!("Resultado ({n})", n = run.hosts.len()),
@@ -339,7 +352,13 @@ impl FleetWindow {
                     (None, _) => {
                         for (id, path) in hosts {
                             let mut included = !self.skipped.contains(id);
-                            if ui.checkbox(&mut included, path).changed() {
+                            let mut label = egui::Atoms::new(path);
+                            // (Está en la vista solo por sus notas: que se
+                            // sepa antes de lanzarle nada.)
+                            if in_view.is_some_and(|found| found.only_in_notes(*id)) {
+                                label.push_right(notes_view::found_here());
+                            }
+                            if ui.checkbox(&mut included, label).changed() {
                                 if included {
                                     self.skipped.remove(id);
                                 } else {
@@ -680,5 +699,58 @@ fn sentence(text: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::host_combo::tests::{Screen, note, sample};
+
+    /// Antes de lanzar nada en los equipos de una vista, se ve cuáles están
+    /// en ella solo porque su nota dice lo que busca.
+    #[test]
+    fn the_hosts_of_a_view_say_if_they_are_there_only_by_their_notes() {
+        crate::mask::plain_mode(|| {
+            let mut tree = sample();
+            note(&mut tree, "bastión", "Por aquí se entra a Acme");
+            let view = crate::views::View::new("Acme", "acme");
+            let state = (FleetWindow::for_view(view), tree, true);
+            let mut screen = Screen::new(state, |(window, tree, publish), ui| {
+                if *publish {
+                    tree_look_view::publish(ui.ctx(), tree, false);
+                }
+                window.show(ui.ctx(), tree, &MacroStore::default());
+            });
+            assert!(screen.sees("Equipos SSH (3)"));
+            for path in ["Clientes / Acme / tienda", "Clientes / Acme / mostrador"] {
+                assert!(screen.sees(path), "{path}");
+            }
+            let marks = |screen: &Screen<_>| {
+                let texts = Screen::texts(screen);
+                texts.iter().filter(|t| **t == "en las notas").count()
+            };
+            assert_eq!(marks(&screen), 1);
+            let mark = screen.rect_of("en las notas").center().y;
+            assert!(screen.rect_of("bastión").y_range().contains(mark));
+
+            // Los de una carpeta están porque sí: no hay nada que explicar.
+            screen.state.0 = FleetWindow::new(None);
+            screen.settle();
+            assert!(screen.sees("Equipos SSH (4)"));
+            assert_eq!(marks(&screen), 0);
+        });
+    }
+
+    /// Si no hay un árbol ya buscado, se busca: nunca se lanza en unos
+    /// equipos que no son.
+    #[test]
+    fn without_a_published_tree_the_view_is_searched_anyway() {
+        let tree = sample();
+        let view = crate::views::View::new("Acme", "#web");
+        let ctx = egui::Context::default();
+        let found = FleetWindow::for_view(view).in_view(&ctx, &tree).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(FleetWindow::new(None).in_view(&ctx, &tree).is_none());
     }
 }

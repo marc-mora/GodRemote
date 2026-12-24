@@ -10,19 +10,19 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{App, TreeAction};
+use super::{App, TreeAction, tree_look_view};
 use crate::i18n::tr;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
-use crate::tags::{self, Index, Query};
+use crate::tags::{self, Query};
 use crate::views::{View, ViewStore};
 use crate::{mark, trf};
 
 /// Cómo se busca: tras el «?» que hay junto al buscador y en la ficha de una
 /// vista.
 const SEARCH_HELP: &str = mark!(
-    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario, la carpeta y las \
-     etiquetas.\n\
+    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario, la carpeta, las \
+     etiquetas y las notas.\n\
      #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
      Varias condiciones se suman: deben cumplirse todas.\n\
      Ejemplo: #producción web"
@@ -577,19 +577,17 @@ pub(super) fn sections(
 
     if !organizer.views.views.is_empty() {
         any = true;
-        let index = Index::build(tree);
         for view in &organizer.views.views {
-            let query = Query::parse(&view.query);
-            let hosts: Vec<&Session> = index.matching(&query).map(|entry| entry.session).collect();
+            let found = tree_look_view::searched(ui.ctx(), &view.query).unwrap_or_default();
             let key = view.id.to_string();
             let open = organizer.local.is_open(&key, false);
-            let title = format!("🔎 {} ({})", view.title(), hosts.len());
+            let title = format!("🔎 {} ({})", view.title(), found.len());
             let header = section(ui, &key, open, title, |ui| {
-                if hosts.is_empty() {
+                if found.is_empty() {
                     ui.weak(tr("Ningún equipo cumple su búsqueda."));
                 }
-                for session in &hosts {
-                    super::session_row(ui, session, selected, folders, actions);
+                for session in found.sessions(tree) {
+                    super::found_row(ui, session, selected, folders, actions, &found);
                 }
             });
             if header.clicked() {
@@ -768,7 +766,7 @@ impl App {
         } else {
             tr("Nueva vista")
         };
-        let matching = tags::search(&self.tree, &editor.query).len();
+        let matching = tree_look_view::searched(ctx, &editor.query).map_or(0, |found| found.len());
         egui::Modal::new(egui::Id::unique("view_editor")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading(title);
@@ -1021,6 +1019,43 @@ mod tests {
             says("correo #produ"),
             "Sin resultados.\nUna #etiqueta tiene que estar escrita entera."
         );
+    }
+
+    /// Una vista guardada enseña también lo que solo está en las notas, y
+    /// dice cuál es.
+    #[test]
+    fn a_saved_view_says_who_is_there_only_by_its_notes() {
+        use crate::ui::host_combo::tests::{note, sample};
+
+        crate::mask::plain_mode(|| {
+            let mut tree = sample();
+            note(&mut tree, "correo", "Está detrás de la tienda de Acme");
+            let view = View::new("Acme", "acme");
+            let mut local = Recents::default();
+            local.set_open(&view.id.to_string(), true, false);
+            let organizer = Organizer {
+                views: ViewStore { views: vec![view] },
+                local,
+                editor: None,
+                confirm_delete: None,
+                problem: None,
+                restoring: false,
+            };
+            let screen = Screen::new((organizer, tree, vec![]), |state, ui| {
+                let (organizer, tree, actions) = state;
+                tree_look_view::publish(ui.ctx(), tree, false);
+                sections(ui, organizer, tree, None, &[], actions);
+            });
+            assert!(screen.sees("🔎 Acme (3)"), "{:?}", screen.texts());
+            for name in ["tienda", "mostrador", "correo"] {
+                assert!(screen.sees(name), "{name}");
+            }
+            // Solo uno, y es el del correo.
+            let texts = screen.texts();
+            assert_eq!(texts.iter().filter(|t| **t == "en las notas").count(), 1);
+            let mark = screen.rect_of("en las notas").center().y;
+            assert!(screen.rect_of("correo").y_range().contains(mark));
+        });
     }
 
     #[test]

@@ -2191,6 +2191,7 @@ impl SftpView {
                     let host = egui::Label::new(host.strong()).truncate();
                     crate::ui::chrome::header_name(ui, header, |ui| ui.add(host))
                         .on_hover_text(crate::mask::target(&self.host_detail).into_owned());
+                    crate::ui::notes_view::tab_button(ui, self.right_session);
                 }
             } else {
                 self.left_selector(ui);
@@ -5073,6 +5074,115 @@ mod tests {
             h.key(egui::Key::Enter, egui::Modifiers::NONE);
             assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(1)));
             assert!(h.view.dialog.is_none());
+        });
+    }
+
+    /// Un árbol con esas notas en los equipos de [`hosts`], ya publicado
+    /// para la vista.
+    fn publish_notes(h: &Harness, notes: &[(u128, &str)]) {
+        let mut tree = crate::model::Tree::default();
+        for (id, notes) in notes {
+            let session = crate::model::Session {
+                id: uuid::Uuid::from_u128(*id),
+                notes: (*notes).into(),
+                ..Default::default()
+            };
+            tree.insert(None, crate::model::Node::Session(session));
+        }
+        crate::ui::tree_look_view::publish(&h.ctx, &tree, false);
+    }
+
+    /// Un servidor también se encuentra por sus notas, y se dice.
+    #[test]
+    fn the_left_pane_finds_servers_by_their_notes() {
+        crate::mask::plain_mode(|| {
+            let mut h = Harness::new();
+            publish_notes(&h, &[(1, "Copias de antes de la mudanza"), (2, "Rack 14")]);
+            h.click("🖥 Este equipo");
+            h.view.offer_hosts(hosts());
+            h.settle();
+            h.typed("copias");
+            assert!(h.sees("🖧 web-02") && h.sees("🖧 copias") && !h.sees("🖧 descargas"));
+            assert!(h.sees("en las notas · Producción · deploy@web-02:22 · #web #producción"));
+            // Al otro ya se le ve en el nombre.
+            assert!(h.sees("Oficina · backup@copias:22 · SFTP"));
+            assert!(!h.sees("en las notas · Oficina"));
+            assert!(!h.sees("mudanza"));
+            h.typed(" mudanza");
+            assert!(h.sees("🖧 web-02") && !h.sees("🖧 copias"));
+            h.key(egui::Key::Enter, egui::Modifiers::NONE);
+            assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(1)));
+        });
+    }
+
+    /// Las notas de los dos servidores, en la cabecera de cada panel.
+    #[test]
+    fn each_pane_shows_the_notes_of_its_server() {
+        const LEFT: &str = "Rack 9, el de la copia nocturna";
+        const RIGHT: &str = "Rack 14, avisar antes";
+        crate::mask::plain_mode(|| {
+            let mut h = Harness::new();
+            h.view.host = "datos".into();
+            h.view.right_session = Some(uuid::Uuid::from_u128(203));
+            h.settle();
+            assert!(!h.sees("📃"));
+            publish_notes(&h, &[(203, RIGHT), (204, LEFT)]);
+            h.settle();
+            // «Este equipo» no tiene notas.
+            assert_eq!(h.rects_of("📃").len(), 1);
+            h.click("📃");
+            assert!(h.sees(RIGHT) && !h.sees(LEFT));
+            h.key(egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(!h.sees(RIGHT));
+
+            // También mientras conecta el de la izquierda, que es cuando se
+            // quiere saber por qué no contesta.
+            let (cmd, _cmds) = tokio::sync::mpsc::unbounded_channel();
+            let (_events, rx) = std::sync::mpsc::channel();
+            let client = SftpClient { cmd, events: rx };
+            h.view.attach_left(client, own_host(204, "nocturna"), None);
+            h.settle();
+            let icons = h.rects_of("📃");
+            assert_eq!(icons.len(), 2);
+            let left = icons.iter().min_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            h.click_at(left.unwrap().center(), egui::PointerButton::Primary);
+            assert!(h.sees(LEFT) && !h.sees(RIGHT));
+            h.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+            // Ya conectado, con los botones: un nombre largo se corta, y el
+            // icono sigue a la vista.
+            let long = "el servidor de las copias nocturnas de la oficina de Vigo";
+            let _left = h.attach_left(own_host(204, long));
+            let (name, icon) = (h.rect_of(long), h.rects_of("📃")[0]);
+            assert!(name.width() > 100.0 && name.right() < icon.left(), "{name}");
+            assert!(icon.right() < h.rect_of("Comparar…").left(), "{icon}");
+            h.click_at(icon.center(), egui::PointerButton::Primary);
+            assert!(h.sees(LEFT));
+            h.key(egui::Key::Escape, egui::Modifiers::NONE);
+
+            // Y a la derecha, donde el explorador de un terminal lleva otro
+            // botón más.
+            let follow = "Seguir al terminal";
+            h.view.host = "el servidor de los datos de la oficina de Lugo".into();
+            for linked in [false, true] {
+                h.view.linked = linked;
+                h.settle();
+                let (name, icon) = (h.rect_of(&h.view.host), h.rects_of("📃")[1]);
+                let next = h.rect_of(if linked { follow } else { "Ocultos" });
+                assert!(name.width() > 100.0 && name.right() < icon.left(), "{name}");
+                // (La casilla va delante de su texto.)
+                assert!(icon.right() + 16.0 < next.left(), "{linked}: {icon} {next}");
+            }
+        });
+        crate::mask::presenting(|| {
+            let mut h = Harness::new();
+            h.view.host = "datos".into();
+            h.view.right_session = Some(uuid::Uuid::from_u128(203));
+            publish_notes(&h, &[(203, RIGHT)]);
+            h.settle();
+            h.click("📃");
+            assert!(h.sees("Con el modo presentación no se enseñan."));
+            assert!(!h.sees("Rack 14"));
         });
     }
 

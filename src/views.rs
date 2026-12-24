@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{Protocol, Tree};
+use crate::tags::Found;
 
 /// Nombre del fichero de la carpeta de datos.
 pub const FILE: &str = "vistas.json";
@@ -89,14 +90,24 @@ impl View {
 /// una carpeta con sus subcarpetas (`None`: todos) y, si se indica una
 /// vista, de ellos solo los que la cumplen, estén en la carpeta que estén.
 pub fn ssh_hosts(tree: &Tree, folder: Option<Uuid>, view: Option<&View>) -> Vec<(Uuid, String)> {
-    let in_view = view.map(|view| view.host_ids(tree));
+    let in_view = view.map(|view| Found::new(tree, &view.query));
+    ssh_hosts_among(tree, folder, in_view.as_ref())
+}
+
+/// Lo mismo, con los que cumplen la vista ya buscados: es lo que le hace
+/// falta a quien los pinta en cada fotograma.
+pub fn ssh_hosts_among(
+    tree: &Tree,
+    folder: Option<Uuid>,
+    in_view: Option<&Found>,
+) -> Vec<(Uuid, String)> {
     tree.session_paths()
         .into_iter()
         .filter(|(id, _)| {
             tree.session(*id)
                 .is_some_and(|s| s.protocol == Protocol::Ssh)
                 && folder.is_none_or(|folder| tree.is_inside(folder, *id))
-                && in_view.as_ref().is_none_or(|ids| ids.contains(id))
+                && in_view.is_none_or(|found| found.contains(*id))
         })
         .collect()
 }

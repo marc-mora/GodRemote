@@ -22,6 +22,7 @@ mod inventory;
 mod launch;
 mod menu_editor;
 mod net_profiles;
+mod notes;
 mod presentation;
 mod private_keys;
 mod rdp;
@@ -84,6 +85,7 @@ pub(super) fn tables() -> &'static [Table] {
         launch::T,
         menu_editor::T,
         net_profiles::T,
+        notes::T,
         presentation::T,
         private_keys::T,
         rdp::T,

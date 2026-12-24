@@ -34,6 +34,9 @@ pub struct SessionEditor {
     totp: super::auth_extras::TotpField,
     /// Etiquetas, con las sugerencias de las que ya se usan.
     tags: super::tags_view::TagsField,
+    /// Las notas se ven aunque esté puesto el modo presentación, porque se
+    /// ha pedido (véase [`super::notes_view::field`]).
+    notes_shown: bool,
     /// Contraseña sacada de KeePass o de Bitwarden en vez del baúl.
     keepass: super::bitwarden_view::SourceField,
     /// El cliente RDP integrado está disponible (lo incluye la edición y
@@ -199,6 +202,7 @@ impl SessionEditor {
             cert: Default::default(),
             totp: Default::default(),
             tags: Default::default(),
+            notes_shown: false,
             keepass: Default::default(),
             embedded_rdp: crate::HAS_EMBEDDED_RDP,
             diagnose: false,
@@ -821,11 +825,7 @@ impl SessionEditor {
                 );
 
                 ui.label(tr("Notas"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut s.notes)
-                        .desired_rows(2)
-                        .desired_width(FIELD_WIDTH),
-                );
+                super::notes_view::field(ui, &mut s.notes, &mut self.notes_shown, FIELD_WIDTH);
                 ui.end_row();
             });
     }

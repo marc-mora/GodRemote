@@ -920,8 +920,9 @@ pub(super) fn new_entry(ui: &mut egui::Ui, parent: Option<Uuid>, actions: &mut V
     }
 }
 
-/// El menú de un equipo generado: conectar, duplicar y favorito, pero no
-/// editar, mover ni borrar. Devuelve `false` si no es generado.
+/// El menú de un equipo generado: conectar, leer sus notas, duplicar y
+/// favorito, pero no editar, mover ni borrar. Devuelve `false` si no es
+/// generado.
 pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<TreeAction>) -> bool {
     let Some(o) = overview(ui) else {
         return false;
@@ -962,6 +963,7 @@ pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Tre
     }
     super::diagnostics_view::menu_entry(ui, s, actions);
     ui.separator();
+    super::notes_view::menu_entry(ui, s, actions);
     if ui
         .button(tr("Duplicar"))
         .on_hover_text(tr(
@@ -1510,6 +1512,41 @@ mod tests {
             let chosen = screen.state.0.definition.node;
             assert_eq!(chosen, Some(id_of(&tree, "tienda")));
             assert!(screen.sees("tienda (despliegue@192.168.7.5:22)"));
+        });
+    }
+
+    /// No se editan, y lo que la fuente apunta en sus notas (el grupo de
+    /// recursos, la zona…) no había dónde leerlo.
+    #[test]
+    fn the_notes_of_a_generated_host_can_be_read() {
+        crate::mask::plain_mode(|| {
+            let folder = Uuid::new_v4();
+            let mut host = Session {
+                id: crate::inventory::session_id(folder, "i-1"),
+                name: "web-1".into(),
+                notes: "AWS EC2 · i-1".into(),
+                ..Default::default()
+            };
+            let overview = Overview {
+                generated: HashMap::from([(host.id, folder)]),
+                ..Default::default()
+            };
+            let overview = Arc::new(overview);
+            let menu = |host: Session| {
+                let overview = overview.clone();
+                Screen::new((host, vec![]), move |(host, actions), ui| {
+                    ui.data_mut(|data| data.insert_temp(overview_id(), overview.clone()));
+                    assert!(session_menu(ui, host, actions));
+                })
+            };
+            let mut screen = menu(host.clone());
+            assert!(screen.sees("De la carpeta de inventario") && !screen.sees("Editar"));
+            screen.click("📃 Ver notas");
+            let asked = &screen.state.1[..];
+            assert!(matches!(asked, [TreeAction::Notes(id)] if *id == host.id));
+
+            host.notes.clear();
+            assert!(!menu(host).sees("Ver notas"));
         });
     }
 }

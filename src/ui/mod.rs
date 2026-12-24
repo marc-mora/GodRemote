@@ -35,6 +35,7 @@ pub mod macros_view;
 mod menu_bar;
 mod menu_editor;
 mod net_profile_view;
+mod notes_view;
 /// Campos numéricos con flechas para subir y bajar (en vez del
 /// `DragValue` de egui a secas).
 pub mod number;
@@ -332,6 +333,8 @@ enum TreeAction {
     Diagnose(Uuid),
     /// Encender un equipo apagado (Wake-on-LAN).
     WakeOnLan(Uuid),
+    /// Leer las notas de un equipo (véase `notes_view`).
+    Notes(Uuid),
     /// Abrir el navegador tunelizado de un equipo SSH.
     Browser(Uuid),
     Move(Uuid, Option<Uuid>),
@@ -371,6 +374,8 @@ pub struct App {
     temp_connect: Option<temp_connect::TempConnect>,
     /// Ventana de «Crear varios de una lista…» (véase `hosts_bulk`).
     hosts_bulk: Option<hosts_bulk::BulkHosts>,
+    /// Ventana con las notas de un equipo (véase `notes_view`).
+    notes_window: Option<notes_view::NotesWindow>,
     folder_editor: Option<FolderEditor>,
     confirm_delete: Option<Uuid>,
     rdp_prompt: Option<RdpPrompt>,
@@ -709,6 +714,7 @@ impl App {
             editor: None,
             temp_connect: None,
             hosts_bulk: None,
+            notes_window: None,
             folder_editor: None,
             confirm_delete: None,
             rdp_prompt: None,
@@ -1894,6 +1900,7 @@ impl App {
                 TreeAction::Containers(id) => self.open_containers(id),
                 TreeAction::Diagnose(id) => self.diagnose_tree_session(id),
                 TreeAction::WakeOnLan(id) => self.wake_on_lan(id),
+                TreeAction::Notes(id) => self.open_notes(id),
                 TreeAction::Browser(id) => self.open_browser_for_session(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
@@ -2157,12 +2164,13 @@ impl App {
                     );
                 } else {
                     // Palabras y `#etiquetas`: todas deben cumplirse.
-                    let matches = crate::tags::search(&self.tree, &self.filter);
-                    if matches.is_empty() {
+                    let found = tree_look_view::searched(ui.ctx(), &self.filter);
+                    let found = found.unwrap_or_default();
+                    if found.is_empty() {
                         tags_view::no_results(ui, &self.filter);
                     }
-                    for s in matches {
-                        session_row(ui, s, self.selected, &folders, &mut actions);
+                    for s in found.sessions(&self.tree) {
+                        found_row(ui, s, self.selected, &folders, &mut actions, &found);
                     }
                 }
                 // Clic derecho en el hueco libre: crear en la raíz. (Siempre
@@ -3589,6 +3597,9 @@ impl App {
                             {
                                 reconnect = Some(index);
                             }
+                            if notes_view::tab_button(ui, tab.session.as_ref().map(|s| s.id)) {
+                                term.request_focus();
+                            }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
@@ -4149,6 +4160,9 @@ impl App {
                         let target = crate::mask::target(&s.target()).into_owned();
                         let target = egui::Label::new(RichText::new(target).weak()).truncate();
                         chrome::header_name(ui, header, |ui| ui.add(target));
+                        if notes_view::tab_button(ui, Some(s.id)) {
+                            term.request_focus();
+                        }
                         detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
@@ -4504,6 +4518,9 @@ impl App {
                             s.protocol.label(),
                             crate::mask::target(&s.target())
                         ));
+                        if notes_view::tab_button(ui, Some(s.id)) {
+                            view.request_focus();
+                        }
                     }
                     if let Some((w, h)) = view.remote_size() {
                         ui.weak(format!("{w}×{h}"));
@@ -5167,16 +5184,32 @@ fn session_row(
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
 ) {
-    session_row_in(ui, s, selected, folders, actions, None);
+    session_row_in(ui, s, selected, folders, actions, false, None);
+}
+
+/// Fila de un equipo que ha salido en una búsqueda (`found`): si es solo por
+/// sus notas, lo dice.
+fn found_row(
+    ui: &mut egui::Ui,
+    s: &Session,
+    selected: Option<Uuid>,
+    folders: &[(Uuid, String)],
+    actions: &mut Vec<TreeAction>,
+    found: &crate::tags::Found,
+) {
+    let in_notes = found.only_in_notes(s.id);
+    session_row_in(ui, s, selected, folders, actions, in_notes, None);
 }
 
 /// Fila de un equipo; con `dnd` (en el árbol), se puede arrastrar.
+/// `in_notes`: ha salido en una búsqueda solo por sus notas.
 fn session_row_in(
     ui: &mut egui::Ui,
     s: &Session,
     selected: Option<Uuid>,
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
+    in_notes: bool,
     dnd: Option<&mut tree_look_view::Dnd>,
 ) {
     // (El icono, el color y las marcas los pone la fila.)
@@ -5207,7 +5240,8 @@ fn session_row_in(
         tags_view::hover_tags(ui, s.id),
         inventory_view::hover_state(ui, s.id)
     );
-    let resp = tree_look_view::host_row(ui, s, selected == Some(s.id), label, hover, dnd);
+    let selected = selected == Some(s.id);
+    let resp = tree_look_view::host_row(ui, s, selected, label, hover, in_notes, dnd);
     if resp.double_clicked() {
         actions.push(TreeAction::Connect(s.id));
     } else if resp.clicked() {
@@ -5273,6 +5307,7 @@ fn session_row_in(
         diagnostics_view::menu_entry(ui, s, actions);
         wol_view::menu_entry(ui, s, actions);
         ui.separator();
+        notes_view::menu_entry(ui, s, actions);
         if ui.button(tr("✏ Editar…")).clicked() {
             actions.push(TreeAction::Edit(s.id));
             ui.close();
@@ -5376,7 +5411,9 @@ fn tree_ui(
                     }
                 });
             }
-            Node::Session(s) => session_row_in(ui, s, selected, folders, actions, Some(dnd)),
+            Node::Session(s) => {
+                session_row_in(ui, s, selected, folders, actions, false, Some(dnd));
+            }
         }
     }
 }
@@ -5687,6 +5724,7 @@ impl eframe::App for App {
         }
         self.temp_connect_ui(&ctx);
         self.hosts_bulk_ui(&ctx);
+        self.notes_window_ui(&ctx);
         if let Some(win) = &mut self.keys_window
             && !win.show(&ctx)
         {

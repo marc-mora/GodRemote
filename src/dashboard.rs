@@ -773,7 +773,7 @@ pub struct HostRow {
     pub target: String,
     /// Por lo que se encuentra en el árbol (véase [`crate::tags::Entry`]) y
     /// sus etiquetas, para el filtro.
-    search: Searchable,
+    pub(crate) search: Searchable,
     pub tags: Vec<String>,
     pub link: Link,
     /// Intentos de conexión fallidos seguidos.
@@ -924,9 +924,17 @@ impl HostRow {
     /// Cumple el filtro: la búsqueda del árbol, que aquí mira además cómo
     /// está el equipo.
     fn matches(&self, query: &Query) -> bool {
-        if query.is_empty() {
-            return true;
-        }
+        query.is_empty() || query.finds(&self.searched_in(query))
+    }
+
+    /// Cumple el filtro solo gracias a sus notas
+    /// ([`Query::only_in_notes`]).
+    pub fn only_in_notes(&self, query: &Query) -> bool {
+        !query.is_empty() && query.only_in_notes(&self.searched_in(query))
+    }
+
+    /// Aquello en lo que mira el filtro.
+    fn searched_in(&self, query: &Query) -> Searchable {
         let mut what = self.search.clone();
         what.add_field(&self.name);
         what.add_field(&self.target);
@@ -946,7 +954,7 @@ impl HostRow {
                 what.add_field(&label);
             }
         }
-        query.finds(&what)
+        what
     }
 }
 
@@ -1016,7 +1024,7 @@ pub struct State {
 }
 
 impl State {
-    fn new(hosts: Vec<HostRow>, settings: DashboardSettings) -> Self {
+    pub(crate) fn new(hosts: Vec<HostRow>, settings: DashboardSettings) -> Self {
         Self {
             hosts,
             checks: vec![],
@@ -2746,6 +2754,38 @@ mod tests {
         assert_eq!(filtered("disco"), ["correo", "disco-01"]);
         assert_eq!(filtered("disco #produccion"), ["correo"]);
         assert_eq!(filtered("dis"), ["disco-01"]);
+    }
+
+    /// También por las notas, y se sabe cuándo es solo por ellas: lo que se
+    /// ve de un equipo aquí incluye cómo está.
+    #[test]
+    fn rows_are_found_by_their_notes() {
+        let mut state = state(&["correo", "tienda"]);
+        state.hosts[0]
+            .search
+            .set_notes("Rack 14. El disco falla en línea recta");
+        let now = Instant::now();
+        for row in 0..2 {
+            state.set_link(row, Link::Online, 0, None);
+            let full = Stats {
+                disks: vec![disk("/", "ext4", 20)],
+                ..stats(5.0)
+            };
+            state.sample(row, full, now, false);
+        }
+        let filtered = |filter| -> Vec<&str> {
+            let rows = state.order(filter, false, Column::Name, false);
+            rows.iter().map(|i| &*state.hosts[*i].name).collect()
+        };
+        let by_notes = |filter| state.hosts[0].only_in_notes(&Query::parse(filter));
+        assert_eq!(filtered("rack"), ["correo"]);
+        assert!(by_notes("rack") && by_notes("correo recta"));
+        // «En línea» lo están los dos, y es lo que dice la tabla.
+        assert_eq!(filtered("linea"), ["correo", "tienda"]);
+        assert!(!by_notes("linea") && !by_notes("correo") && !by_notes(""));
+        // Sin la alerta del disco, solo lo dice la nota.
+        assert!(by_notes("disco"));
+        assert!(!state.hosts[1].only_in_notes(&Query::parse("rack")));
     }
 
     #[test]

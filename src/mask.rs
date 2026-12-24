@@ -18,6 +18,10 @@
 //! lo que se copia al portapapeles ni lo que se escribe en un fichero: ahí
 //! el usuario pide los datos de verdad.
 //!
+//! Las notas de los equipos no se tapan, porque puede haber cualquier cosa
+//! en ellas (también contraseñas): con el modo puesto no se enseñan en
+//! ningún sitio, y solo se dice que las hay (véase `crate::ui::notes_view`).
+//!
 //! Cada valor sale siempre con el mismo marcador mientras dure la
 //! ejecución, aunque se quite y se vuelva a poner el modo: en una reunión
 //! hay que poder seguir hablando de «equipo-3». Una dirección IP se tapa

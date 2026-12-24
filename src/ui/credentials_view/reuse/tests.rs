@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::Node;
-use crate::ui::host_combo::tests::{Screen, id_of, sample};
+use crate::ui::host_combo::tests::{Screen, id_of, note, sample};
 
 fn setup(dir: &tempfile::TempDir) -> (Vault, Tree, Session) {
     let mut vault = Vault::create(&dir.path().join("vault.json"), "maestra").unwrap();
@@ -220,6 +220,7 @@ fn picker_screen(dir: &tempfile::TempDir) -> Screen<(ReusePicker, Option<Uuid>, 
     mask::learn_tree(&tree);
     let state = (ReusePicker::default(), None, tree, vault);
     Screen::new(state, |(picker, credential, tree, vault), ui| {
+        tree_look_view::publish(ui.ctx(), tree, false);
         let own = None;
         let context = ReuseContext { tree, own, picker };
         let purpose = Purpose::Password;
@@ -280,6 +281,33 @@ fn a_credential_is_found_by_the_tags_of_who_uses_it() {
         let vault = &screen.state.3;
         assert_eq!(credentials::get(vault, chosen).unwrap().name, "la de casa");
         assert!(!screen.sees(HINT));
+    });
+}
+
+#[test]
+fn the_password_of_a_host_is_found_by_its_notes_too() {
+    mask::plain_mode(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut screen = picker_screen(&dir);
+        note(
+            &mut screen.state.2,
+            "bastión",
+            "Es la de root en todo el rack 14",
+        );
+        screen.click("(sin elegir)");
+        screen.write("rack");
+        assert!(!screen.sees("tienda") && !screen.sees("la de casa"));
+        // Se dice que es por la nota, que no se ve.
+        let row = "🖥 bastiónen las notas · root@salto.example.org";
+        assert!(screen.sees(row), "{:?}", screen.texts());
+        assert!(!screen.sees("en todo el rack"));
+        screen.click(row);
+        assert!(screen.sees("Contraseña de «bastión»"));
+        screen.click("Cancelar");
+        // Por lo que se ve de él no hay nada que explicar.
+        screen.click("(sin elegir)");
+        screen.write("salto root");
+        assert!(screen.sees("🖥 bastiónroot@salto.example.org"));
     });
 }
 

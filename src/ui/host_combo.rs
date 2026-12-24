@@ -5,9 +5,9 @@
 //!
 //! Se escribe nada más abrirlo, y a la vista queda lo que cumple la
 //! búsqueda, que es la del buscador del árbol ([`crate::tags::Query`]): por
-//! nombre, dirección, usuario, carpeta o etiqueta, y en el orden del árbol.
-//! Las flechas mueven la marca, Intro elige y Escape lo cierra, y ninguna de
-//! las tres llega a la ventana que está debajo.
+//! nombre, dirección, usuario, carpeta, etiqueta o notas, y en el orden del
+//! árbol. Las flechas mueven la marca, Intro elige y Escape lo cierra, y
+//! ninguna de las tres llega a la ventana que está debajo.
 //!
 //! La lista se prepara al abrirlo y se guarda mientras siga abierto, y solo
 //! se pintan las filas a la vista: hay quien tiene miles de equipos.
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextFormat};
 use uuid::Uuid;
 
-use super::{chrome, tags_view};
+use super::{chrome, notes_view, tags_view};
 use crate::i18n::tr;
 use crate::mask;
 use crate::model::{Node, Protocol, Session, Tree};
@@ -325,9 +325,9 @@ struct Open<K> {
     known: Arc<Vec<String>>,
     /// Dónde está lo ya elegido.
     current: Option<usize>,
-    /// Lo que está a la vista: lo que cumple la búsqueda y lo que está
-    /// siempre.
-    shown: Arc<Vec<usize>>,
+    /// Lo que está a la vista: lo que cumple la búsqueda (y si es solo por
+    /// sus notas, que hay que decirlo) y lo que está siempre.
+    shown: Arc<Vec<(usize, bool)>>,
     /// Nada cumple la búsqueda.
     nothing: bool,
     /// La fila que elige Intro (de las que están a la vista).
@@ -371,7 +371,7 @@ impl<K: Clone + PartialEq> Open<K> {
                 first = Some(shown.len());
             }
             if found || choice.fixed {
-                shown.push(index);
+                shown.push((index, query.only_in_notes(&choice.search)));
             }
         }
         self.nothing = first.is_none();
@@ -396,7 +396,7 @@ impl<K: Clone + PartialEq> Open<K> {
     }
 
     fn choice(&self, row: usize) -> Option<&Choice<K>> {
-        self.choices.get(*self.shown.get(row)?)
+        self.choices.get(self.shown.get(row)?.0)
     }
 }
 
@@ -527,7 +527,8 @@ fn list_ui<K: Clone + PartialEq>(
         area.show_rows(ui, row_height, total, |ui, visible| {
             let top = ui.max_rect().top() - visible.start as f32 * step;
             for row in visible {
-                let Some(choice) = open.choice(row) else {
+                let shown = open.shown.get(row).copied();
+                let Some((choice, (index, in_notes))) = open.choice(row).zip(shown) else {
                     ui.weak(if open.choices.is_empty() {
                         empty
                     } else {
@@ -535,10 +536,10 @@ fn list_ui<K: Clone + PartialEq>(
                     });
                     continue;
                 };
-                let current = open.current == open.shown.get(row).copied();
+                let current = open.current == Some(index);
                 let button = egui::Button::selectable(
                     open.marked == Some(row),
-                    row_text(ui, choice, current),
+                    row_text(ui, choice, current, in_notes),
                 )
                 // (El tabulador no pasa por cada una de las filas.)
                 .sense(egui::Sense::CLICK)
@@ -558,8 +559,10 @@ fn list_ui<K: Clone + PartialEq>(
     clicked
 }
 
-/// Una fila: el nombre y, en tenue, lo que dice cuál es.
-fn row_text<K>(ui: &egui::Ui, choice: &Choice<K>, current: bool) -> LayoutJob {
+/// Una fila: el nombre y, en tenue, lo que dice cuál es. `in_notes`: ha
+/// salido solo por sus notas, y es lo primero que se dice (lo del final se
+/// puede cortar).
+fn row_text<K>(ui: &egui::Ui, choice: &Choice<K>, current: bool, in_notes: bool) -> LayoutJob {
     let visuals = ui.visuals();
     let format = |color| TextFormat {
         font_id: egui::TextStyle::Button.resolve(ui.style()),
@@ -574,6 +577,7 @@ fn row_text<K>(ui: &egui::Ui, choice: &Choice<K>, current: bool) -> LayoutJob {
     };
     text.append(&mask::names(&choice.name), 0.0, format(color));
     let mut detail: Vec<String> = vec![
+        notes_view::found_by_notes(in_notes).to_string(),
         mask::names(&choice.folder).into_owned(),
         mask::target(&choice.target).into_owned(),
     ];
