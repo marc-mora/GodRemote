@@ -14,11 +14,11 @@ use crate::vault::Vault;
 /// La contraseña con la que se entra en este equipo, si se tiene a mano. La
 /// de una conexión temporal va con ella, y manda sobre la del baúl (igual que
 /// al conectar).
-fn password<'a>(session: &'a Session, vault: Option<&'a Vault>) -> Option<&'a str> {
-    let typed = session.secrets.as_ref().map(|s| s.password.as_str());
+fn password(session: &Session, vault: Option<&Vault>) -> Option<String> {
+    let typed = session.secrets.as_ref().map(|s| s.password());
     typed
         .filter(|password| !password.is_empty())
-        .or_else(|| vault?.get(&session.password_key()))
+        .or_else(|| Some(vault?.get(&session.password_key())?.to_string()))
         .filter(|password| !password.is_empty())
 }
 
@@ -58,7 +58,7 @@ impl App {
         };
         let vault = self.vault.as_ref();
         if let Some(password) = password(session, vault) {
-            view.type_password(TypedText::password(password));
+            view.type_password(TypedText::password(&password));
             return;
         }
         let exists = || Vault::exists(&crate::paths::vault_file());
@@ -146,17 +146,17 @@ mod tests {
             (with_credential.password_key(), "la de la credencial"),
         ]);
         let vault = Some(&vault);
-        assert_eq!(password(&session, vault), Some("la del equipo"));
-        assert_eq!(
-            password(&with_credential, vault),
-            Some("la de la credencial")
-        );
-        assert_eq!(password(&other, vault), None);
-        assert_eq!(password(&session, None), None);
+        let is = |session: &Session, vault, expected: Option<&str>| {
+            assert_eq!(password(session, vault).as_deref(), expected);
+        };
+        is(&session, vault, Some("la del equipo"));
+        is(&with_credential, vault, Some("la de la credencial"));
+        is(&other, vault, None);
+        is(&session, None, None);
         // La que se escribió al abrirla, esté como esté el baúl. (La
         // passphrase de una clave no es la contraseña del equipo.)
-        assert_eq!(password(&temporary("escrita"), None), Some("escrita"));
-        assert_eq!(password(&temporary(""), vault), None);
+        is(&temporary("escrita"), None, Some("escrita"));
+        is(&temporary(""), vault, None);
     }
 
     #[test]

@@ -223,13 +223,10 @@ fn a_temporary_connection_leaves_nothing_behind() {
     let before = std::fs::read_to_string(vault_dir.path().join("vault.json")).unwrap();
     let mut session = host(port, &user);
     session.temporary = true;
-    session.secrets = godremote::temporary::Secrets {
-        password: String::new(),
-        passphrase: "fr".into(),
-        private_key: text.clone(),
-        totp: None,
-    }
-    .held();
+    let mut secrets = godremote::temporary::Secrets::default();
+    secrets.passphrase = "fr".into();
+    secrets.private_key = text.clone();
+    session.secrets = secrets.held();
 
     let rt = tokio::runtime::Runtime::new().unwrap();
     let quiet = |_: String| {};

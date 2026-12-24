@@ -1275,6 +1275,9 @@ async fn auth_password(
         }
         if !matches!(outcome, Outcome::Rejected(_)) {
             // La contraseña ha valido (aunque el servidor pida algo más).
+            if let Some(typed) = &session.secrets {
+                typed.accepted(&password);
+            }
             if save {
                 to_save.push((session.password_key(), password));
             }
@@ -1339,8 +1342,13 @@ async fn second_factor(
                 .authenticate_password(asker.user, password.clone())
                 .await?;
             let outcome = Outcome::from(result);
-            if save && !matches!(outcome, Outcome::Rejected(_)) {
-                to_save.push((asker.session.password_key(), password));
+            if !matches!(outcome, Outcome::Rejected(_)) {
+                if let Some(typed) = &asker.session.secrets {
+                    typed.accepted(&password);
+                }
+                if save {
+                    to_save.push((asker.session.password_key(), password));
+                }
             }
             (outcome, tr("la contraseña"))
         } else {

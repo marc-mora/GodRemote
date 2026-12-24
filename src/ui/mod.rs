@@ -1010,7 +1010,7 @@ impl App {
         // Una conexión temporal lleva sus secretos consigo, solo en memoria.
         if let Some(secrets) = &session.secrets {
             for (field, value) in [
-                (&mut creds.password, &secrets.password),
+                (&mut creds.password, &secrets.password()),
                 (&mut creds.passphrase, &secrets.passphrase),
                 (&mut creds.private_key, &secrets.private_key),
             ] {

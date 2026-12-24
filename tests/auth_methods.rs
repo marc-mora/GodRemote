@@ -8,6 +8,7 @@ use std::sync::Arc;
 use common::{answers, prompter};
 use godremote::model::{AuthMethod, Session};
 use godremote::ssh::{self, Credentials};
+use godremote::temporary::Secrets;
 use russh::server::{Auth, Response, Server as _};
 use russh::{MethodKind, MethodSet};
 
@@ -149,6 +150,28 @@ async fn password_and_keyboard_interactive() {
         .expect("contraseña nueva tras fallar la guardada");
     assert_eq!(a.secrets_asked(), 1);
     assert_eq!(ok.to_save.len(), 1);
+
+    // Una conexión temporal con la contraseña mal escrita: se corrige al
+    // preguntarla, y al reconectar ya no se manda la mala. No va al baúl.
+    let mut typed = Secrets::default();
+    typed.password = "mal escrita".into();
+    let temporary = Session {
+        temporary: true,
+        secrets: typed.held(),
+        ..s.clone()
+    };
+    for (answers_given, asked) in [(&[PASSWORD][..], 1), (&[][..], 0)] {
+        let a = answers(false, answers_given);
+        let creds = Credentials {
+            password: temporary.secrets.as_ref().map(|typed| typed.password()),
+            ..Default::default()
+        };
+        let ok = ssh::connect(&temporary, creds, &prompter(a.clone()), &quiet)
+            .await
+            .expect("conexión temporal");
+        assert_eq!(a.secrets_asked(), asked);
+        assert!(ok.to_save.is_empty());
+    }
 
     // Tres fallos -> error, nada que guardar.
     let a = answers(false, &["a", "b", "c"]);

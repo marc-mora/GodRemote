@@ -937,6 +937,9 @@ async fn attempt(target: &Target<'_>, secret: &mut Secret) -> Result<Attempt> {
         )
     })?;
 
+    if let Some(typed) = &target.session.secrets {
+        typed.accepted(&password);
+    }
     let to_save = if secret.save {
         vec![(target.session.password_key(), password)]
     } else {
