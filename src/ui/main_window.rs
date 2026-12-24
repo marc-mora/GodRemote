@@ -485,6 +485,8 @@ pub(super) struct MainWindow {
     /// [`claim`]). Si ya la tenía otro GodRemote, esta es la segunda.
     _claim: Option<File>,
     second: bool,
+    /// Y no se ha dicho todavía.
+    unsaid: bool,
     /// Y sigue donde se apartó, que no es un sitio que haya que recordar.
     aside: bool,
     /// Lo que se recuerda, y lo que ya está escrito.
@@ -510,9 +512,11 @@ impl MainWindow {
     fn load(file: Option<PathBuf>) -> Self {
         let saved = file.as_deref().map(Saved::load).unwrap_or_default();
         let claim = file.as_deref().map(claim);
+        let second = matches!(claim, Some(Err(TryLockError::WouldBlock)));
         Self {
             file,
-            second: matches!(claim, Some(Err(TryLockError::WouldBlock))),
+            second,
+            unsaid: second,
             aside: false,
             _claim: claim.and_then(Result::ok),
             written: saved.clone(),
@@ -565,6 +569,11 @@ impl MainWindow {
             }
         }
         this
+    }
+
+    /// `true`, una vez, si al abrirse ya había otro GodRemote abierto.
+    pub(super) fn news_of_another(&mut self) -> bool {
+        std::mem::take(&mut self.unsaid)
     }
 
     /// Dónde tiene que quedar la ventana con los monitores que hay hoy.

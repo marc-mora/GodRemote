@@ -731,6 +731,23 @@ fn a_second_one_opens_aside_and_is_not_remembered() {
     assert!(!MainWindow::load(Some(desktop.file())).second);
 }
 
+/// Cada uno guarda lo suyo entero: al segundo se le avisa, una vez.
+#[test]
+fn only_the_second_one_says_that_there_is_another() {
+    let desktop = Desktop::new(&[full_hd()]);
+    let mut first = desktop.window;
+    let mut second = MainWindow::load(first.file.clone());
+    assert!(!first.news_of_another());
+    assert!(second.news_of_another());
+    assert!(!second.news_of_another());
+    // Cerrado el primero, el siguiente está solo. (Y en la prueba de arranque
+    // cada uno va por su cuenta.)
+    let file = first.file.clone();
+    drop((first, second));
+    assert!(!MainWindow::load(file).news_of_another());
+    assert!(!MainWindow::load(None).news_of_another());
+}
+
 #[test]
 fn resizing_a_second_one_does_not_move_what_is_remembered() {
     let mut desktop = Desktop::new(&[full_hd()]);

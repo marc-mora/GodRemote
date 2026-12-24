@@ -6015,6 +6015,15 @@ impl eframe::App for App {
             for text in damaged::take_news(&crate::paths::data_dir()) {
                 self.notify(text, true);
             }
+            if self.main_window.news_of_another() {
+                self.notify(
+                    tr(
+                        "Ya hay otro GodRemote abierto: lo que cambies en los dos a la vez se \
+                         puede perder, porque queda lo que guarde el último",
+                    ),
+                    false,
+                );
+            }
         }
         while let Ok((msg, is_error)) = self.notice_rx.try_recv() {
             self.notify(msg, is_error);

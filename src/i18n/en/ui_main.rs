@@ -9,6 +9,12 @@ pub(super) const T: super::Table = &[
         "Could not save the sessions: {error}",
     ),
     (
+        "Ya hay otro GodRemote abierto: lo que cambies en los dos a la vez se puede perder, \
+         porque queda lo que guarde el último",
+        "Another GodRemote is already open: what you change in both at the same time may be lost, \
+         because the last one to save wins",
+    ),
+    (
         "No se pudo guardar en el baúl: {error}",
         "Could not save to the vault: {error}",
     ),
