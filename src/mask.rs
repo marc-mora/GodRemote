@@ -559,7 +559,9 @@ struct Screen {
 }
 
 /// Tope de textos recordados: si se pasa, se vacía (los avisos y los
-/// títulos van cambiando).
+/// títulos van cambiando). Con miles de equipos, cuatro por cada nombre
+/// conocido: si no cupiera lo que se pinta en un fotograma, se volvería a
+/// tapar todo en cada uno.
 const MAX_CACHE: usize = 4096;
 
 fn screen() -> MutexGuard<'static, Screen> {
@@ -827,7 +829,7 @@ impl Screen {
             out.push(c);
             at += c.len_utf8().max(1);
         }
-        if self.cache.len() >= MAX_CACHE {
+        if self.cache.len() >= MAX_CACHE.max(4 * self.known.values.len()) {
             self.cache.clear();
         }
         self.cache.insert(key, out.clone());

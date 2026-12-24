@@ -372,6 +372,40 @@ fn a_sentence_does_not_leave_a_name_in_sight() {
     });
 }
 
+/// Con miles de equipos se tapan miles de textos en cada fotograma, y en el
+/// siguiente tienen que seguir ahí.
+#[test]
+fn thousands_of_names_are_worked_out_only_once() {
+    let empty = || Screen {
+        known: Known::default(),
+        names: Names::new(Naming::Screen),
+        cache: HashMap::new(),
+        lang: crate::i18n::current(),
+    };
+    let mut screen = empty();
+    let texts: Vec<String> = (0..MAX_CACHE + 500)
+        .map(|n| format!("{}-{n}", n % 10))
+        .collect();
+    for text in &texts {
+        screen.learn(Kind::Host, text);
+    }
+    let shown: Vec<String> = texts
+        .iter()
+        .map(|text| screen.apply(text, Care::Names))
+        .collect();
+    for (text, shown) in texts.iter().zip(&shown) {
+        let kept = screen.cache.get(&(Care::Names, text.clone()));
+        assert_eq!(kept, Some(shown), "{text}");
+        assert_eq!(screen.apply(text, Care::Names), *shown);
+    }
+    // Lo que va cambiando (un aviso con una cuenta atrás…) no se guarda sin fin.
+    let mut screen = empty();
+    for n in 0..MAX_CACHE + 500 {
+        screen.apply(&n.to_string(), Care::Phrase);
+    }
+    assert!(screen.cache.len() <= MAX_CACHE);
+}
+
 /// Uno muy corto se tapa donde se ve que es un nombre, y no se come las
 /// palabras del texto.
 #[test]
