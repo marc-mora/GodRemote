@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::i18n::tr;
-use crate::ssh::{Endpoint, Prompter, SshHandle};
+use crate::ssh::{Endpoint, Prompter, SshHandle, while_open};
 use crate::terminal::{TermBackend, TermCmd, TermEvent};
 use crate::{mark, trf};
 
@@ -1673,7 +1673,7 @@ async fn run_terminal(
     line: &str,
     prompter: &Prompter,
     mut cmd_rx: mpsc::UnboundedReceiver<TermCmd>,
-    size: (u16, u16),
+    mut size: (u16, u16),
     emit: Arc<dyn Fn(TermEvent) + Send + Sync>,
 ) -> Result<()> {
     let opened = match shared.filter(|handle| !handle.is_closed()) {
@@ -1690,7 +1690,11 @@ async fn run_terminal(
                 let emit = emit.clone();
                 move |text: String| emit(TermEvent::Status(text))
             };
-            let connected = crate::ssh::connect_endpoint(endpoint, prompter, &status).await?;
+            let connecting = crate::ssh::connect_endpoint(endpoint, prompter, &status);
+            let Some(connected) = while_open(&mut cmd_rx, &mut size, connecting).await else {
+                return Ok(());
+            };
+            let connected = connected?;
             if !connected.to_save.is_empty() {
                 emit(TermEvent::SaveSecrets(connected.to_save));
             }

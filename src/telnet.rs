@@ -5,7 +5,7 @@ use anyhow::Result;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::ssh::{Endpoint, Prompter, Route, Waker};
+use crate::ssh::{Endpoint, Prompter, Route, Waker, while_open};
 use crate::terminal::{TermBackend, TermCmd, TermEvent};
 
 const IAC: u8 = 255;
@@ -300,7 +300,12 @@ async fn run(
 ) -> Result<()> {
     // La cadena de saltos (si la hay) vive mientras dure la sesión.
     let status = |s: String| emit(TermEvent::Status(s));
-    let (route, to_save) = Route::establish(via.as_ref(), prompter, &status).await?;
+    let mut size = (cols, rows);
+    let establishing = Route::establish(via.as_ref(), prompter, &status);
+    let Some(established) = while_open(&mut cmd_rx, &mut size, establishing).await else {
+        return Ok(());
+    };
+    let (route, to_save) = established?;
     let route = route.with_keepalive(keepalive);
     if !to_save.is_empty() {
         emit(TermEvent::SaveSecrets(to_save));
@@ -321,7 +326,7 @@ async fn run(
     let mut stream = route.connect(host, port).await?;
     emit(TermEvent::Connected(None));
 
-    let mut codec = TelnetCodec::new(cols, rows);
+    let mut codec = TelnetCodec::new(size.0, size.1);
     let mut buf = vec![0u8; 8192];
     let mut data = Vec::new();
     let mut reply = Vec::new();

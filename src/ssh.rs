@@ -1858,6 +1858,28 @@ pub fn spawn_shell(
 
 type Emit = Arc<dyn Fn(TermEvent) + Send + Sync>;
 
+/// Conecta (`work`) mientras el terminal siga abierto. Si se cierra antes, lo
+/// deja a medias y devuelve `None`: con él se va también la pregunta que
+/// estuviera haciendo, que ya no espera nadie. En `size` queda el tamaño que
+/// tenga el terminal al acabar.
+pub(crate) async fn while_open<T>(
+    cmd_rx: &mut mpsc::UnboundedReceiver<TermCmd>,
+    size: &mut (u16, u16),
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return Some(out),
+            cmd = cmd_rx.recv() => match cmd {
+                Some(TermCmd::Resize { cols, rows }) => *size = (cols, rows),
+                Some(TermCmd::Input(_)) => {}
+                Some(TermCmd::Close) | None => return None,
+            },
+        }
+    }
+}
+
 /// Pide el reenvío X11 en el canal y espera la respuesta del servidor.
 async fn request_x11(
     channel: &mut russh::Channel<client::Msg>,
@@ -1926,7 +1948,12 @@ async fn run_shell(
         let emit = emit.clone();
         move |s: String| emit(TermEvent::Status(s))
     };
-    let connected = connect_endpoint(endpoint, prompter, &status).await?;
+    let mut size = (cols, rows);
+    let connecting = connect_endpoint(endpoint, prompter, &status);
+    let Some(connected) = while_open(&mut cmd_rx, &mut size, connecting).await else {
+        return Ok(());
+    };
+    let connected = connected?;
     if !connected.to_save.is_empty() {
         emit(TermEvent::SaveSecrets(connected.to_save));
     }
@@ -1942,7 +1969,6 @@ async fn run_shell(
 
     // tmux: antes de la shell, si se entra en una sesión de tmux y en cuál
     // (puede que preguntando al usuario).
-    let mut size = (cols, rows);
     let Some(plan) = crate::tmux::prepare(&handle, session, &mut cmd_rx, &mut size, &*emit).await
     else {
         return Ok(());

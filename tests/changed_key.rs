@@ -718,6 +718,35 @@ fn a_reconnection_does_not_ask() {
     let _ = shell.cmd.send(TermCmd::Close);
 }
 
+/// Quien cierra la pestaña ya no espera esa conexión: su pregunta se va con
+/// ella, y la de la siguiente no se queda detrás.
+#[test]
+fn closing_the_terminal_takes_its_question_with_it() {
+    let Some(rig) = Rig::new() else { return };
+    let host = rig.host(&["nueva"]);
+    let before = format!("{} {}\n", host.name(), rig.key("vieja"));
+    rig.write(&before);
+    let (tx, asked) = std::sync::mpsc::channel();
+    let prompter = Prompter::new(tx, Arc::new(|| {})).attended();
+    for _ in 0..2 {
+        let shell = ssh::spawn_shell(
+            rig.rt.handle(),
+            rig.endpoint("web1", &host),
+            prompter.clone(),
+            80,
+            24,
+        );
+        let Ok(PromptRequest::ChangedKey { mut reply, .. }) = asked.recv_timeout(PATIENCE) else {
+            panic!("no pregunta por la clave");
+        };
+        drop(shell);
+        rig.rt
+            .block_on(async { tokio::time::timeout(PATIENCE, reply.closed()).await })
+            .expect("sigue esperando la respuesta");
+    }
+    assert_eq!(rig.text(), before);
+}
+
 /// Seguir un fichero: la primera conexión la pide el usuario; las que se hacen
 /// tras un corte, no, y ante otra clave se deja de seguir.
 #[test]
