@@ -27,10 +27,16 @@ espacio="godremote-actualizacion"
 trabajo="$(mktemp -d)"
 trap 'rm -rf "$trabajo"' EXIT
 
-# En el CI, un fallo y un aviso salen también en el resumen de la ejecución.
+# En el CI, un fallo y un aviso salen también en la página de la ejecución:
+# anotados y en su resumen. Sin eso, un trabajo que solo avisa sale en verde y
+# hay que abrir su registro para enterarse.
 anotar() {  # anotar <error|warning> <texto>
   if [ "${GITHUB_ACTIONS:-}" = true ]; then
     echo "::$1 title=Actualización automática::${2//\%/%25}"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      printf '### Actualización automática: %s\n\n%s\n\n' \
+        "$([ "$1" = error ] && echo fallo || echo aviso)" "$2" >> "$GITHUB_STEP_SUMMARY"
+    fi
   else
     echo "$2" >&2
   fi

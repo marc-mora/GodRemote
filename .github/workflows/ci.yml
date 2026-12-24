@@ -543,7 +543,9 @@ jobs:
   # los tres sistemas y los paquetes. Si la Release ya existe (creada a
   # mano en GitHub junto con la etiqueta) se le añaden; si no, se crea. Las
   # notas salen de docs/versiones/vX.Y.Z.md, si existe. Un ejecutable ya
-  # publicado no se sustituye: el paso falla.
+  # publicado no se sustituye: si es el mismo, se deja y se sigue con los que
+  # falten (así, «Re-run failed jobs» termina lo que se quedó a medias); si es
+  # otro, el paso falla.
   release:
     name: Publicar la versión
     if: startsWith(github.ref, 'refs/tags/v')
@@ -572,14 +574,31 @@ jobs:
           notas="docs/versiones/$etiqueta.md"
           ls -l publicar
           if gh release view "$etiqueta" > /dev/null 2>&1; then
-            gh release upload "$etiqueta" publicar/*
+            # Repetible: lo que ya se publicó se compara y no se sube otra vez.
+            # Una subida cortada deja el nombre ocupado, sin contenido.
+            gh release view "$etiqueta" --json assets \
+              --jq '.assets[] | select(.state == "uploaded") | .name' > ya.txt
+            mkdir -p ya
+            for fichero in publicar/*; do
+              nombre=$(basename "$fichero")
+              if grep -qxF -- "$nombre" ya.txt; then
+                gh release download "$etiqueta" --pattern "$nombre" --dir ya --clobber
+                if ! cmp -s "$fichero" "ya/$nombre"; then
+                  echo "::error::$nombre ya está publicado y no es el de esta ejecución: bórralo de la versión y repite."
+                  exit 1
+                fi
+              else
+                gh release upload "$etiqueta" "$fichero" --clobber
+              fi
+            done
             # Las notas van delante de lo que ya dijera la descripción
             # (GitHub suele poner el enlace a los cambios), si no están ya.
             if [ -f "$notas" ]; then
               gh release view "$etiqueta" --json body --jq .body > descripcion.md
               if ! grep -qF -- "$(head -n 1 "$notas")" descripcion.md; then
                 { cat "$notas"; echo; cat descripcion.md; } > notas-completas.md
-                gh release edit "$etiqueta" --notes-file notas-completas.md
+                gh release edit "$etiqueta" --notes-file notas-completas.md \
+                  || echo "::warning::No se han podido poner las notas: hay que pegarlas a mano."
               fi
             fi
           else

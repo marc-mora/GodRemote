@@ -122,6 +122,8 @@ struct Ran {
     code: Option<i32>,
     /// Todo lo que ha dicho.
     text: String,
+    /// Lo que ha dejado en el resumen de la ejecución.
+    summary: String,
 }
 
 /// Una copia de los guiones con sus propias claves públicas, y al lado la
@@ -161,6 +163,8 @@ impl Publication {
     /// secreto del repositorio. La clave no puede salir ni en lo que dice ni
     /// quedarse en el disco.
     fn run(&self, args: &[&str], secret: Option<&str>) -> Ran {
+        let summary = self.path("resumen.md");
+        let _ = fs::remove_file(&summary);
         let mut command = Command::new("bash");
         command
             .arg("empaquetado/actualizacion.sh")
@@ -170,6 +174,7 @@ impl Publication {
             .env("TMPDIR", self.path("tmp"))
             .env("LC_ALL", "C.UTF-8")
             .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_STEP_SUMMARY", &summary)
             .env_remove("CLAVE_ACTUALIZACIONES");
         if let Some(secret) = secret {
             command.env("CLAVE_ACTUALIZACIONES", secret);
@@ -177,10 +182,12 @@ impl Publication {
         let output = command.output().unwrap();
         let mut text = String::from_utf8(output.stdout).unwrap();
         text.push_str(&String::from_utf8(output.stderr).unwrap());
+        let summary = fs::read_to_string(summary).unwrap_or_default();
         for line in secret.unwrap_or_default().lines().map(str::trim) {
+            let told = text.contains(line) || summary.contains(line);
             assert!(
-                line.len() < 16 || line.contains("PRIVATE KEY") || !text.contains(line),
-                "la clave sale en el registro: {text}"
+                line.len() < 16 || line.contains("PRIVATE KEY") || !told,
+                "la clave sale en el registro: {text} {summary}"
             );
         }
         let left: Vec<_> = fs::read_dir(self.path("tmp")).unwrap().collect();
@@ -188,6 +195,7 @@ impl Publication {
         Ran {
             code: output.status.code(),
             text,
+            summary,
         }
     }
 
@@ -421,6 +429,7 @@ fn a_key_that_will_not_do_says_why_and_leaves_no_signature() {
         assert_eq!(signed.code, Some(1), "{why}: {}", signed.text);
         assert!(signed.text.starts_with("::error "), "{}", signed.text);
         assert!(signed.text.contains(why), "{why}: {}", signed.text);
+        assert!(signed.summary.contains(why), "{why}: {}", signed.summary);
         assert_eq!(publication.signature(), None, "{why}");
     }
 }
@@ -438,7 +447,8 @@ fn a_public_key_that_is_not_whole_is_not_skipped() {
     assert_eq!(publication.signature(), None);
 }
 
-/// La versión sale igual, con sus paquetes: solo se avisa.
+/// La versión sale igual, con sus paquetes: solo se avisa. Como el trabajo
+/// sale en verde, el aviso va también en el resumen de la ejecución.
 #[test]
 fn without_a_key_it_warns_and_goes_on() {
     if !has_tools() {
@@ -465,8 +475,142 @@ fn without_a_key_it_warns_and_goes_on() {
         assert_eq!(signed.code, Some(0), "{why}: {}", signed.text);
         assert!(signed.text.starts_with("::warning "), "{}", signed.text);
         assert!(signed.text.contains(why), "{why}: {}", signed.text);
+        assert!(signed.summary.contains(why), "{why}: {}", signed.summary);
         assert_eq!(publication.signature(), None, "{why}");
     }
+}
+
+/// Lo que ejecuta un paso del CI: su guion, tal cual.
+fn step(name: &str) -> String {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let start = format!("- name: {name}\n");
+    let (_, step) = workflow.split_once(&start).expect(name);
+    let (_, script) = step.split_once("run: |\n").expect(name);
+    let indent = script.len() - script.trim_start_matches(' ').len();
+    script
+        .lines()
+        .take_while(|line| line.trim().is_empty() || line.len() - line.trim_start().len() >= indent)
+        .map(|line| format!("{}\n", line.get(indent..).unwrap_or_default()))
+        .collect()
+}
+
+/// Un `gh` con la Release en una carpeta. Hace lo mismo que el de verdad: no
+/// sube nada si algún nombre ya está cogido (sin `--clobber`), y una subida
+/// que se corta deja el nombre cogido y sin contenido.
+const GH: &str = r#"
+set -eu
+cd "$GH_DE_MENTIRA"
+[ "$1" = release ]; orden="$2"; shift 3
+case "$orden" in
+  view)
+    if [ $# -gt 0 ]; then
+      ( for f in publicado/*; do [ ! -e "$f" ] || jq -n --arg n "${f#*/}" '{name: $n, state: "uploaded"}'; done
+        for f in cortado/*; do [ ! -e "$f" ] || jq -n --arg n "${f#*/}" '{name: $n, state: "starter"}'; done
+      ) | jq -s --rawfile body notas '{assets: ., $body}' | jq -r "$4"
+    fi ;;
+  upload)
+    encima=""; ficheros=()
+    for a in "$@"; do if [ "$a" = --clobber ]; then encima=1; else ficheros+=("$a"); fi; done
+    for f in "${ficheros[@]}"; do
+      n="${f##*/}"
+      if [ -z "$encima" ] && { [ -e "publicado/$n" ] || [ -e "cortado/$n" ]; }; then
+        echo "asset under the same name already exists: [$n]" >&2; exit 1
+      fi
+    done
+    for f in "${ficheros[@]}"; do
+      n="${f##*/}"
+      if [ -e "falla/$n" ]; then
+        rm "falla/$n"; touch "cortado/$n"; echo "HTTP 502: Bad Gateway" >&2; exit 1
+      fi
+      echo "$n" >> subidos
+      rm -f "cortado/$n"
+      cp "$OLDPWD/$f" "publicado/$n"
+    done ;;
+  download) [ "$1 $3" = "--pattern --dir" ]; cp "publicado/$2" "$OLDPWD/$4/$2" ;;
+  edit)
+    [ "$1" = --notes-file ]
+    if [ -e falla/notas ]; then rm falla/notas; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi
+    cp "$OLDPWD/$2" notas ;;
+  *) echo "gh de mentira: $orden $*" >&2; exit 2 ;;
+esac"#;
+
+/// Si falla una subida, basta con repetir el trabajo: sube lo que falta y no
+/// toca lo que ya está. (Al publicar no hay otra: sin él, tampoco hay firma, y
+/// ninguna copia se actualiza sola.)
+#[test]
+fn publishing_again_finishes_what_was_left_halfway() {
+    if !has_tools() {
+        return;
+    }
+    let publication = Publication::new("");
+    let script = publication.path("paso.sh");
+    fs::write(&script, step("Publica los ejecutables")).unwrap();
+    fs::create_dir_all(publication.path("docs/versiones")).unwrap();
+    let notes = publication.path("docs/versiones/v9.9.9.md");
+    fs::write(&notes, "Lo nuevo de la 9.9.9\n\nMuchas cosas.\n").unwrap();
+    let github = publication.path("github");
+    for folder in ["publicado", "cortado", "falla"] {
+        fs::create_dir_all(github.join(folder)).unwrap();
+    }
+    fs::write(github.join("notas"), "Lo que puso GitHub").unwrap();
+    pretend(&publication.path("bin"), "gh", GH);
+    let run = || {
+        let output = Command::new("bash")
+            .arg("-e")
+            .arg(&script)
+            .current_dir(publication.0.path())
+            .env("PATH", search_path(&publication.path("bin")))
+            .env("GH_DE_MENTIRA", &github)
+            .env("GITHUB_REF_NAME", "v9.9.9")
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8(output.stdout).unwrap();
+        text.push_str(&String::from_utf8(output.stderr).unwrap());
+        (output.status.success(), text)
+    };
+    let uploaded = || fs::read_to_string(github.join("subidos")).unwrap_or_default();
+
+    // Se corta la tercera subida y, a la vez siguiente, las notas.
+    let names: Vec<String> = packages().map(|[.., name]| name).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    fs::write(github.join("falla").join(&sorted[2]), "").unwrap();
+    fs::write(github.join("falla/notas"), "").unwrap();
+    let (fine, text) = run();
+    assert!(!fine, "{text}");
+    assert!(uploaded().lines().count() < names.len(), "{text}");
+
+    // Repetir el trabajo lo termina. Las notas se pueden pegar a mano: si no
+    // se dejan poner, se avisa y se sigue.
+    let (fine, text) = run();
+    assert!(fine, "{text}");
+    assert!(text.contains("::warning::"), "{text}");
+    for name in &names {
+        let published = fs::read_to_string(github.join("publicado").join(name)).unwrap();
+        assert_eq!(published, *name, "cada paquete contiene su nombre");
+    }
+    let mut times: Vec<String> = uploaded().lines().map(str::to_string).collect();
+    times.sort();
+    assert_eq!(times, sorted, "cada uno se sube una vez");
+
+    // Otra vez: solo faltaban las notas, delante de lo que hubiera.
+    let (fine, text) = run();
+    assert!(fine, "{text}");
+    assert_eq!(uploaded().lines().count(), names.len(), "{text}");
+    let body = fs::read_to_string(github.join("notas")).unwrap();
+    assert!(body.starts_with("Lo nuevo de la 9.9.9"), "{body}");
+    assert!(body.trim_end().ends_with("Lo que puso GitHub"), "{body}");
+    assert!(run().0);
+    assert_eq!(fs::read_to_string(github.join("notas")).unwrap(), body);
+
+    // Un paquete compilado otra vez no es el mismo: no se sustituye el que
+    // ya puede haber bajado alguien.
+    fs::write(publication.path("publicar").join(&names[0]), "otro").unwrap();
+    let (fine, text) = run();
+    assert!(!fine, "{text}");
+    assert!(text.contains(&format!("::error::{}", names[0])), "{text}");
+    let published = fs::read_to_string(github.join("publicado").join(&names[0])).unwrap();
+    assert_eq!(published, names[0]);
 }
 
 /// Las del repositorio van dentro de los ejecutables: una línea mal pegada
