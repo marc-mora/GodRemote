@@ -1376,7 +1376,9 @@ inventory folder").
 - **Proxmox**. `pvesh get /cluster/resources` is run over SSH on a node that
   is already in the tree. If requested, the address is asked of the guest
   agent of each running machine (and of each container); if it does not
-  give one, its name is used as the address.
+  give one, its name is used as the address. If the node rejects the saved
+  password, automatic updates do not send it again, as that could lock the
+  account: change it or press **🔄 Update now**.
 
 **The window** has the name, the source and its options, the **User** for
 its hosts and how often it is updated ("by hand" or "every N minutes, while
@@ -3482,11 +3484,14 @@ looks run with GodRemote open, and if a host asks for a password that is not in
 the vault the look **does not wait for anyone**: the reason is noted and it
 carries on. If the server rejects the saved password, it is not sent again on
 every look, as that could lock the account: it is tried again when you change
-it or with **▶ Look now**. When GodRemote opens, the ones that are due wait
-until you answer the vault. The list lives in `vigilados.json`, in the data
-folder and only for your user: it is **not synchronized and does not travel in
-shared folders**, so a folder someone else shares with you can never slip in a
-watched path.
+it or with **▶ Look now** (the one from KeePass or Bitwarden, only that way:
+nothing shows from outside that you have corrected it). If it went with a
+one-time code, which may have been used up somewhere else, it is tried once
+more before stopping. When GodRemote opens, the ones that are due wait until
+you answer the vault. The list lives in `vigilados.json`, in the data folder
+and only for your user: it is **not synchronized and does not travel in shared
+folders**, so a folder someone else shares with you can never slip in a watched
+path.
 
 ### Scheduled folder copies
 
@@ -3512,9 +3517,9 @@ the status dashboard's scheduled checks tell you. The connection's questions
 (a password that is not in the vault, an unknown server's key) are answered no
 and counted in the result ("a password is missing (is the vault locked?)"):
 **it never waits for anybody**. If the server rejects the saved password, it
-is not sent again on every pass either: it is tried again when you change it
-or with **▶ Run now**. When GodRemote opens, the ones that are due wait until
-you answer the vault (open it or "Not now").
+is not sent again on every pass either: as with watched files, it is tried
+again when you change it or with **▶ Run now**. When GodRemote opens, the ones
+that are due wait until you answer the vault (open it or "Not now").
 
 Local paths belong to each machine, so the tasks are stored with this
 computer's settings and are **not synced** with the others.

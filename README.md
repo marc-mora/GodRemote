@@ -1370,7 +1370,9 @@ el árbol → **🗄 Nueva carpeta de inventario…** (en el hueco libre) o
 - **Proxmox**. Se lanza `pvesh get /cluster/resources` por SSH en un nodo que
   ya esté en el árbol. Si se pide, la dirección se pregunta al agente
   invitado de cada máquina encendida (y a cada contenedor); si no la da, su
-  nombre hace de dirección.
+  nombre hace de dirección. Si el nodo rechaza la contraseña guardada, las
+  actualizaciones automáticas no la vuelven a enviar, porque podría bloquear la
+  cuenta: cámbiala o pulsa **🔄 Actualizar ahora**.
 
 **La ventana** tiene el nombre, la fuente y sus opciones, el **Usuario** de
 sus equipos y cada cuánto se actualiza («a mano» o «cada N minutos, mientras
@@ -3480,11 +3482,13 @@ miradas corren con GodRemote abierto, y si un equipo pide una contraseña que no
 está en el baúl la mirada **no se queda esperando**: se anota el motivo y se
 sigue. Si el servidor rechaza la contraseña guardada, no se vuelve a enviar en
 cada mirada, porque podría bloquear la cuenta: se prueba otra vez cuando la
-cambias o con **▶ Mirar ahora**. Al abrir GodRemote, las que estén pendientes
-esperan a que contestes al baúl. La lista vive en `vigilados.json`, en la
-carpeta de datos y solo para tu usuario: **no se sincroniza ni viaja en las
-carpetas compartidas**, así que una carpeta que te comparta otra persona nunca
-puede colar una ruta vigilada.
+cambias o con **▶ Mirar ahora** (la de KeePass o de Bitwarden, solo así: desde
+fuera no se nota que la has corregido). Si iba con un código de un solo uso, que
+puede haberse gastado en otro sitio, se prueba una vez más antes de parar. Al
+abrir GodRemote, las que estén pendientes esperan a que contestes al baúl. La
+lista vive en `vigilados.json`, en la carpeta de datos y solo para tu usuario:
+**no se sincroniza ni viaja en las carpetas compartidas**, así que una carpeta
+que te comparta otra persona nunca puede colar una ruta vigilada.
 
 ### Copias programadas de carpetas
 
@@ -3511,9 +3515,9 @@ Las preguntas de la conexión (una contraseña que no está en el baúl, la clav
 de un servidor desconocido) se contestan que no y se cuentan en el resultado
 («falta una contraseña (¿está bloqueado el baúl?)»): **nunca se queda
 esperando a nadie**. Si el servidor rechaza la contraseña guardada, tampoco se
-vuelve a enviar en cada pasada: se prueba otra vez cuando la cambias o con **▶
-Ejecutar ahora**. Al abrir GodRemote, las que estén pendientes esperan a que
-contestes al baúl (abrirlo o «Ahora no»).
+vuelve a enviar en cada pasada: como en los ficheros vigilados, se prueba otra
+vez cuando la cambias o con **▶ Ejecutar ahora**. Al abrir GodRemote, las que
+estén pendientes esperan a que contestes al baúl (abrirlo o «Ahora no»).
 
 Las rutas locales son de cada máquina, así que las tareas se guardan con los
 ajustes de este equipo y **no se sincronizan** con los demás.
