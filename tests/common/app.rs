@@ -199,7 +199,13 @@ impl Screen {
     pub fn open(dir: &Path) -> Self {
         let mut screen = Self::start(dir);
         screen.wait("el diálogo del baúl", |s| s.sees("Ahora no"));
-        screen.click("Ahora no");
+        // (El llavero contesta cuando quiere y añade una fila al diálogo: si lo
+        // hace mientras se pulsa, el botón se mueve y el clic cae fuera.)
+        for _ in 0..3 {
+            if screen.sees("Ahora no") {
+                screen.click("Ahora no");
+            }
+        }
         screen
     }
 
