@@ -3486,13 +3486,14 @@ pide una contraseña que no está en el baúl la mirada **no se queda esperando*
 se anota el motivo y se sigue. Si el servidor rechaza la contraseña guardada,
 no se vuelve a enviar en cada mirada, porque podría bloquear la cuenta: se
 prueba otra vez cuando la cambias o con **▶ Mirar ahora** (la de KeePass o de
-Bitwarden, solo así: desde fuera no se nota que la has corregido). Si iba con
-un código de un solo uso, que puede haberse gastado en otro sitio, se prueba
-una vez más antes de parar. Al abrir GodRemote, las que estén pendientes
-esperan a que contestes al baúl. La lista vive en `vigilados.json`, en la
-carpeta de datos y solo para tu usuario: **no se sincroniza ni viaja en las
-carpetas compartidas**, así que una carpeta que te comparta otra persona nunca
-puede colar una ruta vigilada.
+Bitwarden, solo así: desde fuera no se nota que la has corregido). Si no es
+seguro que no valga (iba con un código de un solo uso, que puede haberse
+gastado en otro sitio, o el servidor ha cortado al recibirla, como hace cuando
+está en mantenimiento), se prueba una vez más y luego una vez por hora, más o
+menos. Al abrir GodRemote, las que estén pendientes esperan a que contestes al
+baúl. La lista vive en `vigilados.json`, en la carpeta de datos y solo para tu
+usuario: **no se sincroniza ni viaja en las carpetas compartidas**, así que una
+carpeta que te comparta otra persona nunca puede colar una ruta vigilada.
 
 ### Copias programadas de carpetas
 

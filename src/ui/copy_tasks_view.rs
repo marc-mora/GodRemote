@@ -20,7 +20,7 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::host_combo::{self, HostCombo};
-use super::refused::{Mark, REFUSED};
+use super::refused::Mark;
 use super::sftp_link::pane_protocol;
 use super::watch_view::{Declined, quiet_prompter};
 use super::{App, util};
@@ -535,8 +535,8 @@ impl App {
             Err(e) => return self.finish_copy_now(&task, false, e),
         };
         let sent = self.refused.mark(&endpoint);
-        if !asked && self.refused.holds(sent) {
-            return self.finish_copy_now(&task, false, tr(REFUSED).to_string());
+        if !asked && let Some(why) = self.refused.holds(sent) {
+            return self.finish_copy_now(&task, false, tr(why).to_string());
         }
         let declined: Arc<Declined> = Arc::default();
         let prompter = quiet_prompter(declined.clone(), self.prompter.waker());

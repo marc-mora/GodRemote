@@ -23,7 +23,7 @@ use chrono::Local;
 use uuid::Uuid;
 
 use super::host_combo::{self, HostCombo, has_ssh};
-use super::refused::{Mark, REFUSED};
+use super::refused::Mark;
 use super::sftp_view::FileRef;
 use super::{App, TabKind, util};
 use crate::i18n::tr;
@@ -551,8 +551,8 @@ impl App {
             Err(e) => return self.finish_look(id, Look::Failed(e), None),
         };
         let sent = self.refused.mark(&endpoint);
-        if !asked && self.refused.holds(sent) {
-            return self.finish_look(id, Look::Failed(tr(REFUSED).to_string()), None);
+        if !asked && let Some(why) = self.refused.holds(sent) {
+            return self.finish_look(id, Look::Failed(tr(why).to_string()), None);
         }
         let declined: Arc<Declined> = Arc::default();
         let prompter = quiet_prompter(declined.clone(), self.prompter.waker());

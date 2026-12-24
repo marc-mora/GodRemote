@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use egui::RichText;
 use uuid::Uuid;
 
-use super::refused::{Mark, REFUSED};
+use super::refused::Mark;
 use super::{App, TreeAction};
 use crate::damaged;
 use crate::i18n::tr;
@@ -448,14 +448,14 @@ impl App {
             match endpoint {
                 Ok(endpoint) => {
                     let mark = self.refused.mark(&endpoint);
-                    if !interactive && self.refused.holds(mark) {
+                    if !interactive && let Some(why) = self.refused.holds(mark) {
                         // (Puede haberlo visto otro: una copia, un vigilado.)
                         let failure = Failure {
                             kind: FailureKind::Connection,
                             tool: "ssh".into(),
                             command: endpoint.session.display_name(),
                             code: None,
-                            detail: tr(REFUSED).into(),
+                            detail: tr(why).into(),
                         };
                         send(Err(failure), vec![]);
                     } else {
