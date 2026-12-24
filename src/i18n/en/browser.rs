@@ -106,10 +106,10 @@ pub(super) const T: super::Table = &[
     ("Descargar Chromium", "Download Chromium"),
     (
         "No se encontró ningún navegador basado en Chromium. Instala Chromium, Google Chrome, \
-         Microsoft Edge o Brave, o indica su ruta en ⚙ Ajustes → Conexiones → Navegador \
+         Microsoft Edge o Brave, o indica su ruta en ⚙ Ajustes ➡ Conexiones ➡ Navegador \
          tunelizado.",
         "No Chromium-based browser was found. Install Chromium, Google Chrome, Microsoft Edge or \
-         Brave, or give its path in ⚙ Settings → Connections → Tunnelled browser.",
+         Brave, or give its path in ⚙ Settings ➡ Connections ➡ Tunnelled browser.",
     ),
     (
         "No existe el navegador {ruta}",

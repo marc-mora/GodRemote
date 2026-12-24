@@ -287,6 +287,31 @@ fn every_text_has_its_translation() {
     );
 }
 
+/// El tipo de letra integrado (con otro elegido, el de reserva) tiene todos
+/// los signos de los textos, en los dos idiomas: el que falte saldría como un
+/// cuadro vacío.
+#[test]
+fn every_text_can_be_painted() {
+    // (El fonendo de «Probar conexión…» lo dibuja `diagnostics_view`.)
+    const DRAWN: char = '🩺';
+    let mut missing: BTreeMap<char, BTreeSet<&str>> = BTreeMap::new();
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.ctx().fonts_mut(|fonts| {
+            let texts = en::tables().iter().flat_map(|table| table.iter());
+            for text in texts.flat_map(|(spanish, english)| [*spanish, *english]) {
+                for c in text.chars().filter(|c| !c.is_whitespace()) {
+                    if c != DRAWN && !fonts.has_glyph(&font, c) {
+                        missing.entry(c).or_default().insert(text);
+                    }
+                }
+            }
+        });
+    });
+    output.textures_delta.clear();
+    assert!(missing.is_empty(), "signos que no se ven: {missing:#?}");
+}
+
 #[test]
 fn literals_are_read_like_the_compiler_does() {
     assert_eq!(string_literal(r#""hola" resto"#).as_deref(), Some("hola"));

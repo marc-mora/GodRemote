@@ -1071,13 +1071,13 @@ fn details(host: &HostRow) -> String {
         }
         Link::NeedsCredential => lines.push(
             tr(
-                "Falta una contraseña o passphrase que no está en el baúl. Botón derecho → \
+                "Falta una contraseña o passphrase que no está en el baúl. Botón derecho ➡ \
                  Reintentar para escribirla",
             )
             .into(),
         ),
         Link::Rejected(error) => lines.push(trf!(
-            "No se reintenta sola: {error}. Botón derecho → Reintentar",
+            "No se reintenta sola: {error}. Botón derecho ➡ Reintentar",
             error
         )),
     }

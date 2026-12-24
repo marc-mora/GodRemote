@@ -10,7 +10,7 @@
 //!
 //! También, lo que hacen las entradas «📂 Abrir SFTP» y «🔄 Reconectar» del
 //! menú de una pestaña, y la pila de las últimas pestañas cerradas, que
-//! `Ctrl+Mayús+T` vuelve a abrir.
+//! `Ctrl+Mayús+Z` vuelve a abrir.
 
 use std::time::Duration;
 

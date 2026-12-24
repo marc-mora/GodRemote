@@ -31,7 +31,7 @@ pub(super) fn settings_section(ui: &mut egui::Ui, settings: &mut Settings) -> bo
     if shortcut.is_empty() {
         ui.weak(tr(
             "Se pone y se quita desde la paleta de órdenes («🕶 Modo presentación»); en ⚙ Ajustes \
-             → Teclado se le puede poner un atajo.",
+             ➡ Teclado se le puede poner un atajo.",
         ));
     } else {
         ui.weak(crate::trf!(

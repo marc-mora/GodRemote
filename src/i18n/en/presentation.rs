@@ -58,9 +58,9 @@ pub(super) const T: super::Table = &[
          the status bar.",
     ),
     (
-        "Se pone y se quita desde la paleta de órdenes («🕶 Modo presentación»); en ⚙ Ajustes → \
+        "Se pone y se quita desde la paleta de órdenes («🕶 Modo presentación»); en ⚙ Ajustes ➡ \
          Teclado se le puede poner un atajo.",
         "Turn it on and off from the command palette (\"🕶 Presentation mode\"); you can give it \
-         a shortcut in ⚙ Settings → Keyboard.",
+         a shortcut in ⚙ Settings ➡ Keyboard.",
     ),
 ];

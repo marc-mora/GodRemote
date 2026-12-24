@@ -200,8 +200,8 @@ pub(super) const T: super::Table = &[
          this host",
     ),
     (
-        "Vale para el proxy de ⚙ Ajustes → Conexiones",
-        "It applies to the proxy in ⚙ Settings → Connections",
+        "Vale para el proxy de ⚙ Ajustes ➡ Conexiones",
+        "It applies to the proxy in ⚙ Settings ➡ Connections",
     ),
     // --- Guardar ---
     ("No se pudo guardar: {error}", "Could not save: {error}"),

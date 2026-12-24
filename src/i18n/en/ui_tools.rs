@@ -94,14 +94,14 @@ pub(super) const T: super::Table = &[
         "Failed attempts: {n} · next attempt at {hora}",
     ),
     (
-        "Falta una contraseña o passphrase que no está en el baúl. Botón derecho → Reintentar \
+        "Falta una contraseña o passphrase que no está en el baúl. Botón derecho ➡ Reintentar \
          para escribirla",
-        "A password or passphrase that is not in the vault is missing. Right-click → Retry to \
+        "A password or passphrase that is not in the vault is missing. Right-click ➡ Retry to \
          type it",
     ),
     (
-        "No se reintenta sola: {error}. Botón derecho → Reintentar",
-        "It will not retry on its own: {error}. Right-click → Retry",
+        "No se reintenta sola: {error}. Botón derecho ➡ Reintentar",
+        "It will not retry on its own: {error}. Right-click ➡ Retry",
     ),
     (
         "Conectado, pero sin datos: {error}",

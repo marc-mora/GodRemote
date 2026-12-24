@@ -1016,7 +1016,7 @@ impl SessionEditor {
                          salta para este equipo",
                         perfil = active.name.clone()
                     ),
-                    None => tr("Vale para el proxy de ⚙ Ajustes → Conexiones").to_string(),
+                    None => tr("Vale para el proxy de ⚙ Ajustes ➡ Conexiones").to_string(),
                 });
                 ui.checkbox(
                     &mut s.containers_sudo,

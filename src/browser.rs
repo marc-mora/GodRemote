@@ -257,7 +257,7 @@ pub fn detect() -> Option<PathBuf> {
 pub fn not_found() -> String {
     tr(
         "No se encontró ningún navegador basado en Chromium. Instala Chromium, Google Chrome, \
-        Microsoft Edge o Brave, o indica su ruta en ⚙ Ajustes → Conexiones → Navegador \
+        Microsoft Edge o Brave, o indica su ruta en ⚙ Ajustes ➡ Conexiones ➡ Navegador \
         tunelizado.",
     )
     .to_string()
