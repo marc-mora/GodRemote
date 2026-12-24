@@ -180,6 +180,22 @@ fn a_package_that_changed_is_noticed() {
     }
 }
 
+/// El nuevo se lo ha llevado un antivirus: no por eso se queda uno sin
+/// ninguno.
+#[test]
+fn the_old_program_comes_back_even_if_the_new_one_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("GodRemote.exe");
+    let aside = beside(&program, ASIDE);
+    std::fs::write(&aside, b"viejo").unwrap();
+    go_back(&program, &aside).unwrap();
+    assert_eq!(std::fs::read(&program).unwrap(), b"viejo");
+    assert!(!aside.exists());
+    // Si no hay ninguno, se dice.
+    std::fs::remove_file(&program).unwrap();
+    assert!(go_back(&program, &aside).is_err());
+}
+
 /// Lo que sigue usa programas de mentira hechos con la shell; en
 /// `tests/updater.rs` se hace en los tres sistemas con programas de verdad.
 #[cfg(unix)]
@@ -522,6 +538,17 @@ mod with_scripts {
             std::fs::remove_dir_all(&aside).unwrap();
             assert!(go_back(&program, &aside).is_err());
             assert_eq!(bundle.program(), answering("0.17.0"));
+            assert_eq!(bundle.apps(), ["GodRemote.app"]);
+        }
+
+        #[test]
+        fn the_whole_application_goes_back_even_if_the_new_one_is_gone() {
+            let bundle = Bundle::new("0.17.0");
+            let program = bundle.app.join("Contents/MacOS").join(PROGRAM);
+            let aside = bundle.install().unwrap();
+            std::fs::remove_dir_all(&bundle.app).unwrap();
+            go_back(&program, &aside).unwrap();
+            assert_eq!(bundle.program(), "#!/bin/sh\necho viejo\n");
             assert_eq!(bundle.apps(), ["GodRemote.app"]);
         }
 

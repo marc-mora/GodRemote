@@ -370,7 +370,9 @@ pub fn go_back(program: &Path, aside: &Path) -> std::io::Result<()> {
         };
     };
     discard();
-    rename(current, &failed)?;
+    // (Puede no haber nada que apartar: un antivirus se ha llevado el nuevo.
+    // Y si es que no se deja, lo dirá lo de abajo.)
+    let _ = rename(current, &failed);
     rename(aside, current).inspect_err(|_| {
         let _ = rename(&failed, current);
     })?;
