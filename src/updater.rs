@@ -485,7 +485,8 @@ impl Updater {
     /// activado) y el ajuste. Se llama en cada vuelta de la aplicación.
     pub fn sync(&self, newer: Option<&str>, auto: bool) {
         let mut state = self.shared.lock();
-        if state.newer.as_deref() != newer || state.auto != auto {
+        let turned = state.auto != auto;
+        if state.newer.as_deref() != newer || turned {
             // Con otra versión se empieza de cero.
             if state.newer.as_deref() != newer {
                 state.newer = newer.map(str::to_string);
@@ -494,6 +495,10 @@ impl Updater {
             }
             state.auto = auto;
             self.shared.wake.notify_one();
+        }
+        drop(state);
+        if turned {
+            drop(self.write(|record| record.off = !auto));
         }
     }
 

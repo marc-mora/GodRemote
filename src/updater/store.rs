@@ -129,6 +129,10 @@ pub struct Record {
     /// abrir GodRemote, solo se baja si se pide.
     #[serde(rename = "parada", skip_serializing_if = "String::is_empty")]
     pub stopped: String,
+    /// Se ha apagado «Descargarla e instalarla sola» en una ventana. (Cada una
+    /// guarda todos sus ajustes: otra puede volver a escribirlo encendido.)
+    #[serde(rename = "apagada", skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     #[serde(rename = "publicandose", skip_serializing_if = "Option::is_none")]
     pub publishing: Option<Publishing>,
     #[serde(rename = "intento", skip_serializing_if = "Option::is_none")]
@@ -374,6 +378,7 @@ impl Record {
             self.skipped.clear();
         }
         self.stopped.clear();
+        self.off = false;
         if self.publishing.as_ref().is_some_and(|p| stale(&p.version)) {
             self.publishing = None;
         }

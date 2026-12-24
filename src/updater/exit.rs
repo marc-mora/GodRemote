@@ -173,7 +173,7 @@ impl Place<'_> {
         // algo lo corta, la próxima vez se sabe que lo hubo.
         let taken = self.store.update(|record| {
             let asked = reopen || record.ready.as_ref().is_some_and(|r| r.requested);
-            if !asked && !self.auto {
+            if !asked && (!self.auto || record.off) {
                 return None;
             }
             // (Lo que se ha saltado no se instala, tampoco si otra ventana

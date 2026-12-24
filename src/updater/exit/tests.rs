@@ -227,14 +227,18 @@ mod with_scripts {
 
     #[test]
     fn with_the_setting_off_only_what_was_asked_for_is_installed() {
-        // La ventana que se cierra aún lo tenía encendido.
+        // La ventana que se cierra aún lo tenía encendido. (Y puede haberlo
+        // vuelto a guardar así, con sus demás ajustes.)
         let mut bench = Bench::new(&program("0.17.0", 0));
-        bench.auto = false;
-        assert_eq!(bench.close(true, false), End::Nothing);
-        assert_eq!(bench.version(), "0.16.0");
-        let record = bench.store.record();
-        assert_eq!(record.attempt, None);
-        assert!(record.ready.is_some(), "por si se vuelve a encender");
+        for (auto, off) in [(false, false), (true, true)] {
+            bench.auto = auto;
+            bench.store.update(|record| record.off = off).unwrap();
+            assert_eq!(bench.close(true, false), End::Nothing);
+            assert_eq!(bench.version(), "0.16.0");
+            let record = bench.store.record();
+            assert_eq!(record.attempt, None);
+            assert!(record.ready.is_some(), "por si se vuelve a encender");
+        }
         // Lo que se ha pedido, sí: ahora, o al descargarla.
         assert_eq!(bench.close(true, true), End::Installed);
         let mut bench = Bench::new(&program("0.17.0", 0));

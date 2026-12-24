@@ -486,6 +486,22 @@ fn turning_the_setting_off_stops_it_too() {
     until("no deja nada a medias", || bench.folder().is_empty());
 }
 
+/// Las demás ventanas lo saben, aunque guarden encima sus ajustes; al volver a
+/// abrir GodRemote manda lo que digan los ajustes.
+#[test]
+fn turning_the_setting_off_is_told_to_the_other_windows() {
+    let bench = Bench::new();
+    let updater = bench.told(true);
+    assert!(!bench.store().record().off);
+    for auto in [false, true, false] {
+        updater.sync(Some(NEW), auto);
+        assert_eq!(bench.store().record().off, !auto);
+    }
+    drop(updater);
+    let _again = bench.open(true);
+    assert!(!bench.store().record().off);
+}
+
 #[test]
 fn a_download_that_is_cut_is_told_and_leaves_nothing() {
     let bench = Bench::published();
