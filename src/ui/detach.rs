@@ -1100,7 +1100,7 @@ impl App {
             refocus::bar(ui, bar.response.rect, None);
             if focused && let Some(notice) = self.notices.current() {
                 // (Con el modo presentación, tapado: `crate::mask`.)
-                let message = crate::mask::names(&notice.text).into_owned();
+                let message = crate::mask::foreign(&notice.text).into_owned();
                 let is_error = notice.is_error;
                 let status = egui::Panel::bottom(("detached_status", id))
                     .frame(chrome::bar_frame(ui.style()))

@@ -959,8 +959,11 @@ impl SessionEditor {
                                 path.iter()
                                     .map(|hop| mask::names(&hop.display_name()).into_owned()),
                             );
+                            // (Sin apuntarlo como un nombre: se puede estar
+                            // escribiendo, y se quedaría cada trozo. Lo apunta
+                            // su campo, al salir de él.)
                             route.push(if s.protocol.uses_network() && !s.host.trim().is_empty() {
-                                mask::host(s.host.trim()).into_owned()
+                                mask::names(s.host.trim()).into_owned()
                             } else {
                                 tr("destino").to_string()
                             });
@@ -1459,6 +1462,40 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// Con el modo presentación, un nombre a medio escribir no tapa las
+    /// palabras de la interfaz («por», al teclear «portal»); entero, sí se tapa.
+    #[test]
+    fn a_host_being_typed_is_not_learned_piece_by_piece() {
+        use crate::ui::host_combo::tests::Screen;
+        const PLAIN: &str = "Se sale por aquí";
+        mask::presenting(|| {
+            let mut tree = Tree::default();
+            // (Con un salto, para que salga la línea del camino.)
+            let jump = Session {
+                host: "zzbastion.lan".into(),
+                ..Default::default()
+            };
+            let session = Session {
+                jumps: vec![jump.id],
+                ..Default::default()
+            };
+            tree.upsert_session(None, jump);
+            let form = SessionEditor::edit(session, None);
+            let mut screen = Screen::new((form, tree), |(form, tree), ui| {
+                ui.label(mask::message(PLAIN));
+                form.body(ui, tree, &mut None);
+            });
+            screen.click("nombre o IP");
+            for (piece, typed) in [("por", "por"), ("tal.zz", "portal.zz")] {
+                screen.write(piece);
+                assert_eq!(screen.state.0.session.host, typed);
+                assert!(screen.sees(PLAIN), "{:?}", screen.texts());
+            }
+            screen.key(egui::Key::Tab);
+            assert!(!screen.sees("portal.zz"), "{:?}", screen.texts());
+        });
     }
 
     #[test]
