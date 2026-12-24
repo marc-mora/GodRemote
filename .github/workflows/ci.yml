@@ -387,8 +387,8 @@ jobs:
           path: rdp-windows/*.png
           if-no-files-found: ignore
 
-  # Ejecutables nativos de las dos ediciones y sus paquetes. Solo al etiquetar
-  # una versión o al pedirlo a mano.
+  # Ejecutables nativos de las dos ediciones y sus paquetes, que se prueban
+  # instalándolos. Solo al etiquetar una versión o al pedirlo a mano.
   ejecutables:
     name: Ejecutables (${{ matrix.nombre }})
     # Con una etiqueta de versión, al pedirlo a mano, o en cualquier subida
@@ -489,6 +489,14 @@ jobs:
           name: GodRemote-${{ matrix.nombre }}
           path: dist/*
           if-no-files-found: error
+      # Los paquetes, como los usa quien los descarga: se instalan y se abre lo
+      # instalado; en Windows, además, se actualiza encima. Ya están guardados
+      # con la ejecución, por si hay que mirarlos; pero si algo de esto falla,
+      # la versión no se publica.
+      - name: Instala los paquetes y los abre
+        shell: bash
+        timeout-minutes: 15
+        run: bash empaquetado/probar.sh "${{ matrix.nombre }}" dist capturas
       - uses: actions/upload-artifact@v4
         if: always()
         with:
