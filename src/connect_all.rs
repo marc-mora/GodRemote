@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::i18n::tr;
 use crate::model::{Node, Protocol, Session, Tree};
+use crate::tags::Found;
 use crate::trf;
 use crate::views::View;
 
@@ -98,6 +99,8 @@ pub struct Listed {
     pub target: String,
     pub protocol: Protocol,
     pub opens: Opens,
+    /// Está en la vista solo por lo que dicen sus notas.
+    pub only_in_notes: bool,
 }
 
 /// Cuántos equipos hay en una carpeta, con sus subcarpetas.
@@ -114,7 +117,7 @@ pub fn count(nodes: &[Node]) -> usize {
 /// Los equipos de la carpeta o de la vista, en el orden del árbol.
 pub fn list(tree: &Tree, source: &Source, embedded_rdp: bool) -> Vec<Listed> {
     let mut out = vec![];
-    let mut add = |session: &Session, parent: Option<Uuid>, folder: &str| {
+    let mut add = |session: &Session, parent: Option<Uuid>, folder: &str, only_in_notes| {
         let session = tree.resolve(session, parent);
         out.push(Listed {
             id: session.id,
@@ -123,19 +126,23 @@ pub fn list(tree: &Tree, source: &Source, embedded_rdp: bool) -> Vec<Listed> {
             target: session.target(),
             protocol: session.protocol,
             opens: Opens::of(&session, embedded_rdp),
+            only_in_notes,
         });
     };
     match source {
         Source::Folder(id) => {
             if let Some(Node::Folder(folder)) = tree.find(*id) {
-                walk(&folder.children, Some(folder.id), "", &mut add);
+                let add = &mut |session: &Session, parent, path: &str| {
+                    add(session, parent, path, false);
+                };
+                walk(&folder.children, Some(folder.id), "", add);
             }
         }
         Source::View(view) => {
-            let ids = view.host_ids(tree);
+            let found = Found::new(tree, &view.query);
             walk(&tree.nodes, None, "", &mut |session, parent, folder| {
-                if ids.contains(&session.id) {
-                    add(session, parent, folder);
+                if found.contains(session.id) {
+                    add(session, parent, folder, found.only_in_notes(session.id));
                 }
             });
         }
@@ -1014,6 +1021,27 @@ mod tests {
             ]
         );
         assert!(list(&tree, &Source::View(View::new("Nada", "#nadie")), true).is_empty());
+
+        // De los que salen solo por sus notas, se sabe; en una carpeta están
+        // todos por estar en ella.
+        let mut noted = session("app-07", Protocol::Ssh);
+        noted.notes = "Reserva de db-01".into();
+        tree.upsert_session(None, noted);
+        let by_notes = |source| {
+            let hosts = list(&tree, &source, true);
+            let shown = hosts.into_iter().map(|h| (h.name, h.only_in_notes));
+            shown.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by_notes(Source::View(View::new("Bases", "db-01"))),
+            [("db-01".to_string(), false), ("app-07".to_string(), true)]
+        );
+        let folder = tree.nodes[0].id();
+        assert!(
+            by_notes(Source::Folder(folder))
+                .iter()
+                .all(|(_, only)| !only)
+        );
     }
 
     #[test]

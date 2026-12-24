@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::desktop_view::DesktopState;
 use super::sftp_view::SftpState;
-use super::{App, MAX_TILES, SplitView, Tab, TabKind, TreeAction, VaultDialog};
+use super::{App, MAX_TILES, SplitView, Tab, TabKind, TreeAction, VaultDialog, notes_view};
 use crate::activity::{self, Item};
 use crate::connect_all::{self, AT_ONCE, Batch, CONFIRM_FROM, Listed, Opens, Seen, Source, State};
 use crate::i18n::tr;
@@ -330,10 +330,16 @@ fn row_ui(ui: &mut egui::Ui, row: &mut Row, folders: bool, height: f32) -> bool 
             crate::mask::names(&host.name)
         );
         cell(ui, &mut |ui| {
+            let mut label = egui::Atoms::new(name.as_str());
+            // (Está en la vista solo por sus notas: que se sepa antes de
+            // conectar con él.)
+            if host.only_in_notes {
+                label.push_right(notes_view::found_here());
+            }
             changed = ui
                 .add_enabled(
                     host.opens != Opens::Nowhere,
-                    egui::Checkbox::new(&mut row.chosen, name.as_str()),
+                    egui::Checkbox::new(&mut row.chosen, label),
                 )
                 .changed();
         });

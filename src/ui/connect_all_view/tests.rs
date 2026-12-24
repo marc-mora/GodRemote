@@ -210,6 +210,7 @@ fn row(name: &str, protocol: Protocol, opens: Opens) -> Row {
             target: session.target(),
             protocol,
             opens,
+            only_in_notes: false,
         },
     }
 }
@@ -329,6 +330,24 @@ fn tiles_and_typing_in_all_are_only_for_two_terminals_or_more() {
         h.click("Ponerlos en mosaico");
         h.click("Escribir en todos a la vez");
         assert!(!h.scene.window.mosaic && !h.scene.window.broadcast);
+    });
+}
+
+#[test]
+fn who_is_in_the_view_only_for_its_notes_says_so() {
+    plain_mode(|| {
+        let mut rows = terminals(2);
+        rows[1].host.only_in_notes = true;
+        let mut h = Harness::new(list(rows, false));
+        assert_eq!(
+            h.texts.iter().filter(|(t, _)| t == "en las notas").count(),
+            1
+        );
+        let (name, mark) = (h.rect_of("web-02"), h.rect_of("en las notas"));
+        assert!((name.center().y - mark.center().y).abs() < 4.0 && name.right() < mark.left());
+        // Es parte de su casilla.
+        h.click("en las notas");
+        assert!(h.sees("Conectar con 1"));
     });
 }
 
