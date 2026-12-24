@@ -328,9 +328,15 @@ impl Batch {
     }
 
     /// Pone al día los que estaban conectando con lo que se ve en su
-    /// pestaña.
+    /// pestaña. También el que no había entrado: puede haberse arreglado en
+    /// ella (la contraseña buena, «Reconectar») antes de que acaben los demás.
     pub fn look(&mut self, mut seen: impl FnMut(u64) -> Seen) {
         for member in &mut self.members {
+            if let State::Failed { tab: Some(tab), .. } = member.state
+                && seen(tab) == Seen::In
+            {
+                member.state = State::In { tab: Some(tab) };
+            }
             let (State::Connecting { tab, own } | State::Choosing { tab, own, .. }) = member.state
             else {
                 continue;
@@ -632,7 +638,11 @@ mod tests {
         // El primero tarda mucho: los demás siguen pasando por los otros
         // tres sitios, y la tanda no acaba hasta que él conteste.
         for _ in 0..10 {
-            batch.look(|tab| if tab == 0 { Seen::Connecting } else { Seen::In });
+            batch.look(|tab| match tab {
+                0 => Seen::Connecting,
+                3 => Seen::Failed("Connection refused".into()),
+                _ => Seen::In,
+            });
             assert!(open_all_that_fit(&mut batch).len() < AT_ONCE);
         }
         assert_eq!(batch.done(), 9);
@@ -664,6 +674,34 @@ mod tests {
         // La cerró quien la abrió: se cuenta, pero no como un fallo.
         let report = batch.report(0);
         assert_eq!(report.text, "Conectado con 5 de 6 equipos.");
+        assert_eq!(report.failed, None);
+    }
+
+    #[test]
+    fn a_host_fixed_in_its_tab_before_the_end_has_got_in() {
+        let mut batch = batch(3);
+        open_all_that_fit(&mut batch);
+        // La pestaña de la primera, con la segunda aún conectando.
+        let mut look = |first: Seen| {
+            batch.look(|tab| match tab {
+                0 => first.clone(),
+                1 => Seen::Connecting,
+                _ => Seen::In,
+            });
+            let failed: Vec<u64> = batch.failed_tabs().collect();
+            (batch.entered().collect::<Vec<u64>>(), failed)
+        };
+        let refused = || Seen::Failed("Autenticación fallida".into());
+        assert_eq!(look(refused()), (vec![2], vec![0]));
+        // Se vuelve a intentar en ella: si no entra, sigue como estaba.
+        assert_eq!(look(Seen::Connecting), (vec![2], vec![0]));
+        assert_eq!(look(refused()), (vec![2], vec![0]));
+        // Si entra, es una más: se escribe en ella como en las demás.
+        assert_eq!(look(Seen::In), (vec![0, 2], vec![]));
+        batch.look(|_| Seen::In);
+        assert!(batch.is_finished());
+        let report = batch.report(0);
+        assert_eq!(report.text, "Conectado con los 3 equipos.");
         assert_eq!(report.failed, None);
     }
 
