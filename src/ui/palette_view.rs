@@ -83,6 +83,8 @@ pub enum Command {
     /// El panel de actividad: lo que está pasando ahora mismo (véase
     /// `crate::activity`).
     Activity,
+    /// Ver otra vez la felicitación de estas fechas (véase `greeting_view`).
+    Greeting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

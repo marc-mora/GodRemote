@@ -103,6 +103,12 @@ pub fn watched_file() -> PathBuf {
     data_dir().join("vigilados.json")
 }
 
+/// El último día que salió la felicitación de estas fiestas (véase
+/// `crate::greeting`).
+pub fn greeting_file() -> PathBuf {
+    data_dir().join("felicitacion.json")
+}
+
 /// Copias de los ficheros vigilados, para enseñar qué ha cambiado.
 pub fn watched_dir() -> PathBuf {
     data_dir().join("vigilados")

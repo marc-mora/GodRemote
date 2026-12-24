@@ -23,6 +23,7 @@ pub mod fleet_view;
 pub mod folder_editor;
 pub mod follow_view;
 mod ftp_ui;
+mod greeting_view;
 pub mod history_view;
 mod hosts_bulk;
 mod inventory_view;
@@ -511,6 +512,8 @@ pub struct App {
     os_unlock: os_unlock_view::OsUnlockUi,
     /// Lo que se pide desde fuera (línea de órdenes y enlaces).
     launch: launch_view::LaunchUi,
+    /// La felicitación de Navidad y de Año Nuevo (véase `greeting_view`).
+    greeting: greeting_view::GreetingView,
     /// Carpetas de inventario: su estado y lo que se les está preguntando.
     inventory: inventory_view::InventoryUi,
     /// Ventanas de contenedores y las pestañas abiertas dentro de ellos.
@@ -805,6 +808,7 @@ impl App {
             bitwarden: Default::default(),
             os_unlock: os_unlock_view::OsUnlockUi::new(&cc.egui_ctx),
             launch: Default::default(),
+            greeting: greeting_view::GreetingView::new(crate::paths::greeting_file()),
             inventory: inventory_view::InventoryUi::new(),
             containers: Default::default(),
             workspaces: workspaces_view::WorkspacesUi::load(),
@@ -2918,6 +2922,7 @@ impl App {
         }
         self.bar_palette_items(&mut items);
         self.workspace_palette_items(&mut items);
+        self.greeting_palette_items(&mut items);
         self.detach_palette_items(&mut items);
         // (Con sus etiquetas: la paleta también busca por ellas.)
         let tag_labels = crate::tags::labels(&self.tree);
@@ -3046,6 +3051,7 @@ impl App {
             Command::CopyTasks => self.open_copy_tasks(),
             Command::WatchedFiles => self.open_watched(),
             Command::Activity => self.open_activity(),
+            Command::Greeting => self.greeting_again(),
             Command::NewInventory => {
                 self.inventory_action(inventory_view::Action::New(self.target_folder()));
             }
@@ -5989,6 +5995,12 @@ impl eframe::App for App {
         }
         // Las ventanas de las pestañas sueltas, dentro de este fotograma.
         self.detached_windows_ui(&ctx);
+        // Por encima de todo lo demás.
+        self.greeting_ui(&ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.greeting_input(raw_input);
     }
 }
 

@@ -581,6 +581,8 @@ mod window {
                 "confirmar_cierre": false}"#,
         )
         .unwrap();
+        // (Que no salga la felicitación de Navidad encima de lo que se teclea.)
+        std::fs::write(home.join("felicitacion.json"), r#"{"no_volver": true}"#).unwrap();
         // (Las pestañas se reabren con el baúl ya abierto.)
         godremote::vault::Vault::create(&home.join("vault.json"), PASSWORD).unwrap();
         // (Que no salgan las novedades de la versión.)
