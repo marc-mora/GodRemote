@@ -5,17 +5,25 @@
 //! equipo tiene las suyas más las que le dan las carpetas que lo contienen
 //! (como el usuario o la autenticación, véase [`crate::model::FolderDefaults`]).
 //!
-//! La búsqueda es la misma en el buscador del árbol y en las vistas
-//! guardadas ([`crate::views`]): las palabras sueltas se buscan en el nombre,
-//! la dirección, el usuario y las etiquetas; `#etiqueta` exige esa etiqueta,
-//! y todas las condiciones deben cumplirse. No importan las mayúsculas ni
-//! los acentos.
+//! La búsqueda es la misma en el buscador del árbol, en las vistas guardadas
+//! ([`crate::views`]) y en todo lo que elige o filtra equipos (los
+//! desplegables, el explorador SFTP, el panel de estado…): las palabras
+//! sueltas se buscan en el nombre, la dirección, el usuario, la carpeta, las
+//! etiquetas y las notas; `#etiqueta` exige esa etiqueta, y todas las
+//! condiciones deben cumplirse. No importan las mayúsculas ni los acentos. La
+//! regla es [`Query::finds`]; en qué se busca lo dice cada [`Searchable`].
+//!
+//! Las notas no están a la vista en ninguna lista: un equipo que sale solo
+//! gracias a ellas se señala ([`Query::only_in_notes`]), para que no parezca
+//! un resultado equivocado. Y pueden ser largas: lo que se busca una y otra
+//! vez mientras se pinta pasa por un [`Finder`], que recuerda lo encontrado.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use uuid::Uuid;
 
-use crate::model::{Node, Session, Tree};
+use crate::model::{Folder, Node, Session, Tree};
 use crate::palette::normalize;
 
 /// Etiquetas que puede llevar un equipo o dar una carpeta.
@@ -186,37 +194,111 @@ pub fn inherited(tree: &Tree, parent: Option<Uuid>) -> Vec<(String, String)> {
 /// Todas las etiquetas en uso en el árbol (en equipos y en carpetas), por
 /// orden alfabético y sin repetir: las sugerencias al escribir una.
 pub fn known(tree: &Tree) -> Vec<String> {
-    fn go(nodes: &[Node], out: &mut BTreeMap<String, String>) {
+    fn go<'a>(nodes: &'a [Node], out: &mut Vec<&'a str>) {
         for node in nodes {
             let tags = match node {
                 Node::Folder(folder) => &folder.defaults.tags,
                 Node::Session(session) => &session.tags,
             };
-            for tag in tags {
-                out.entry(key(tag)).or_insert_with(|| tag.clone());
-            }
+            out.extend(tags.iter().map(String::as_str));
             if let Node::Folder(folder) = node {
                 go(&folder.children, out);
             }
         }
     }
-    let mut out = BTreeMap::new();
+    let mut out = vec![];
     go(&tree.nodes, &mut out);
+    distinct(out)
+}
+
+/// Unas etiquetas por orden alfabético y sin repetir (de las que solo cambian
+/// en mayúsculas o acentos, la primera): las que se ofrecen en un buscador
+/// que no es de todo el árbol.
+pub fn distinct<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: BTreeMap<String, &str> = BTreeMap::new();
+    for tag in tags {
+        out.entry(key(tag)).or_insert(tag);
+    }
     out.remove("");
-    out.into_values().collect()
+    out.into_values().map(str::to_string).collect()
 }
 
 // ----------------------------------------------------------------------
 // Búsqueda
 // ----------------------------------------------------------------------
 
+/// Aquello en lo que se busca, preparado para comparar.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Searchable {
+    /// Los datos y las etiquetas, sin mayúsculas ni acentos y uno por línea:
+    /// una palabra no casa a caballo entre dos.
+    text: String,
+    /// Las etiquetas (como [`key`]), que `#etiqueta` pide enteras.
+    keys: Vec<String>,
+    /// Las notas, también sin mayúsculas ni acentos, y aparte de los datos:
+    /// así se sabe qué sale solo por ellas. (Pueden ser largas: las comparten
+    /// las listas que buscan en lo mismo.)
+    notes: Arc<str>,
+}
+
+/// Sin las notas: hay quien apunta contraseñas en ellas.
+impl std::fmt::Debug for Searchable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Searchable")
+            .field("text", &self.text)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Searchable {
+    pub fn new<'a>(
+        fields: impl IntoIterator<Item = &'a str>,
+        tags: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let mut out = Self::default();
+        for field in fields {
+            out.add_field(field);
+        }
+        for tag in tags {
+            out.add_tag(tag);
+        }
+        out
+    }
+
+    /// Otro dato en el que buscar.
+    pub fn add_field(&mut self, field: &str) {
+        self.text.push_str(&normalize(field));
+        self.text.push('\n');
+    }
+
+    /// Una etiqueta: se encuentra por `#etiqueta` y por un trozo suyo.
+    pub fn add_tag(&mut self, tag: &str) {
+        self.add_key(key(tag));
+    }
+
+    /// Las notas de un equipo: se busca en ellas como en un dato más, y se
+    /// sabe si ha salido solo por ellas ([`Query::only_in_notes`]).
+    pub fn set_notes(&mut self, notes: &str) {
+        self.notes = normalize(notes).into();
+    }
+
+    fn add_key(&mut self, tag: String) {
+        if !tag.is_empty() && !self.keys.contains(&tag) {
+            self.text.push_str(&tag);
+            self.text.push('\n');
+            self.keys.push(tag);
+        }
+    }
+}
+
 /// Una búsqueda ya analizada.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
-    /// Palabras que deben aparecer en el nombre, la dirección, el usuario o
-    /// alguna etiqueta (sin mayúsculas ni acentos).
+    /// Palabras que deben aparecer en alguno de los datos, de las etiquetas o
+    /// en las notas (sin mayúsculas ni acentos).
     pub words: Vec<String>,
-    /// Etiquetas que el equipo debe tener (ya como [`key`]).
+    /// Etiquetas que debe tener (ya como [`key`]).
     pub tags: Vec<String>,
 }
 
@@ -248,9 +330,24 @@ impl Query {
         self.words.is_empty() && self.tags.is_empty()
     }
 
+    /// La regla de todos los buscadores: están todas las etiquetas, enteras,
+    /// y todas las palabras, cada una donde sea.
+    pub fn finds(&self, what: &Searchable) -> bool {
+        self.tags.iter().all(|tag| what.keys.contains(tag))
+            && self
+                .words
+                .iter()
+                .all(|word| what.text.contains(word) || what.notes.contains(word.as_str()))
+    }
+
+    /// La cumple, pero solo gracias a sus notas: alguna palabra no está en
+    /// nada de lo que se ve de él, y hay que decir de dónde sale.
+    pub fn only_in_notes(&self, what: &Searchable) -> bool {
+        self.finds(what) && !self.words.iter().all(|word| what.text.contains(word))
+    }
+
     pub fn matches(&self, entry: &Entry<'_>) -> bool {
-        self.tags.iter().all(|tag| entry.keys.contains(tag))
-            && self.words.iter().all(|word| entry.text.contains(word))
+        self.finds(&entry.search)
     }
 }
 
@@ -310,11 +407,14 @@ pub struct Entry<'a> {
     /// Etiquetas que le dan sus carpetas y él no tiene ya, de la carpeta
     /// más cercana a la raíz.
     pub inherited: Vec<&'a str>,
-    /// Nombre, dirección, usuario y etiquetas, uno por línea, sin
-    /// mayúsculas ni acentos.
-    text: String,
-    /// Sus etiquetas (propias y heredadas), para compararlas.
-    keys: Vec<String>,
+    /// La carpeta en la que está, con las de encima («Clientes / Acme»);
+    /// vacía en la raíz.
+    pub folder: String,
+    /// El usuario con el que se entra: el suyo o el que hereda de su carpeta.
+    pub username: &'a str,
+    /// Nombre, dirección, usuario, carpeta, etiquetas (propias y heredadas) y
+    /// notas.
+    pub search: Searchable,
 }
 
 impl<'a> Entry<'a> {
@@ -334,38 +434,77 @@ pub struct Index<'a> {
     pub entries: Vec<Entry<'a>>,
 }
 
-/// Recorre los equipos del árbol, en su orden, con las etiquetas que cada
-/// uno recibe de sus carpetas (las que no tiene ya, de la carpeta más
-/// cercana a la raíz) y todas las suyas en forma de comparar.
+/// Lo que les llega a los equipos de una carpeta, de ella y de las que la
+/// contienen. Se prepara una vez por carpeta, y no por equipo.
+#[derive(Default)]
+struct Above<'a> {
+    /// Las carpetas («Clientes / Acme»); vacía en la raíz.
+    folder: String,
+    /// El usuario de la más cercana que dé uno, como al conectar
+    /// ([`Tree::resolve`]).
+    username: &'a str,
+    /// Las etiquetas, de la carpeta más cercana a la raíz, cada una con su
+    /// forma de comparar.
+    tags: Vec<(String, &'a str)>,
+    /// La carpeta y sus etiquetas, para buscar en ellas.
+    search: Searchable,
+}
+
+impl<'a> Above<'a> {
+    fn enter(&self, folder: &'a Folder) -> Self {
+        let mut tags: Vec<(String, &str)> = vec![];
+        let own = folder.defaults.tags.iter();
+        for (key, tag) in own
+            .map(|tag| (key(tag), tag.as_str()))
+            .chain(self.tags.iter().cloned())
+        {
+            if !key.is_empty() && !tags.iter().any(|(known, _)| *known == key) {
+                tags.push((key, tag));
+            }
+        }
+        let path = if self.folder.is_empty() {
+            folder.name.clone()
+        } else {
+            format!("{} / {}", self.folder, folder.name)
+        };
+        let mut search = Searchable::new([path.as_str()], []);
+        for (key, _) in &tags {
+            search.add_key(key.clone());
+        }
+        let username = folder.defaults.username.trim();
+        Self {
+            folder: path,
+            username: if username.is_empty() {
+                self.username
+            } else {
+                username
+            },
+            tags,
+            search,
+        }
+    }
+}
+
+/// Recorre los equipos del árbol, en su orden, con lo que les llega de sus
+/// carpetas, las etiquetas que reciben de ellas y no tienen ya, y las suyas
+/// en forma de comparar.
 fn visit<'a>(
     nodes: &'a [Node],
-    above: &mut Vec<&'a [String]>,
-    found: &mut impl FnMut(&'a Session, Vec<&'a str>, Vec<String>),
+    above: &Above<'a>,
+    found: &mut impl FnMut(&'a Session, &Above<'a>, Vec<&'a str>, Vec<String>),
 ) {
     for node in nodes {
         match node {
-            Node::Folder(folder) => {
-                above.push(&folder.defaults.tags);
-                visit(&folder.children, above, found);
-                above.pop();
-            }
+            Node::Folder(folder) => visit(&folder.children, &above.enter(folder), found),
             Node::Session(session) => {
-                let mut keys: Vec<String> = vec![];
-                for tag in &session.tags {
-                    let tag = key(tag);
-                    if !tag.is_empty() && !keys.contains(&tag) {
-                        keys.push(tag);
-                    }
-                }
-                let mut inherited = vec![];
-                for tag in above.iter().rev().flat_map(|tags| tags.iter()) {
-                    let wanted = key(tag);
-                    if !wanted.is_empty() && !keys.contains(&wanted) {
-                        keys.push(wanted);
-                        inherited.push(tag.as_str());
-                    }
-                }
-                found(session, inherited, keys);
+                let keys: Vec<String> = session.tags.iter().map(|tag| key(tag)).collect();
+                let inherited = above
+                    .tags
+                    .iter()
+                    .filter(|(key, _)| !keys.contains(key))
+                    .map(|(_, tag)| *tag)
+                    .collect();
+                found(session, above, inherited, keys);
             }
         }
     }
@@ -375,7 +514,8 @@ fn visit<'a>(
 /// («#web #producción»: primero las propias y luego las de sus carpetas).
 pub fn labels(tree: &Tree) -> HashMap<Uuid, String> {
     let mut out = HashMap::new();
-    visit(&tree.nodes, &mut vec![], &mut |session, inherited, _| {
+    let above = Above::default();
+    visit(&tree.nodes, &above, &mut |session, _, inherited, _| {
         if !session.tags.is_empty() || !inherited.is_empty() {
             let own = session.tags.iter().map(String::as_str);
             out.insert(session.id, label(own.chain(inherited)));
@@ -387,23 +527,32 @@ pub fn labels(tree: &Tree) -> HashMap<Uuid, String> {
 impl<'a> Index<'a> {
     pub fn build(tree: &'a Tree) -> Self {
         let mut entries = vec![];
-        visit(&tree.nodes, &mut vec![], &mut |session, inherited, keys| {
-            let mut text = normalize(&session.display_name());
-            for field in [&session.host, &session.username] {
-                text.push('\n');
-                text.push_str(&normalize(field));
-            }
-            for tag in &keys {
-                text.push('\n');
-                text.push_str(tag);
-            }
-            entries.push(Entry {
-                session,
-                inherited,
-                text,
-                keys,
-            });
-        });
+        let above = Above::default();
+        visit(
+            &tree.nodes,
+            &above,
+            &mut |session, above, inherited, keys| {
+                let username = match session.username.trim() {
+                    "" => above.username,
+                    own => own,
+                };
+                let mut search = above.search.clone();
+                search.add_field(&session.display_name());
+                search.add_field(&session.host);
+                search.add_field(username);
+                for tag in keys {
+                    search.add_key(tag);
+                }
+                search.set_notes(&session.notes);
+                entries.push(Entry {
+                    session,
+                    inherited,
+                    folder: above.folder.clone(),
+                    username,
+                    search,
+                });
+            },
+        );
         Self { entries }
     }
 
@@ -429,6 +578,124 @@ pub fn search<'a>(tree: &'a Tree, text: &str) -> Vec<&'a Session> {
 /// Identificadores de los equipos que cumplen una búsqueda.
 pub fn matching_ids(tree: &Tree, text: &str) -> BTreeSet<Uuid> {
     search(tree, text).into_iter().map(|s| s.id).collect()
+}
+
+/// Los equipos que cumplen una búsqueda y, de cada uno, si es solo gracias a
+/// sus notas.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found(HashMap<Uuid, bool>);
+
+impl Found {
+    fn among<'a>(query: &Query, hosts: impl IntoIterator<Item = (Uuid, &'a Searchable)>) -> Self {
+        Self(
+            hosts
+                .into_iter()
+                .filter(|(_, what)| query.finds(what))
+                .map(|(id, what)| (id, query.only_in_notes(what)))
+                .collect(),
+        )
+    }
+
+    /// Los del árbol. (Para lo que se busca una vez: véase [`Finder`].)
+    pub fn new(tree: &Tree, text: &str) -> Self {
+        let index = Index::build(tree);
+        let hosts = index.entries.iter();
+        Self::among(
+            &Query::parse(text),
+            hosts.map(|entry| (entry.session.id, &entry.search)),
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains(&self, id: Uuid) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    /// Ha salido, pero solo gracias a sus notas ([`Query::only_in_notes`]).
+    pub fn only_in_notes(&self, id: Uuid) -> bool {
+        self.0.get(&id).is_some_and(|only| *only)
+    }
+
+    /// Los equipos, en el orden del árbol.
+    pub fn sessions<'a>(&self, tree: &'a Tree) -> Vec<&'a Session> {
+        fn go<'a>(nodes: &'a [Node], found: &Found, out: &mut Vec<&'a Session>) {
+            for node in nodes {
+                match node {
+                    Node::Folder(folder) => go(&folder.children, found, out),
+                    Node::Session(session) if found.contains(session.id) => out.push(session),
+                    Node::Session(_) => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        if !self.is_empty() {
+            go(&tree.nodes, self, &mut out);
+        }
+        out
+    }
+}
+
+/// Búsquedas que recuerda un [`Finder`]: más que vistas puede haber, que se
+/// buscan todas cada vez que se pinta el árbol.
+const REMEMBERED: usize = 256;
+const _: () = assert!(REMEMBERED > crate::views::MAX_VIEWS);
+
+/// Busca en un árbol y recuerda lo encontrado: para lo que se pinta a cada
+/// momento con la misma búsqueda (el árbol filtrado, las vistas guardadas…).
+/// Ni los equipos ni sus notas se recorren otra vez hasta que cambia lo que
+/// se busca. Vale para un árbol tal como está: si cambia, hay que hacer otro.
+#[derive(Default)]
+pub struct Finder {
+    /// En qué se busca de cada equipo. Se prepara con la primera búsqueda.
+    hosts: OnceLock<Vec<(Uuid, Searchable)>>,
+    asked: Mutex<Asked>,
+}
+
+/// Lo que se le ha preguntado a un [`Finder`].
+#[derive(Default)]
+struct Asked {
+    /// Lo encontrado con cada búsqueda y cuándo se pidió la última vez.
+    found: HashMap<String, (Arc<Found>, u64)>,
+    /// Cuántas veces se ha preguntado algo.
+    turn: u64,
+}
+
+impl Finder {
+    /// `tree` es siempre el mismo.
+    pub fn find(&self, tree: &Tree, text: &str) -> Arc<Found> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.turn += 1;
+        let turn = asked.turn;
+        if let Some((found, last)) = asked.found.get_mut(text) {
+            *last = turn;
+            return found.clone();
+        }
+        let hosts = self.hosts.get_or_init(|| {
+            let entries = Index::build(tree).entries.into_iter();
+            entries
+                .map(|entry| (entry.session.id, entry.search))
+                .collect()
+        });
+        let found = Arc::new(Found::among(
+            &Query::parse(text),
+            hosts.iter().map(|(id, what)| (*id, what)),
+        ));
+        // Lo que ya no se pide (lo que se fue escribiendo) se olvida.
+        if asked.found.len() >= REMEMBERED {
+            asked
+                .found
+                .retain(|_, (_, last)| turn - *last < REMEMBERED as u64);
+        }
+        asked.found.insert(text.to_string(), (found.clone(), turn));
+        found
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -698,6 +965,172 @@ mod tests {
         assert!(names(&tree, "orgroot").is_empty());
         // Sin nada que pedir, todos y en el orden del árbol.
         assert_eq!(names(&tree, " "), ["web-01", "web-02", "db-01", "pruebas"]);
+    }
+
+    #[test]
+    fn the_folder_and_the_user_it_gives_count_too() {
+        let mut tree = Tree::default();
+        let clients = tree.add_folder(None, "Clientes");
+        let acme = tree.add_folder(Some(clients), "Acmé Norte");
+        if let Some(Node::Folder(f)) = tree.find_mut(clients) {
+            f.defaults.username = "deploy".into();
+        }
+        let mut inherits = host("web-01", &[]);
+        inherits.username.clear();
+        tree.upsert_session(Some(acme), inherits);
+        tree.upsert_session(Some(clients), host("web-02", &[]));
+        tree.upsert_session(None, host("acme-backup", &[]));
+
+        // La carpeta en la que está, o una de encima; sin acentos.
+        assert_eq!(names(&tree, "acme"), ["web-01", "acme-backup"]);
+        assert_eq!(names(&tree, "CLIENTES"), ["web-01", "web-02"]);
+        // Dos palabras que no van seguidas, cada una en un dato.
+        assert_eq!(names(&tree, "norte web"), ["web-01"]);
+        assert_eq!(names(&tree, "clientes 02"), ["web-02"]);
+        // El usuario con el que se entra: el suyo o el de la carpeta.
+        assert_eq!(names(&tree, "deploy"), ["web-01"]);
+        assert_eq!(names(&tree, "root"), ["web-02", "acme-backup"]);
+        // Una carpeta no es una etiqueta.
+        assert!(names(&tree, "#clientes").is_empty());
+
+        let index = Index::build(&tree);
+        let resolved = tree.resolved_session(index.entries[0].session.id).unwrap();
+        assert_eq!(index.entries[0].username, resolved.username);
+        assert_eq!(index.entries[0].folder, "Clientes / Acmé Norte");
+        assert_eq!(index.entries[2].folder, "");
+    }
+
+    fn note(tree: &mut Tree, name: &str, notes: &str) {
+        let id = search(tree, "")
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| s.id);
+        match id.and_then(|id| tree.find_mut(id)) {
+            Some(Node::Session(session)) => session.notes = notes.into(),
+            _ => panic!("no hay ningún equipo {name}"),
+        }
+    }
+
+    /// Los que cumplen la búsqueda solo gracias a sus notas.
+    fn only_in_notes(tree: &Tree, text: &str) -> Vec<String> {
+        let found = Found::new(tree, text);
+        let sessions = found.sessions(tree).into_iter();
+        sessions
+            .filter(|s| found.only_in_notes(s.id))
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn notes_are_searched_too_and_it_is_known_when_it_is_only_by_them() {
+        let (mut tree, ..) = sample();
+        note(
+            &mut tree,
+            "db-01",
+            "Rack 14, fila B\n\nAvisar a Operación antes de reiniciar web-01",
+        );
+        note(&mut tree, "web-02", "nginx por delante");
+        // En cualquiera de sus líneas, sin mayúsculas ni acentos y con
+        // palabras que no van seguidas.
+        assert_eq!(names(&tree, "OPERACION"), ["db-01"]);
+        assert_eq!(names(&tree, "reiniciar rack"), ["db-01"]);
+        assert_eq!(only_in_notes(&tree, "reiniciar rack"), ["db-01"]);
+        // Una palabra en las notas y otra en lo que se ve: hace falta la
+        // nota, así que se dice.
+        assert_eq!(names(&tree, "producción rack"), ["db-01"]);
+        assert_eq!(only_in_notes(&tree, "producción rack"), ["db-01"]);
+        // Lo que ya se ve por otro lado no es cosa de las notas, esté o no
+        // también en ellas.
+        assert_eq!(names(&tree, "nginx"), ["web-01", "web-02"]);
+        assert_eq!(only_in_notes(&tree, "nginx"), ["web-02"]);
+        assert_eq!(names(&tree, "web-01"), ["web-01", "db-01"]);
+        assert_eq!(only_in_notes(&tree, "web-01"), ["db-01"]);
+        assert!(only_in_notes(&tree, "db-01").is_empty());
+        assert!(only_in_notes(&tree, "").is_empty());
+        // Una etiqueta se pide entera y no se busca en las notas, pero vale
+        // junto con ellas.
+        assert!(names(&tree, "#rack").is_empty());
+        assert_eq!(only_in_notes(&tree, "#bbdd rack"), ["db-01"]);
+        assert!(only_in_notes(&tree, "#bbdd").is_empty());
+        // Ni a caballo entre un dato y la nota, ni entre dos líneas.
+        assert!(names(&tree, "bbddrack").is_empty());
+        assert!(names(&tree, "bavisar").is_empty());
+
+        // Los equipos, en el orden del árbol.
+        let found = Found::new(&tree, "web");
+        let order: Vec<&str> = found.sessions(&tree).iter().map(|s| &*s.name).collect();
+        assert_eq!(order, ["web-01", "web-02", "db-01"]);
+        assert_eq!((found.len(), found.is_empty()), (3, false));
+        assert!(!found.contains(Uuid::nil()) && !found.only_in_notes(Uuid::nil()));
+    }
+
+    /// Hay quien apunta contraseñas en las notas: que no salgan en una traza.
+    #[test]
+    fn notes_are_not_in_the_debug_text() {
+        let mut what = Searchable::new(["web-01"], ["nginx"]);
+        what.set_notes("la clave es Hunter2");
+        assert!(Query::parse("hunter2").finds(&what));
+        let shown = format!("{what:?}");
+        assert!(
+            shown.contains("web-01") && !shown.contains("hunter2"),
+            "{shown}"
+        );
+    }
+
+    /// Lo que se pinta a cada momento no vuelve a recorrer los equipos ni sus
+    /// notas, y lo que se fue escribiendo no se guarda para siempre.
+    #[test]
+    fn a_finder_remembers_what_is_still_being_asked() {
+        let (mut tree, ..) = sample();
+        note(&mut tree, "db-01", "Rack 14");
+        let finder = Finder::default();
+        let first = finder.find(&tree, "rack");
+        assert_eq!(*first, Found::new(&tree, "rack"));
+        assert!(Arc::ptr_eq(&first, &finder.find(&tree, "rack")));
+        assert!(!Arc::ptr_eq(&first, &finder.find(&tree, "rac")));
+
+        // Todas las vistas que caben y el buscador, unos cuantos fotogramas.
+        let views: Vec<String> = (0..crate::views::MAX_VIEWS)
+            .map(|n| format!("#etiqueta-{n}"))
+            .collect();
+        let frame = || -> Vec<Arc<Found>> {
+            let all = views.iter().map(String::as_str).chain(["rack"]);
+            all.map(|text| finder.find(&tree, text)).collect()
+        };
+        let painted = frame();
+        for _ in 0..3 {
+            let again = frame();
+            assert!(painted.iter().zip(&again).all(|(a, b)| Arc::ptr_eq(a, b)));
+        }
+
+        // Al escribir y borrar mucho, lo viejo se va.
+        for n in 0..REMEMBERED * 10 {
+            finder.find(&tree, &format!("texto {n}"));
+        }
+        let kept = |text: &str| finder.asked.lock().unwrap().found.contains_key(text);
+        assert!(!kept("rack") && !kept("#etiqueta-0") && !kept("texto 0"));
+        assert!(kept(&format!("texto {}", REMEMBERED * 10 - 1)));
+        assert!(finder.asked.lock().unwrap().found.len() <= REMEMBERED);
+        assert_eq!(*finder.find(&tree, "rack"), *first);
+    }
+
+    #[test]
+    fn anything_with_tags_is_searched_with_the_same_rule() {
+        let what = Searchable::new(
+            ["Correo del cliente", "ana@correo.lan:993"],
+            ["Producción", "correo", "PRODUCCION", ""],
+        );
+        let finds = |text: &str| Query::parse(text).finds(&what);
+        assert!(finds("") && finds("cliente correo") && finds("993 ana"));
+        // La etiqueta, entera con «#» y por un trozo sin él.
+        assert!(finds("#produccion") && finds("produ") && finds("#correo cliente"));
+        assert!(!finds("#produ") && !finds("#cliente"));
+        // Ni a caballo entre dos datos, ni una sola de las dos palabras.
+        assert!(!finds("clienteana") && !finds("correo otro"));
+        assert_eq!(
+            distinct(["web", "Producción", "WEB", "", "bbdd", "produccion"]),
+            ["bbdd", "Producción", "web"]
+        );
     }
 
     #[test]

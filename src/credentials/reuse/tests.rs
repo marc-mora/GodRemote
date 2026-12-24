@@ -202,8 +202,9 @@ fn candidates_are_the_passwords_hosts_and_folders_use() {
     assert!(!folder.read_only);
     // Se busca por nombre, por usuario@host, por ruta y por los equipos que
     // heredan de la carpeta.
-    assert!(folder.matches("APP-01") && folder.matches("prod") && folder.matches(" "));
-    assert!(found[2].matches("10.0.0.1") && !found[2].matches("app"));
+    let matches = |c: &Candidate, text: &str| c.matches(&Query::parse(text));
+    assert!(matches(folder, "APP-01") && matches(folder, "prod") && matches(folder, " "));
+    assert!(matches(&found[2], "10.0.0.1") && !matches(&found[2], "app"));
     // Sin excluir la ficha, también sale la suya.
     assert_eq!(candidates(&tree, &v, None, nobody).len(), 4);
 }
@@ -445,7 +446,7 @@ fn a_folder_password_used_by_its_hosts_is_converted_in_the_folder() {
     // Se busca por el equipo y sale la carpeta.
     let found = candidates(&tree, &v, None, nobody);
     assert_eq!(found.len(), 1);
-    assert!(found[0].folder && found[0].matches("app-01"));
+    assert!(found[0].folder && found[0].matches(&Query::parse("app-01")));
     assert_eq!(found[0].key, resolved.own_password_key());
 
     let (saved, on_disk) = (Cell::new(0), std::cell::RefCell::default());

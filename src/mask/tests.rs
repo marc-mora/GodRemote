@@ -29,6 +29,17 @@ fn nothing_is_hidden_while_the_mode_is_off() {
     });
 }
 
+/// Las pruebas van varias a la vez: la que pone el modo no tapa los nombres
+/// de las demás.
+#[test]
+fn each_test_has_its_own_mode() {
+    presenting(|| {
+        assert!(on());
+        assert!(!std::thread::spawn(on).join().unwrap());
+    });
+    assert!(!on());
+}
+
 /// (Pequeño ayudante: `host` es el nombre de la función de arriba.)
 fn host_of(value: &str) -> String {
     super::host(value).into_owned()

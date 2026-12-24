@@ -267,10 +267,6 @@ pub(super) const T: super::Table = &[
          locked).",
     ),
     ("Abrir", "Open"),
-    (
-        "🔍 Buscar por título, grupo o usuario",
-        "🔍 Search by title, group or user",
-    ),
     ("La base no tiene entradas.", "The database has no entries."),
     ("Ninguna entrada coincide.", "No entry matches."),
     (

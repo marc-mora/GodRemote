@@ -24,6 +24,7 @@ mod inventory;
 mod launch;
 mod menu_editor;
 mod net_profiles;
+mod notes;
 mod old_algorithms;
 mod presentation;
 mod private_keys;
@@ -31,6 +32,7 @@ mod rdp;
 mod rdp_cursor;
 mod rdp_extra;
 mod remote_editor;
+mod search_boxes;
 mod server_bar_hosts;
 mod server_details;
 mod settings_window;
@@ -91,12 +93,14 @@ pub(super) fn tables() -> &'static [Table] {
         menu_editor::T,
         net_profiles::T,
         old_algorithms::T,
+        notes::T,
         presentation::T,
         private_keys::T,
         rdp::T,
         rdp_cursor::T,
         rdp_extra::T,
         remote_editor::T,
+        search_boxes::T,
         server_bar_hosts::T,
         server_details::T,
         settings_window::T,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::cast_view::PlayerWindow;
-use super::history_view::{HistoryRequest, HistoryWindow};
+use super::history_view::{HistoryRequest, HistoryWindow, Hosts};
 use super::palette_view::{PaletteAction, PaletteItem};
 use super::triggers_view::TriggersWindow;
 use super::{App, Tab, TabKind};
@@ -33,7 +33,7 @@ const HISTORY_SAVE_EVERY: Duration = Duration::from_secs(2);
 const PALETTE_HISTORY: usize = 40;
 /// Nombre del historial que comparten los terminales locales. Sin traducir
 /// es también el que se guarda con él; se traduce al enseñarlo.
-const LOCAL_NAME: &str = mark!("Terminales locales");
+pub(super) const LOCAL_NAME: &str = mark!("Terminales locales");
 
 /// Marca de una pestaña en la que ha saltado un disparador (o ha terminado
 /// una orden larga) mientras no se miraba.
@@ -516,32 +516,11 @@ impl App {
         let Some(mut window) = self.term_tools.history_window.take() else {
             return;
         };
-        // Equipos que se pueden elegir: los que tienen historial y el de la
-        // pestaña activa, con el nombre que tienen ahora en el árbol.
-        let paths = self.tree.session_paths();
-        let name_of = |key: &str, stored: &str| -> String {
-            if key == LOCAL_KEY {
-                return tr(LOCAL_NAME).to_string();
-            }
-            paths
-                .iter()
-                .find(|(id, _)| id.to_string() == key)
-                .map(|(_, path)| path.clone())
-                .unwrap_or_else(|| trf!("{stored} (eliminado)", stored))
+        let active = self.active_history_host();
+        let hosts = Hosts {
+            tree: &self.tree,
+            active: active.as_deref(),
         };
-        let mut hosts: Vec<(String, String)> = self
-            .term_tools
-            .history
-            .hosts()
-            .map(|(key, stored)| (key.to_string(), name_of(key, stored)))
-            .collect();
-        if let Some(key) = self.active_history_host()
-            && !hosts.iter().any(|(k, _)| *k == key)
-        {
-            let name = name_of(&key, "");
-            hosts.push((key, name));
-        }
-        hosts.sort_by_key(|(_, name)| name.to_lowercase());
         let target = match self.tabs.get(self.active) {
             Some(tab) if matches!(&tab.kind, TabKind::Terminal(t) if t.is_connected()) => {
                 Some(tab.title.clone())

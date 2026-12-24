@@ -47,7 +47,6 @@ pub(super) const T: super::Table = &[
     ("Nombre de la credencial", "Credential name"),
     ("Usuario", "User"),
     ("opcional", "optional"),
-    ("🔍 Buscar…", "🔍 Search…"),
     (
         "No hay credenciales: créalas en 🔐 Baúl ➡ Ver lo guardado…, o guarda aquí la de un \
          equipo",

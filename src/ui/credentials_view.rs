@@ -91,13 +91,13 @@ pub fn picker_ui(
     egui::ComboBox::from_id_salt(salt)
         .selected_text(selected)
         .width(width)
-        .height(380.0)
+        .height(reuse::POPUP_HEIGHT)
         // (Con el buscador dentro: no se cierra al pulsar en él.)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             ui.set_min_width(width.max(320.0));
             let others = reuse::others(tree, vault, own);
-            if let Some(id) = picker.popup_ui(ui, &list, others, chosen, label) {
+            if let Some(id) = picker.popup_ui(ui, tree, &list, others, chosen, label) {
                 *credential = Some(id);
             }
         });

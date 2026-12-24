@@ -4,11 +4,12 @@
 pub(super) const T: super::Table = &[
     // --- El buscador del árbol ------------------------------------------
     (
-        "Palabras sueltas: se buscan en el nombre, la dirección, el usuario y las etiquetas.\n\
+        "Palabras sueltas: se buscan en el nombre, la dirección, el usuario, la carpeta, las \
+         etiquetas y las notas.\n\
          #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
          Varias condiciones se suman: deben cumplirse todas.\n\
          Ejemplo: #producción web",
-        "Plain words: searched in the name, address, user and tags.\n\
+        "Plain words: searched in the name, address, user, folder, tags and notes.\n\
          #tag: only hosts that have that tag, their own or from their folder.\n\
          Several conditions add up: all of them must match.\n\
          Example: #production web",

@@ -56,6 +56,16 @@ pub fn tab_color_ui(ui: &mut egui::Ui, label: &str, color: &mut Option<crate::th
     changed
 }
 
+/// La leyenda de un campo de texto: sale al pasar el ratón, pero no mientras
+/// se escribe en él, que taparía lo que se está buscando.
+pub fn hover_unless_typing(field: egui::Response, text: &str) -> egui::Response {
+    if field.has_focus() {
+        field
+    } else {
+        field.on_hover_text(text)
+    }
+}
+
 /// Un porcentaje sin decimales, como se escribe en el idioma en uso
 /// («37 %» en español, «37%» en inglés).
 pub fn percent(value: f32) -> String {
@@ -835,6 +845,22 @@ pub fn ssh_command(session: &Session, tree: &crate::model::Tree) -> Result<SshCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legend_waits_until_nobody_is_typing() {
+        use crate::ui::host_combo::tests::Screen;
+        let mut screen = Screen::new(String::new(), |text, ui| {
+            let field = ui.add(egui::TextEdit::singleline(text).hint_text("Filtrar…"));
+            hover_unless_typing(field, "La leyenda");
+        });
+        let field = screen.rect_of("Filtrar…").center();
+        screen.rest_on(field);
+        assert!(screen.sees("La leyenda"));
+        screen.click_at(field);
+        screen.write("correo");
+        screen.rest_on(field);
+        assert_eq!(screen.texts(), ["correo"]);
+    }
 
     #[test]
     fn sizes() {

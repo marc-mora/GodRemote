@@ -1096,13 +1096,18 @@ fn disks(ui: &mut Ui, view: &View) -> Option<String> {
         });
     title(ui, Panel::Disks, |ui| {
         ui.label("🔍");
-        ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(&mut filter.text)
                 .id(view.id.with("filtro_texto"))
                 .desired_width(140.0)
                 .hint_text(tr("Filtrar…")),
-        )
-        .on_hover_text(tr("Muestra solo los que lleven este texto en el punto de montaje, el dispositivo o el tipo"));
+        );
+        util::hover_unless_typing(
+            field,
+            tr(
+                "Muestra solo los que lleven este texto en el punto de montaje, el dispositivo o el tipo",
+            ),
+        );
         ui.checkbox(&mut filter.only_disks, tr("Solo discos"))
             .on_hover_text(tr(
                 "Oculta lo que no es un disco que se llene con el uso: tmpfs, overlay, squashfs, \

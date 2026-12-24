@@ -20,6 +20,16 @@ fn shared_note() -> String {
     .to_string()
 }
 
+/// Cómo se abre un equipo en el explorador de ficheros; `None` si no se
+/// puede (no es SSH ni FTP, o es FTP y esta edición no lo tiene).
+pub(super) fn pane_protocol(session: &Session) -> Option<&'static str> {
+    match session.protocol {
+        p if p.is_ssh() => Some("SFTP"),
+        Protocol::Ftp if crate::HAS_FTP => Some("FTP"),
+        _ => None,
+    }
+}
+
 impl App {
     /// Atiende a las pestañas SFTP (una vez por fotograma).
     pub(super) fn serve_sftp_tabs(&mut self) {
@@ -87,15 +97,11 @@ impl App {
         }
     }
 
-    /// Lo que se enseña de un equipo en el selector del panel izquierdo;
-    /// `None` si no se puede abrir en el explorador (no es SSH ni FTP, o es
-    /// FTP y esta edición no lo tiene).
+    /// Lo que se enseña de un equipo (con lo que herede de su carpeta) en el
+    /// selector del panel izquierdo; `None` si no se puede abrir en el
+    /// explorador.
     fn pane_host(&self, session: &Session, path: &str, recents: &[uuid::Uuid]) -> Option<PaneHost> {
-        let protocol = match session.protocol {
-            p if p.is_ssh() => "SFTP",
-            Protocol::Ftp if crate::HAS_FTP => "FTP",
-            _ => return None,
-        };
+        let protocol = pane_protocol(session)?;
         let detail = match path.rsplit_once(" / ") {
             Some((folder, _)) => format!("{folder} · {}", session.target()),
             None => session.target(),
@@ -104,15 +110,15 @@ impl App {
             id: session.id,
             name: session.display_name(),
             detail,
+            tags: session.tags.clone(),
             protocol,
             favorite: session.favorite,
             recent: recents.iter().position(|id| *id == session.id),
         })
     }
 
-    /// Los equipos que se pueden abrir en el panel izquierdo (y entre los
-    /// que se elige el de una copia programada).
-    pub(super) fn pane_hosts(&self) -> Vec<PaneHost> {
+    /// Los equipos que se pueden abrir en el panel izquierdo.
+    fn pane_hosts(&self) -> Vec<PaneHost> {
         let recents = self.org.recent_hosts();
         self.tree
             .session_paths()

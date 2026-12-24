@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use super::tags_view::completions_ui;
 use super::{App, RdpPrompt};
 use crate::i18n::tr;
 use crate::keepass::{self, Database, KeePassRef, OpenError};
 use crate::model::{AuthMethod, Protocol, Session, Tree};
+use crate::tags;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 
@@ -394,13 +396,17 @@ impl Picker {
                     PickerState::Ready(database) => {
                         let search = ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text(tr("🔍 Buscar por título, grupo o usuario"))
+                                .hint_text(tr("🔍 Título, grupo, usuario o #etiqueta…"))
                                 .desired_width(f32::INFINITY),
                         );
                         if self.focus {
                             search.request_focus();
                             self.focus = false;
                         }
+                        completions_ui(ui, search.id, &mut self.filter, || {
+                            let tags = database.entries().flat_map(|entry| &entry.tags);
+                            tags::distinct(tags.map(String::as_str))
+                        });
                         let found: Vec<&keepass::Entry> = database.search(&self.filter).collect();
                         egui::ScrollArea::vertical()
                             .max_height(300.0)
@@ -490,7 +496,10 @@ fn entry_row(ui: &mut egui::Ui, entry: &keepass::Entry, current: bool) -> bool {
         text.append("   TOTP", 0.0, weak.clone());
     }
     if !entry.has_password() {
-        text.append(tr("   (sin contraseña)"), 0.0, weak);
+        text.append(tr("   (sin contraseña)"), 0.0, weak.clone());
+    }
+    if !entry.tags.is_empty() {
+        text.append(&format!("   {}", tags::label(&entry.tags)), 0.0, weak);
     }
     // Una sola línea, recortada, y alineada a la izquierda en todo el ancho.
     text.wrap.max_rows = 1;

@@ -25,6 +25,7 @@ pub mod follow_view;
 mod ftp_ui;
 mod greeting_view;
 pub mod history_view;
+mod host_combo;
 mod hosts_bulk;
 mod inventory_view;
 mod keepalive_view;
@@ -37,6 +38,7 @@ pub mod main_window;
 mod menu_bar;
 mod menu_editor;
 mod net_profile_view;
+mod notes_view;
 /// Campos numéricos con flechas para subir y bajar (en vez del
 /// `DragValue` de egui a secas).
 pub mod number;
@@ -345,6 +347,8 @@ enum TreeAction {
     Diagnose(Uuid),
     /// Encender un equipo apagado (Wake-on-LAN).
     WakeOnLan(Uuid),
+    /// Leer las notas de un equipo (véase `notes_view`).
+    Notes(Uuid),
     /// Abrir el navegador tunelizado de un equipo SSH.
     Browser(Uuid),
     Move(Uuid, Option<Uuid>),
@@ -388,6 +392,8 @@ pub struct App {
     temp_connect: Option<temp_connect::TempConnect>,
     /// Ventana de «Crear varios de una lista…» (véase `hosts_bulk`).
     hosts_bulk: Option<hosts_bulk::BulkHosts>,
+    /// Ventana con las notas de un equipo (véase `notes_view`).
+    notes_window: Option<notes_view::NotesWindow>,
     folder_editor: Option<FolderEditor>,
     confirm_delete: Option<Uuid>,
     rdp_prompt: Option<RdpPrompt>,
@@ -740,6 +746,7 @@ impl App {
             editor: None,
             temp_connect: None,
             hosts_bulk: None,
+            notes_window: None,
             folder_editor: None,
             confirm_delete: None,
             rdp_prompt: None,
@@ -1230,11 +1237,10 @@ impl App {
         let Some(mut window) = self.tunnels_window.take() else {
             return;
         };
-        let sessions = self.tree.ssh_sessions();
         let views = self.tunnel_views();
         let browsers = self.open_browsers();
         let (open, requests) =
-            window.show(ctx, &mut self.tunnel_store, &sessions, &views, &browsers);
+            window.show(ctx, &mut self.tunnel_store, &self.tree, &views, &browsers);
         for request in requests {
             match request {
                 TunnelRequest::Start(id) => {
@@ -1941,6 +1947,7 @@ impl App {
                 TreeAction::Containers(id) => self.open_containers(id),
                 TreeAction::Diagnose(id) => self.diagnose_tree_session(id),
                 TreeAction::WakeOnLan(id) => self.wake_on_lan(id),
+                TreeAction::Notes(id) => self.open_notes(id),
                 TreeAction::Browser(id) => self.open_browser_for_session(id),
                 TreeAction::Move(id, parent) => {
                     if self.tree.move_node(id, parent) {
@@ -2194,12 +2201,13 @@ impl App {
                     );
                 } else {
                     // Palabras y `#etiquetas`: todas deben cumplirse.
-                    let matches = crate::tags::search(&self.tree, &self.filter);
-                    if matches.is_empty() {
-                        ui.weak(tr("Sin resultados."));
+                    let found = tree_look_view::searched(ui.ctx(), &self.filter);
+                    let found = found.unwrap_or_default();
+                    if found.is_empty() {
+                        tags_view::no_results(ui, &self.filter);
                     }
-                    for s in matches {
-                        session_row(ui, s, self.selected, &folders, &mut actions);
+                    for s in found.sessions(&self.tree) {
+                        found_row(ui, s, self.selected, &folders, &mut actions, &found);
                     }
                 }
                 // Clic derecho en el hueco libre: crear en la raíz. (Siempre
@@ -2718,14 +2726,25 @@ impl App {
     /// snippets y los túneles.
     fn palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![];
+        // Los equipos, sus pestañas y sus túneles llevan las etiquetas: la
+        // paleta también busca por ellas.
+        let tag_labels = crate::tags::labels(&self.tree);
+        let with_tags = |detail: String, session: Option<Uuid>| match session {
+            Some(id) => detail + &tags_view::palette_suffix(&tag_labels, id),
+            None => detail,
+        };
         for (index, tab) in self.tabs.iter().enumerate() {
             if index == self.active {
                 continue;
             }
+            let session = tab.session.as_ref();
             items.push(PaletteItem {
                 kind: mark!("Pestaña"),
                 label: tab.title.clone(),
-                detail: tab.session.as_ref().map(|s| s.target()).unwrap_or_default(),
+                detail: with_tags(
+                    session.map(|s| s.target()).unwrap_or_default(),
+                    session.map(|s| s.id),
+                ),
                 action: PaletteAction::SwitchTab(tab.id),
             });
         }
@@ -2924,8 +2943,6 @@ impl App {
         self.workspace_palette_items(&mut items);
         self.greeting_palette_items(&mut items);
         self.detach_palette_items(&mut items);
-        // (Con sus etiquetas: la paleta también busca por ellas.)
-        let tag_labels = crate::tags::labels(&self.tree);
         for (id, path) in self.tree.session_paths() {
             let Some(session) = self.tree.session(id) else {
                 continue;
@@ -2933,11 +2950,9 @@ impl App {
             items.push(PaletteItem {
                 kind: mark!("Equipo"),
                 label: path,
-                detail: format!(
-                    "{} · {}{}",
-                    session.protocol.label(),
-                    session.target(),
-                    tags_view::palette_suffix(&tag_labels, id)
+                detail: with_tags(
+                    format!("{} · {}", session.protocol.label(), session.target()),
+                    Some(id),
                 ),
                 action: PaletteAction::Connect(id),
             });
@@ -2964,7 +2979,7 @@ impl App {
                 } else {
                     trf!("Iniciar {name}", name = tunnel.display_name())
                 },
-                detail: tunnel.tunnel.describe(),
+                detail: with_tags(tunnel.tunnel.describe(), tunnel.session),
                 action: if running {
                     PaletteAction::StopTunnel(tunnel.id)
                 } else {
@@ -3644,6 +3659,9 @@ impl App {
                                 allow = Some((tab_id, offer));
                             }
                             old_algorithms_view::terminal_badge(ui, term);
+                            if notes_view::tab_button(ui, tab.session.as_ref().map(|s| s.id)) {
+                                term.request_focus();
+                            }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
@@ -4071,10 +4089,11 @@ impl App {
                             .hint_text(tr("usuario@host[:puerto]"))
                             .desired_width(300.0),
                     );
-                    let resp = resp.on_hover_text(tr(
-                        "También vale una orden ssh pegada entera («ssh -p 2222 -i \
-                         ~/.ssh/clave ana@equipo»): se lee, nunca se ejecuta.",
-                    ));
+                    let resp = util::hover_unless_typing(
+                        resp,
+                        tr("También vale una orden ssh pegada entera («ssh -p 2222 -i \
+                            ~/.ssh/clave ana@equipo»): se lee, nunca se ejecuta."),
+                    );
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = Some(Protocol::Ssh);
                     }
@@ -4155,6 +4174,7 @@ impl App {
         ui.push_id(tab_id, |ui| match &mut tab.kind {
             TabKind::Terminal(term) => {
                 ui.horizontal(|ui| {
+                    let header = ui.make_persistent_id("header");
                     match &term.state {
                         ConnState::Connecting => {
                             ui.spinner();
@@ -4205,8 +4225,13 @@ impl App {
                     }
                     if let Some(s) = &tab.session {
                         // (Con el modo presentación, tapado: `crate::mask`.)
-                        ui.weak(crate::mask::target(&s.target()).into_owned());
+                        let target = crate::mask::target(&s.target()).into_owned();
+                        let target = egui::Label::new(RichText::new(target).weak()).truncate();
+                        chrome::header_name(ui, header, |ui| ui.add(target));
                         old_algorithms_view::terminal_badge(ui, term);
+                        if notes_view::tab_button(ui, Some(s.id)) {
+                            term.request_focus();
+                        }
                         detach_tmux = tmux_view::header(ui, term, self.rt.handle(), &self.waker);
                         if s.protocol.is_ssh()
                             && term.state == ConnState::Connected
@@ -4271,6 +4296,7 @@ impl App {
                         }
                     }
                     broadcast_button(ui, &mut self.broadcast, &terminals, tab_id);
+                    let start = ui.next_widget_position().x;
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let now = ui.input(|i| i.time);
                         if ui
@@ -4379,6 +4405,7 @@ impl App {
                             &mut notice,
                             &mut self.term_tools,
                         );
+                        chrome::header_room(ui, header, start);
                     });
                 });
                 // Lo que se esté subiendo a este equipo por haberlo soltado
@@ -4561,6 +4588,9 @@ impl App {
                             s.protocol.label(),
                             crate::mask::target(&s.target())
                         ));
+                        if notes_view::tab_button(ui, Some(s.id)) {
+                            view.request_focus();
+                        }
                     }
                     if view.state == DesktopState::Connected {
                         old_algorithms_view::badge(ui, &view.algorithms);
@@ -5243,16 +5273,32 @@ fn session_row(
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
 ) {
-    session_row_in(ui, s, selected, folders, actions, None);
+    session_row_in(ui, s, selected, folders, actions, false, None);
+}
+
+/// Fila de un equipo que ha salido en una búsqueda (`found`): si es solo por
+/// sus notas, lo dice.
+fn found_row(
+    ui: &mut egui::Ui,
+    s: &Session,
+    selected: Option<Uuid>,
+    folders: &[(Uuid, String)],
+    actions: &mut Vec<TreeAction>,
+    found: &crate::tags::Found,
+) {
+    let in_notes = found.only_in_notes(s.id);
+    session_row_in(ui, s, selected, folders, actions, in_notes, None);
 }
 
 /// Fila de un equipo; con `dnd` (en el árbol), se puede arrastrar.
+/// `in_notes`: ha salido en una búsqueda solo por sus notas.
 fn session_row_in(
     ui: &mut egui::Ui,
     s: &Session,
     selected: Option<Uuid>,
     folders: &[(Uuid, String)],
     actions: &mut Vec<TreeAction>,
+    in_notes: bool,
     dnd: Option<&mut tree_look_view::Dnd>,
 ) {
     // (El icono, el color y las marcas los pone la fila.)
@@ -5283,7 +5329,8 @@ fn session_row_in(
         tags_view::hover_tags(ui, s.id),
         inventory_view::hover_state(ui, s.id)
     );
-    let resp = tree_look_view::host_row(ui, s, selected == Some(s.id), label, hover, dnd);
+    let selected = selected == Some(s.id);
+    let resp = tree_look_view::host_row(ui, s, selected, label, hover, in_notes, dnd);
     if resp.double_clicked() {
         actions.push(TreeAction::Connect(s.id));
     } else if resp.clicked() {
@@ -5349,6 +5396,7 @@ fn session_row_in(
         diagnostics_view::menu_entry(ui, s, actions);
         wol_view::menu_entry(ui, s, actions);
         ui.separator();
+        notes_view::menu_entry(ui, s, actions);
         if ui.button(tr("✏ Editar…")).clicked() {
             actions.push(TreeAction::Edit(s.id));
             ui.close();
@@ -5452,7 +5500,9 @@ fn tree_ui(
                     }
                 });
             }
-            Node::Session(s) => session_row_in(ui, s, selected, folders, actions, Some(dnd)),
+            Node::Session(s) => {
+                session_row_in(ui, s, selected, folders, actions, false, Some(dnd));
+            }
         }
     }
 }
@@ -5776,6 +5826,7 @@ impl eframe::App for App {
         }
         self.temp_connect_ui(&ctx);
         self.hosts_bulk_ui(&ctx);
+        self.notes_window_ui(&ctx);
         if let Some(win) = &mut self.keys_window
             && !win.show(&ctx)
         {

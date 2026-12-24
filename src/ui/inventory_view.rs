@@ -23,9 +23,10 @@ use crate::inventory::{
     self, AddressChoice, Failure, FolderState, Harvest, Inventory, LocalState, SourceKind,
     StoppedChoice, Tools,
 };
-use crate::model::{Folder, Node, Protocol, Session};
+use crate::model::{Folder, Node, Protocol, Session, Tree};
 use crate::sync::Stamp;
 use crate::theme::{error_color, warn_color};
+use crate::ui::host_combo::{self, HostCombo, has_ssh};
 use crate::ui::number::Number;
 use crate::{mark, trf};
 
@@ -649,8 +650,7 @@ impl App {
         let view = window
             .id
             .and_then(|id| self.inventory.overview.roots.get(&id).cloned());
-        let nodes = self.tree.ssh_sessions();
-        let result = window.show(ctx, &nodes, view.as_ref());
+        let result = window.show(ctx, &self.tree, view.as_ref());
         match result {
             WindowResult::Open => self.inventory.window = Some(window),
             WindowResult::Close => {}
@@ -920,8 +920,9 @@ pub(super) fn new_entry(ui: &mut egui::Ui, parent: Option<Uuid>, actions: &mut V
     }
 }
 
-/// El menú de un equipo generado: conectar, duplicar y favorito, pero no
-/// editar, mover ni borrar. Devuelve `false` si no es generado.
+/// El menú de un equipo generado: conectar, leer sus notas, duplicar y
+/// favorito, pero no editar, mover ni borrar. Devuelve `false` si no es
+/// generado.
 pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<TreeAction>) -> bool {
     let Some(o) = overview(ui) else {
         return false;
@@ -962,6 +963,7 @@ pub(super) fn session_menu(ui: &mut egui::Ui, s: &Session, actions: &mut Vec<Tre
     }
     super::diagnostics_view::menu_entry(ui, s, actions);
     ui.separator();
+    super::notes_view::menu_entry(ui, s, actions);
     if ui
         .button(tr("Duplicar"))
         .on_hover_text(tr(
@@ -1129,12 +1131,7 @@ impl InventoryWindow {
         Ok((id, changed))
     }
 
-    fn show(
-        &mut self,
-        ctx: &egui::Context,
-        nodes: &[(Uuid, String)],
-        view: Option<&RootView>,
-    ) -> WindowResult {
+    fn show(&mut self, ctx: &egui::Context, tree: &Tree, view: Option<&RootView>) -> WindowResult {
         let mut result = WindowResult::Open;
         let mut open = true;
         let title = if self.id.is_some() {
@@ -1154,7 +1151,7 @@ impl InventoryWindow {
                 egui::ScrollArea::vertical()
                     .id_salt("inventory_scroll")
                     .max_height(max)
-                    .show(ui, |ui| self.form(ui, nodes, view));
+                    .show(ui, |ui| self.form(ui, tree, view));
                 if let Some(error) = &self.error {
                     ui.colored_label(error_color(), error);
                 } else if self.saved {
@@ -1203,7 +1200,7 @@ impl InventoryWindow {
         result
     }
 
-    fn form(&mut self, ui: &mut egui::Ui, nodes: &[(Uuid, String)], view: Option<&RootView>) {
+    fn form(&mut self, ui: &mut egui::Ui, tree: &Tree, view: Option<&RootView>) {
         const WIDTH: f32 = 360.0;
         egui::Grid::new("inventory_grid")
             .num_columns(2)
@@ -1314,22 +1311,13 @@ impl InventoryWindow {
                     }
                     SourceKind::Proxmox => {
                         ui.label(tr("Nodo Proxmox"));
-                        let chosen = d
-                            .node
-                            .and_then(|id| nodes.iter().find(|(n, _)| *n == id))
-                            .map(|(_, name)| name.clone())
+                        let text = host_combo::label(tree, d.node, has_ssh)
                             .unwrap_or_else(|| tr("(elige un equipo SSH del árbol)").to_string());
-                        egui::ComboBox::from_id_salt("inventory_node")
-                            .selected_text(chosen)
-                            .width(WIDTH)
-                            .show_ui(ui, |ui| {
-                                if nodes.is_empty() {
-                                    ui.weak(tr("No hay equipos SSH en el árbol"));
-                                }
-                                for (id, name) in nodes {
-                                    ui.selectable_value(&mut d.node, Some(*id), name);
-                                }
-                            });
+                        let picked = HostCombo::new("inventory_node", WIDTH, text)
+                            .current(d.node.as_ref())
+                            .empty(tr("No hay equipos SSH en el árbol"))
+                            .show(ui, || host_combo::hosts(tree, has_ssh));
+                        d.node = picked.or(d.node);
                         ui.end_row();
                         ui.label("");
                         ui.checkbox(
@@ -1492,5 +1480,73 @@ impl InventoryWindow {
                     });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::host_combo::tests::{Screen, id_of, rows, sample};
+
+    #[test]
+    fn the_proxmox_node_is_an_ssh_host_of_the_tree() {
+        crate::mask::plain_mode(|| {
+            let mut window = InventoryWindow::new(None);
+            window.definition.kind = SourceKind::Proxmox;
+            window.definition.node = Some(Uuid::new_v4());
+            let mut screen = Screen::new((window, Tree::default()), |(window, tree), ui| {
+                window.show(ui.ctx(), tree, None);
+            });
+            let nobody = "(elige un equipo SSH del árbol)";
+            screen.click(nobody);
+            assert!(screen.sees("No hay equipos SSH en el árbol"));
+            screen.key(egui::Key::Escape);
+
+            let tree = sample();
+            screen.state.1 = tree.clone();
+            screen.click(nobody);
+            let all = ["tienda", "mostrador", "correo", "bastión", "ficheros"];
+            assert_eq!(rows(&screen, &tree), all);
+            screen.write("acme #bbdd");
+            screen.key(egui::Key::Enter);
+            let chosen = screen.state.0.definition.node;
+            assert_eq!(chosen, Some(id_of(&tree, "tienda")));
+            assert!(screen.sees("tienda (despliegue@192.168.7.5:22)"));
+        });
+    }
+
+    /// No se editan, y lo que la fuente apunta en sus notas (el grupo de
+    /// recursos, la zona…) no había dónde leerlo.
+    #[test]
+    fn the_notes_of_a_generated_host_can_be_read() {
+        crate::mask::plain_mode(|| {
+            let folder = Uuid::new_v4();
+            let mut host = Session {
+                id: crate::inventory::session_id(folder, "i-1"),
+                name: "web-1".into(),
+                notes: "AWS EC2 · i-1".into(),
+                ..Default::default()
+            };
+            let overview = Overview {
+                generated: HashMap::from([(host.id, folder)]),
+                ..Default::default()
+            };
+            let overview = Arc::new(overview);
+            let menu = |host: Session| {
+                let overview = overview.clone();
+                Screen::new((host, vec![]), move |(host, actions), ui| {
+                    ui.data_mut(|data| data.insert_temp(overview_id(), overview.clone()));
+                    assert!(session_menu(ui, host, actions));
+                })
+            };
+            let mut screen = menu(host.clone());
+            assert!(screen.sees("De la carpeta de inventario") && !screen.sees("Editar"));
+            screen.click("📃 Ver notas");
+            let asked = &screen.state.1[..];
+            assert!(matches!(asked, [TreeAction::Notes(id)] if *id == host.id));
+
+            host.notes.clear();
+            assert!(!menu(host).sees("Ver notas"));
+        });
     }
 }

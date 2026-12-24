@@ -42,6 +42,7 @@ use zeroize::Zeroizing;
 
 use crate::i18n::tr;
 use crate::model::{AuthMethod, Node, Protocol, Session, Tree};
+use crate::tags::{self, Query, Searchable};
 use crate::vault::Vault;
 
 /// Una contraseña (o passphrase) propia de otro equipo o carpeta, guardada
@@ -64,6 +65,9 @@ pub struct Candidate {
     pub target: String,
     /// Nombres de los equipos que heredan la autenticación de la carpeta.
     pub heirs: Vec<String>,
+    /// Sus etiquetas, con las que le dan sus carpetas; en una carpeta,
+    /// también las de los equipos que heredan de ella.
+    pub tags: Vec<String>,
     /// Usuario con el que conecta (el de la credencial que se cree).
     pub username: String,
     /// Nombre propuesto para la credencial: el del equipo o la carpeta, sin
@@ -75,15 +79,17 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// `true` si encaja con lo buscado (sin distinguir mayúsculas): su
-    /// nombre, su ruta, `usuario@host` o los equipos que heredan de ella.
-    pub fn matches(&self, filter: &str) -> bool {
-        let filter = filter.trim().to_lowercase();
-        filter.is_empty()
-            || [&self.name, &self.path, &self.target]
-                .into_iter()
-                .chain(&self.heirs)
-                .any(|text| text.to_lowercase().contains(&filter))
+    /// `true` si encaja con lo buscado, con la regla de todos los buscadores
+    /// ([`Query`]): por su nombre, su ruta, `usuario@host`, los equipos que
+    /// heredan de ella o las etiquetas.
+    pub fn matches(&self, query: &Query) -> bool {
+        let named = [&self.name, &self.path, &self.target];
+        let fields = named.into_iter().chain(&self.heirs);
+        query.is_empty()
+            || query.finds(&Searchable::new(
+                fields.map(String::as_str),
+                self.tags.iter().map(String::as_str),
+            ))
     }
 }
 
@@ -113,7 +119,7 @@ fn takes_secret(session: &Session) -> bool {
 }
 
 /// Lo que hace falta saber de un nodo del árbol, en un solo recorrido.
-struct Info {
+struct Info<'a> {
     folder: bool,
     path: String,
     display: String,
@@ -122,22 +128,33 @@ struct Info {
     /// Usa sus propios secretos del baúl (y no los de su carpeta, ni
     /// KeePass, ni Bitwarden, ni una credencial).
     own_secret: bool,
+    /// La credencial con nombre que usa, si usa una.
+    credential: Option<Uuid>,
     generated: bool,
     heirs: Vec<String>,
+    /// Véase [`Candidate::tags`].
+    tags: BTreeSet<&'a str>,
 }
 
 /// Recorre el árbol una vez: ruta, usuario heredado, carpeta de la que
-/// heredaría la autenticación y carpeta de inventario de cada nodo.
-fn survey(tree: &Tree) -> BTreeMap<Uuid, Info> {
-    struct Up<'a> {
+/// heredaría la autenticación, carpeta de inventario y etiquetas de cada
+/// nodo.
+fn survey(tree: &Tree) -> BTreeMap<Uuid, Info<'_>> {
+    struct Up<'a, 't> {
         path: &'a str,
         username: &'a str,
+        /// Las etiquetas que dan las carpetas de encima.
+        tags: &'a BTreeSet<&'t str>,
         /// Carpeta más cercana que define la autenticación.
         auth: Option<Uuid>,
         /// Carpeta de inventario más cercana.
         inventory: Option<Uuid>,
     }
-    fn walk(nodes: &[Node], up: &Up, out: &mut BTreeMap<Uuid, Info>) {
+    fn with<'t>(own: &'t [String], given: &BTreeSet<&'t str>) -> BTreeSet<&'t str> {
+        let own = own.iter().map(String::as_str);
+        own.chain(given.iter().copied()).collect()
+    }
+    fn walk<'t>(nodes: &'t [Node], up: &Up<'_, 't>, out: &mut BTreeMap<Uuid, Info<'t>>) {
         let join = |name: &str| {
             if up.path.is_empty() {
                 name.to_string()
@@ -152,9 +169,11 @@ fn survey(tree: &Tree) -> BTreeMap<Uuid, Info> {
         for node in nodes {
             match node {
                 Node::Session(s) => {
+                    let tags = with(&s.tags, up.tags);
                     let inherits = s.inherit_auth && s.protocol.is_ssh() && up.auth.is_some();
                     if inherits && let Some(folder) = up.auth.and_then(|id| out.get_mut(&id)) {
                         folder.heirs.push(s.display_name());
+                        folder.tags.extend(&tags);
                     }
                     let username = if s.username.trim().is_empty() {
                         up.username.to_string()
@@ -179,14 +198,17 @@ fn survey(tree: &Tree) -> BTreeMap<Uuid, Info> {
                                 && s.credential.is_none()
                                 && s.keepass.is_none()
                                 && s.bitwarden.is_none(),
+                            credential: s.credential.filter(|_| !inherits),
                             generated: generated(s.id),
                             heirs: vec![],
+                            tags,
                         },
                     );
                 }
                 Node::Folder(f) => {
                     let d = &f.defaults;
                     let path = join(&f.name);
+                    let tags = with(&d.tags, up.tags);
                     let username = if d.username.trim().is_empty() {
                         up.username
                     } else {
@@ -206,13 +228,16 @@ fn survey(tree: &Tree) -> BTreeMap<Uuid, Info> {
                             ) && d.credential.is_none()
                                 && d.keepass.is_none()
                                 && d.bitwarden.is_none(),
+                            credential: d.credential,
                             generated: generated(f.id),
                             heirs: vec![],
+                            tags: tags.clone(),
                         },
                     );
                     let below = Up {
                         path: &path,
                         username,
+                        tags: &tags,
                         auth: if d.auth.is_some() {
                             Some(f.id)
                         } else {
@@ -233,6 +258,7 @@ fn survey(tree: &Tree) -> BTreeMap<Uuid, Info> {
     let top = Up {
         path: "",
         username: "",
+        tags: &BTreeSet::new(),
         auth: None,
         inventory: None,
     };
@@ -299,6 +325,7 @@ pub fn candidates(
             path: info.path.clone(),
             target: info.target.clone(),
             heirs: info.heirs.clone(),
+            tags: tags::distinct(info.tags.iter().copied()),
             username: info.username.clone(),
             proposed: free_name(&info.display, &taken),
             read_only: info.generated || shared(owner),
@@ -322,6 +349,22 @@ pub fn candidates(
         ))
     });
     out
+}
+
+/// Las etiquetas por las que se encuentra cada credencial con nombre: las de
+/// los equipos y carpetas que la usan (véase [`Candidate::tags`]).
+pub fn credential_tags(tree: &Tree) -> BTreeMap<Uuid, Vec<String>> {
+    let mut found: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
+    let survey = survey(tree);
+    for info in survey.values() {
+        if let Some(credential) = info.credential {
+            found.entry(credential).or_default().extend(&info.tags);
+        }
+    }
+    found
+        .into_iter()
+        .map(|(credential, tags)| (credential, tags::distinct(tags)))
+        .collect()
 }
 
 /// Copia del secreto de otro equipo, para que el nuevo guarde la suya

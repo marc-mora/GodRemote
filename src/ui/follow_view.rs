@@ -256,14 +256,17 @@ fn controls_ui(ui: &mut egui::Ui, file: &mut FollowView) {
             file.frozen_at = file.buffer.pushed();
             file.tail = !file.paused;
         }
-        ui.add(
+        let filter = ui.add(
             egui::TextEdit::singleline(&mut file.filter)
                 .hint_text(tr("Filtrar por texto…"))
                 .desired_width(200.0),
-        )
-        .on_hover_text(tr(
-            "Solo se ven las líneas que lo contienen; al quitarlo vuelven todas (nada se pierde)",
-        ));
+        );
+        super::util::hover_unless_typing(
+            filter,
+            tr(
+                "Solo se ven las líneas que lo contienen; al quitarlo vuelven todas (nada se pierde)",
+            ),
+        );
         if !file.filter.is_empty() && ui.small_button("✖").clicked() {
             file.filter.clear();
         }

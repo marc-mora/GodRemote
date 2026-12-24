@@ -5,11 +5,14 @@
 //! [`crate::dashboard`] en segundo plano, y es él quien pide repintar cuando
 //! llega algo nuevo.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 use uuid::Uuid;
 
+use super::notes_view;
+use super::tags_view::completions_ui;
 use super::util::percent;
 use crate::checks::{self, Check, CheckSpec, Pass};
 use crate::dashboard::{
@@ -20,6 +23,7 @@ use crate::dashboard::{
 use crate::i18n::tr;
 use crate::model::Tree;
 use crate::monitor::{format_kb, format_uptime};
+use crate::tags::{self, Found, Query};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::ui::number::Number;
 use crate::{mark, trf};
@@ -49,8 +53,11 @@ struct View {
     /// La ventana de las comprobaciones está abierta.
     show_checks: bool,
     editor: ChecksEditor,
-    /// Orden de las filas ya calculado, y para qué estado se calculó.
-    order: Option<(OrderKey, Vec<usize>)>,
+    /// Los que cumplen la vista guardada, si es el panel de una.
+    in_view: Option<Found>,
+    /// Orden de las filas ya calculado, y para qué estado se calculó. De cada
+    /// una, si está ahí solo por sus notas (véase [`by_notes`]).
+    order: Option<(OrderKey, Vec<(usize, bool)>)>,
 }
 
 type OrderKey = (u64, String, bool, Column, bool);
@@ -120,6 +127,7 @@ impl DashboardWindow {
                 show_history: true,
                 show_checks: false,
                 editor: ChecksEditor::default(),
+                in_view: None,
                 order: None,
             },
         }
@@ -141,8 +149,10 @@ impl DashboardWindow {
 
     /// Equipos SSH de la carpeta elegida (con sus subcarpetas) o de la
     /// vista.
-    fn hosts(&self, tree: &Tree) -> Vec<Uuid> {
-        crate::views::ssh_hosts(tree, self.folder, self.saved_view.as_ref())
+    fn hosts(&mut self, tree: &Tree) -> Vec<Uuid> {
+        let saved = self.saved_view.as_ref();
+        self.view.in_view = saved.map(|saved| Found::new(tree, &saved.query));
+        crate::views::ssh_hosts_among(tree, self.folder, self.view.in_view.as_ref())
             .into_iter()
             .map(|(id, _)| id)
             .collect()
@@ -197,6 +207,7 @@ impl DashboardWindow {
             .default_size([wide, 500.0])
             .min_size([980.0, 260.0])
             .show(ctx, |ui| {
+                let filter_id = ui.scope_id().with("filter");
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     egui::ComboBox::from_id_salt("dashboard_folder")
@@ -218,10 +229,14 @@ impl DashboardWindow {
                                 request = DashboardRequest::Start;
                             }
                         });
+                    // Lo que pide su pista, si queda sitio para lo de la
+                    // derecha.
+                    let wide = (ui.available_width() - 520.0).clamp(190.0, 222.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut view.filter)
-                            .hint_text(tr("🔍 Filtrar por nombre, dirección o estado…"))
-                            .desired_width(190.0),
+                            .id(filter_id)
+                            .hint_text(tr("🔍 Equipo, estado o #etiqueta…"))
+                            .desired_width(wide),
                     );
                     ui.checkbox(&mut view.only_problems, tr("Solo con problemas"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -250,6 +265,12 @@ impl DashboardWindow {
                             ));
                     });
                 });
+                if let Some(state) = &state {
+                    completions_ui(ui, filter_id, &mut view.filter, || {
+                        let tags = state.hosts.iter().flat_map(|host| &host.tags);
+                        tags::distinct(tags.map(String::as_str))
+                    });
+                }
                 if checks_pending {
                     ui.colored_label(
                         warn_color(),
@@ -1377,6 +1398,12 @@ fn table(
         .inner
 }
 
+/// El equipo está en la tabla solo gracias a sus notas: por ellas cumple el
+/// filtro, o la vista guardada de la que es el panel.
+fn by_notes(host: &HostRow, query: &Query, in_view: Option<&Found>) -> bool {
+    host.only_in_notes(query) || in_view.is_some_and(|found| found.only_in_notes(host.id))
+}
+
 fn table_body(
     ui: &mut egui::Ui,
     state: &State,
@@ -1475,9 +1502,17 @@ fn table_body(
     );
     if view.order.as_ref().is_none_or(|(k, _)| *k != key) {
         let rows = state.order(&view.filter, view.only_problems, view.sort, view.descending);
+        let query = Query::parse(&view.filter);
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                let host = &state.hosts[row];
+                (row, by_notes(host, &query, view.in_view.as_ref()))
+            })
+            .collect();
         view.order = Some((key, rows));
     }
-    let rows: &[usize] = view.order.as_ref().map(|(_, r)| &r[..]).unwrap_or(&[]);
+    let rows: &[(usize, bool)] = view.order.as_ref().map(|(_, r)| &r[..]).unwrap_or(&[]);
     if rows.is_empty() {
         ui.add_space(6.0);
         ui.weak(tr("Ningún equipo coincide con el filtro."));
@@ -1495,7 +1530,7 @@ fn table_body(
             let normal = ui.visuals().text_color();
             let back = ui.visuals().widgets.inactive.bg_fill;
             let faint = ui.visuals().faint_bg_color;
-            for index in &rows[range] {
+            for (index, in_notes) in &rows[range] {
                 let host = &state.hosts[*index];
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(width, row_height), Sense::hover());
@@ -1554,7 +1589,22 @@ fn table_body(
                             } else {
                                 normal
                             };
-                            clipped.text(text_at, Align2::LEFT_CENTER, text, font.clone(), color);
+                            let name = clipped.layout_no_wrap(text, font.clone(), color);
+                            let mut room = cell_rect;
+                            if *in_notes {
+                                // Se dice detrás del nombre y, si no cabe, a
+                                // costa de él.
+                                let mark = notes_view::found_by_notes(true).to_string();
+                                let mark = clipped.layout_no_wrap(mark, small.clone(), weak);
+                                let last = cell_rect.right() - mark.size().x;
+                                let left = (cell_rect.left() + name.size().x + 8.0).min(last);
+                                let top = rect.center().y - mark.size().y / 2.0;
+                                clipped.galley(Pos2::new(left, top), mark, weak);
+                                room.max.x = left - 4.0;
+                            }
+                            let top = rect.center().y - name.size().y / 2.0;
+                            let at = Pos2::new(cell_rect.left(), top);
+                            painter.with_clip_rect(room).galley(at, name, color);
                         }
                         Cell::State => {
                             let color = state_color(host, weak);
@@ -1927,6 +1977,12 @@ impl super::App {
     fn start_dashboard(&mut self, window: &mut DashboardWindow) {
         let mut jobs = vec![];
         let mut problem = None;
+        let index = tags::Index::build(&self.tree);
+        let entries: HashMap<Uuid, &tags::Entry<'_>> = index
+            .entries
+            .iter()
+            .map(|entry| (entry.session.id, entry))
+            .collect();
         for id in window.hosts(&self.tree) {
             let Some(session) = self.tree.resolved_session(id) else {
                 continue;
@@ -1936,6 +1992,14 @@ impl super::App {
                     id,
                     name: session.display_name(),
                     target: session.target(),
+                    search: entries
+                        .get(&id)
+                        .map(|e| e.search.clone())
+                        .unwrap_or_default(),
+                    tags: entries
+                        .get(&id)
+                        .map(|e| e.tags().map(str::to_string).collect())
+                        .unwrap_or_default(),
                     endpoint,
                 }),
                 Err(e) => problem = Some(format!("{}: {e}", session.display_name())),
@@ -2178,6 +2242,58 @@ mod tests {
             Some(Column::Check(checks[1].id))
         );
         assert_eq!(Cell::Check(7).sorts_by(&checks), None);
+    }
+
+    /// En la tabla se dice quién está solo por sus notas: por el filtro, o
+    /// porque así está en la vista de la que es el panel.
+    #[test]
+    fn a_row_that_is_there_only_by_its_notes_says_so() {
+        use crate::ui::host_combo::tests::Screen;
+
+        crate::mask::plain_mode(|| {
+            let mut tree = Tree::default();
+            let mut hosts = vec![];
+            for (name, notes) in [
+                ("rack-02", ""),
+                ("un-nombre-larguísimo-que-no-cabe-en-la-columna", "Rack 14"),
+            ] {
+                let session = crate::model::Session {
+                    name: name.into(),
+                    notes: notes.into(),
+                    ..Default::default()
+                };
+                let mut host = HostRow::new(session.id, name.into(), "ana@10.0.0.1:22".into());
+                host.search.set_notes(notes);
+                hosts.push(host);
+                tree.insert(None, crate::model::Node::Session(session));
+            }
+            let state = State::new(hosts, DashboardSettings::default());
+            let view = DashboardWindow::new(None).view;
+            let mut screen = Screen::new((state, view), |(state, view), ui| {
+                table(ui, state, view, &DashboardSettings::default());
+            });
+            let marks = |screen: &Screen<_>| {
+                let texts = Screen::texts(screen);
+                texts.iter().filter(|t| **t == "en las notas").count()
+            };
+            assert!(screen.sees("rack-02") && screen.sees("un-nombre"));
+            assert_eq!(marks(&screen), 0);
+            screen.state.1.filter = "rack".into();
+            screen.settle();
+            assert_eq!(marks(&screen), 1);
+            // En la fila del suyo, y dentro de la columna del nombre: aunque
+            // no quepa entero, no la empuja fuera.
+            let (name, mark) = (screen.rect_of("un-nombre"), screen.rect_of("en las notas"));
+            assert!(name.y_range().contains(mark.center().y));
+            assert!(mark.right() < screen.rect_of("Estado").left());
+
+            // El panel de una vista: está en ella por la nota.
+            screen.state.1.filter.clear();
+            screen.state.1.in_view = Some(Found::new(&tree, "rack"));
+            screen.state.1.order = None;
+            screen.settle();
+            assert_eq!(marks(&screen), 1);
+        });
     }
 
     #[test]

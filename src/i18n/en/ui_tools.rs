@@ -8,10 +8,6 @@ pub(super) const T: super::Table = &[
     ("(carpeta eliminada)", "(deleted folder)"),
     ("📊 Panel de estado", "📊 Status dashboard"),
     ("Equipos de", "Hosts in"),
-    (
-        "🔍 Filtrar por nombre, dirección o estado…",
-        "🔍 Filter by name, address or status…",
-    ),
     ("Solo con problemas", "Only with problems"),
     (
         "Recargar: vuelve a leer los equipos de la carpeta y abre las conexiones de nuevo",

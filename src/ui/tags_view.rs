@@ -10,17 +10,19 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{App, TreeAction};
+use super::{App, TreeAction, tree_look_view};
 use crate::i18n::tr;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
-use crate::tags::{self, Index, Query};
+use crate::tags::{self, Query};
 use crate::views::{View, ViewStore};
 use crate::{mark, trf};
 
-/// Cómo se busca, para quien pasa el ratón por el buscador.
+/// Cómo se busca: tras el «?» que hay junto al buscador y en la ficha de una
+/// vista.
 const SEARCH_HELP: &str = mark!(
-    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario y las etiquetas.\n\
+    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario, la carpeta, las \
+     etiquetas y las notas.\n\
      #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
      Varias condiciones se suman: deben cumplirse todas.\n\
      Ejemplo: #producción web"
@@ -164,6 +166,101 @@ fn caret_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(ctx, id);
     }
+}
+
+// ----------------------------------------------------------------------
+// Etiquetas en los buscadores
+// ----------------------------------------------------------------------
+
+/// Bajo un buscador, las etiquetas que completan la que se está escribiendo
+/// tras un «#»: pulsar una la pone. `field` es el campo, `text` lo escrito y
+/// `known` las etiquetas que hay donde se busca (solo se pregunta si se está
+/// escribiendo una). Devuelve si se ha puesto alguna.
+pub(super) fn completions_ui(
+    ui: &mut egui::Ui,
+    field: egui::Id,
+    text: &mut String,
+    known: impl FnOnce() -> Vec<String>,
+) -> bool {
+    if tags::fragment(text).is_none() {
+        return false;
+    }
+    let known = known();
+    let offered = tags::completions(text, &known);
+    if offered.is_empty() {
+        return false;
+    }
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+        for tag in offered.into_iter().take(MAX_SUGGESTIONS) {
+            if ui.small_button(format!("#{tag}")).clicked() {
+                chosen = Some(tag.to_string());
+            }
+        }
+    });
+    let Some(tag) = chosen else {
+        return false;
+    };
+    *text = tags::complete(text, &tag);
+    caret_to_end(ui.ctx(), field, text);
+    true
+}
+
+/// El buscador del árbol, con su ayuda, las etiquetas que completan la que se
+/// está escribiendo y, si se está buscando algo, el botón para guardar la
+/// búsqueda como vista. Devuelve si se ha pulsado ese botón.
+fn search_ui(ui: &mut egui::Ui, text: &mut String, known: impl FnOnce() -> Vec<String>) -> bool {
+    let id = egui::Id::unique("tree_filter");
+    let searching = !text.trim().is_empty();
+    let mut save = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            search_help(ui);
+            save = searching
+                && ui
+                    .button("💾")
+                    .on_hover_text(tr(
+                        "Guardar esta búsqueda como vista: una carpeta virtual, arriba \
+                         del árbol, que se rellena sola con los equipos que la cumplan",
+                    ))
+                    .clicked();
+            // (Sin leyenda al pasar el ratón: taparía lo encontrado.)
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .hint_text(tr("🔍 Equipo o #etiqueta…"))
+                    .desired_width(f32::INFINITY),
+            );
+        });
+    });
+    completions_ui(ui, id, text, known);
+    save
+}
+
+/// El «?» que hay junto al buscador del árbol: al pulsarlo dice cómo se
+/// busca, a un lado para no tapar lo encontrado, y se quita al pulsar fuera.
+fn search_help(ui: &mut egui::Ui) {
+    let button = ui.button("?");
+    egui::Popup::from_toggle_button_response(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::RIGHT_START)
+        .width(340.0)
+        .show(|ui| {
+            for line in tr(SEARCH_HELP).lines() {
+                ui.label(line);
+            }
+        });
+}
+
+/// En el árbol, cuando nada cumple lo escrito (`query`).
+pub(super) fn no_results(ui: &mut egui::Ui, query: &str) {
+    ui.weak(tr("Sin resultados."));
+    ui.weak(if Query::parse(query).tags.is_empty() {
+        tr("También puedes buscar por #etiqueta.")
+    } else {
+        tr("Una #etiqueta tiene que estar escrita entera.")
+    });
 }
 
 // ----------------------------------------------------------------------
@@ -480,19 +577,17 @@ pub(super) fn sections(
 
     if !organizer.views.views.is_empty() {
         any = true;
-        let index = Index::build(tree);
         for view in &organizer.views.views {
-            let query = Query::parse(&view.query);
-            let hosts: Vec<&Session> = index.matching(&query).map(|entry| entry.session).collect();
+            let found = tree_look_view::searched(ui.ctx(), &view.query).unwrap_or_default();
             let key = view.id.to_string();
             let open = organizer.local.is_open(&key, false);
-            let title = format!("🔎 {} ({})", view.title(), hosts.len());
+            let title = format!("🔎 {} ({})", view.title(), found.len());
             let header = section(ui, &key, open, title, |ui| {
-                if hosts.is_empty() {
+                if found.is_empty() {
                     ui.weak(tr("Ningún equipo cumple su búsqueda."));
                 }
-                for session in &hosts {
-                    super::session_row(ui, session, selected, folders, actions);
+                for session in found.sessions(tree) {
+                    super::found_row(ui, session, selected, folders, actions, &found);
                 }
             });
             if header.clicked() {
@@ -557,60 +652,15 @@ fn view_menu(ui: &mut egui::Ui, id: Uuid, actions: &mut Vec<TreeAction>) {
 // ----------------------------------------------------------------------
 
 impl App {
-    /// El buscador del árbol, con su ayuda, las etiquetas que completan la
-    /// que se está escribiendo y el botón para guardar la búsqueda como
-    /// vista. También pinta los diálogos de las vistas.
+    /// El buscador del árbol (véase [`search_ui`]). También pinta los
+    /// diálogos de las vistas.
     pub(super) fn organizer_top(&mut self, ui: &mut egui::Ui) {
         if let Some(problem) = self.org.problem.take() {
             self.notify(problem, true);
         }
         publish_labels(ui.ctx(), &self.tree);
-        let id = egui::Id::unique("tree_filter");
-        let searching = !self.filter.trim().is_empty();
-        let mut save = false;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if searching
-                    && ui
-                        .button("💾")
-                        .on_hover_text(tr(
-                            "Guardar esta búsqueda como vista: una carpeta virtual, arriba \
-                             del árbol, que se rellena sola con los equipos que la cumplan",
-                        ))
-                        .clicked()
-                {
-                    save = true;
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(id)
-                        .hint_text(tr("🔍 Buscar equipo…"))
-                        .desired_width(f32::INFINITY),
-                )
-                .on_hover_text(tr(SEARCH_HELP));
-            });
-        });
-        // Etiquetas que completan la que se está escribiendo tras un «#».
-        if tags::fragment(&self.filter).is_some() {
-            let known = tags::known(&self.tree);
-            let mut chosen = None;
-            let offered = tags::completions(&self.filter, &known);
-            if !offered.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-                    for tag in offered.into_iter().take(MAX_SUGGESTIONS) {
-                        if ui.small_button(format!("#{tag}")).clicked() {
-                            chosen = Some(tag.to_string());
-                        }
-                    }
-                });
-            }
-            if let Some(tag) = chosen {
-                self.filter = tags::complete(&self.filter, &tag);
-                caret_to_end(ui.ctx(), id, &self.filter);
-            }
-        }
-        if save {
+        let tree = &self.tree;
+        if search_ui(ui, &mut self.filter, || tags::known(tree)) {
             self.organizer_action(Action::NewView(self.filter.trim().to_string()));
         }
         self.view_editor_ui(ui.ctx());
@@ -716,7 +766,7 @@ impl App {
         } else {
             tr("Nueva vista")
         };
-        let matching = tags::search(&self.tree, &editor.query).len();
+        let matching = tree_look_view::searched(ctx, &editor.query).map_or(0, |found| found.len());
         egui::Modal::new(egui::Id::unique("view_editor")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading(title);
@@ -864,6 +914,149 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::host_combo::tests::Screen;
+
+    const HINT: &str = "🔍 Equipo o #etiqueta…";
+    /// Con lo que empieza la ayuda.
+    const HELP: &str = "Palabras sueltas";
+    const LEGEND: &str = "Guardar esta búsqueda como vista";
+
+    /// El buscador en un panel de este ancho, con lo escrito y las veces que
+    /// se ha pedido guardarlo como vista.
+    fn searcher(width: f32) -> Screen<(String, usize)> {
+        let state = (String::new(), 0);
+        Screen::sized(egui::vec2(800.0, 500.0), state, move |(text, saved), ui| {
+            ui.set_width(width);
+            let known = || vec!["preproducción".into(), "producción".into(), "web".into()];
+            *saved += usize::from(search_ui(ui, text, known));
+            ui.label("lo encontrado");
+        })
+    }
+
+    /// La leyenda del buscador tapaba lo que se estaba buscando.
+    #[test]
+    fn nothing_covers_what_is_being_searched() {
+        let mut screen = searcher(220.0);
+        let field = screen.rect_of(HINT).center();
+        screen.rest_on(field);
+        assert_eq!(screen.texts(), ["?", HINT, "lo encontrado"]);
+        screen.click_at(field);
+        screen.write("correo");
+        screen.rest_on(field);
+        assert_eq!(screen.texts(), ["?", "💾", "correo", "lo encontrado"]);
+        // (La de un botón sí sale: el puntero lleva quieto lo que hace falta.)
+        screen.rest_on(screen.rect_of("💾").center());
+        assert!(screen.sees(LEGEND));
+    }
+
+    #[test]
+    fn the_help_is_behind_its_button_and_to_one_side() {
+        let mut screen = searcher(220.0);
+        screen.click("?");
+        // A la derecha del panel: ni tapa el buscador ni lo que hay debajo.
+        assert!(screen.rect_of(HELP).left() > 220.0);
+        for line in ["#etiqueta: ", "Varias condiciones", "Ejemplo: "] {
+            assert!(screen.sees(line), "{line}");
+        }
+        // Pulsar en ella no la quita; fuera, sí.
+        screen.click(HELP);
+        assert!(screen.sees(HELP));
+        screen.click("lo encontrado");
+        assert!(!screen.sees(HELP));
+        // Y el mismo botón, o Escape, también.
+        screen.click("?");
+        screen.click("?");
+        assert!(!screen.sees(HELP));
+        screen.click("?");
+        screen.key(egui::Key::Escape);
+        assert!(!screen.sees(HELP));
+    }
+
+    #[test]
+    fn a_tag_half_typed_is_completed_in_the_search() {
+        let mut screen = searcher(220.0);
+        let help = screen.rect_of("?");
+        screen.click(HINT);
+        screen.write("web #pro");
+        assert!(screen.sees("#producción") && !screen.sees("#web"));
+        screen.click("#producción");
+        // Y se sigue escribiendo a continuación.
+        screen.write("correo");
+        assert_eq!(screen.state, ("web #producción correo".to_string(), 0));
+        // El de guardarla como vista sale al lado, y el «?» no se mueve.
+        assert_eq!(screen.rect_of("?"), help);
+        screen.click("💾");
+        assert_eq!(screen.state.1, 1);
+    }
+
+    /// Con el panel tan estrecho como deja ponerlo la aplicación, cabe todo.
+    #[test]
+    fn the_search_fits_in_a_narrow_panel() {
+        let mut screen = searcher(160.0);
+        screen.click(HINT);
+        screen.write("un nombre muy largo que no cabe en el campo ni de lejos #pr");
+        for text in ["?", "💾", "#producción", "#preproducción"] {
+            let rect = screen.rect_of(text);
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= 160.0,
+                "{text}: {rect}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_results_the_tags_are_remembered() {
+        let says = |query: &'static str| {
+            let screen = Screen::new((), move |_, ui| no_results(ui, query));
+            screen.texts().join("\n")
+        };
+        assert_eq!(
+            says("corro"),
+            "Sin resultados.\nTambién puedes buscar por #etiqueta."
+        );
+        // (Ya la está buscando: a medias no la lleva nadie.)
+        assert_eq!(
+            says("correo #produ"),
+            "Sin resultados.\nUna #etiqueta tiene que estar escrita entera."
+        );
+    }
+
+    /// Una vista guardada enseña también lo que solo está en las notas, y
+    /// dice cuál es.
+    #[test]
+    fn a_saved_view_says_who_is_there_only_by_its_notes() {
+        use crate::ui::host_combo::tests::{note, sample};
+
+        crate::mask::plain_mode(|| {
+            let mut tree = sample();
+            note(&mut tree, "correo", "Está detrás de la tienda de Acme");
+            let view = View::new("Acme", "acme");
+            let mut local = Recents::default();
+            local.set_open(&view.id.to_string(), true, false);
+            let organizer = Organizer {
+                views: ViewStore { views: vec![view] },
+                local,
+                editor: None,
+                confirm_delete: None,
+                problem: None,
+                restoring: false,
+            };
+            let screen = Screen::new((organizer, tree, vec![]), |state, ui| {
+                let (organizer, tree, actions) = state;
+                tree_look_view::publish(ui.ctx(), tree, false);
+                sections(ui, organizer, tree, None, &[], actions);
+            });
+            assert!(screen.sees("🔎 Acme (3)"), "{:?}", screen.texts());
+            for name in ["tienda", "mostrador", "correo"] {
+                assert!(screen.sees(name), "{name}");
+            }
+            // Solo uno, y es el del correo.
+            let texts = screen.texts();
+            assert_eq!(texts.iter().filter(|t| **t == "en las notas").count(), 1);
+            let mark = screen.rect_of("en las notas").center().y;
+            assert!(screen.rect_of("correo").y_range().contains(mark));
+        });
+    }
 
     #[test]
     fn palette_lines_carry_the_tags() {

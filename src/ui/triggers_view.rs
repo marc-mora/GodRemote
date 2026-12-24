@@ -11,6 +11,7 @@ use crate::triggers::{
     Line, LongCommand, MAX_COOLDOWN, MAX_PATTERN_CHARS, MAX_RULES, MAX_SEND_CHARS,
     MIN_SEND_COOLDOWN, Pattern, Scope, Trigger, TriggerSettings,
 };
+use crate::ui::host_combo::{self, Choice, HostCombo};
 use crate::ui::number::Number;
 
 pub struct TriggersWindow {
@@ -24,23 +25,29 @@ pub struct TriggersWindow {
     message: Option<(String, bool)>,
 }
 
-/// Texto del ámbito de una regla.
+/// Texto del ámbito de una regla (tapado, con el modo presentación).
 fn scope_label(scope: &Scope, tree: &Tree) -> String {
+    let path = |id| host_combo::path(tree, id);
     match scope {
         Scope::All => tr("Todos los terminales").to_string(),
-        Scope::Folder(id) => tree
-            .folder_paths()
-            .into_iter()
-            .find(|(folder, _)| folder == id)
-            .map_or(tr("(carpeta eliminada)").to_string(), |(_, path)| {
-                format!("📁 {path}")
-            }),
-        Scope::Session(id) => tree
-            .session_paths()
-            .into_iter()
-            .find(|(session, _)| session == id)
-            .map_or(tr("(equipo eliminado)").to_string(), |(_, path)| path),
+        Scope::Folder(id) => path(*id).map_or(tr("(carpeta eliminada)").to_string(), |path| {
+            format!("📁 {}", crate::mask::names(&path))
+        }),
+        Scope::Session(id) => path(*id).map_or(tr("(equipo eliminado)").to_string(), |path| {
+            crate::mask::names(&path).into_owned()
+        }),
     }
+}
+
+/// Lo que se ofrece como ámbito: todos los terminales, las carpetas y los
+/// equipos.
+fn scopes(tree: &Tree) -> Vec<Choice<Scope>> {
+    let mut out = vec![Choice::named(Scope::All, tr("Todos los terminales")).always()];
+    let folders = host_combo::folders(tree).into_iter();
+    out.extend(folders.map(|folder| folder.map(Scope::Folder)));
+    let hosts = host_combo::hosts(tree, |_| true).into_iter();
+    out.extend(hosts.map(|host| host.map(Scope::Session)));
+    out
 }
 
 impl TriggersWindow {
@@ -252,26 +259,11 @@ impl TriggersWindow {
                 ui.end_row();
 
                 ui.label(tr("En"));
-                egui::ComboBox::from_id_salt("trigger_scope")
-                    .selected_text(scope_label(&draft.scope, tree))
-                    .width(380.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut draft.scope,
-                            Scope::All,
-                            tr("Todos los terminales"),
-                        );
-                        for (id, path) in tree.folder_paths() {
-                            ui.selectable_value(
-                                &mut draft.scope,
-                                Scope::Folder(id),
-                                format!("📁 {path}"),
-                            );
-                        }
-                        for (id, path) in tree.session_paths() {
-                            ui.selectable_value(&mut draft.scope, Scope::Session(id), path);
-                        }
-                    });
+                let text = scope_label(&draft.scope, tree);
+                let picked = HostCombo::new("trigger_scope", 380.0, text)
+                    .current(Some(&draft.scope))
+                    .show(ui, || scopes(tree));
+                draft.scope = picked.unwrap_or(draft.scope);
                 ui.end_row();
             });
         ui.add_space(4.0);

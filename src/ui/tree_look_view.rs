@@ -7,7 +7,12 @@
 //! compartidas y las de inventario, en [`App::share_guard`]), y se guarda y
 //! sincroniza igual. Con la búsqueda activa no se arrastra: las filas son
 //! resultados sueltos, sin carpetas donde soltar.
+//!
+//! Lo que se calcula del árbol para pintarlo se guarda mientras no cambia
+//! ([`publish`]), y con ello lo que se busca en él y las notas de sus
+//! equipos, que otras partes de la ventana miran en cada fotograma.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::collapsing_header::{CollapsingState, paint_default_icon};
@@ -18,9 +23,10 @@ use egui::{
 use uuid::Uuid;
 
 use super::main_window::MainWindow;
-use super::{App, TreeAction};
+use super::{App, TreeAction, notes_view};
 use crate::i18n::tr;
 use crate::model::{Folder, Node, Session, Tree};
+use crate::tags::{Finder, Found};
 use crate::theme::Rgb;
 use crate::tree_look::{self, Look, Refusal, RowKind, Spot};
 use crate::trf;
@@ -48,6 +54,10 @@ struct Cached {
     tree: Tree,
     lang: crate::i18n::Lang,
     look: Look,
+    /// Las notas de los equipos que las tienen (véase `notes_view`).
+    notes: HashMap<Uuid, Arc<str>>,
+    /// Lo que se ha buscado en él.
+    finder: Finder,
 }
 
 #[derive(Clone)]
@@ -73,13 +83,30 @@ pub(super) fn publish(ctx: &egui::Context, tree: &Tree, marks: bool) {
             tree: tree.clone(),
             lang,
             look: Look::build(tree),
+            notes: notes_view::of_tree(tree),
+            finder: Finder::default(),
         }),
     };
     ctx.data_mut(|d| d.insert_temp(published_id(), Published { cached, marks }));
 }
 
-fn published(ui: &Ui) -> Option<Published> {
-    ui.data(|d| d.get_temp::<Published>(published_id()))
+fn published(ctx: &egui::Context) -> Option<Published> {
+    ctx.data(|d| d.get_temp::<Published>(published_id()))
+}
+
+/// Los equipos que cumplen una búsqueda, para quien la pinta en cada
+/// fotograma: se busca una vez, y otra cuando cambia lo escrito o el árbol.
+/// Es el árbol de [`publish`]: lo que se cambie en él después se ve en el
+/// fotograma siguiente. `None` si aún no se ha pintado.
+pub(super) fn searched(ctx: &egui::Context, text: &str) -> Option<Arc<Found>> {
+    let cached = published(ctx)?.cached;
+    Some(cached.finder.find(&cached.tree, text))
+}
+
+/// Las notas de un equipo del árbol, si las tiene, para quien las mira en
+/// cada fotograma. (Como en [`searched`], las del árbol de [`publish`].)
+pub(super) fn notes(ctx: &egui::Context, id: Uuid) -> Option<Arc<str>> {
+    published(ctx)?.cached.notes.get(&id).cloned()
 }
 
 // ----------------------------------------------------------------------
@@ -147,17 +174,20 @@ fn natural_width(ui: &Ui, text: RichText) -> f32 {
 
 /// Una fila de equipo del árbol: el punto de su color, su icono, las
 /// marcas de protocolo y de salto y su nombre, cortado si no cabe (entero
-/// en el texto emergente). `hover` es lo que se enseña al pasar el ratón.
-/// Con `dnd`, la fila se puede arrastrar.
+/// en el texto emergente). `hover` es lo que se enseña al pasar el ratón,
+/// con el principio de sus notas detrás. `in_notes`: ha salido en una
+/// búsqueda solo por sus notas, y se dice. Con `dnd`, la fila se puede
+/// arrastrar.
 pub(super) fn host_row(
     ui: &mut Ui,
     s: &Session,
     selected: bool,
     name: RichText,
     hover: String,
+    in_notes: bool,
     dnd: Option<&mut Dnd>,
 ) -> egui::Response {
-    let published = published(ui);
+    let published = published(ui.ctx());
     let look = published.as_ref().map(|p| &p.cached.look);
     let marks = published.as_ref().is_some_and(|p| p.marks);
     let route = look.and_then(|look| look.route(s.id));
@@ -181,6 +211,9 @@ pub(super) fn host_row(
     }
     let name_id = IdSalt::new("name");
     atoms.push_right(name.clone().atom_shrink(true).atom_id(name_id));
+    if in_notes {
+        atoms.push_right(notes_view::found_here().small());
+    }
     let draggable = dnd.as_ref().is_some_and(|d| d.enabled);
     let sense = if draggable {
         Sense::click_and_drag()
@@ -206,7 +239,16 @@ pub(super) fn host_row(
         // (Los saltos llevan nombres de equipos.)
         text.push_str(&crate::mask::names(&route.describe()));
     }
-    let response = row.response.on_hover_text(text);
+    // (Lo mismo que `on_hover_text`, pero las notas solo se miran si se
+    // tienen que enseñar.)
+    let response = row.response.on_hover_ui(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        if let Some(notes) = notes_view::hover(&s.notes) {
+            text.push('\n');
+            text.push_str(&notes);
+        }
+        ui.label(text);
+    });
     if let Some(dnd) = dnd {
         dnd.start(&response, s.id);
         dnd.rows.push(Row {
@@ -234,7 +276,7 @@ pub(super) fn folder(
     // La primera vez que se pinta, como se dejó.
     let open = !dnd.window.is_folded(f.id);
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), state_id, open);
-    let shade = published(ui).and_then(|p| p.cached.look.shade(f.id));
+    let shade = published(ui.ctx()).and_then(|p| p.cached.look.shade(f.id));
     let sense = if dnd.enabled {
         Sense::click_and_drag()
     } else {

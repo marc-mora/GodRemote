@@ -180,7 +180,6 @@ pub(super) const T: super::Table = &[
         "Opens the downloads page in the browser",
     ),
     // --- Árbol de equipos ---
-    ("🔍 Buscar equipo…", "🔍 Search hosts…"),
     ("Aún no hay equipos.", "No hosts yet."),
     (
         "Crea una sesión con «➕ Sesión».",

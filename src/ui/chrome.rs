@@ -2,9 +2,12 @@
 //! la lista de la barra de pestañas, y minimizar, maximizar, restaurar y
 //! cerrar de la barra de título integrada. Los iconos se dibujan con
 //! trazos: esos signos no están en todas las fuentes (en las de egui faltan
-//! ▾ ▼ ↑ ↓ →, por ejemplo).
+//! ▾ ▼ ↑ ↓ →, por ejemplo). Y lo que comparten las barras, las ventanas y las
+//! cabeceras: su marco, su color y su sitio.
 
-use egui::{Color32, CornerRadius, Painter, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{
+    Color32, CornerRadius, Id, Painter, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
+};
 
 /// Los iconos que se saben dibujar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +209,61 @@ pub(super) fn bar_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::side_top_panel(style).fill(style.visuals.window_fill)
 }
 
+/// El nombre de una cabecera, tal como quedó en el último fotograma.
+#[derive(Clone, Copy)]
+struct HeaderName {
+    width: f32,
+    /// Dónde acaba la cabecera.
+    end: f32,
+    /// Lo que podía ocupar, y lo que podrá en el siguiente; `None`: lo que
+    /// quiera.
+    had: Option<f32>,
+    room: Option<f32>,
+}
+
+/// El nombre de un equipo en la cabecera `id`, que tiene botones a los dos
+/// lados. Si en la fila no cabe todo, cede él su sitio: si no, los botones de
+/// la izquierda quedan debajo de los de la derecha. Lo pinta `add`, que lo
+/// corta si no le cabe, y lo que le cabe lo dice [`header_room`].
+pub(super) fn header_name(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    // Lo justo para reconocerlo.
+    const LEAST: f32 = 60.0;
+    let had = ui
+        .data(|d| d.get_temp::<HeaderName>(id))
+        .and_then(|name| name.room);
+    let end = ui.max_rect().right();
+    let name = ui.scope(|ui| {
+        if let Some(room) = had {
+            ui.set_max_width(room.max(LEAST));
+        }
+        add(ui)
+    });
+    let painted = HeaderName {
+        width: name.inner.rect.width(),
+        end,
+        had,
+        // (Si esta vez no hay botones a la derecha, no hay nada que ceder.)
+        room: None,
+    };
+    ui.data_mut(|d| d.insert_temp(id, painted));
+    name.inner
+}
+
+/// Se llama detrás de los botones de la derecha, en su misma `ui`: apunta,
+/// para el fotograma siguiente, lo que dejan al nombre de [`header_name`].
+/// `start`: dónde acabaron los de la izquierda.
+pub(super) fn header_room(ui: &Ui, id: Id, start: f32) {
+    let Some(name) = ui.data(|d| d.get_temp::<HeaderName>(id)) else {
+        return;
+    };
+    let room = name.width + name.end - start - ui.min_rect().width();
+    if name.had.is_none_or(|had| (room - had).abs() > 0.5) {
+        ui.ctx().request_repaint();
+    }
+    let room = Some(room);
+    ui.data_mut(|d| d.insert_temp(id, HeaderName { room, ..name }));
+}
+
 /// Luminancia relativa de un color (WCAG 2).
 fn luminance(color: Color32) -> f32 {
     let channel = |c: u8| {
@@ -273,5 +331,65 @@ mod tests {
         // Un azul oscuro sobre oscuro se aclara.
         assert!(contrast(visible_on(blue, dark), dark) >= 3.0);
         assert_eq!(visible_on(blue, light), blue);
+    }
+
+    /// Si en una cabecera no cabe todo, se corta el nombre: los botones de un
+    /// lado no se meten debajo de los del otro.
+    #[test]
+    fn a_long_name_gives_way_to_the_buttons_of_a_header() {
+        use crate::ui::host_combo::tests::Screen;
+
+        const NAME: &str = "administrador@servidor-de-la-tienda.example.org:2222";
+        // (Si ha salido otro botón a la izquierda, y si los hay a la derecha.)
+        let header = |width: f32| {
+            Screen::sized(vec2(width, 200.0), (false, true), |(more, right), ui| {
+                ui.horizontal(|ui| {
+                    let id = Id::unique("header");
+                    ui.label("Conectado");
+                    header_name(ui, id, |ui| ui.add(egui::Label::new(NAME).truncate()));
+                    let _ = ui.button("Izquierda");
+                    if *more {
+                        let _ = ui.button("Otro más");
+                    }
+                    if !*right {
+                        return;
+                    }
+                    let start = ui.next_widget_position().x;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let _ = ui.button("Último");
+                        let _ = ui.button("Derecha");
+                        header_room(ui, id, start);
+                    });
+                });
+            })
+        };
+        let gap = |screen: &Screen<(bool, bool)>, last: &str| {
+            screen.rect_of("Derecha").left() - screen.rect_of(last).right()
+        };
+        // Con sitio, entero y cada grupo en su lado.
+        let screen = header(1000.0);
+        let whole = screen.rect_of(NAME).width();
+        assert!(gap(&screen, "Izquierda") > 300.0);
+        // Sin él, cortado lo justo para que quepan todos, también cuando
+        // aparece otro botón o no cabrían ni los de la izquierda.
+        for width in [540.0, 460.0, 380.0] {
+            let mut screen = header(width);
+            assert!(screen.rect_of(NAME).width() < whole, "{width}");
+            let apart = gap(&screen, "Izquierda");
+            assert!((8.0..40.0).contains(&apart), "{width}: {apart}");
+            if width > 400.0 {
+                screen.state.0 = true;
+                screen.settle();
+                let apart = gap(&screen, "Otro más");
+                assert!((8.0..40.0).contains(&apart), "{width}: {apart}");
+            }
+        }
+        // Sin los de la derecha ya no tiene que ceder nada.
+        let mut screen = header(540.0);
+        screen.state.1 = false;
+        screen.settle();
+        assert_eq!(screen.rect_of(NAME).width(), whole);
+        // Y si no cabe ni así, algo del nombre queda.
+        assert!(header(200.0).rect_of(NAME).width() > 40.0);
     }
 }
