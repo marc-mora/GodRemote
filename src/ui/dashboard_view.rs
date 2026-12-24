@@ -153,7 +153,7 @@ impl DashboardWindow {
     /// vista.
     fn hosts(&mut self, tree: &Tree) -> Vec<Uuid> {
         let saved = self.saved_view.as_ref();
-        self.view.in_view = saved.map(|saved| Found::new(tree, &saved.query));
+        self.view.in_view = saved.map(|saved| saved.found(tree));
         crate::views::ssh_hosts_among(tree, self.folder, self.view.in_view.as_ref())
             .into_iter()
             .map(|(id, _)| id)
@@ -2287,11 +2287,32 @@ mod tests {
 
             // El panel de una vista: está en ella por la nota.
             screen.state.1.filter.clear();
-            screen.state.1.in_view = Some(Found::new(&tree, "rack"));
+            screen.state.1.in_view = Some(crate::views::View::new("", "rack").found(&tree));
             screen.state.1.order = None;
             screen.settle();
             assert_eq!(marks(&screen), 1);
         });
+    }
+
+    /// El panel de una vista de la 0.15 se conecta solo (y ejecuta solo las
+    /// comprobaciones) en los mismos equipos que allí.
+    #[test]
+    fn the_panel_of_a_view_from_0_15_watches_the_same_hosts() {
+        use crate::ui::host_combo::tests::{id_of, note, sample};
+
+        let mut tree = sample();
+        note(&mut tree, "bastión", "La tienda va detrás");
+        let new = crate::views::View::new("Tienda", "tienda");
+        let old = crate::views::View {
+            wide: false,
+            ..new.clone()
+        };
+        let watched = |view| DashboardWindow::for_view(view).hosts(&tree);
+        assert_eq!(watched(old), [id_of(&tree, "tienda")]);
+        assert_eq!(
+            watched(new),
+            [id_of(&tree, "tienda"), id_of(&tree, "bastión")]
+        );
     }
 
     #[test]

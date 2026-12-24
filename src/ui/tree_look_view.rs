@@ -26,10 +26,11 @@ use super::main_window::MainWindow;
 use super::{App, TreeAction, notes_view};
 use crate::i18n::tr;
 use crate::model::{Folder, Node, Session, Tree};
-use crate::tags::{Finder, Found};
+use crate::tags::{Finder, Found, Scope};
 use crate::theme::Rgb;
 use crate::tree_look::{self, Look, Refusal, RowKind, Spot};
 use crate::trf;
+use crate::views::View;
 
 /// Lo que se pide desde el árbol.
 pub(super) enum Action {
@@ -99,8 +100,18 @@ fn published(ctx: &egui::Context) -> Option<Published> {
 /// Es el árbol de [`publish`]: lo que se cambie en él después se ve en el
 /// fotograma siguiente. `None` si aún no se ha pintado.
 pub(super) fn searched(ctx: &egui::Context, text: &str) -> Option<Arc<Found>> {
+    searched_in(ctx, text, Scope::Everything)
+}
+
+/// Lo mismo, con las palabras solo donde diga `scope`.
+pub(super) fn searched_in(ctx: &egui::Context, text: &str, scope: Scope) -> Option<Arc<Found>> {
     let cached = published(ctx)?.cached;
-    Some(cached.finder.find(&cached.tree, text))
+    Some(cached.finder.find(&cached.tree, text, scope))
+}
+
+/// Los equipos de una vista guardada, como [`searched`].
+pub(super) fn of_view(ctx: &egui::Context, view: &View) -> Option<Arc<Found>> {
+    searched_in(ctx, &view.query, view.scope())
 }
 
 /// Las notas de un equipo del árbol, si las tiene, para quien las mira en

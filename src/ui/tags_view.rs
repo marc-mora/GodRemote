@@ -16,7 +16,7 @@ use crate::i18n::tr;
 use crate::mask;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
-use crate::tags::{self, Query};
+use crate::tags::{self, Query, Scope};
 use crate::ui::util::{masked_edit, masked_field};
 use crate::views::{View, ViewStore};
 use crate::{mark, trf};
@@ -26,6 +26,14 @@ use crate::{mark, trf};
 const SEARCH_HELP: &str = mark!(
     "Palabras sueltas: se buscan en el nombre, la dirección, el usuario, la carpeta, las \
      etiquetas y las notas.\n\
+     #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
+     Varias condiciones se suman: deben cumplirse todas.\n\
+     Ejemplo: #producción web"
+);
+
+/// Lo mismo, en una vista que no busca en las carpetas ni en las notas.
+const SEARCH_HELP_OWN: &str = mark!(
+    "Palabras sueltas: se buscan en el nombre, la dirección, el usuario y las etiquetas.\n\
      #etiqueta: solo los equipos que la tienen, suya o de su carpeta.\n\
      Varias condiciones se suman: deben cumplirse todas.\n\
      Ejemplo: #producción web"
@@ -412,8 +420,44 @@ struct ViewEditor {
     id: Option<Uuid>,
     name: String,
     query: String,
+    /// Buscar también en las carpetas y en las notas ([`View::wide`]).
+    wide: bool,
     focused: bool,
     error: Option<String>,
+}
+
+impl ViewEditor {
+    /// Para crear una con esta búsqueda.
+    fn new(query: String) -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            query,
+            wide: true,
+            focused: false,
+            error: None,
+        }
+    }
+
+    /// Para cambiar una que ya hay.
+    fn of(view: &View) -> Self {
+        Self {
+            id: Some(view.id),
+            name: view.name.clone(),
+            wide: view.wide,
+            ..Self::new(view.query.clone())
+        }
+    }
+
+    /// La vista, como está ahora en el editor.
+    fn view(&self) -> View {
+        View {
+            id: self.id.unwrap_or_else(Uuid::new_v4),
+            name: self.name.clone(),
+            query: self.query.clone(),
+            wide: self.wide,
+        }
+    }
 }
 
 /// Vistas guardadas, recientes y lo que está abierto para editarlas.
@@ -620,7 +664,7 @@ pub(super) fn sections(
     if !organizer.views.views.is_empty() {
         any = true;
         for view in &organizer.views.views {
-            let found = tree_look_view::searched(ui.ctx(), &view.query).unwrap_or_default();
+            let found = tree_look_view::of_view(ui.ctx(), view).unwrap_or_default();
             let key = view.id.to_string();
             let open = organizer.local.is_open(&key, false);
             let title = format!("🔎 {} ({})", mask::view(view.title()), found.len());
@@ -653,7 +697,7 @@ pub(super) fn sections(
 /// Al pasar el ratón por una vista, qué es y qué busca (menos con el modo
 /// presentación: se busca por nombres y por etiquetas).
 fn view_hover(view: &View) -> String {
-    if mask::on() {
+    let mut text = if mask::on() {
         tr(
             "Vista guardada: enseña los equipos que cumplen su búsqueda, estén en la carpeta \
              que estén",
@@ -665,7 +709,15 @@ fn view_hover(view: &View) -> String {
              carpeta que estén",
             query = view.query
         )
+    };
+    // Con lo mismo en el buscador del árbol pueden salir más.
+    if !view.wide {
+        text.push('\n');
+        text.push_str(tr(
+            "No busca en las carpetas ni en las notas (se cambia en «Editar vista…»)",
+        ));
     }
+    text
 }
 
 /// Menú de una vista: las acciones de carpeta que tienen sentido en ella.
@@ -718,7 +770,13 @@ impl App {
         publish_labels(ui.ctx(), &self.tree);
         let tree = &self.tree;
         if search_ui(ui, &mut self.filter, || tags::known(tree)) {
-            self.organizer_action(Action::NewView(self.filter.trim().to_string()));
+            let put = self.net_filter.as_ref();
+            let scope = super::net_profile_view::filter_scope(&self.filter, put);
+            // La que se guarda reúne lo que se está viendo.
+            self.org.editor = Some(ViewEditor {
+                wide: scope == Scope::Everything,
+                ..ViewEditor::new(self.filter.trim().to_string())
+            });
         }
         self.view_editor_ui(ui.ctx());
         self.view_delete_ui(ui.ctx());
@@ -735,23 +793,11 @@ impl App {
                 }
             }
             Action::NewView(query) => {
-                self.org.editor = Some(ViewEditor {
-                    id: None,
-                    name: String::new(),
-                    query,
-                    focused: false,
-                    error: None,
-                });
+                self.org.editor = Some(ViewEditor::new(query));
             }
             Action::EditView(id) => {
                 if let Some(view) = self.org.views.get(id) {
-                    self.org.editor = Some(ViewEditor {
-                        id: Some(id),
-                        name: view.name.clone(),
-                        query: view.query.clone(),
-                        focused: false,
-                        error: None,
-                    });
+                    self.org.editor = Some(ViewEditor::of(view));
                 }
             }
             Action::DeleteView(id) => self.org.confirm_delete = Some(id),
@@ -828,7 +874,7 @@ impl App {
         } else {
             tr("Nueva vista")
         };
-        let matching = tree_look_view::searched(ctx, &editor.query).map_or(0, |found| found.len());
+        let matching = tree_look_view::of_view(ctx, &editor.view()).map_or(0, |found| found.len());
         egui::Modal::new(egui::Id::unique("view_editor")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.heading(title);
@@ -860,7 +906,21 @@ impl App {
                     ui.end_row();
                 });
             ui.add_space(4.0);
-            ui.weak(tr(SEARCH_HELP));
+            ui.checkbox(
+                &mut editor.wide,
+                tr("Buscar también en las carpetas y en las notas"),
+            )
+            .on_hover_text(tr(
+                "En el nombre de la carpeta de cada equipo, en el usuario que le da y en sus \
+                 notas. Las vistas guardadas con la 0.15 no miraban ahí, y siguen igual \
+                 mientras no lo marques.",
+            ));
+            ui.add_space(4.0);
+            ui.weak(tr(if editor.wide {
+                SEARCH_HELP
+            } else {
+                SEARCH_HELP_OWN
+            }));
             ui.add_space(4.0);
             if !Query::parse(&editor.query).is_empty() {
                 ui.label(trf!("Ahora la cumplen {n} equipo(s).", n = matching));
@@ -890,11 +950,7 @@ impl App {
                 editor.error = Some(tr("Escribe qué busca la vista: palabras o #etiquetas").into());
                 return;
             }
-            let view = View {
-                id: editor.id.unwrap_or_else(Uuid::new_v4),
-                name: editor.name.clone(),
-                query: editor.query.clone(),
-            };
+            let view = editor.view();
             let (id, is_new) = (view.id, editor.id.is_none());
             if !self.org.views.upsert(view) {
                 editor.error = Some(trf!(
@@ -985,6 +1041,17 @@ mod tests {
     /// Con lo que empieza la ayuda.
     const HELP: &str = "Palabras sueltas";
     const LEGEND: &str = "Guardar esta búsqueda como vista";
+
+    /// Lo que un perfil de red pone en el buscador con su vista se busca
+    /// donde lo busca ella; en cuanto el usuario escribe, en todo.
+    #[test]
+    fn what_a_network_profile_puts_is_searched_like_its_view() {
+        use crate::ui::net_profile_view::filter_scope;
+        let put = ("prod".to_string(), Scope::Own);
+        assert_eq!(filter_scope("prod", Some(&put)), Scope::Own);
+        assert_eq!(filter_scope("prod web", Some(&put)), Scope::Everything);
+        assert_eq!(filter_scope("prod", None), Scope::Everything);
+    }
 
     /// El buscador en un panel de este ancho, con lo escrito y las veces que
     /// se ha pedido guardarlo como vista.
@@ -1119,6 +1186,59 @@ mod tests {
             assert_eq!(texts.iter().filter(|t| **t == "en las notas").count(), 1);
             let mark = screen.rect_of("en las notas").center().y;
             assert!(screen.rect_of("correo").y_range().contains(mark));
+        });
+    }
+
+    /// Una vista de la 0.15 reúne lo de siempre, aunque lo mismo en el
+    /// buscador del árbol dé más, y lo dice al pasar el ratón.
+    #[test]
+    fn a_view_from_0_15_shows_its_hosts_and_says_where_it_looks() {
+        use crate::ui::host_combo::tests::sample;
+
+        crate::mask::plain_mode(|| {
+            let old = View {
+                wide: false,
+                ..View::new("Web", "acme")
+            };
+            let new = View::new("Web nueva", "acme");
+            let organizer = Organizer {
+                views: ViewStore {
+                    views: vec![old.clone(), new],
+                },
+                local: Recents::default(),
+                editor: None,
+                confirm_delete: None,
+                problem: None,
+                restoring: false,
+            };
+            let state = (organizer, sample(), vec![]);
+            let mut screen = Screen::new(state, |state, ui| {
+                let (organizer, tree, actions) = state;
+                tree_look_view::publish(ui.ctx(), tree, false);
+                sections(ui, organizer, tree, None, &[], actions);
+            });
+            // «Acme» es una carpeta: la 0.15 no miraba ahí.
+            assert!(screen.sees("🔎 Web (0)"), "{:?}", screen.texts());
+            assert!(screen.sees("🔎 Web nueva (2)"), "{:?}", screen.texts());
+            const NOTE: &str = "No busca en las carpetas ni en las notas";
+            screen.rest_on(screen.rect_of("🔎 Web (0)").center());
+            assert!(screen.texts().iter().any(|text| text.contains(NOTE)));
+            screen.rest_on(screen.rect_of("🔎 Web nueva (2)").center());
+            assert!(!screen.texts().iter().any(|text| text.contains(NOTE)));
+
+            // Cambiarle solo el nombre la deja como estaba.
+            let mut editor = ViewEditor::of(&old);
+            assert_eq!(editor.view(), old);
+            editor.name = "Otro nombre".into();
+            assert_eq!(
+                editor.view(),
+                View {
+                    name: "Otro nombre".into(),
+                    ..old
+                }
+            );
+            // Las que se crean buscan donde lo hace el árbol.
+            assert!(ViewEditor::new("acme".into()).view().wide);
         });
     }
 

@@ -119,9 +119,9 @@ impl FleetWindow {
 
     /// Los equipos que cumplen la vista, si es para una.
     fn in_view(&self, ctx: &egui::Context, tree: &Tree) -> Option<Arc<Found>> {
-        let query = &self.view.as_ref()?.query;
-        let found = tree_look_view::searched(ctx, query);
-        Some(found.unwrap_or_else(|| Arc::new(Found::new(tree, query))))
+        let view = self.view.as_ref()?;
+        let found = tree_look_view::of_view(ctx, view);
+        Some(found.unwrap_or_else(|| Arc::new(view.found(tree))))
     }
 
     /// Devuelve si la ventana sigue abierta y lo que haya que hacer.
@@ -765,5 +765,29 @@ mod tests {
         let found = FleetWindow::for_view(view).in_view(&ctx, &tree).unwrap();
         assert_eq!(found.len(), 2);
         assert!(FleetWindow::new(None).in_view(&ctx, &tree).is_none());
+    }
+
+    /// Una vista de la 0.15 no lanza la orden en más equipos que allí, haya o
+    /// no un árbol ya buscado.
+    #[test]
+    fn a_view_from_0_15_runs_where_it_used_to() {
+        let tree = sample();
+        let new = crate::views::View::new("Usuario", "despliegue");
+        let old = crate::views::View {
+            wide: false,
+            ..new.clone()
+        };
+        let ctx = egui::Context::default();
+        for published in [false, true] {
+            if published {
+                tree_look_view::publish(&ctx, &tree, false);
+            }
+            // Es el usuario que da la carpeta de «tienda».
+            let hosts = |view: &crate::views::View| {
+                let window = FleetWindow::for_view(view.clone());
+                window.in_view(&ctx, &tree).unwrap().len()
+            };
+            assert_eq!((hosts(&old), hosts(&new)), (0, 1), "{published}");
+        }
     }
 }

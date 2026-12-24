@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::model::{Protocol, Tree};
-use crate::tags::Found;
+use crate::tags::{Found, Scope};
 
 /// Nombre del fichero de la carpeta de datos.
 pub const FILE: &str = "vistas.json";
@@ -34,6 +34,17 @@ pub struct View {
     /// ([`crate::tags::Query`]).
     #[serde(default, rename = "busqueda")]
     pub query: String,
+    /// Sus palabras se buscan también en las carpetas y en las notas, como en
+    /// el buscador del árbol. Las guardadas con la 0.15, que no lo hacía, no
+    /// lo llevan y siguen como estaban: en los equipos de una vista se
+    /// ejecutan órdenes (y el panel de estado lo hace solo), así que
+    /// actualizar no puede añadirle ninguno.
+    #[serde(
+        default,
+        rename = "carpetas_y_notas",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub wide: bool,
 }
 
 /// Texto de una línea, sin caracteres de control y recortado.
@@ -53,6 +64,7 @@ impl View {
             id: Uuid::new_v4(),
             name: name.to_string(),
             query: query.to_string(),
+            wide: true,
         };
         view.sanitize();
         view
@@ -79,9 +91,26 @@ impl View {
         }
     }
 
-    /// Identificadores de los equipos del árbol que la cumplen ahora.
+    /// Dónde busca sus palabras.
+    pub fn scope(&self) -> Scope {
+        if self.wide {
+            Scope::Everything
+        } else {
+            Scope::Own
+        }
+    }
+
+    /// Los equipos del árbol que la cumplen ahora. Todo lo que enseñe los de
+    /// una vista, o haga algo en ellos, pasa por aquí (o por
+    /// `tree_look_view::of_view`, que lo recuerda): son los mismos en todas
+    /// partes.
+    pub fn found(&self, tree: &Tree) -> Found {
+        Found::new(tree, &self.query, self.scope())
+    }
+
+    /// Los identificadores de [`View::found`].
     pub fn host_ids(&self, tree: &Tree) -> BTreeSet<Uuid> {
-        crate::tags::matching_ids(tree, &self.query)
+        self.found(tree).ids().collect()
     }
 }
 
@@ -90,7 +119,7 @@ impl View {
 /// una carpeta con sus subcarpetas (`None`: todos) y, si se indica una
 /// vista, de ellos solo los que la cumplen, estén en la carpeta que estén.
 pub fn ssh_hosts(tree: &Tree, folder: Option<Uuid>, view: Option<&View>) -> Vec<(Uuid, String)> {
-    let in_view = view.map(|view| Found::new(tree, &view.query));
+    let in_view = view.map(|view| view.found(tree));
     ssh_hosts_among(tree, folder, in_view.as_ref())
 }
 
@@ -295,6 +324,76 @@ mod tests {
         assert!(names(None, Some(&none)).is_empty());
     }
 
+    /// Actualizar no puede hacer que una orden, o una comprobación del panel
+    /// de estado, llegue a un equipo al que antes no llegaba.
+    #[test]
+    fn a_view_from_0_15_gathers_the_same_hosts_as_there() {
+        let mut tree = Tree::default();
+        let production = tree.add_folder(None, "Producción");
+        let staging = tree.add_folder(None, "Preproducción");
+        let clients = tree.add_folder(None, "Clientes");
+        if let Some(Node::Folder(folder)) = tree.find_mut(clients) {
+            folder.defaults.username = "prodadmin".into();
+        }
+        tree.upsert_session(Some(production), host("web-01", &["prod"]));
+        tree.upsert_session(Some(staging), host("web-pre-01", &["pre"]));
+        let mut client = host("cliente-uno", &[]);
+        client.username.clear();
+        tree.upsert_session(Some(clients), client);
+        let mut lab = host("lab-01", &[]);
+        lab.notes = "NO es producción: se puede romper".into();
+        tree.upsert_session(None, lab);
+
+        // El fichero, tal como lo deja la 0.15.
+        let dir = tempfile::tempdir().unwrap();
+        let path = ViewStore::file(dir.path());
+        let id = Uuid::new_v4();
+        std::fs::write(
+            &path,
+            format!(r#"{{"vistas":[{{"id":"{id}","nombre":"De prod","busqueda":"prod"}}]}}"#),
+        )
+        .unwrap();
+        let mut store = ViewStore::load(&path).unwrap();
+        let old = store.get(id).unwrap().clone();
+        let everywhere = |view: &View| -> [Vec<String>; 3] {
+            let ssh = ssh_hosts(&tree, None, Some(view)).into_iter();
+            let source = crate::connect_all::Source::View(view.clone());
+            let all = crate::connect_all::list(&tree, &source, true).into_iter();
+            [
+                names(&tree, view),
+                ssh.map(|(_, path)| path).collect(),
+                all.map(|host| match host.folder.as_str() {
+                    "" => host.name,
+                    folder => format!("{folder} / {}", host.name),
+                })
+                .collect(),
+            ]
+        };
+        assert_eq!(everywhere(&old), [["Producción / web-01"]; 3]);
+        // Una guardada ahora con lo mismo: también por la carpeta, por el
+        // usuario que da y por las notas.
+        let new = View::new("Todo prod", "prod");
+        for found in everywhere(&new) {
+            assert_eq!(found.len(), 4, "{found:?}");
+        }
+
+        // Cambiarle el nombre no cambia nada más, y al guardarla sigue como
+        // la escribió la 0.15; la nueva lleva su marca, que la 0.15 no
+        // entiende pero no le estorba.
+        assert!(store.upsert(View {
+            name: "Producción".into(),
+            ..old.clone()
+        }));
+        assert!(store.upsert(new.clone()));
+        store.save(&path).unwrap();
+        let store = ViewStore::load(&path).unwrap();
+        assert_eq!(everywhere(store.get(id).unwrap()), everywhere(&old));
+        assert_eq!(store.get(new.id), Some(&new));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.matches("\"carpetas_y_notas\": true").count(), 1);
+        assert_eq!(written.matches("carpetas_y_notas").count(), 1);
+    }
+
     #[test]
     fn the_store_keeps_views_tidy_and_survives_the_disk() {
         let dir = tempfile::tempdir().unwrap();
@@ -324,6 +423,7 @@ mod tests {
             id: prod.id,
             name: "Producción".into(),
             query: "#producción #web".into(),
+            wide: true,
         }));
         assert_eq!(titles(&store), ["#bbdd web", "ácido", "Producción"]);
         assert_eq!(store.get(prod.id).unwrap().query, "#producción #web");
@@ -355,6 +455,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 name: format!("vista {i}"),
                 query: "#a".into(),
+                wide: false,
             })
             .collect();
         // Repetida, sin búsqueda y con textos enormes o de varias líneas.
@@ -364,6 +465,7 @@ mod tests {
                 id,
                 name: "x".repeat(5000),
                 query: format!("#uno\n#dos\u{7} {}", "y".repeat(5000)),
+                wide: true,
             },
         );
         views.insert(
@@ -372,6 +474,7 @@ mod tests {
                 id,
                 name: "repetida".into(),
                 query: "#a".into(),
+                wide: false,
             },
         );
         views.insert(
@@ -380,6 +483,7 @@ mod tests {
                 id: Uuid::new_v4(),
                 name: "sin búsqueda".into(),
                 query: " \n ".into(),
+                wide: false,
             },
         );
         std::fs::write(&path, serde_json::to_vec(&ViewStore { views }).unwrap()).unwrap();

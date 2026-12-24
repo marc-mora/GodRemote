@@ -1657,6 +1657,7 @@ fn field_label(field: &str) -> &str {
         "favorito" => tr("favorito"),
         "marcadores" => tr("marcadores"),
         "busqueda" => tr("búsqueda"),
+        "carpetas_y_notas" => tr("buscar en las carpetas y en las notas"),
         "keepass" => "KeePass",
         "bitwarden" => "Bitwarden",
         "inventario" => tr("inventario"),
@@ -3271,6 +3272,21 @@ mod tests {
             merged.conflicts[0].detail,
             "búsqueda: aquí «#producción #bbdd», en la carpeta «#producción #web»"
         );
+
+        // Dónde busca es un campo suelto: la 0.15 no lo entiende, pero así
+        // lo conserva (y uno que no se entiende de dentro de otro no). Las de
+        // la 0.15 no lo llevan, y quitarlo llega a los demás.
+        assert_eq!(base[&key]["carpetas_y_notas"], Value::from(true));
+        let narrow = View {
+            wide: false,
+            ..view.clone()
+        };
+        let mut unticked = as_items(&narrow);
+        assert_eq!(unticked[&key].get("carpetas_y_notas"), None);
+        overlay(&mut unticked, &base, false);
+        let merged = merge(&base, &unticked, &as_items(&renamed), &none());
+        let both: View = serde_json::from_value(merged.remote[&key].clone()).unwrap();
+        assert_eq!((both.name.as_str(), both.wide), ("Producción", false));
 
         // Una vista nueva en cada lado: quedan las dos; borrada en un lado
         // (sin tocar en el otro): se borra en los dos.

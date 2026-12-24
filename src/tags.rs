@@ -12,6 +12,7 @@
 //! etiquetas y las notas; `#etiqueta` exige esa etiqueta, y todas las
 //! condiciones deben cumplirse. No importan las mayúsculas ni los acentos. La
 //! regla es [`Query::finds`]; en qué se busca lo dice cada [`Searchable`].
+//! (Una vista guardada puede buscar en menos sitios: véase [`Scope`].)
 //!
 //! Las notas no están a la vista en ninguna lista: un equipo que sale solo
 //! gracias a ellas se señala ([`Query::only_in_notes`]), para que no parezca
@@ -227,12 +228,28 @@ pub fn distinct<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 // Búsqueda
 // ----------------------------------------------------------------------
 
+/// Dónde se buscan las palabras sueltas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// En todo: lo del equipo, su carpeta (con el usuario que le da) y sus
+    /// notas.
+    #[default]
+    Everything,
+    /// Solo en lo del equipo: nombre, dirección, usuario y etiquetas. Es
+    /// donde se buscaba hasta la 0.15, y donde siguen buscando las vistas
+    /// guardadas con ella ([`crate::views::View::wide`]).
+    Own,
+}
+
 /// Aquello en lo que se busca, preparado para comparar.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Searchable {
     /// Los datos y las etiquetas, sin mayúsculas ni acentos y uno por línea:
     /// una palabra no casa a caballo entre dos.
     text: String,
+    /// Lo que le viene de su carpeta (su nombre y el usuario que da), escrito
+    /// igual y aparte: [`Scope::Own`] no lo mira.
+    around: String,
     /// Las etiquetas (como [`key`]), que `#etiqueta` pide enteras.
     keys: Vec<String>,
     /// Las notas, también sin mayúsculas ni acentos, y aparte de los datos:
@@ -246,6 +263,7 @@ impl std::fmt::Debug for Searchable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Searchable")
             .field("text", &self.text)
+            .field("around", &self.around)
             .field("keys", &self.keys)
             .finish_non_exhaustive()
     }
@@ -272,6 +290,12 @@ impl Searchable {
         self.text.push('\n');
     }
 
+    /// Un dato que no es del equipo, sino de la carpeta en la que está.
+    fn add_around(&mut self, field: &str) {
+        self.around.push_str(&normalize(field));
+        self.around.push('\n');
+    }
+
     /// Una etiqueta: se encuentra por `#etiqueta` y por un trozo suyo.
     pub fn add_tag(&mut self, tag: &str) {
         self.add_key(key(tag));
@@ -288,6 +312,18 @@ impl Searchable {
             self.text.push_str(&tag);
             self.text.push('\n');
             self.keys.push(tag);
+        }
+    }
+
+    /// La palabra está en algo que se ve de él.
+    fn shows(&self, word: &str) -> bool {
+        self.text.contains(word) || self.around.contains(word)
+    }
+
+    fn has(&self, word: &str, scope: Scope) -> bool {
+        match scope {
+            Scope::Everything => self.shows(word) || self.notes.contains(word),
+            Scope::Own => self.text.contains(word),
         }
     }
 }
@@ -333,17 +369,19 @@ impl Query {
     /// La regla de todos los buscadores: están todas las etiquetas, enteras,
     /// y todas las palabras, cada una donde sea.
     pub fn finds(&self, what: &Searchable) -> bool {
+        self.finds_in(what, Scope::Everything)
+    }
+
+    /// Lo mismo, con las palabras solo donde diga `scope`.
+    pub fn finds_in(&self, what: &Searchable, scope: Scope) -> bool {
         self.tags.iter().all(|tag| what.keys.contains(tag))
-            && self
-                .words
-                .iter()
-                .all(|word| what.text.contains(word) || what.notes.contains(word.as_str()))
+            && self.words.iter().all(|word| what.has(word, scope))
     }
 
     /// La cumple, pero solo gracias a sus notas: alguna palabra no está en
     /// nada de lo que se ve de él, y hay que decir de dónde sale.
     pub fn only_in_notes(&self, what: &Searchable) -> bool {
-        self.finds(what) && !self.words.iter().all(|word| what.text.contains(word))
+        self.finds(what) && !self.words.iter().all(|word| what.shows(word))
     }
 
     pub fn matches(&self, entry: &Entry<'_>) -> bool {
@@ -446,7 +484,8 @@ struct Above<'a> {
     /// Las etiquetas, de la carpeta más cercana a la raíz, cada una con su
     /// forma de comparar.
     tags: Vec<(String, &'a str)>,
-    /// La carpeta y sus etiquetas, para buscar en ellas.
+    /// La carpeta y sus etiquetas, para buscar en ellas. (Las etiquetas que
+    /// da son del equipo como las suyas: también las veía la 0.15.)
     search: Searchable,
 }
 
@@ -467,7 +506,8 @@ impl<'a> Above<'a> {
         } else {
             format!("{} / {}", self.folder, folder.name)
         };
-        let mut search = Searchable::new([path.as_str()], []);
+        let mut search = Searchable::default();
+        search.add_around(&path);
         for (key, _) in &tags {
             search.add_key(key.clone());
         }
@@ -532,14 +572,19 @@ impl<'a> Index<'a> {
             &tree.nodes,
             &above,
             &mut |session, above, inherited, keys| {
-                let username = match session.username.trim() {
-                    "" => above.username,
-                    own => own,
-                };
                 let mut search = above.search.clone();
                 search.add_field(&session.display_name());
                 search.add_field(&session.host);
-                search.add_field(username);
+                let username = match session.username.trim() {
+                    "" => {
+                        search.add_around(above.username);
+                        above.username
+                    }
+                    own => {
+                        search.add_field(own);
+                        own
+                    }
+                };
                 for tag in keys {
                     search.add_key(tag);
                 }
@@ -586,24 +631,35 @@ pub fn matching_ids(tree: &Tree, text: &str) -> BTreeSet<Uuid> {
 pub struct Found(HashMap<Uuid, bool>);
 
 impl Found {
-    fn among<'a>(query: &Query, hosts: impl IntoIterator<Item = (Uuid, &'a Searchable)>) -> Self {
+    fn among<'a>(
+        query: &Query,
+        scope: Scope,
+        hosts: impl IntoIterator<Item = (Uuid, &'a Searchable)>,
+    ) -> Self {
         Self(
             hosts
                 .into_iter()
-                .filter(|(_, what)| query.finds(what))
-                .map(|(id, what)| (id, query.only_in_notes(what)))
+                .filter(|(_, what)| query.finds_in(what, scope))
+                .map(|(id, what)| (id, scope != Scope::Own && query.only_in_notes(what)))
                 .collect(),
         )
     }
 
-    /// Los del árbol. (Para lo que se busca una vez: véase [`Finder`].)
-    pub fn new(tree: &Tree, text: &str) -> Self {
+    /// Los del árbol. (Para lo que se busca una vez: véase [`Finder`]. Los de
+    /// una vista guardada, con [`crate::views::View::found`], que sabe dónde
+    /// busca.)
+    pub fn new(tree: &Tree, text: &str, scope: Scope) -> Self {
         let index = Index::build(tree);
         let hosts = index.entries.iter();
         Self::among(
             &Query::parse(text),
+            scope,
             hosts.map(|entry| (entry.session.id, &entry.search)),
         )
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.0.keys().copied()
     }
 
     pub fn len(&self) -> usize {
@@ -661,19 +717,21 @@ pub struct Finder {
 /// Lo que se le ha preguntado a un [`Finder`].
 #[derive(Default)]
 struct Asked {
-    /// Lo encontrado con cada búsqueda y cuándo se pidió la última vez.
-    found: HashMap<String, (Arc<Found>, u64)>,
+    /// Lo encontrado con cada búsqueda, según dónde se buscó, y cuándo se
+    /// pidió la última vez.
+    found: HashMap<Scope, HashMap<String, (Arc<Found>, u64)>>,
     /// Cuántas veces se ha preguntado algo.
     turn: u64,
 }
 
 impl Finder {
     /// `tree` es siempre el mismo.
-    pub fn find(&self, tree: &Tree, text: &str) -> Arc<Found> {
+    pub fn find(&self, tree: &Tree, text: &str, scope: Scope) -> Arc<Found> {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.turn += 1;
         let turn = asked.turn;
-        if let Some((found, last)) = asked.found.get_mut(text) {
+        let known = asked.found.entry(scope).or_default();
+        if let Some((found, last)) = known.get_mut(text) {
             *last = turn;
             return found.clone();
         }
@@ -685,15 +743,14 @@ impl Finder {
         });
         let found = Arc::new(Found::among(
             &Query::parse(text),
+            scope,
             hosts.iter().map(|(id, what)| (*id, what)),
         ));
         // Lo que ya no se pide (lo que se fue escribiendo) se olvida.
-        if asked.found.len() >= REMEMBERED {
-            asked
-                .found
-                .retain(|_, (_, last)| turn - *last < REMEMBERED as u64);
+        if known.len() >= REMEMBERED {
+            known.retain(|_, (_, last)| turn - *last < REMEMBERED as u64);
         }
-        asked.found.insert(text.to_string(), (found.clone(), turn));
+        known.insert(text.to_string(), (found.clone(), turn));
         found
     }
 }
@@ -1013,7 +1070,7 @@ mod tests {
 
     /// Los que cumplen la búsqueda solo gracias a sus notas.
     fn only_in_notes(tree: &Tree, text: &str) -> Vec<String> {
-        let found = Found::new(tree, text);
+        let found = Found::new(tree, text, Scope::Everything);
         let sessions = found.sessions(tree).into_iter();
         sessions
             .filter(|s| found.only_in_notes(s.id))
@@ -1057,7 +1114,7 @@ mod tests {
         assert!(names(&tree, "bavisar").is_empty());
 
         // Los equipos, en el orden del árbol.
-        let found = Found::new(&tree, "web");
+        let found = Found::new(&tree, "web", Scope::Everything);
         let order: Vec<&str> = found.sessions(&tree).iter().map(|s| &*s.name).collect();
         assert_eq!(order, ["web-01", "web-02", "db-01"]);
         assert_eq!((found.len(), found.is_empty()), (3, false));
@@ -1084,10 +1141,14 @@ mod tests {
         let (mut tree, ..) = sample();
         note(&mut tree, "db-01", "Rack 14");
         let finder = Finder::default();
-        let first = finder.find(&tree, "rack");
-        assert_eq!(*first, Found::new(&tree, "rack"));
-        assert!(Arc::ptr_eq(&first, &finder.find(&tree, "rack")));
-        assert!(!Arc::ptr_eq(&first, &finder.find(&tree, "rac")));
+        let find = |text: &str| finder.find(&tree, text, Scope::Everything);
+        let first = find("rack");
+        assert_eq!(*first, Found::new(&tree, "rack", Scope::Everything));
+        assert!(Arc::ptr_eq(&first, &find("rack")));
+        assert!(!Arc::ptr_eq(&first, &find("rac")));
+        // Lo mismo buscado en menos sitios es otra búsqueda.
+        assert!(finder.find(&tree, "rack", Scope::Own).is_empty());
+        assert!(Arc::ptr_eq(&first, &find("rack")));
 
         // Todas las vistas que caben y el buscador, unos cuantos fotogramas.
         let views: Vec<String> = (0..crate::views::MAX_VIEWS)
@@ -1095,7 +1156,7 @@ mod tests {
             .collect();
         let frame = || -> Vec<Arc<Found>> {
             let all = views.iter().map(String::as_str).chain(["rack"]);
-            all.map(|text| finder.find(&tree, text)).collect()
+            all.map(&find).collect()
         };
         let painted = frame();
         for _ in 0..3 {
@@ -1105,13 +1166,105 @@ mod tests {
 
         // Al escribir y borrar mucho, lo viejo se va.
         for n in 0..REMEMBERED * 10 {
-            finder.find(&tree, &format!("texto {n}"));
+            find(&format!("texto {n}"));
         }
-        let kept = |text: &str| finder.asked.lock().unwrap().found.contains_key(text);
+        let kept = |text: &str| {
+            let asked = finder.asked.lock().unwrap();
+            asked.found[&Scope::Everything].contains_key(text)
+        };
         assert!(!kept("rack") && !kept("#etiqueta-0") && !kept("texto 0"));
         assert!(kept(&format!("texto {}", REMEMBERED * 10 - 1)));
-        assert!(finder.asked.lock().unwrap().found.len() <= REMEMBERED);
-        assert_eq!(*finder.find(&tree, "rack"), *first);
+        let asked = finder.asked.lock().unwrap();
+        assert!(asked.found[&Scope::Everything].len() <= REMEMBERED);
+        drop(asked);
+        assert_eq!(*find("rack"), *first);
+    }
+
+    /// La regla de la 0.15, tal como estaba escrita en ella: es la que siguen
+    /// las vistas que se guardaron con ella.
+    fn rule_of_0_15(tree: &Tree, text: &str) -> Vec<Uuid> {
+        fn go(nodes: &[Node], above: &[String], query: &Query, out: &mut Vec<Uuid>) {
+            for node in nodes {
+                match node {
+                    Node::Folder(folder) => {
+                        let tags = folder.defaults.tags.iter().map(|tag| key(tag));
+                        let above: Vec<String> = above.iter().cloned().chain(tags).collect();
+                        go(&folder.children, &above, query, out);
+                    }
+                    Node::Session(s) => {
+                        let tags = s.tags.iter().map(|tag| key(tag));
+                        let keys: Vec<String> = tags.chain(above.iter().cloned()).collect();
+                        let fields = [&s.display_name(), &s.host, &s.username];
+                        let mut lines: Vec<String> = fields.map(|f| normalize(f)).to_vec();
+                        lines.extend(keys.iter().cloned());
+                        let text = lines.join("\n");
+                        if query.tags.iter().all(|tag| keys.contains(tag))
+                            && query.words.iter().all(|word| text.contains(word))
+                        {
+                            out.push(s.id);
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = vec![];
+        go(&tree.nodes, &[], &Query::parse(text), &mut out);
+        out
+    }
+
+    #[test]
+    fn what_is_only_of_the_host_is_what_0_15_searched() {
+        let mut tree = Tree::default();
+        let production = tree.add_folder(None, "Producción");
+        let clients = tree.add_folder(None, "Clientes");
+        if let Some(Node::Folder(folder)) = tree.find_mut(clients) {
+            folder.defaults.username = "prodadmin".into();
+            folder.defaults.tags = vec!["Externo".into()];
+        }
+        tree.upsert_session(Some(production), host("web-01", &["prod"]));
+        tree.upsert_session(Some(production), host("wiki", &[]));
+        let mut client = host("cliente-uno", &[]);
+        client.username.clear();
+        tree.upsert_session(Some(clients), client);
+        let mut lab = host("lab-01", &[]);
+        lab.notes = "NO es producción: se puede romper".into();
+        tree.upsert_session(None, lab);
+        let mut named = host("nas", &[]);
+        named.username = "prodigio".into();
+        tree.upsert_session(None, named);
+
+        let found = |text: &str, scope| -> Vec<Uuid> {
+            let found = Found::new(&tree, text, scope);
+            found.sessions(&tree).iter().map(|s| s.id).collect()
+        };
+        for text in [
+            "",
+            "prod",
+            "#prod",
+            "PRODUCCION",
+            "prodadmin",
+            "externo",
+            "#externo",
+            "#externo uno",
+            "root",
+            "clientes",
+            "romper",
+            "web prod",
+            "example.org",
+            "nada",
+        ] {
+            assert_eq!(
+                found(text, Scope::Own),
+                rule_of_0_15(&tree, text),
+                "«{text}»"
+            );
+        }
+        // La carpeta, el usuario que da y las notas solo cuentan buscando en
+        // todo; y lo que solo sale por las notas no puede pasar en lo suyo.
+        assert_eq!(found("prod", Scope::Own).len(), 2);
+        assert_eq!(found("prod", Scope::Everything).len(), 5);
+        let own = Found::new(&tree, "prod", Scope::Own);
+        assert!(own.ids().all(|id| !own.only_in_notes(id)));
     }
 
     #[test]

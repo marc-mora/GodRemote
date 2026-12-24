@@ -9,10 +9,21 @@ use super::App;
 use crate::i18n::tr;
 use crate::mask;
 use crate::net_profile::{self, Detect, NetProfile, Signals};
+use crate::tags::Scope;
 use crate::theme::Settings;
 use crate::trf;
 use crate::ui::util::masked_field;
 use crate::views::ViewStore;
+
+/// Dónde se buscan las palabras del buscador del árbol (`filter`): las que
+/// puso un perfil con su vista (`put`), donde las busque ella, para que
+/// salgan sus equipos y ni uno más; las que escribe el usuario, en todo.
+pub(super) fn filter_scope(filter: &str, put: Option<&(String, Scope)>) -> Scope {
+    match put {
+        Some((put, scope)) if filter == put => *scope,
+        _ => Scope::Everything,
+    }
+}
 
 /// Lo que la ventana necesita saber del baúl para las contraseñas de los
 /// proxies de los perfiles.
@@ -595,13 +606,13 @@ impl App {
                     .and_then(|id| {
                         let store =
                             ViewStore::load(&ViewStore::file(&crate::paths::data_dir())).ok()?;
-                        store.get(id).map(|view| view.query.clone())
+                        store.get(id).map(|view| (view.query.clone(), view.scope()))
                     })
-                    .filter(|query| !query.is_empty());
+                    .filter(|(query, _)| !query.is_empty());
                 match query {
-                    Some(query) => {
+                    Some((query, scope)) => {
                         self.filter = query.clone();
-                        self.net_filter = Some(query);
+                        self.net_filter = Some((query, scope));
                     }
                     None => self.clear_net_filter(),
                 }
@@ -619,7 +630,7 @@ impl App {
     /// Quita del buscador del árbol lo que puso un perfil, si sigue tal cual
     /// (lo que haya escrito el usuario no se toca).
     fn clear_net_filter(&mut self) {
-        if let Some(put) = self.net_filter.take()
+        if let Some((put, _)) = self.net_filter.take()
             && self.filter == put
         {
             self.filter.clear();

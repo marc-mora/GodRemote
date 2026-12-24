@@ -587,8 +587,9 @@ pub struct App {
     net_detector: crate::net_profile::Detector,
     net_signals: Option<crate::net_profile::Signals>,
     /// Lo que un perfil de red puso en el buscador del árbol, para poder
-    /// quitarlo al cambiar de perfil (nunca lo que escriba el usuario).
-    net_filter: Option<String>,
+    /// quitarlo al cambiar de perfil (nunca lo que escriba el usuario), y
+    /// dónde se buscan sus palabras.
+    net_filter: Option<(String, crate::tags::Scope)>,
     pending_close: Option<PendingClose>,
     /// Pestaña que se ha pedido reconectar desde su menú y tiene la sesión
     /// viva: se pregunta antes (véase `tab_strip::PendingReconnect`).
@@ -2379,7 +2380,9 @@ impl App {
                     );
                 } else {
                     // Palabras y `#etiquetas`: todas deben cumplirse.
-                    let found = tree_look_view::searched(ui.ctx(), &self.filter);
+                    let put = self.net_filter.as_ref();
+                    let scope = net_profile_view::filter_scope(&self.filter, put);
+                    let found = tree_look_view::searched_in(ui.ctx(), &self.filter, scope);
                     let found = found.unwrap_or_default();
                     if found.is_empty() {
                         tags_view::no_results(ui, &self.filter);

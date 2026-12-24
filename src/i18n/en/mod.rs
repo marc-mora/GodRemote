@@ -17,6 +17,7 @@ mod connect_all;
 mod console;
 mod containers;
 mod credentials;
+mod datos;
 mod detach;
 mod diagnostics;
 mod ftp;
@@ -96,6 +97,7 @@ pub(super) fn tables() -> &'static [Table] {
         console::T,
         containers::T,
         credentials::T,
+        datos::T,
         detach::T,
         diagnostics::T,
         ftp::T,
