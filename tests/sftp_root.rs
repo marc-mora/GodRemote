@@ -505,6 +505,33 @@ fn a_file_in_someone_elses_folder_is_saved_too() {
     assert!(after.iter().all(|a| !own.contains(a)), "{after:?}");
 }
 
+/// Hay reglas de sudo que piden la contraseña para unas órdenes y no para `sh`,
+/// que es con lo que se copian los atributos: la que se le manda no la lee nadie,
+/// y no puede acabar tomada por una ruta.
+#[test]
+fn a_password_that_the_shell_does_not_need_is_not_taken_for_a_path() {
+    let Some(env) = Env::start(true) else {
+        return;
+    };
+    env.user.sudo_rules(&[
+        "ALL=(ALL:ALL) ALL",
+        "ALL=(ALL:ALL) NOPASSWD: /bin/sh, /usr/bin/sh",
+    ]);
+    let file = env.file("uno.conf", "uno\n", 0o640);
+    let kept = attributes(&file, true);
+    let explorer = env.explorer(&[PASSWORD]);
+    explorer.sudo(true);
+    let mut editor = env.editor(&explorer, &file, true);
+    editor.load().unwrap();
+    for text in ["guardado\n", "guardado otra vez\n"] {
+        editor.save(text).unwrap();
+        assert_eq!(read(&file), text);
+        assert_eq!(attributes(&file, false), kept);
+    }
+    assert_eq!(editor.told, [""; 0]);
+    assert_eq!(explorer.asked(), 1);
+}
+
 /// La contraseña se escribe al encender el modo y no se vuelve a pedir mientras
 /// siga encendido. Apagado, guardar la pide una vez, diciendo para qué fichero;
 /// si no vale, no se insiste.

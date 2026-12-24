@@ -68,13 +68,19 @@ impl TestUser {
 
     /// Le da derecho a sudo: con o sin contraseña.
     pub fn allow_sudo(&self, password: bool) {
-        let rule = if password {
-            format!("{} ALL=(ALL:ALL) ALL\n", self.name)
+        self.sudo_rules(&[if password {
+            "ALL=(ALL:ALL) ALL"
         } else {
-            format!("{} ALL=(ALL:ALL) NOPASSWD: ALL\n", self.name)
-        };
+            "ALL=(ALL:ALL) NOPASSWD: ALL"
+        }]);
+    }
+
+    /// Le da derecho a lo que digan esas reglas, y a nada más. Van sin su
+    /// nombre delante; si dos dicen algo de una orden, vale la última.
+    pub fn sudo_rules(&self, rules: &[&str]) {
+        let rules = rules.iter().map(|rule| format!("{} {rule}\n", self.name));
         let path = self.sudoers();
-        std::fs::write(&path, rule).unwrap();
+        std::fs::write(&path, rules.collect::<String>()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
     }
 

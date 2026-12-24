@@ -13,6 +13,11 @@
 //!   estándar, una por línea, y se usan siempre entre comillas: nada las
 //!   interpreta. (Una ruta con un salto de línea no se puede mandar así: con
 //!   ella no se copia nada.)
+//! - Por esa misma entrada lee sudo la contraseña, y puede que no la pida (hay
+//!   reglas que la piden para unas órdenes y no para `sh`): entonces la línea
+//!   se la encuentra el ayudante. Por eso delante de cada pareja de rutas va
+//!   [`MARK`], y lo que llegue sin ella se tira: no es una ruta, y no puede
+//!   acabar en los argumentos de `cp`, que ve cualquiera del equipo.
 //! - Trabaja con rutas, no con el fichero ya abierto. Donde pueda escribir
 //!   alguien que no sea root, ese alguien podría poner a tiempo un enlace en el
 //!   lugar del fichero nuevo y conseguir que se le cambiara el dueño a otro:
@@ -24,7 +29,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use russh::client::Msg;
 use russh_sftp::client::SftpSession;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 use super::parent_remote;
@@ -34,12 +39,17 @@ use crate::i18n::tr;
 use crate::ssh::SshHandle;
 use crate::trf;
 
-/// Lo que hace el ayudante: por cada pareja de rutas que lee, copia los
-/// atributos de la primera a la segunda y dice cómo ha ido (`fin 0`, con lo
-/// que haya contado `cp` en las líneas de antes). La fecha no: es otro
-/// contenido. Va entre comillas simples, así que no puede llevar ninguna.
-/// (Con `TMOUT` en el entorno, algunas shells dejarían de esperar.)
-const SCRIPT: &str = "TMOUT=0; while IFS= read -r from && IFS= read -r to; do \
+/// La línea que va delante de cada pareja de rutas.
+const MARK: &str = "[GodRemote:rutas]";
+
+/// Lo que hace el ayudante: por cada pareja de rutas que lee detrás de una
+/// [`MARK`], copia los atributos de la primera a la segunda y dice cómo ha ido
+/// (`fin 0`, con lo que haya contado `cp` en las líneas de antes). La fecha no:
+/// es otro contenido. Va entre comillas simples, así que no puede llevar
+/// ninguna. (Con `TMOUT` en el entorno, algunas shells dejarían de esperar.)
+const SCRIPT: &str = "TMOUT=0; while IFS= read -r mark; do \
+                      [ \"$mark\" = \"[GodRemote:rutas]\" ] || continue; \
+                      IFS= read -r from && IFS= read -r to || exit; \
                       cp --attributes-only --preserve=all --no-preserve=timestamps \
                       -- \"$from\" \"$to\" 2>&1 </dev/null; echo \"fin $?\"; done";
 
@@ -51,7 +61,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_LINE: u64 = 8 * 1024;
 
 /// La línea que lo lanza. Con `ask`, sudo lee antes la contraseña de la
-/// entrada, como al abrir la sesión (véase [`super::sudo::launch_line`]).
+/// entrada (si se la pide para esto), como al abrir la sesión (véase
+/// [`super::sudo::launch_line`]).
 fn launch_line(ask: bool) -> String {
     let options = if ask { "-k -S" } else { "-n" };
     format!(
@@ -149,9 +160,12 @@ async fn launch(handle: &SshHandle, password: Option<&str>) -> Result<Helper> {
 }
 
 /// Le pasa una pareja de rutas y espera lo que diga.
-async fn ask(helper: &mut Helper, from: &str, to: &str) -> std::io::Result<Kept> {
+async fn ask<S>(helper: &mut BufReader<S>, from: &str, to: &str) -> std::io::Result<Kept>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     helper
-        .write_all(format!("{from}\n{to}\n").as_bytes())
+        .write_all(format!("{MARK}\n{from}\n{to}\n").as_bytes())
         .await?;
     helper.flush().await?;
     let mut said = String::new();
@@ -259,6 +273,55 @@ mod tests {
         }
         assert!(!SCRIPT.contains('\''));
         assert!(SCRIPT.contains("-- \"$from\" \"$to\""), "{SCRIPT}");
+    }
+
+    /// Lo que hace el guion si sudo no llega a pedir la contraseña que se le
+    /// manda: la encuentra él en su entrada, y no puede dársela a `cp`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_password_that_sudo_does_not_read_never_reaches_cp() {
+        use std::os::unix::fs::PermissionsExt;
+        const PASSWORD: &str = "clave que sudo no ha leído";
+        // Un `cp` que apunta con qué se le llama.
+        let dir = tempfile::tempdir().unwrap();
+        let (cp, log) = (dir.path().join("cp"), dir.path().join("cp.log"));
+        let write = "#!/bin/sh\nprintf '[%s]' \"$@\" >> \"$CP_LOG\"\n";
+        std::fs::write(&cp, write).unwrap();
+        std::fs::set_permissions(&cp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        // (Entrada y salida, por el mismo par de extremos, como en un canal.)
+        let (ours, its) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", SCRIPT])
+            .env("PATH", format!("{}:{path}", dir.path().display()))
+            .env("CP_LOG", &log)
+            .stdin(std::os::fd::OwnedFd::from(its.try_clone().unwrap()))
+            .stdout(std::os::fd::OwnedFd::from(its))
+            .spawn()
+            .unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let ours = tokio::net::UnixStream::from_std(ours).unwrap();
+        let mut helper = BufReader::new(ours);
+        helper
+            .write_all(format!("{PASSWORD}\n").as_bytes())
+            .await
+            .unwrap();
+        // Y las parejas de detrás no se descolocan, una tras otra.
+        let mut expected = String::new();
+        for (from, to) in [
+            ("/etc/uno", "/etc/.uno.nuevo"),
+            ("/etc/dos $(id)", "/etc/2"),
+        ] {
+            let answer = tokio::time::timeout(TIMEOUT, ask(&mut helper, from, to)).await;
+            assert_eq!(answer.expect("no contesta").unwrap(), Kept::All);
+            expected += &format!(
+                "[--attributes-only][--preserve=all][--no-preserve=timestamps][--][{from}][{to}]"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), expected);
+        // Sin nadie al otro lado, termina.
+        drop(helper);
+        assert!(shell.wait().unwrap().code().is_some());
     }
 
     #[test]
