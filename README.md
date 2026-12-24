@@ -30,15 +30,16 @@ enlaces `ssh://` y línea de órdenes para abrirlo desde fuera.
 hay, para cada una de las dos ediciones, instalador y `.zip` portátil para
 Windows, aplicación universal (`.dmg`, Intel y Apple Silicon) para macOS y
 paquete `.deb` y `.tar.gz` para Linux, con sus sumas en `SHA256SUMS.txt`. Los
-ejecutables no están firmados: Windows y macOS avisan la primera vez (véase
-[cómo abrirlos](#ejecutables-sin-firmar)).
+ejecutables no llevan la firma de un certificado de desarrollador: Windows y
+macOS avisan la primera vez (véase [cómo abrirlos](#ejecutables-sin-firmar)).
+Desde la 0.16, la edición completa [se actualiza sola](#actualizarse-solo).
 GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 
 ![Terminal SSH](docs/terminal.png)
 ![Barra de información del servidor y fondo del terminal](docs/barra-y-fondo.png)
 ![Vista dividida con difusión](docs/vista-dividida.png)
 ![Escribir en varios terminales a la vez](docs/difusion.png)
-![Pestañas con nombre propio, avisos de actividad, enlaces y palabras resaltadas](docs/pestanas-y-enlaces.png)
+![Pestañas con nombre propio y aviso de actividad, palabras y direcciones IP y MAC resaltadas, y un enlace a localhost que se abre por su servidor](docs/pestanas-y-enlaces.png)
 ![Gestor de túneles](docs/tuneles.png)
 ![Paleta de órdenes](docs/paleta.png)
 ![Confirmación al pegar varias líneas y color de la carpeta](docs/protecciones.png)
@@ -57,39 +58,41 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 
 | Área | Funcionalidad |
 |------|---------------|
-| **Equipos** | Árbol de carpetas y subcarpetas, búsqueda (también por `#etiqueta`), mover (también arrastrando), duplicar, renombrar y eliminar. Colores en carpetas y equipos, y marcas del protocolo y de los equipos que conectan por salto. Etiquetas, favoritos, últimas conexiones y vistas guardadas: carpetas virtuales que se rellenan solas con los equipos que cumplen una búsqueda. Conexión rápida `usuario@host[:puerto]`, que acepta también una orden `ssh` pegada entera, y conexiones temporales que conectan sin guardar nada. Wake-on-LAN para encender un equipo apagado. Crear muchos equipos de golpe pegando una lista o un CSV, con vista previa antes de crear nada, y copiar un equipo como orden `ssh` (sin contraseñas) para pasársela a alguien. |
-| **Carpetas con valores** | Una carpeta puede dar a sus equipos el usuario, la autenticación, los saltos, las etiquetas, tmux, el keepalive, el color, el fondo del terminal y la barra de información. |
+| **Equipos** | Árbol de carpetas y subcarpetas, búsqueda (también por `#etiqueta` y en las notas), mover (también arrastrando), duplicar, renombrar y eliminar. Colores en carpetas y equipos, y marcas del protocolo y de los equipos que conectan por salto. Etiquetas, favoritos, últimas conexiones y vistas guardadas: carpetas virtuales que se rellenan solas con los equipos que cumplen una búsqueda. Conexión rápida `usuario@host[:puerto]`, que acepta también una orden `ssh` pegada entera, y conexiones temporales que conectan sin guardar el equipo. Wake-on-LAN para encender un equipo apagado. Crear muchos equipos de golpe pegando una lista o un CSV, con vista previa antes de crear nada, y copiar un equipo como orden `ssh` (sin contraseñas) para pasársela a alguien. Las notas de cada equipo se leen al pasar el ratón y desde su pestaña. |
+| **Carpetas con valores** | Una carpeta puede dar a sus equipos el usuario, la autenticación, los saltos, las etiquetas, tmux, el keepalive, el permiso para los algoritmos SSH antiguos, el color, el fondo del terminal y la barra de información. |
 | **Carpetas de inventario** | Carpetas cuyos equipos salen de un inventario de Ansible, de AWS, Azure o Google Cloud (con su herramienta oficial) o de un nodo Proxmox, y se actualizan solas. No ejecutan nada del inventario. |
 | **Importar y copiar** | Importa equipos de `~/.ssh/config`, PuTTY y MobaXterm. Copia de seguridad de toda la configuración en un solo fichero. |
 | **Sincronización** | La configuración (equipos, vistas, snippets, túneles, espacios de trabajo, temas, ajustes y el baúl) se mantiene igual en todos tus equipos a través de una carpeta que ya repliques (Dropbox, Syncthing, una unidad de red…), en un único fichero cifrado. Fusión elemento a elemento; los cambios que chocan se preguntan. |
 | **Carpetas compartidas** | Publica una carpeta de equipos en un fichero cifrado para tus compañeros (sin contraseñas ni órdenes) o suscríbete a la de otro: aparece en el árbol, de solo lectura, y se actualiza sola. |
 | **SSH** | Terminal integrado (xterm-256color, historial de 10 000 líneas, selección de palabras y líneas con doble y triple clic que desplaza el historial al arrastrar fuera, copiar/pegar también con `Ctrl+Mayús+C/V` o el botón derecho, ratón para `htop`, `mc`, `vim`…). Keepalive configurable, por equipo o por carpeta. |
+| **Switches y routers antiguos** | Una casilla por equipo o por carpeta, apagada de fábrica, permite los algoritmos SSH que ya no son seguros y son lo único que hablan. Se añaden detrás de los de siempre, y la pestaña que los usa lo dice. Solo en la edición completa. |
 | **Autenticación SSH** | Contraseña, keyboard-interactive (PAM, códigos OTP), clave privada (OpenSSH, PEM, PuTTY `.ppk`), certificados OpenSSH, agente SSH (el de OpenSSH, en Windows Pageant, o el de un gestor de contraseñas como Bitwarden o 1Password) y llaves de seguridad FIDO2 a través del agente. El código del segundo factor (TOTP) puede rellenarse solo al conectar. |
 | **Saltos (bastiones)** | Cada equipo tiene su lista ordenada de saltos SSH, como `ProxyJump a,b,c`. Vale para SSH, SFTP, Telnet, VNC y RDP integrado. |
-| **Túneles** | Reenvío local (`-L`), remoto (`-R`) y dinámico SOCKS5 (`-D`). Ligados a una sesión (se abren y se cierran con su terminal) o guardados en el **gestor de túneles**, que los inicia y los detiene sin abrir un terminal. |
-| **Navegador** | **🌐 Navegador** abre el navegador que ya tengas instalado (Chromium, Chrome, Edge, Brave) con todo su tráfico saliendo por la conexión SSH del equipo elegido, con un perfil propio de ese equipo. En esa ventana `localhost` es el del servidor: escribes la dirección y el puerto que quieras (`localhost:8006` para un Proxmox) sin configurar nada. |
+| **Túneles** | Reenvío local (`-L`), remoto (`-R`) y dinámico SOCKS5 (`-D`). Ligados a una sesión (se abren con su terminal y se cierran con la última de sus consolas) o guardados en el **gestor de túneles**, que los inicia y los detiene sin abrir un terminal. |
+| **Navegador** | **🌐 Navegador** abre el navegador que ya tengas instalado (Chromium, Chrome, Edge, Brave) con todo su tráfico saliendo por la conexión SSH del equipo elegido, con un perfil propio de ese equipo. En esa ventana `localhost` es el del servidor: escribes la dirección y el puerto que quieras (`localhost:8006` para un Proxmox) sin configurar nada. Las direcciones de `localhost` que escribe el servidor en el terminal se abren ahí con un clic. |
 | **X11** | Servidor X propio, escrito en Rust e integrado: las aplicaciones gráficas remotas (clásicas, GTK 3, GTK 4, Qt 5, Tk, Motif, Java) se ven en una pestaña sin instalar VcXsrv, Xming ni XQuartz, con sus ventanas (mover, redimensionar, minimizar, maximizar) y el puntero que pide cada aplicación; de forma experimental, cada una en su propia ventana del sistema. También puede usarse el servidor X del sistema. Reenvío por SSH con cookie de autenticación. |
 | **Agente y proxy** | Reenvío del agente SSH a un equipo (como `ssh -A`) y salida a través de un proxy HTTP o SOCKS5 de empresa. |
-| **Verificación de host** | Usa `~/.ssh/known_hosts`, compartido con OpenSSH. Pregunta la primera vez y **rechaza** la conexión si la clave del servidor cambia. |
-| **Terminal** | Búsqueda en pantalla e historial, registro de la sesión en un fichero, reconexión automática si se cae la red (también con la ventana minimizada) y reapertura de las pestañas al arrancar. Enlaces que se abren con `Ctrl+clic` (también los de texto propio, OSC 8, con aviso si el texto aparenta otra dirección) y palabras resaltadas (errores en rojo, avisos en amarillo…) con reglas propias. Los programas del servidor pueden copiar al portapapeles (OSC 52), nunca leerlo. Si la shell marca sus órdenes (OSC 133), se salta de una a otra, se copia su salida y una marca en el margen dice cómo terminó cada una. Imágenes dentro del terminal con sixel, kitty e iTerm2 (chafa, img2sixel, timg…), también dentro de tmux. **⬆ Elevar a root** por la sesión que ya está abierta, ficheros que se suben soltándolos sobre la pestaña del terminal, y `Ctrl+Mayús+Z` para reabrir la última pestaña cerrada. |
+| **Verificación de host** | Usa `~/.ssh/known_hosts`, compartido con OpenSSH. Pregunta la primera vez. Si la clave del servidor cambia, para la conexión y te enseña la huella guardada y la recibida para que decidas (véase «Cuando un servidor cambia de clave»). |
+| **Terminal** | Búsqueda en pantalla e historial, registro de la sesión en un fichero, reconexión automática si se cae la red (también con la ventana minimizada) y reapertura de las pestañas al arrancar. Enlaces que se abren con un clic (también los de texto propio, OSC 8; si el texto aparenta otra dirección, pregunta antes) y texto resaltado con tus reglas: palabras (errores en rojo, avisos en amarillo…), direcciones IP y MAC y expresiones regulares, cada una del color que quieras. Los programas del servidor pueden copiar al portapapeles (OSC 52), nunca leerlo. Si la shell marca sus órdenes (OSC 133), se salta de una a otra, se copia su salida y una marca en el margen dice cómo terminó cada una. Imágenes dentro del terminal con sixel, kitty e iTerm2 (chafa, img2sixel, timg…), también dentro de tmux. **🗗 Otra consola** en el mismo equipo y en la misma carpeta sin volver a entrar, **⬆ Elevar a root** por la sesión que ya está abierta, ficheros que se suben soltándolos sobre la pestaña del terminal, y `Ctrl+Mayús+Z` para reabrir la última pestaña cerrada. |
 | **Contenedores** | Docker, Podman y Kubernetes de un equipo (por SSH) o de este: listar, entrar con una shell en una pestaña, seguir el registro y arrancar, parar o reiniciar. |
 | **tmux** | Si el servidor tiene tmux, al conectar se elige o se crea la sesión, y tras un corte se vuelve a ella con lo que tuviera en marcha. |
 | **Disparadores, grabación e historial** | Reglas que avisan —o, si se pide expresamente, contestan— cuando en la salida de un terminal aparece un texto, y aviso cuando termina una orden larga en una pestaña que no estás mirando. Grabación de la sesión con sus tiempos (asciicast, `.cast`) y reproductor integrado. Historial de las órdenes ejecutadas en cada equipo, con buscador. |
 | **Pestañas** | Se reordenan arrastrando, se renombran con doble clic, llevan el color de su carpeta (producción en rojo) y avisan cuando hay salida nueva (o suena la campana) en una que no estás mirando. Si no caben, se desplazan con la rueda o con flechas, y una lista las enseña todas. Barra de título integrada en la de GodRemote (de fábrica en Windows). |
-| **Paleta de órdenes y atajos** | `Ctrl+Mayús+P` y escribir: salta a un equipo, una pestaña, un snippet, un túnel o una acción. Atajos para cambiar, abrir y cerrar pestañas, buscar, copiar y pegar, que se cambian en los ajustes. |
+| **Paleta de órdenes y atajos** | `Ctrl+Mayús+P` y escribir: salta a un equipo, una pestaña, un snippet, un túnel o una acción. Atajos para cambiar, abrir y cerrar pestañas, abrir otra consola, buscar, copiar y pegar, que se cambian en los ajustes. |
 | **Abrir desde fuera** | Enlaces `ssh://`, `sftp://`, `rdp://`, `vnc://` y `telnet://` (con confirmación) y línea de órdenes (`godremote ssh ana@servidor`), en la ventana que ya esté abierta. |
-| **Protecciones** | Pregunta antes de pegar varias líneas y antes de cerrar pestañas (o la aplicación) con sesiones conectadas. |
+| **Protecciones** | Pregunta antes de pegar varias líneas y antes de cerrar pestañas (o la aplicación) con sesiones conectadas o con ficheros editados sin subir. |
 | **Diagnóstico de conexión** | Cuando un equipo no conecta, recorre la conexión paso a paso (DNS, TCP, proxy, saltos, saludo, algoritmos, clave del servidor y, si se pide, la autenticación) y dice dónde falla y qué probar. El informe no lleva secretos y puede ocultar nombres y direcciones. |
 | **Automatización** | Órdenes que se envían solas al conectar a un equipo, y ejecutar una orden en todos los equipos de una carpeta recogiendo la salida y el código de cada uno, con las salidas iguales agrupadas y las diferencias a la vista. |
+| **Conectar con todos** | Todos los equipos de una carpeta, de una vista guardada, de un inventario o de una carpeta compartida, de una vez: una lista con casillas, de cuatro en cuatro, si quieres en mosaico y escribiendo en todos a la vez. Se puede parar, y al final un solo aviso dice cuáles no han entrado. |
 | **Vista dividida** | Varios terminales a la vez en mosaico, combinable con la difusión. |
-| **Panel de actividad** | Una sola lista con todo lo que corre de fondo —transferencias, túneles, ficheros seguidos y vigilados, copias programadas, el panel de estado, los navegadores y la orden en varios equipos—, lo que falló y poder pararlo e ir a donde está, con un contador en la barra de estado. |
-| **Modo presentación** | Un interruptor que tapa en toda la interfaz los nombres de los equipos, los usuarios y las direcciones, dejándolos como «equipo-1», para compartir la pantalla o grabar un vídeo. Conectar sigue usando los datos de verdad. |
+| **Panel de actividad** | Una sola lista con todo lo que corre de fondo —transferencias, túneles, ficheros seguidos y vigilados, copias programadas, el panel de estado, los navegadores, la orden en varios equipos, «Conectar con todos» y la descarga de una versión nueva—, lo que falló y poder pararlo e ir a donde está, con un contador en la barra de estado. |
+| **Modo presentación** | Un interruptor que tapa en toda la interfaz los nombres de los equipos, los usuarios y las direcciones, dejándolos como «equipo-1», y no enseña las notas de los equipos, para compartir la pantalla o grabar un vídeo. Conectar sigue usando los datos de verdad. |
 | **Espacios de trabajo** | Conjuntos de pestañas con nombre, con su vista dividida y, si se quiere, los túneles del gestor y el panel de estado, que se abren de golpe desde el menú, la paleta o la línea de órdenes. |
-| **SFTP** | Dos paneles (local / remoto), subida y descarga recursivas con progreso y cancelación, crear carpeta, renombrar y eliminar. Seleccionar varios arrastrando el ratón o con Mayús+clic, elevación con sudo, el detalle de cada error, arrastrar y soltar desde el sistema, permisos (`chmod`), reanudar transferencias a medias y sincronizar carpetas con un plan previo. Otro servidor en el panel izquierdo para copiar de uno a otro (con botones, con el menú o arrastrando), ordenar y filtrar las listas, comparar carpetas (también por contenido) y marcadores. Soltar algo encima de una carpeta del otro panel lo deja dentro de ella. Seguir un fichero del servidor (como `tail -F`, pero sin perder el sitio al reconectar), comparar dos ficheros línea a línea y copiar de uno al otro, y copias programadas de carpetas cada tantos minutos. Se puede abrir sobre la conexión SSH de un terminal, seguir su carpeta y editar ficheros remotos con el editor local o en una pestaña propia. Fechas en hora local. |
+| **SFTP** | Dos paneles (local / remoto), subida y descarga recursivas con progreso y cancelación, crear carpeta, renombrar y eliminar. Seleccionar varios arrastrando el ratón o con Mayús+clic, elevación con sudo, el detalle de cada error, arrastrar y soltar desde el sistema, permisos (`chmod`), reanudar transferencias a medias y sincronizar carpetas con un plan previo. Otro servidor en el panel izquierdo para copiar de uno a otro (con botones, con el menú o arrastrando), ordenar y filtrar las listas, comparar carpetas (también por contenido) y marcadores. Soltar algo encima de una carpeta del otro panel lo deja dentro de ella. Seguir un fichero del servidor (como `tail -F`, pero sin perder el sitio al reconectar), comparar dos ficheros línea a línea y copiar de uno al otro, y copias programadas de carpetas cada tantos minutos. Se puede abrir sobre la conexión SSH de un terminal, seguir su carpeta, abrir un terminal en la que se ve, copiar rutas y editar ficheros remotos con el editor local o en una pestaña propia. Con el modo sudo encendido, lo que se edita ahí, se sigue o se compara va también como root, con una marca a la vista. Si se corta la conexión, vuelve sola a la misma carpeta y sube lo que se haya guardado entre tanto. Fechas en hora local. |
 | **FTP y FTPS** | Solo en la edición completa. El mismo explorador de dos paneles que SFTP, con FTPS explícito o implícito (o sin cifrar, con aviso), certificado comprobado, reanudar, permisos, sincronizar y comparar carpetas y copiar entre servidores, también a través de saltos SSH y del proxy de salida. |
-| **Editor remoto** | Edita un fichero del servidor (de hasta 4 MB) en una pestaña: resaltado sencillo, buscar y reemplazar, ir a línea. Guarda sin estropear dueño, permisos ni finales de línea, y avisa si el fichero cambió en el servidor. |
-| **RDP** | Cliente integrado en una pestaña, con el escritorio ajustado al tamaño de la pestaña sin reconectar, la distribución de teclado de este equipo, ficheros por el portapapeles y sonido; o el cliente externo del sistema (FreeRDP / `mstsc`). |
-| **VNC** | Cliente integrado (RFB 3.3–3.8; Raw, CopyRect, Hextile, ZRLE; contraseña VNC). |
+| **Editor remoto** | Edita un fichero del servidor (de hasta 4 MB) en una pestaña: resaltado sencillo, buscar y reemplazar, ir a línea. Guarda sin estropear dueño, permisos ni finales de línea, y avisa si el fichero cambió en el servidor. Desde un explorador con sudo, también ficheros de root. |
+| **RDP** | Cliente integrado en una pestaña, con el escritorio ajustado al tamaño de la pestaña sin reconectar, la distribución de teclado de este equipo, ficheros por el portapapeles, sonido y un botón **Teclear** para donde no se puede pegar; o el cliente externo del sistema (FreeRDP / `mstsc`). |
+| **VNC** | Cliente integrado (RFB 3.3–3.8; Raw, CopyRect, Hextile, ZRLE; contraseña VNC), con un botón **Teclear** para donde no se puede pegar. |
 | **Telnet y serie** | Terminales para Telnet y para puertos serie (`COM3`, `/dev/ttyUSB0`…). |
 | **Snippets** | Textos y órdenes con nombre que se envían al terminal desde el menú o con un atajo de teclado propio (`Ctrl+Alt+D`, `F6`…). Se escriben a mano o se graban tecleando, y admiten variables (`{{host}}`, `{{?Pregunta}}`). |
 | **Difusión** | Lo que escribes en un terminal se envía a la vez a todos los terminales abiertos o solo a los que elijas. |
@@ -107,11 +110,12 @@ GodRemote es software libre, bajo la [GPL versión 3 o posterior](#licencia).
 | **Informes de fallo** | Si GodRemote se cierra solo deja un informe en tu equipo (fecha, versión, sistema y traza), que no se envía a ninguna parte, y al volver a abrir lo dice. |
 | **Idioma** | Español o inglés: el del sistema operativo, o el que elijas en los ajustes. |
 | **Terminal local** | Con la shell que elijas: PowerShell, cmd, WSL o Git Bash en Windows; bash, zsh, fish… en Linux y macOS. |
-| **Versión nueva** | En la edición completa, avisa en la barra de estado cuando se publica una versión nueva (como mucho una consulta a GitHub al día; se puede desactivar). **⚙ Ajustes → Acerca de** enseña la versión, la edición y la licencia. |
+| **Versión nueva** | En la edición completa, GodRemote se mantiene al día solo: mira como mucho una vez al día si hay una versión nueva, la descarga, comprueba su firma y la instala cuando lo cierras. Nunca se cierra ni se reinicia por su cuenta, y se puede dejar solo el aviso o apagarlo todo. **⚙ Ajustes → Acerca de** enseña la versión, la edición y la licencia. |
+| **Novedades** | La primera vez que abres cada versión, una pestaña cuenta lo que trae: por grupos, con una o dos frases por mejora y dónde está. Se vuelve a ver desde **⚙ Ajustes → Acerca de** o con «Novedades» en la paleta. |
 
 ## Compilar y ejecutar
 
-Hace falta Rust 1.88 o posterior, un compilador de C, CMake y NASM (los usan
+Hace falta Rust 1.95 o posterior, un compilador de C, CMake y NASM (los usan
 las librerías criptográficas).
 
 ```bash
@@ -142,32 +146,102 @@ Cada cambio que se sube pasa por GitHub Actions (`.github/workflows/ci.yml`):
   remoto del propio Windows Server del CI (`tests/rdp_windows.rs`): NLA,
   certificado, escritorio, ratón y teclado, cambio de tamaño en caliente,
   contraseña incorrecta, una sesión con sonido y cierre limpio (y, como
-  extras, la subida de ficheros y el teclado español). Si el
-  servidor no se puede preparar, la prueba se omite con un aviso; si estaba
-  listo y el cliente falla, la ejecución sale en rojo, con capturas de cada
-  fase como artefacto.
+  extras, la subida de ficheros, el teclado español y **Teclear** con tildes,
+  ñ y €). Si el servidor no se puede preparar, la prueba se omite con un
+  aviso; si estaba listo y el cliente falla, la ejecución sale en rojo, con
+  capturas de cada fase como artefacto.
 - **En los tres**, la aplicación de verdad: se abre, pinta su ventana, guarda
   una captura (queda como artefacto de la ejecución) y se cierra. Es lo que
   hace `GODREMOTE_CAPTURA=fichero.png godremote`, y el código de salida dice
   si la ventana llegó a pintarse.
+- **Clave de las actualizaciones**: se firma un fichero de prueba con la clave
+  privada y se comprueba que la pública del repositorio lo da por bueno. Si
+  dejan de ser pareja, se sabe ese día y no el de publicar (véase «La clave de
+  las actualizaciones»).
 
-Al crear una etiqueta `vX.Y.Z` se compilan además los ejecutables nativos
-de las dos ediciones para Windows, Linux y macOS, y se publican como
-**Release** en GitHub. La etiqueta se puede empujar con `git` o crear desde
-la web (*Releases → Draft a new release*, escribiendo la etiqueta nueva y
-publicando): en ese caso los ejecutables se añaden a la versión recién
-creada. Si existe `docs/versiones/vX.Y.Z.md`, hace de notas de la versión.
-Los mismos ejecutables se pueden pedir sin publicar
-una versión —se descargan como artefactos de la ejecución, en la pestaña
-*Actions*—: a mano desde esa pestaña, o poniendo `[ejecutables]` en el
-mensaje de un commit.
+### Publicar una versión
 
-Los paquetes los prepara `empaquetado/empaquetar.sh` a partir de los
-ejecutables ya compilados (sirve igual a mano): `.tar.gz` y `.deb` en Linux
-—compilado en una Ubuntu antigua para que valga en más distribuciones—,
-`.tar.gz` y `.dmg` con la aplicación universal en macOS, y `.zip` e
-instalador por usuario (Inno Setup, sin permisos de administrador) en
-Windows. Antes de empaquetar, cada ejecutable pasa la prueba de arranque.
+Se crea la etiqueta `vX.Y.Z`, la misma versión que dice `Cargo.toml`: con
+`git` o desde la web (*Releases → Draft a new release*, escribiendo la
+etiqueta nueva y publicando). Además de pasar las pruebas, el CI:
+
+1. compila, sin esperar a que acaben, los ejecutables nativos de las dos
+   ediciones para Windows, Linux y macOS, y comprueba que arrancan;
+2. hace los paquetes con `empaquetado/empaquetar.sh` (sirve igual a mano):
+   `.tar.gz` y `.deb` en Linux —compilado en una Ubuntu antigua para que valga
+   en más distribuciones—, `.tar.gz` y `.dmg` con la aplicación universal en
+   macOS, y `.zip` e instalador por usuario (Inno Setup, sin permisos de
+   administrador) en Windows;
+3. los prueba con `empaquetado/probar.sh`: instala el `.deb` y lo abre; monta
+   el `.dmg`, copia la aplicación, comprueba su firma y la abre; y en Windows
+   instala en silencio, abre lo instalado, comprueba que con una ventana
+   abierta el instalador espera sin tocar nada y actualiza encima;
+4. si los paquetes y las pruebas de los tres sistemas han salido bien, añade
+   los paquetes a la versión recién creada, con sus sumas en `SHA256SUMS.txt`
+   (o crea la **Release**, si la etiqueta se empujó con `git`); si algo ha
+   fallado, no publica ninguno. Si existe `docs/versiones/vX.Y.Z.md`, hace de
+   notas de la versión;
+5. y, lo último, sube `actualizacion.json` y su firma,
+   `actualizacion.json.sig`: lo que buscan las copias ya instaladas para
+   [actualizarse solas](#actualizarse-solo).
+
+Cada versión lleva además sus novedades dentro del programa:
+`docs/novedades/X.Y.Z.es.md` y `docs/novedades/X.Y.Z.en.md`, dadas de alta en
+`RELEASES` (`src/whats_new.rs`). Sin las de la versión de `Cargo.toml` fallan
+las pruebas. Cómo se escriben está al principio de `src/whats_new/notes.rs`.
+
+Los paquetes se pueden pedir también sin publicar una versión: a mano desde la
+pestaña *Actions*, o poniendo `[ejecutables]` en el mensaje de un commit. Se
+descargan como artefactos de la ejecución. Sirve además de ensayo de la firma:
+se hace y se comprueba, pero no se publica nada.
+
+#### La clave de las actualizaciones
+
+GodRemote solo instala por su cuenta lo que esté firmado con una de las claves
+de `empaquetado/claves-actualizacion.pub`, que lleva dentro desde que se
+compila. El par de claves se hace una sola vez:
+
+1. Se crea:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "GodRemote" -f godremote-actualizaciones
+   ```
+
+   En el PowerShell que trae Windows no valen las comillas vacías: se quita
+   `-N ""` y se pulsa Intro las dos veces que pide una contraseña. (Tiene que
+   ir sin contraseña: el CI no podría escribirla.)
+2. La privada, `godremote-actualizaciones`, se pega entera, con las líneas
+   `BEGIN` y `END`, en un secreto del repositorio que se llame
+   `CLAVE_ACTUALIZACIONES` (*Settings → Secrets and variables → Actions → New
+   repository secret*). Solo la reciben dos trabajos del CI: «Clave de las
+   actualizaciones», que en cada subida comprueba que hace pareja con la
+   pública, y «Firmar la actualización», al publicar.
+3. La pública, la línea de `godremote-actualizaciones.pub`, se añade al final
+   de `empaquetado/claves-actualizacion.pub` **antes** de crear la versión:
+   las copias instaladas comprueban con las claves que llevaban al compilarse.
+4. La privada se guarda además en un sitio seguro (un gestor de contraseñas) y
+   se borra del disco: GitHub no la vuelve a enseñar.
+
+Qué pasa si…
+
+- **Falta el secreto o no hay ninguna clave pública**: la versión se publica
+  igual, con un aviso en la ejecución. Las copias instaladas avisan de ella,
+  pero hay que instalarla a mano.
+- **La clave no es la que toca** (otra, a medias, con contraseña): «Clave de
+  las actualizaciones» sale en rojo, con el motivo, en cuanto se sube algo. Si
+  aun así se publica una versión, los paquetes salen y lo que falla es «Firmar
+  la actualización»: se corrige el secreto y se repite con **Re-run failed
+  jobs**.
+- **Se quiere cambiar de clave**: la pública nueva se añade debajo de la que
+  hay y se publica una versión firmada todavía con la vieja. Para la siguiente
+  se cambia el secreto por la nueva, y ya se puede quitar la pública vieja.
+  Quien se salte la versión de en medio tiene que instalar una a mano.
+- **Se pierde la privada**: se crea otra y se cambian el secreto y la pública.
+  Las copias instaladas no aceptan la firma nueva: avisan de la versión, y esa
+  vez hay que instalarla a mano. Para no llegar ahí se puede añadir, desde el
+  principio, la pública de una segunda clave guardada aparte.
+- **La consigue otra persona**: se cambia cuanto antes, como arriba, con dos
+  versiones seguidas; en la segunda ya no está la pública vieja.
 
 ### Con qué se pinta la ventana
 
@@ -199,13 +273,16 @@ versión preliminar de `rsa` que impide a Cargo elegir la última versión de
 la librería SSH (russh). Eso se decide al compilar, así que hay dos
 ediciones del mismo código:
 
-| Edición | RDP integrado | FTP y FTPS | Librería SSH | Cómo se compila |
-|---------|---------------|------------|--------------|-----------------|
-| **Completa** (`godremote`) | Sí | Sí | russh 0.65.1 | `cargo build --release` |
-| **SSH reforzada** (`godremote-reforzado`) | No (RDP con el cliente externo) | No | russh 0.65.4 | `cargo build --release --manifest-path reforzado/Cargo.toml --target-dir target` |
+| Edición | RDP integrado | FTP y FTPS | Algoritmos SSH antiguos | Librería SSH | Cómo se compila |
+|---------|---------------|------------|-------------------------|--------------|-----------------|
+| **Completa** (`godremote`) | Sí | Sí | Con permiso, equipo a equipo | russh 0.65.1 | `cargo build --release` |
+| **SSH reforzada** (`godremote-reforzado`) | No (RDP con el cliente externo) | No | No | russh 0.65.4 | `cargo build --release --manifest-path reforzado/Cargo.toml --target-dir target` |
 
 La reforzada no incluye TLS, y por eso tampoco FTP: lee los equipos FTP y deja
-editarlos (se guardan tal cual), pero no conecta con ellos.
+editarlos (se guardan tal cual), pero no conecta con ellos. Por lo mismo no se
+actualiza sola: ni pregunta si hay versiones nuevas ni las descarga. Tampoco
+lleva los algoritmos SSH antiguos: conserva el permiso de cada equipo, pero no
+lo usa, y al fallar la conexión lo dice (véase «Switches y routers antiguos»).
 
 Las dos se descargan ya compiladas, para Windows, Linux y macOS, de la
 [página de versiones](https://github.com/marc-mora/GodRemote/releases)
@@ -214,12 +291,13 @@ reforzada). Usan la misma carpeta de configuración, así que se puede pasar
 de una a otra.
 
 A la 0.65.1 le faltan varios endurecimientos frente a servidores SSH
-maliciosos publicados entre la 0.65.2 y la 0.65.4. Si no usas el RDP
-integrado ni FTP, o te conectas a servidores en los que no confías del todo,
-usa la edición reforzada. **⚙ Ajustes → Acerca de** dice qué edición y qué versión de la
-librería estás usando, y **Escritorio remoto y X11**, también; en la completa, además, permite desactivar el RDP
-integrado para que RDP se abra siempre con el cliente externo (eso cambia el
-cliente, no la librería).
+maliciosos publicados entre la 0.65.2 y la 0.65.4. Si no usas el RDP integrado
+ni FTP ni tienes equipos que solo hablen algoritmos SSH antiguos, o te
+conectas a servidores en los que no confías del todo, usa la edición
+reforzada. **⚙ Ajustes → Acerca de** dice qué edición y qué versión de la
+librería estás usando, y **Escritorio remoto y X11**, también; en la completa,
+además, permite desactivar el RDP integrado para que RDP se abra siempre con
+el cliente externo (eso cambia el cliente, no la librería).
 
 `reforzado/` tiene su propio `Cargo.toml` y `Cargo.lock` porque un
 `Cargo.lock` incluye también las dependencias opcionales; una prueba
@@ -260,15 +338,15 @@ segunda edición.
   - Copiar da todo lo seleccionado, aunque parte no se vea.
   - **El texto no se mueve al seleccionar**: la rejilla del terminal cae en
     un número entero de píxeles de la pantalla y cada letra se dibuja
-    siempre en la misma columna, esté seleccionada o no. Lo mismo vale para
-    el resaltado de palabras, los enlaces, las coincidencias de la búsqueda
-    y el reproductor de grabaciones, que comparten el pintado. De paso las
-    columnas quedan repartidas por igual (antes unas eran un píxel más
-    anchas que otras).
+    siempre en la misma columna, esté seleccionada o no. Lo mismo vale para el
+    resaltado, los enlaces, las coincidencias de la búsqueda y el reproductor
+    de grabaciones, que comparten el pintado. De paso las columnas quedan
+    repartidas por igual (antes unas eran un píxel más anchas que otras).
   - En un programa a pantalla completa (less, vim…) no hay historial, así
     que la pantalla no se desplaza sola.
-  - En un terminal SSH conectado, el menú del botón derecho ofrece
-    **📂 Abrir SFTP** (también en las ventanas desacopladas).
+  - En un terminal SSH conectado, el menú del botón derecho ofrece **🗗 Otra
+    consola aquí** (véase «Otra consola en el mismo equipo») y **📂 Abrir
+    SFTP** (también en las ventanas desacopladas).
   - **Zoom**: los botones **A+** y **A−** de la barra del terminal, y
     **Ctrl + rueda** sobre él, cambian el tamaño de letra de esa pestaña.
     Al cambiarlo sale un momento el porcentaje («Zoom 110 %») y, mientras
@@ -287,15 +365,19 @@ segunda edición.
   cerrarla y **clic derecho** para duplicarla, llevarla al principio o al
   final y cerrar las demás o las de su derecha. El nombre que le pongas se
   conserva al reabrir las pestañas. En una pestaña de terminal SSH, el clic
-  derecho ofrece también **📂 Abrir SFTP**, como el botón **📂 SFTP**: si la
-  conexión sigue viva la reutiliza y sigue la carpeta del terminal; si no,
-  abre una nueva. Y **🔄 Reconectar**, que cierra la conexión de esa pestaña
-  y la vuelve a abrir en ella, sin perder su sitio, su nombre ni su color:
-  sale en terminales SSH, exploradores SFTP y FTP y escritorios remotos, y
-  pregunta antes si la sesión sigue viva.
+  derecho ofrece también **🗗 Otra consola aquí** (otra pestaña por la misma
+  conexión; **Duplicar** abre una aparte) y **📂 Abrir SFTP**, como el botón
+  **📂 SFTP**: si la conexión sigue viva la reutiliza y sigue la carpeta del
+  terminal; si no, abre una nueva. Y **🔄 Reconectar**, que cierra la conexión
+  de esa pestaña y la vuelve a abrir en ella, sin perder su sitio, su nombre
+  ni su color (un explorador vuelve a las mismas carpetas): sale en los
+  terminales de un equipo, los exploradores SFTP y FTP, los escritorios
+  remotos y los ficheros de un servidor que se siguen, y pregunta antes si la
+  sesión sigue viva.
 - En SFTP: doble clic entra en una carpeta o transfiere un fichero;
   `Ctrl+clic` selecciona varios; arrastrar lo seleccionado al otro panel lo
-  lleva allí.
+  lleva allí; el clic derecho ofrece **💻 Abrir terminal aquí** (en el
+  servidor) y **📋 Copiar la ruta**.
 - En un escritorio remoto: el teclado y el ratón van al equipo remoto mientras
   la pestaña tiene el foco.
   - `Ctrl+V` envía antes el portapapeles local y espera, como mucho un
@@ -305,6 +387,36 @@ segunda edición.
   - Los botones **Ctrl+Alt+Supr** y **⊞ Win** de la cabecera envían esas
     teclas, que el sistema local no deja capturar. En RDP, **Ctrl+Alt+Fin**
     también envía Ctrl+Alt+Supr, como en el cliente de Windows.
+  - El botón **Teclear** escribe el portapapeles o la contraseña del equipo
+    donde no se puede pegar (véase «Teclear donde no se puede pegar»).
+
+### Teclear donde no se puede pegar
+
+En la pantalla de inicio de sesión, en la de bloqueo o en la consola de una
+máquina virtual no se puede pegar. El botón **Teclear** de la cabecera de un
+escritorio VNC o RDP (con el cliente integrado) lo escribe por ti, tecla a
+tecla:
+
+- **El portapapeles**: el texto que haya en el portapapeles de este equipo.
+  Con más de 200 caracteres, o con varias líneas, pregunta antes: enseña el
+  principio, dice cuánto se tarda (unos 40 caracteres por segundo) y avisa de
+  que en cada salto de línea se pulsa Intro. Como mucho teclea 5000 caracteres
+  de una vez.
+- **La contraseña de este equipo**: la del baúl (la suya o la de su
+  credencial) o la que escribiste al abrir una conexión temporal. Solo sale si
+  la hay; con el baúl bloqueado se ofrece, y al elegirla se pide
+  desbloquearlo. Antes, pon el cursor en el campo de la contraseña. No se
+  enseña, ni cuánto mide.
+
+Al acabar no pulsa Intro: eso lo haces tú. Mientras teclea, la cabecera dice
+por dónde va y nada de lo que hagas con el teclado o el ratón llega al equipo
+remoto. Se para con **Escape**, con **⏹ Parar** o al cambiar de pestaña, y
+nunca deja una tecla pulsada.
+
+En RDP cada carácter va con su tecla en la distribución anunciada (**⌨ ES**)
+y, si no la tiene (las vocales con tilde, por ejemplo), como carácter Unicode.
+En VNC va con su código y, si en un teclado estadounidense lleva Mayús, con
+ella.
 
 ### Conexión rápida y conexiones temporales
 
@@ -331,15 +443,27 @@ queda ya configurada (con el método «clave privada» si lleva `-i`).
 un equipo (protocolo, usuario, autenticación —también una clave pegada—,
 puerto, saltos, túneles, proxy, tmux, navegador…) que **conecta sin añadir
 nada al árbol**. Está en la pantalla de inicio (y aprovecha lo escrito en la
-conexión rápida), en el menú de la barra y en la paleta de órdenes.
+conexión rápida), en el menú de la barra y en la paleta de órdenes. Y en la
+ficha de **Nueva sesión**, junto a **Guardar** y **Guardar y conectar**, el
+botón **⌛ Conexión temporal** conecta con lo que haya escrito, sin guardar el
+equipo.
 
-- Se nota que es temporal: la ventana avisa con **⏳ No se guarda en ningún
-  sitio (ni en el árbol, ni en los recientes)** y su pestaña lleva un **⌛**
-  delante del nombre, con la explicación al pasar el ratón.
-- No deja rastro: no entra en el árbol, ni en los recientes, ni en los
-  espacios de trabajo, ni en «reabrir las pestañas al arrancar». La contraseña
-  que se escriba **vale solo para esa conexión y se olvida al cerrar la
-  pestaña** (nunca se ofrece guardarla en el baúl).
+- Se nota que es temporal: la ventana avisa con **⏳ No se guarda (ni en el
+  árbol, ni en los recientes)** y su pestaña lleva un **⌛** delante del
+  nombre, con la explicación al pasar el ratón.
+- Desde **Nueva sesión**, la conexión sale como si el equipo se hubiera
+  guardado en la carpeta elegida: toma de ella el usuario, la autenticación,
+  los saltos, el keepalive, el color, tmux… y le valen sus disparadores. El
+  botón está al crear un equipo, no al editar uno que ya existe.
+- No entra en el árbol, ni en los recientes, ni en los espacios de trabajo, ni
+  en «reabrir las pestañas al arrancar». La contraseña, la passphrase, la
+  clave pegada y el segundo factor que se escriban **valen solo para esa
+  conexión y se olvidan al cerrar la pestaña**, con cualquier protocolo: nunca
+  se ofrece guardarlos en el baúl. Con ella se borra también el perfil de su
+  navegador tunelizado.
+- Sí queda lo que aceptas o pides aparte: la clave (o el certificado) del
+  servidor que diste por buena y, si los tienes activados, el registro y la
+  grabación automáticos de la sesión.
 - El botón **Guardar en el árbol…** pide nombre y carpeta y la convierte en un
   equipo normal; desde ese momento sus secretos sí pasan al baúl.
 - Mientras está abierta se usa como cualquier otra pestaña: SFTP, túneles,
@@ -354,19 +478,19 @@ elegida a la derecha, con su propio desplazamiento:
 
 | Categoría | Qué contiene |
 |-----------|--------------|
-| General | Idioma, reabrir las pestañas al arrancar, Protecciones (las preguntas antes de pegar y de cerrar), Actualizaciones (aviso de versión nueva y **Comprobar ahora**) y los enlaces `ssh://`, `sftp://`… |
+| General | Idioma, reabrir las pestañas al arrancar, Protecciones (las preguntas antes de pegar y de cerrar), modo presentación, avisos del sistema operativo, informes de fallo, Actualizaciones (aviso de versión nueva, **Descargarla e instalarla sola** y **Comprobar ahora**) y los enlaces `ssh://`, `sftp://`… |
 | Apariencia | Temas y letra (**🎨 Temas…**), barra de título integrada (no en macOS), pestañas con salida nueva y marcas del árbol |
 | Terminal | Terminal local, portapapeles del servidor (OSC 52), marcas de las órdenes e imágenes |
-| Resaltado y enlaces | Direcciones web y palabras resaltadas |
+| Resaltado y enlaces | Direcciones web, si se abren con un clic o con `Ctrl+clic`, y reglas de resaltado: palabras, direcciones IP y MAC y expresiones regulares, cada una con su color |
 | Teclado y ratón | Atajos, el botón derecho que pega, copiar al seleccionar, caracteres de palabra y, en macOS, la tecla Opción |
-| Conexiones | Reconexión, keepalive, agente SSH y proxy de salida |
+| Conexiones | Reconexión, keepalive, agente SSH, proxy de salida, perfiles de red y navegador tunelizado |
 | Escritorio remoto y X11 | Cliente RDP, librería SSH, distribución de teclado del RDP y aplicaciones gráficas (X11) |
-| Ficheros y registros | Editor de los ficheros remotos y registro de sesiones |
+| Ficheros y registros | Editor de los ficheros remotos, ficheros seguidos, copias programadas y registro de sesiones |
 | Baúl y seguridad | Bloqueo del baúl, desbloqueo con el sistema y Bitwarden |
 | Barra del servidor | Mostrarla bajo los terminales SSH y **Elegir qué muestra…** (la configuración general) |
 | Menú | Organizar la barra de arriba |
 | Sincronización y copias | Importar y copias de seguridad, sincronización entre tus equipos y carpetas compartidas |
-| Acerca de | Versión, edición, autor, licencia, enlaces y **Buscar actualizaciones** |
+| Acerca de | Versión, edición, autor, licencia, enlaces, **✨ Novedades de esta versión** y **Buscar actualizaciones** |
 
 - **Buscador**: arriba del todo, o con `Ctrl+F` (`⌘F` en macOS) con el foco
   en la ventana de ajustes. Al escribir se ven todos los apartados que
@@ -426,11 +550,40 @@ el mismo espacio encima que debajo, así que el texto queda centrado y no
 pegado al borde de la pantalla o de la ventana (también en las ventanas
 desacopladas).
 
+### La ventana se abre como la dejaste
+
+GodRemote recuerda cómo estaba la ventana al cerrarlo y se abre igual:
+
+- el **tamaño** y el **sitio**, y **maximizada** si lo estaba. En ese caso
+  recuerda también el tamaño que tenía antes, y a él vuelve al restaurarla;
+- el **ancho del árbol**;
+- las **carpetas plegadas** del árbol, también las de inventario y las
+  compartidas. Buscar un equipo no las cambia.
+
+Se guarda medio segundo después de que la ventana deje de cambiar, y al
+cerrar: vale también si se apaga el equipo sin cerrar GodRemote. La primera
+vez se abre a 1280×800 y con todo desplegado.
+
+- **Si el monitor de ayer ya no está**, o la ventana quedaría fuera o casi
+  fuera de la pantalla, se abre entera en uno de los que hay. Cuando vuelva
+  ese monitor, vuelve a él, salvo que mientras tanto la hayas movido. Si la
+  dejaste asomando a propósito por un borde, así se queda.
+- Entre monitores de distinta escala se ve igual de grande, y no crece ni
+  encoge de un arranque a otro.
+- Un segundo GodRemote abierto a la vez sale un poco apartado del primero,
+  para no taparlo.
+- En Linux con **Wayland**, que no dice a las aplicaciones dónde están, se
+  recuerdan el tamaño y si estaba maximizada, pero no el sitio.
+- Es de cada equipo (`ventana-principal.json`): no se sincroniza ni entra en
+  la copia de seguridad. Para volver a la primera vez, borra ese fichero con
+  GodRemote cerrado.
+
 ### Pestañas en ventanas propias
 
 Cualquier pestaña (terminal SSH, Telnet, serie o local, explorador SFTP/FTP,
-escritorio remoto integrado, editor de ficheros remotos) se puede llevar a
-una ventana propia del sistema, con la misma conexión y sin reconectar:
+escritorio remoto integrado, editor de ficheros remotos, fichero que se sigue,
+comparación de ficheros, novedades) se puede llevar a una ventana propia del
+sistema, con la misma conexión y sin reconectar:
 
 - **Desacoplar**: clic derecho en la pestaña → **Desacoplar en una
   ventana**, la orden **Desacoplar la pestaña en una ventana** de la paleta,
@@ -463,7 +616,9 @@ dirección o `#etiqueta`), snippets, túneles, espacios de trabajo, las
 últimas órdenes del historial del equipo de la pestaña activa y acciones
 (terminal local, vista dividida, difusión, ajustes…). Se escribe parte del
 nombre —varias palabras, sin acentos, o algunas de sus letras, salteadas:
-«prd» encuentra «producción»—, se elige con las flechas e Intro lo abre.
+«prd» encuentra «producción»—, se elige con las flechas e Intro lo abre. Las
+pestañas abiertas y los túneles se encuentran también por la `#etiqueta` de su
+equipo.
 
 | Atajo de fábrica | Hace |
 |------------------|------|
@@ -473,6 +628,7 @@ nombre —varias palabras, sin acentos, o algunas de sus letras, salteadas:
 | `Ctrl+Mayús+T` | Terminal local nuevo |
 | `Ctrl+Mayús+W` | Cerrar la pestaña |
 | `Ctrl+Mayús+Z` | Reabrir la última pestaña cerrada |
+| `Ctrl+Mayús+N` | Otra consola en el mismo equipo (con el foco en un terminal SSH) |
 | `Ctrl+Mayús+F` | Buscar en el terminal |
 | `Ctrl+Mayús+A` | Panel de actividad |
 | `Ctrl+Mayús+M` | Modo presentación (tapar nombres, usuarios y direcciones) |
@@ -490,10 +646,11 @@ recuerdan las **cinco** últimas, de la más reciente a la más vieja; la acció
 está también en la paleta y entre las órdenes que se pueden poner en la barra
 de menús, y su atajo se cambia en **⚙ Ajustes → Teclado y ratón → Atajos de
 teclado** («Reabrir la pestaña cerrada»). Vale para terminales, exploradores
-(SFTP y FTP) y escritorios remotos. **No** se reabren las conexiones
-temporales ni las rápidas (no se guarda nada de ellas), el editor de un
-fichero remoto ni la shell de un contenedor. Nada de esto se escribe en
-disco: al cerrar GodRemote no queda ninguna.
+(SFTP y FTP, que vuelven a sus carpetas), escritorios remotos y ficheros que
+se seguían (desde su final). **No** se reabren las conexiones temporales ni
+las rápidas (no están en el árbol), el editor de un fichero remoto, una
+comparación de ficheros, las novedades ni la shell de un contenedor. Nada de
+esto se escribe en disco: al cerrar GodRemote no queda ninguna.
 
 **⚙ Ajustes → Teclado y ratón → Atajos de teclado** enseña cada acción con sus
 combinaciones:
@@ -653,6 +810,11 @@ godremote --help                         # (o --ayuda) la ayuda; --version, la v
 - **Cerrar con sesiones vivas**: al cerrar una pestaña conectada —o varias
   de golpe, o la propia aplicación con sesiones o túneles en marcha— se
   pregunta antes. El foco va a «Cancelar»: una tecla de más no cierra nada.
+  Una pestaña que aún está conectando se cierra sin preguntar y corta el
+  intento.
+- **Cerrar con ficheros sin subir**: si has guardado en tu editor algo que no
+  ha llegado al servidor, al cerrar la pestaña o la aplicación se pregunta y
+  se dice en qué carpeta queda la copia.
 - **Color por carpeta**: en la ficha de una carpeta (o de un equipo), o con
   clic derecho → **Color** en el árbol, se elige un color; sus pestañas lo
   llevan debajo del título y en una franja sobre el terminal, y el árbol lo
@@ -661,8 +823,8 @@ godremote --help                         # (o --ayuda) la ayuda; --version, la v
   oscurece o se aclara lo justo para que se distinga del fondo (un
   contraste de 3:1).
 
-Las dos preguntas se pueden quitar en **⚙ Ajustes → General →
-Protecciones**.
+Las dos primeras preguntas se pueden quitar en **⚙ Ajustes → General →
+Protecciones**; la de los ficheros sin subir, no.
 
 ### Modo presentación
 
@@ -683,8 +845,7 @@ conecta a `10.0.0.3`. Una dirección tapada sigue pareciendo una dirección
 hacerlo con la pantalla ya compartida:
 
 - **Ctrl+Mayús+M** (cambiable en ⚙ Ajustes → Teclado y ratón).
-- La paleta de órdenes (Ctrl+Mayús+P) → **«Modo presentación»**; también se
-  puede poner como botón de la barra de arriba (⚙ Ajustes → Menú).
+- Un botón en la barra de arriba, si lo pones en **⚙ Ajustes → Menú**.
 - **⚙ Ajustes → General → Modo presentación**.
 - Pulsando el aviso **🕶 Modo presentación** que, mientras está puesto, sale
   en amarillo en el extremo derecho de la barra de estado. Ese aviso está
@@ -699,12 +860,19 @@ pestañas, la barra de estado y sus avisos, la barra de información del
 servidor (incluidos el nombre y las direcciones que da el propio servidor),
 la cabecera de las pestañas de terminal y de escritorio, el título de las
 ventanas sueltas, el gestor de túneles, el panel de actividad, el panel de
-estado de una carpeta, el explorador SFTP, los ficheros seguidos,
-comparados y vigilados, el historial de órdenes, los espacios de trabajo,
-la vista previa de «Crear varios de una lista…», los avisos del escritorio
-y la ventana del diagnóstico. La paleta de órdenes sale tapada pero **sigue
-buscando por los nombres de verdad**: se teclea el nombre real y sale la
-fila tapada.
+estado de una carpeta, el explorador SFTP, los ficheros seguidos, comparados y
+vigilados, las copias programadas, los desplegables para elegir un equipo, los
+saltos, el historial de órdenes, los espacios de trabajo, la vista previa de
+«Crear varios de una lista…», la lista de «Conectar con todos», los avisos del
+escritorio, la ventana del diagnóstico y la pregunta de un servidor que ha
+cambiado de clave (el nombre y la dirección; las huellas no). La paleta de
+órdenes y los desplegables de equipos salen tapados pero **siguen buscando por
+los nombres de verdad**: se teclea el nombre real y sale la fila tapada.
+
+**Las notas de los equipos no se enseñan**, porque hay quien apunta
+contraseñas en ellas: al pasar el ratón sale «Tiene notas», la pestaña y «Ver
+notas» dicen «Con el modo presentación no se enseñan.», y en la ficha hay que
+pulsar **Mostrar**. Buscar en ellas sigue funcionando.
 
 **Qué no se tapa, y conviene saberlo:**
 
@@ -712,24 +880,29 @@ fila tapada.
   `prompt`, eso lo escribe él; taparlo sería reescribir la pantalla del
   terminal. Tampoco se tapan los mensajes que GodRemote escribe *dentro*
   del terminal («Conectando a…»), porque esa pantalla es la que va a la
-  grabación `.cast` y al registro de la sesión.
+  grabación `.cast` y al registro de la sesión. Eso sí: mientras dura, las
+  reglas que resaltan direcciones IP y MAC dejan de pintarlas, para no
+  señalarlas (una expresión regular tuya que las busque sí sigue pintando).
 - **Los ficheros y las rutas** del explorador, de los ficheros seguidos y
   del editor remoto: son contenido, no la identidad de un equipo (el nombre
   del servidor que los sirve sí se tapa).
-- **Lo que se copia al portapapeles**: «Copiar como orden ssh», copiar un
-  panel de la barra del servidor o el informe de diagnóstico. Ahí se piden
-  los datos de verdad.
+- **Lo que se copia al portapapeles**: «Copiar como orden ssh», las notas de
+  un equipo, copiar un panel de la barra del servidor o el informe de
+  diagnóstico. Ahí se piden los datos de verdad.
 - **Lo que se escribe en un fichero**: el registro de las sesiones, las
   grabaciones `.cast`, el historial de órdenes, el informe de diagnóstico
   exportado y los ajustes. El informe tiene su propia casilla «Ocultar
   nombres y direcciones» para cuando se manda a un tercero.
-- **Los campos donde se escribe**: la ficha de un equipo, la lista que se
-  pega en «Crear varios de una lista…», la conexión rápida, el buscador del
-  árbol y el cambio de nombre de una pestaña. Son para editar datos de
-  verdad.
+- **Los campos donde se escribe**: la ficha de un equipo (menos sus notas, que
+  salen al pulsar **Mostrar**, y sus desplegables para elegir otro equipo,
+  como los saltos, que salen tapados), la lista que se pega en «Crear varios
+  de una lista…», la conexión rápida, el buscador del árbol y el cambio de
+  nombre de una pestaña. Son para editar datos de verdad.
 - **El nombre del perfil de red** del trocito 🌐 de la barra de estado: es
   el sitio desde el que te conectas (oficina, casa), no un servidor, y
   durante una demostración interesa saber por dónde sales.
+- **Unas cuantas ventanas** que siguen enseñando el nombre de verdad: cuáles
+  son, en «Limitaciones conocidas».
 
 **Conectar usa siempre los datos de verdad**: el modo presentación es de la
 pantalla, no de los datos. Ni el árbol, ni los ajustes, ni el baúl cambian,
@@ -748,7 +921,8 @@ significar y qué probar. No abre ninguna pestaña. Está en tres sitios:
 
 - el menú contextual del equipo en el árbol (también en las carpetas de
   inventario);
-- su ficha, que prueba lo que haya escrito sin guardarlo;
+- su ficha, que prueba lo que haya escrito, contraseña o clave incluidas, sin
+  guardarlo;
 - **🩺 Diagnosticar**, junto al mensaje de error de una pestaña (terminal,
   explorador SFTP o FTP, o escritorio remoto) que no pudo conectar.
 
@@ -756,9 +930,10 @@ significar y qué probar. No abre ninguna pestaña. Está en tres sitios:
 para. Cada paso lleva su resultado (✔, ⚠ o ✖), lo que ha tardado y lo que se
 ha visto:
 
-- **Configuración resuelta**: dirección, puerto, usuario, autenticación (si
-  la contraseña o la passphrase están en el baúl o salen de KeePass o de
-  Bitwarden), saltos y proxy de salida. Lo heredado dice de qué carpeta sale.
+- **Configuración resuelta**: dirección, puerto, usuario, autenticación (si la
+  contraseña o la passphrase están en el baúl o salen de KeePass o de
+  Bitwarden), saltos, proxy de salida y si tiene permitidos los algoritmos SSH
+  antiguos. Lo heredado dice de qué carpeta sale.
 - **DNS**: todas las direcciones del nombre.
 - **TCP**: cada dirección por orden hasta que una conteste. Distingue
   *rechazada* (nadie escucha en ese puerto), *sin respuesta* (no hay camino)
@@ -769,9 +944,10 @@ ha visto:
 - **SSH y SFTP**:
   - la versión que anuncia el servidor;
   - los algoritmos acordados (intercambio de claves, clave de host, cifrado,
-    MAC, compresión);
-  - la clave del servidor y su huella frente a `known_hosts`: coincide,
-    nueva o CAMBIADA, con el aviso de siempre;
+    MAC, compresión), señalando los antiguos; si no hay ninguno en común, qué
+    ofrece el servidor y si se arregla permitiéndolos;
+  - la clave del servidor y su huella frente a `known_hosts`: coincide, nueva,
+    cambiada (con la que había guardada y qué hacer) o revocada (`@revoked`);
   - los métodos de autenticación que admite y, si se pide, la autenticación;
   - por último, abre un canal y ejecuta `true` (en SFTP, pide el subsistema
     `sftp`).
@@ -789,7 +965,7 @@ ha visto:
     (FTPS implícito)**; sin cifrar, un aviso;
   - el **Certificado TLS**: si lo firma una autoridad conocida para ese
     nombre, vale; si no, su huella frente a la guardada (nueva, coincide o
-    CAMBIADA);
+    cambiada, con las dos huellas);
   - el cifrado de los canales de datos y las **Funciones del servidor
     (FEAT)**, con lo que supone lo que falte;
   - con la autenticación: la entrada (o la anónima), la **Carpeta inicial**
@@ -869,6 +1045,44 @@ En la ficha del equipo, el apartado **Encendido (Wake-on-LAN)** tiene un campo
   **Copiar todo** y **Guardar todo…** sacan el informe agrupado. De fábrica
   la vista sigue sin agrupar.
 
+### Conectar con todos los equipos de una carpeta
+
+Clic derecho sobre una carpeta → **🔌 Conectar con todos (8)…**: una lista con
+casillas y todo abierto de una vez. Está también en el menú de una **vista
+guardada** y en el de las carpetas de **inventario** y **compartidas**. El
+número cuenta los equipos de las subcarpetas; si no hay ninguno, no sale.
+
+- **La lista** dice de cada equipo el nombre, la subcarpeta y la dirección.
+  Vienen marcados los que se abren en una pestaña (SSH, Telnet, serie, RDP,
+  VNC, SFTP y FTP) y sin marcar los que abren un programa de fuera (el RDP con
+  el cliente del sistema), que lo dicen. **Todos** y **Ninguno** marcan y
+  desmarcan de golpe.
+- Los que ponen **ya conectado** se aprovechan: no se abre otra pestaña.
+- **Ponerlos en mosaico** los reparte en la vista dividida. Solo van los
+  terminales y caben 16; el resto se queda en su pestaña. Si al final no
+  quedan al menos dos, vuelve la vista que hubiera.
+- **Escribir en todos a la vez** enciende la difusión **cuando han acabado de
+  conectar** y solo en los que han entrado. Sale siempre sin marcar. Se apaga
+  como cualquier difusión.
+- El botón dice cuántos van: **Conectar con 8**. A partir de 20 lo vuelve a
+  preguntar.
+
+**Van de cuatro en cuatro**: hasta que uno no entra o falla, no empieza el
+siguiente. A un equipo que acepta la conexión y se queda callado se le espera
+un minuto; después cuenta con los que no han entrado y se sigue con los demás
+(su pestaña lo sigue intentando). Con el baúl bloqueado, se pide una vez antes
+de empezar. Lo que pregunta cada equipo (contraseña, huella, código) sale de
+uno en uno, como siempre.
+
+**Se puede parar** en cualquier momento: en **⏱ Actividad**, donde se ve
+cuántos van, y en la propia pregunta mientras haya una en pantalla. Los que ya
+han entrado se quedan abiertos, los que estaban a medias se cierran y no
+empieza ninguno más.
+
+Al acabar sale **un solo aviso** que dice cuáles no han entrado. En **⏱
+Actividad**, **➡ Ir** lleva a la primera de esas pestañas. Una tanda no cambia
+los «Recientes».
+
 ### Crear varios equipos de una lista
 
 Clic derecho en el hueco libre del árbol (para la raíz) o en una carpeta →
@@ -923,10 +1137,11 @@ equipo.
 **Nunca lleva la contraseña ni nada del baúl** (ni de KeePass ni de
 Bitwarden), y lo dice al copiar; el *camino* del fichero de clave sí va,
 porque es una ruta. También avisa de lo que no cabe en una orden `ssh`: una
-clave pegada en el baúl, el agente SSH, las órdenes al conectar, los saltos
-encadenados (al volver a pegarla solo se recupera el primero) o el proxy de
-salida. Si el equipo no es de SSH ni de SFTP (RDP, VNC, Telnet, serie, FTP) no
-copia nada engañoso: avisa de que no se puede escribir como orden `ssh`.
+clave pegada en el baúl, el agente SSH, las órdenes al conectar, el permiso
+para los algoritmos SSH antiguos, los saltos encadenados (al volver a pegarla
+solo se recupera el primero) o el proxy de salida. Si el equipo no es de SSH
+ni de SFTP (RDP, VNC, Telnet, serie, FTP) no copia nada engañoso: avisa de que
+no se puede escribir como orden `ssh`.
 
 ### Árbol: arrastrar, colores y marcas
 
@@ -974,6 +1189,32 @@ copia nada engañoso: avisa de que no se puede escribir como orden `ssh`.
 - Los nombres de equipos y carpetas que no caben se cortan con «…» y salen
   enteros al pasar el ratón.
 
+### Notas de un equipo
+
+El campo **Notas** de la ficha es para lo que haga falta recordar de un
+equipo: quién lo lleva, en qué rack está, a quién avisar antes de reiniciarlo.
+No hay que abrir la ficha para leerlas:
+
+- **Al pasar el ratón** por el equipo en el árbol salen las dos primeras
+  filas, al final del texto emergente («Notas: …»).
+- **En su pestaña**: la cabecera del terminal, del escritorio o del panel de
+  SFTP lleva un icono 📃 si el equipo tiene notas. Al pasar el ratón por él se
+  leen enteras, con desplazamiento si son largas y con **📋 Copiar**. Si lo
+  pulsas se quedan abiertas, y puedes seguir escribiendo en el terminal con
+  ellas delante; se cierran al pulsar otra vez el icono, al pulsar fuera o con
+  **Escape**. Vale igual en la vista dividida y en una pestaña suelta.
+- **📃 Ver notas**, en el menú del equipo en el árbol, las abre en una ventana
+  para leerlas, con **✏ Editar…** si la ficha se puede cambiar. Es la forma de
+  leer las de los equipos de una carpeta compartida o de inventario. Solo sale
+  si hay notas.
+- **Al buscar**: las palabras se buscan también en ellas, en el árbol, en las
+  vistas guardadas y en las demás listas de equipos. El equipo que sale solo
+  por sus notas lo dice: «en las notas».
+
+Se lee siempre la nota que tiene ahora el equipo, aunque la cambies con su
+pestaña abierta. Con el [modo presentación](#modo-presentación) no se enseñan:
+solo se dice que las hay.
+
 ### Favoritos, recientes, etiquetas y vistas guardadas
 
 - **Etiquetas**: en la ficha del equipo, campo **Etiquetas** (separadas por
@@ -998,20 +1239,34 @@ copia nada engañoso: avisa de que no se puede escribir como orden `ssh`.
   cabecera: **Vaciar la lista de recientes**. Reabrir las pestañas de la
   última vez no cuenta como reciente.
 - **Buscador del árbol**: las palabras sueltas se buscan en el nombre, la
-  dirección, el usuario y las etiquetas. `#etiqueta` exige esa etiqueta
-  entera, propia o heredada de su carpeta. Las condiciones se suman (todas
-  deben cumplirse) y dan igual mayúsculas y acentos: `#producción web`. Al
-  escribir `#` se ofrecen las etiquetas que completan lo escrito, y la ayuda
-  sale al pasar el ratón por el buscador. La paleta de órdenes busca igual, y
-  cada equipo muestra sus etiquetas en su línea.
+  dirección, el usuario, la carpeta, las etiquetas y las notas; el equipo que
+  sale solo por sus notas lleva al lado «en las notas». `#etiqueta` exige esa
+  etiqueta entera, propia o heredada de su carpeta. Las condiciones se suman
+  (todas deben cumplirse) y dan igual mayúsculas y acentos: `#producción web`.
+  Al escribir `#` se ofrecen las etiquetas que completan lo escrito. La ayuda
+  está en el botón **?** de al lado: sale al pulsarlo y se quita al pulsar
+  fuera.
+- **La misma búsqueda en todas partes**: donde se elige un equipo de una lista
+  (saltos, túneles, copias programadas, ficheros vigilados, disparadores,
+  historial de órdenes y nodo de Proxmox), el desplegable lleva buscador. Se
+  escribe nada más abrirlo; las flechas mueven la marca, Intro elige y Escape
+  lo cierra. Cada fila enseña el nombre y, en tenue, la carpeta,
+  `usuario@equipo` y las etiquetas. Buscan igual el panel izquierdo del
+  explorador SFTP, el filtro del panel de estado, **Credencial del baúl** y
+  las entradas de KeePass, estas con las etiquetas de la propia base. La
+  paleta de órdenes tiene su búsqueda aproximada: no mira en las notas, y con
+  `#etiqueta` encuentra los equipos (cada uno enseña las suyas en su línea),
+  sus pestañas abiertas y sus túneles.
 - **Vistas guardadas** («carpetas dinámicas»): se crean con el botón **💾**
   junto al buscador (guarda la búsqueda en curso) o con clic derecho en el
   hueco libre del árbol → **🔎 Nueva vista…**. Aparecen arriba del árbol
   como «🔎 Nombre (n)» y se rellenan solas con los equipos que cumplen la
-  búsqueda, estén en la carpeta que estén; los equipos no se mueven y dentro
-  de una vista no se crea nada. Clic derecho sobre una vista: **▶ Ejecutar
-  una orden en sus equipos…**, **📊 Panel de estado**, **✏ Editar vista…**
-  (nombre y búsqueda) y **🗑 Eliminar vista…**.
+  búsqueda, estén en la carpeta que estén (una palabra suelta vale también si
+  está en el nombre de la carpeta o en las notas, y el que la cumple solo por
+  sus notas lo dice); los equipos no se mueven y dentro de una vista no se
+  crea nada. Clic derecho sobre una vista: **🔌 Conectar con todos (n)…**, **▶
+  Ejecutar una orden en sus equipos…**, **📊 Panel de estado**, **✏ Editar
+  vista…** (nombre y búsqueda) y **🗑 Eliminar vista…**.
 - Las etiquetas, los favoritos y las vistas viajan con la sincronización y
   entran en la copia de seguridad; los recientes son de cada equipo.
 
@@ -1030,6 +1285,8 @@ los equipos que contiene (y los de sus subcarpetas):
 - **tmux en sus equipos SSH** (véase «tmux: volver a la misma sesión tras un
   corte»);
 - el **keepalive** (véase «Mantener viva la conexión (keepalive)»);
+- el **permiso para los algoritmos SSH antiguos** (véase «Switches y routers
+  antiguos»);
 - desactivar la **barra de información** en todos ellos;
 - el **color** con el que se marcan sus pestañas y sus filas del árbol.
 
@@ -1085,12 +1342,13 @@ la aplicación esté abierta»), y enseña la orden exacta que se lanza.
   instalada, sesión caducada…); con el ratón encima se ven la orden que
   falló y lo que contestó, acotado. Si falla, lo que había se queda.
 - **Solo lectura**: sus equipos no se editan, mueven ni borran, y lo que se
-  meta dentro a mano sale a la carpeta de arriba. Sí se conectan, se abren
-  por SFTP, se marcan como favoritos y se **duplican** (la copia va junto a
-  la carpeta y ya es tuya). La carpeta en sí es tuya: **✏ Editar carpeta…**
-  (o **Valores para sus equipos…**) le da usuario, autenticación, saltos,
-  color…, y se mueve y se elimina. **▶ Ejecutar una orden en sus equipos…** y
-  **📊 Panel de estado** funcionan como en cualquier carpeta.
+  meta dentro a mano sale a la carpeta de arriba. Sí se conectan, se abren por
+  SFTP, se leen sus notas (**📃 Ver notas**), se marcan como favoritos y se
+  **duplican** (la copia va junto a la carpeta y ya es tuya). La carpeta en sí
+  es tuya: **✏ Editar carpeta…** (o **Valores para sus equipos…**) le da
+  usuario, autenticación, saltos, color…, y se mueve y se elimina. **🔌
+  Conectar con todos (n)…**, **▶ Ejecutar una orden en sus equipos…** y **📊
+  Panel de estado** funcionan como en cualquier carpeta.
 - **Identidad estable**: el identificador sale de la fuente (id de la
   instancia, nombre en el inventario), así que las contraseñas guardadas,
   los favoritos y los recientes sobreviven a cada actualización. Si un
@@ -1108,16 +1366,18 @@ la aplicación esté abierta»), y enseña la orden exacta que se lanza.
 En el editor de una sesión:
 
 - **Saltos (bastiones SSH)**: añade, en orden, las sesiones SSH del árbol por
-  las que hay que pasar. Se conecta a la primera, desde ella a la segunda, y
-  así hasta el destino; el editor muestra el camino resultante. Si un salto
-  necesita a su vez otros, se intercalan solos. Está disponible para SSH,
-  SFTP, Telnet, VNC y RDP integrado (no con el cliente RDP externo).
+  las que hay que pasar (la lista lleva buscador). Se conecta a la primera,
+  desde ella a la segunda, y así hasta el destino; el editor muestra el camino
+  resultante. Si un salto necesita a su vez otros, se intercalan solos. Está
+  disponible para SSH, SFTP, Telnet, VNC y RDP integrado (no con el cliente
+  RDP externo).
 - **X11**: marca «Reenviar aplicaciones gráficas (X11)» para que las
   aplicaciones gráficas que lances en ese equipo se vean aquí, en el servidor
   X integrado o en el del sistema (véase «Servidor X integrado»).
 - **Túneles**: tipo, dirección y puerto de escucha, y destino. La cabecera del
-  terminal muestra cuántos están activos. Estos túneles viven mientras viva
-  el terminal de la sesión.
+  terminal muestra cuántos están activos. Estos túneles viven mientras viva el
+  terminal de la sesión o alguna consola abierta por su misma conexión (**🗗
+  Otra consola aquí**).
 - **Reenviar el agente SSH**: como `ssh -A`. Las claves de tu agente
   (OpenSSH en Linux, macOS y Windows; en Windows, también Pageant; o el de un
   gestor de contraseñas, véase «Más formas de autenticarse por SSH») quedan
@@ -1181,6 +1441,41 @@ Además de la contraseña y la clave privada:
   fichero de la llave como «Clave privada»: GodRemote busca esa clave en el
   agente. Antes de firmar avisa de que hay que tocar la llave. **🔑 Claves**
   las marca como «llave de seguridad».
+
+### Cuando un servidor cambia de clave
+
+La primera vez que te conectas a un servidor se guarda su clave, y en cada
+conexión se comprueba que sigue siendo la misma. Si un día enseña otra, la
+conexión **se para antes de enviar nada** y GodRemote te pregunta, con:
+
+- el equipo (y, si es un salto, que lo es);
+- la huella **guardada** y la **recibida**, una debajo de otra;
+- lo que puede estar pasando: que el equipo se haya reinstalado o haya
+  cambiado de clave, o que alguien se esté haciendo pasar por él.
+
+**Cancelar** lo deja todo como estaba, y es también lo que hacen Intro y
+Escape. **Sustituir y conectar** guarda la clave nueva y conecta; durante el
+primer segundo no hace caso, para que no lo pulse un doble clic de más. No hay
+«aceptar siempre». Antes de sustituirla, confirma la huella recibida con quien
+administra el servidor; si no esperabas el cambio, cancela.
+
+- **Solo te pregunta por lo que acabas de abrir tú.** Una reconexión
+  automática, el panel de estado, las copias programadas, los ficheros
+  vigilados, los túneles y las pestañas que se abren al arrancar, los
+  inventarios y la orden en varios equipos no preguntan: fallan, dicen por qué
+  y no insisten. Conéctate a ese equipo a mano y decide ahí.
+- **En `known_hosts` solo cambia la clave de ese servidor.** Es el fichero que
+  también usa el `ssh` del sistema: el resto queda igual, y antes se guarda
+  una copia al lado, `known_hosts.old`, como hace `ssh-keygen -R`. Si la línea
+  llevaba varios nombres (`web1,10.0.0.5 …`), la clave nueva se apunta solo
+  para el nombre con el que te has conectado; los demás conservan la suya,
+  porque de ellos no se ha comprobado nada.
+- Si el fichero no se puede escribir, lo dice y no conecta. Una clave marcada
+  como `@revoked` no se puede aceptar.
+- En **RDP integrado** y **FTPS** (edición completa) la pregunta es la misma,
+  con la huella del certificado.
+- Con el **modo presentación** se tapan el nombre y la dirección; las huellas
+  no, que hay que compararlas.
 
 ### Proxy de salida
 
@@ -1364,8 +1659,10 @@ reservar está acotada.
     («nombre (2).ext»).
   - Si en la cabecera no caben los textos completos, los botones pasan a
     **⬇ Guardar N ficheros…** y **⬆ Copiar ficheros…**, con el texto entero
-    en la ayuda. La cabecera nunca pasa a dos líneas, porque eso cambiaría
-    el tamaño de la pestaña y, con él, el del escritorio remoto.
+    en la ayuda. La cabecera nunca pasa a dos líneas, porque eso cambiaría el
+    tamaño de la pestaña y, con él, el del escritorio remoto. Si aun así no
+    cabe, deja de verse el tamaño del escritorio y se recorta el nombre del
+    equipo.
 - **Sonido**: **Reproducir el sonido del equipo remoto**, en la ficha RDP
   (desactivada de fábrica), lo saca por la salida de audio de este equipo.
   Si no hay salida, se avisa una vez en la cabecera («🔇 Sin sonido: …») y
@@ -1451,16 +1748,20 @@ pulsando el contador de la barra de estado.
   que lleva copiado, y el fallo de la última pasada hasta que se vea.
 - **El panel de estado** mientras vigila, con cuántos equipos vigila y
   cuántas comprobaciones están en fallo.
+- **Conectar con todos** los equipos de una carpeta: cuántos han acabado, con
+  cuáles está y, al terminar, cuáles no han entrado.
 - La **orden en los equipos de una carpeta** (cuántos han terminado y
   cuántos dieron error) y la **difusión** del terminal, mientras está
   encendida.
+- La **descarga de una versión nueva** de GodRemote, con su progreso.
 
 **Cada fila** dice qué es, de qué equipo, desde cuándo y cómo va, y ofrece:
 
 - **⏹ Parar**, solo si de verdad se puede parar: cancelar una
   transferencia, detener un túnel, cerrar un navegador, dejar de seguir un
   fichero, cancelar una pasada de copia, dejar de vigilar con el panel de
-  estado, interrumpir lo que quede de una orden en varios equipos o apagar
+  estado, interrumpir lo que quede de una orden en varios equipos, no seguir
+  conectando con los que faltan, dejar de descargar una versión nueva o apagar
   la difusión. Lo hace por el mismo camino que su propia ventana: una
   transferencia cancelada a medias queda igual que cancelándola en el
   explorador.
@@ -1500,6 +1801,10 @@ Está en:
 - el menú del botón derecho de un equipo SSH del árbol;
 - el menú del botón derecho de su pestaña de terminal y el del propio
   terminal, junto a **📂 Abrir SFTP**;
+- un clic en una dirección del propio servidor (`http://localhost:3000`…) en
+  su terminal, y **🌐 Abrir por este servidor** en el menú del botón derecho de
+  cualquier otra (si el navegador de ese equipo ya está abierto, sale en otra
+  pestaña);
 - la paleta de órdenes (`Ctrl+Mayús+P`): «Navegador del equipo de este
   terminal»;
 - **⚙ Ajustes → Teclado y ratón**, como acción **🌐 Navegador del equipo**,
@@ -1516,9 +1821,11 @@ Mientras está abierto se ve y se cierra desde la cabecera del terminal de ese
 equipo, donde el botón pasa a **🌐 Navegador ⏹** en verde (al pasar el ratón
 dice el puerto), y desde **🔀 Túneles → 🌐 Navegadores abiertos**, con el
 equipo, su puerto y un **⏹**. Se cierra solo al cerrar su ventana, al cerrar
-la pestaña de la que salió, al perderse la conexión y al salir de GodRemote;
-su túnel se va con él. Puedes tener varios equipos a la vez, cada uno con su
-ventana y su puerto.
+la pestaña de la que salió (salvo que quede otro terminal de ese equipo
+conectado), al perderse la conexión y al salir de GodRemote; su túnel se va
+con él. El perfil del navegador de una **conexión temporal** se borra al
+cerrar la última pestaña de esa conexión, y también al salir de GodRemote.
+Puedes tener varios equipos a la vez, cada uno con su ventana y su puerto.
 
 **Página de inicio por equipo**: en la ficha del equipo, **Navegador
 tunelizado → Navegador: página de inicio**. Vacía (lo de fábrica), la ventana
@@ -1531,8 +1838,9 @@ sincroniza):
 - **Navegador**: la ruta, o el nombre si está en el PATH; vacío, el primero
   que se encuentre. **📂** para elegirlo y **Comprobar** para ver cuál se
   usará y su versión.
-- **Ventana limpia, sin barra de direcciones**: apagada de fábrica; solo
-  tiene efecto en los equipos que tengan página de inicio puesta.
+- **Ventana limpia, sin barra de direcciones**: apagada de fábrica; solo tiene
+  efecto en los equipos que tengan página de inicio puesta, y la ventana que
+  se abre al pulsar un enlace lleva siempre su barra.
 - **🗑 Borrar los perfiles guardados**, con cuántos equipos tienen perfil. En
   la ficha de cada equipo está **🗑 Borrar el perfil del navegador**.
 - **Ver y elegir los perfiles** abre la lista, con una fila por perfil: el
@@ -1688,15 +1996,17 @@ de la carpeta y de sus subcarpetas:
   ventana se cierran todas las conexiones. Plegada (el triángulo del título)
   sigue vigilando y avisando, pero no repinta.
 - **Tabla**: pulsar el título de una columna ordena por ella, y otra vez, al
-  revés. La caja filtra por nombre, dirección, estado o alerta. «Solo con
-  problemas» deja lo que va mal. Doble clic abre el terminal del equipo;
-  botón derecho → «Reintentar ahora».
+  revés. La caja busca como el árbol (nombre, dirección, usuario, carpeta,
+  notas o `#etiqueta`) y también por el estado, por una comprobación que falla
+  o por una alerta escrita entera. «Solo con problemas» deja lo que va mal.
+  Doble clic abre el terminal del equipo; botón derecho → «Reintentar ahora».
 - **Conexiones**: como mucho 32 abiertas a la vez (ajustable), y se abren de
   cuatro en cuatro. Si la carpeta tiene más equipos que el tope, se turnan:
   cada uno conecta, da sus datos y cede el sitio.
 - **Si un equipo cae** se reintenta solo, con esperas de 2, 5, 10, 20, 30,
   60 y 120 segundos. No se insiste si lo que falla es la autenticación o la
-  clave del servidor.
+  clave del servidor; si ha cambiado, el panel lo dice y hay que conectarse a
+  ese equipo a mano para revisarla.
 - **Credenciales**: las contraseñas o passphrases que no estén en el baúl, y
   las claves de servidores desconocidos, se preguntan como en el resto de la
   aplicación al abrir el panel o al pulsar «Reintentar ahora». Si se
@@ -1713,10 +2023,11 @@ de la carpeta y de sus subcarpetas:
     una credencial, o el servidor la rechaza).
 
   La fila se resalta y el dato va en rojo. La aplicación avisa en su barra
-  de estado, al pie de la ventana, al saltar una alerta y al resolverse, no
-  en cada muestra; las que coinciden van en un solo aviso. Abajo queda el
-  historial de las últimas 200. Cada umbral se puede cambiar o desactivar;
-  se guardan en `settings.json` (`panel_estado`).
+  de estado, al pie de la ventana, al saltar una alerta y al resolverse, no en
+  cada muestra; las que coinciden van en un solo aviso. Al saltar avisa
+  también el escritorio (véase «Avisos del sistema operativo»). Abajo queda el
+  historial de las últimas 200. Cada umbral se puede cambiar o desactivar; se
+  guardan en `settings.json` (`panel_estado`).
 
 ### Comprobaciones programadas del panel de estado
 
@@ -1842,6 +2153,36 @@ tema: en la ficha de la sesión, «Terminal: color de la pestaña, barra y
 fondo» → «Fondo propio para este equipo». Sirve para distinguir de un vistazo los
 servidores delicados.
 
+### Otra consola en el mismo equipo
+
+**🗗 Otra consola aquí** (`Ctrl+Mayús+N`) abre otra pestaña en el mismo equipo
+**por la conexión que ya tienes**: sin contraseña, sin código y sin volver a
+pasar por los saltos. Está en el menú del botón derecho del terminal y en el
+de su pestaña, en la paleta de órdenes y, si se quiere, en la barra de arriba
+(**⚙ Ajustes → Menú**).
+
+- Empieza **en la misma carpeta** si la shell la anuncia: en el título de la
+  ventana (lo hace el `bash` de Debian, Ubuntu o Fedora tal como viene) o con
+  la secuencia OSC 7. Si no, en la de inicio.
+- Sale **al lado** de la primera y con el teclado. En un mosaico de terminales
+  elegidos se suma a él; si la primera va en una ventana propia, sale en la
+  principal.
+- **Cerrar una no corta las otras**, tampoco si se cierra la primera. Si se
+  corta la conexión caen todas, y cada una vuelve por su cuenta.
+- **Los túneles del equipo no se abren dos veces**: siguen mientras quede
+  alguna consola. Las aplicaciones gráficas (X11) y el agente SSH reenviado
+  valen en todas.
+- Las **órdenes al conectar** no se envían en la nueva, que podrían sacarla de
+  su carpeta; sí cuando esa pestaña se reconecta.
+- Desde una pestaña con **tmux** abre una shell normal en la carpeta del panel
+  que se ve, sin preguntar por la sesión. Desde la shell de un **contenedor**,
+  otra en el mismo contenedor. Desde una pestaña como **root**, la nueva entra
+  con el usuario de siempre.
+- Si el servidor no admite más sesiones en la misma conexión (`MaxSessions`),
+  se conecta de nuevo y la pestaña lo dice.
+
+**Duplicar** sigue abriendo una conexión aparte.
+
 ### Vista dividida
 
 **⊞ Dividir**, a la izquierda de las pestañas, reparte los terminales en
@@ -1850,7 +2191,8 @@ quieras. Un clic en un terminal le da el teclado (se marca con un marco);
 doble clic en su título, o su botón de ampliar, lo deja a pantalla completa.
 Con la vista dividida activa, el botón **📡 Difusión** pasa a la barra de
 pestañas: es la forma cómoda de escribir en varios servidores viendo lo que
-responde cada uno.
+responde cada uno. **🔌 Conectar con todos** puede abrir así, de una vez, los
+equipos de una carpeta.
 
 ### Espacios de trabajo
 
@@ -1859,8 +2201,8 @@ con nombre. Por ejemplo, «Guardia»: cuatro terminales a producción en
 mosaico, el panel de estado de una carpeta y un túnel del gestor.
 
 - **💾 Guardar lo abierto como espacio…** guarda:
-  - las pestañas en su orden, con el nombre que se les puso a mano y su
-    sesión de tmux;
+  - las pestañas en su orden, con el nombre que se les puso a mano, su sesión
+    de tmux y, en los exploradores, sus carpetas;
   - cuál está activa;
   - la vista dividida: qué terminales y cuántas columnas;
   - si se marcan sus casillas, los **túneles del gestor en marcha** y el
@@ -1868,8 +2210,8 @@ mosaico, el panel de estado de una carpeta y un túnel del gestor.
 
   Se guarda **como espacio nuevo** o **encima de uno que ya existe**. El
   diálogo enseña lo que se guardará y lo que no se puede reabrir, con el
-  porqué: contenedores, conexiones rápidas o enlaces, editor de ficheros
-  remotos, servidor X.
+  porqué: contenedores, conexiones rápidas, temporales o de un enlace, editor
+  de ficheros remotos, comparaciones de ficheros y servidor X.
 - **Abrir**: desde el menú (**▶ Guardia**), desde la paleta («Espacio de
   trabajo: Guardia») o desde la línea de órdenes con
   `godremote --espacio "Guardia"` (también `--workspace`; por su nombre, sin
@@ -1906,13 +2248,14 @@ mosaico, el panel de estado de una carpeta y un túnel del gestor.
   pedir que se registre siempre, con la hora en cada línea, y elegir la
   carpeta. Para guardar la sesión con sus tiempos y volver a verla, véase
   «Grabar y reproducir sesiones».
-- **Reconexión**: si un terminal pierde la conexión, se vuelve a conectar
-  solo, con esperas crecientes, conservando lo que había en pantalla. No se
-  reintenta si lo que falla es la contraseña o la clave, ni si cierras tú la
-  sesión. Con GodRemote minimizado, las conexiones caídas se reintentan
-  igual. Se ajusta (o se desactiva) en **⚙ Ajustes → Conexiones**; en
-  **General** se puede pedir que al arrancar se reabran las pestañas de la
-  última vez.
+- **Reconexión**: si un terminal o un explorador SFTP pierde la conexión, se
+  vuelve a conectar solo, con esperas crecientes, conservando lo que había en
+  pantalla (véase «SFTP: si se corta la conexión»). No se reintenta si lo que
+  falla es la contraseña o la clave, si el servidor ha cambiado de clave
+  (pulsa **Reconectar** para comparar las huellas), ni si cierras tú la
+  sesión. Con GodRemote minimizado, las conexiones caídas se reintentan igual.
+  Se ajusta (o se desactiva) en **⚙ Ajustes → Conexiones**; en **General** se
+  puede pedir que al arrancar se reabran las pestañas de la última vez.
 
 ### Mantener viva la conexión (keepalive)
 
@@ -1940,6 +2283,59 @@ autologout del servidor)…», es el servidor quien la cierra (en los
 endurecidos suele ser `TMOUT=900`, 15 minutos) y ningún keepalive lo evita;
 con tmux se vuelve a la misma sesión al reconectar. Bloquear el baúl tampoco
 cierra sesiones (véase «Baúl de credenciales»).
+
+### Switches y routers antiguos
+
+Muchos switches, routers y servidores viejos solo hablan algoritmos SSH que ya
+no se consideran seguros. De fábrica GodRemote no los usa: la conexión se para
+antes de enviar nada y el mensaje dice qué ofrece el servidor y si permitirlos
+lo arregla. Arriba de la pestaña, **Permitirlos en este equipo y reconectar**
+los permite en su ficha y vuelve a conectar; si con quien no se entiende es
+con un salto, dice cuál y los permite en él.
+
+También se marcan a mano:
+
+- en la ficha del equipo, **Permitir algoritmos SSH antiguos**;
+- en una carpeta, **✏ Editar carpeta… → Valores para los equipos de esta
+  carpeta → Permitir algoritmos SSH antiguos con estos equipos**. Un equipo o
+  una subcarpeta pueden decir que no a lo que permite la de arriba.
+
+**Qué supone**: alguien con medios que esté en la red podría descifrar la
+conexión o hacerse pasar por el equipo. Permítelos solo donde no haya otra
+cosa.
+
+**Qué se añade**, detrás de lo de siempre (quien admita algo mejor lo sigue
+usando):
+
+- intercambio de claves: `diffie-hellman-group14-sha1`,
+  `diffie-hellman-group-exchange-sha1` (de 2048 bits o más) y
+  `diffie-hellman-group1-sha1`; y, delante de ellos, `ecdh-sha2-nistp256`,
+  `ecdh-sha2-nistp384` y `ecdh-sha2-nistp521`, que no son inseguros pero la
+  librería SSH no ofrece de fábrica;
+- cifrado: `aes256-cbc`, `aes192-cbc`, `aes128-cbc` y `3des-cbc`;
+- integridad: `hmac-sha1` y `hmac-sha1-etm@openssh.com`.
+
+La clave de servidor `ssh-rsa` y la firma con SHA-1 de una clave RSA de
+usuario, cuando el servidor no admite nada mejor, valen siempre, sin marcar
+nada.
+
+Vale para todo lo que va por SSH: terminales, SFTP, túneles, saltos, el panel
+de estado, las órdenes en varios equipos, seguir un fichero y el diagnóstico.
+Cada equipo lleva su permiso: el de un salto no vale para el destino, ni al
+revés. Se mira al conectar: con una pestaña ya abierta basta con reconectar.
+
+Mientras se use alguno, la cabecera de la pestaña lleva **🔓 SSH antiguo**
+(solo el candado si falta sitio); al pasar el ratón dice con qué se ha
+conectado y a qué equipo.
+
+En una conexión rápida o temporal, en un equipo de una carpeta compartida y en
+los que genera un inventario, el botón los permite solo en esa pestaña: no hay
+ficha que cambiar. El permiso no se publica en las carpetas compartidas ni se
+acepta de ellas, ni llega al importar equipos; sí se sincroniza entre tus
+equipos.
+
+La edición «SSH reforzada» no los lleva: no enseña la casilla, conserva el
+permiso que tenga cada equipo y, si la conexión falla por eso, lo dice.
 
 ### tmux: volver a la misma sesión tras un corte
 
@@ -1978,6 +2374,8 @@ con todo lo que tuviera en marcha.
 - **Duplicar** una pestaña con tmux pregunta en qué sesión entrar. La de la
   pestaña original sale **en uso** y se puede elegir: tmux deja que dos
   terminales la compartan. La vista dividida y la difusión funcionan igual.
+- **🗗 Otra consola aquí** no pregunta: abre una shell normal, sin tmux, en la
+  carpeta del panel que se ve, y al reconectar sigue sin tmux.
 
 ### Contenedores: Docker, Podman y Kubernetes
 
@@ -1992,7 +2390,10 @@ La ventana de contenedores se abre de tres formas:
 Enseña lo que corre en ese equipo, con las herramientas que tenga:
 
 - **Docker y Podman**: nombre, imagen, estado, puertos y antigüedad de cada
-  contenedor. **Ver también los parados** añade los detenidos.
+  contenedor. **Ver también los parados** añade los detenidos. Los puertos TCP
+  que publica un contenedor en marcha (`0.0.0.0:8080->80/tcp`) se pueden
+  pulsar: se abren en el navegador que sale por ese equipo, o en el tuyo si
+  son los contenedores de esta máquina.
 - **Kubernetes**, si hay `kubectl`: el contexto actual a la vista y un
   selector de **Espacio de nombres** (el del contexto, «(todos)» o uno
   concreto). Cada pod sale con su estado, cuántos contenedores están listos,
@@ -2006,8 +2407,10 @@ En cada contenedor:
 - **💻** abre una shell dentro, en una pestaña (con `bash` si lo tiene; si
   no, `sh`). Se titula «contenedor @ equipo», lleva el color, el fondo y las
   protecciones de su equipo y es un terminal normal: búsqueda, registro,
-  difusión y vista dividida. **⟳ Reconectar** vuelve a entrar y **Duplicar**
-  abre otra shell en el mismo contenedor.
+  difusión y vista dividida. **⟳ Reconectar** vuelve a entrar, y **Duplicar**
+  y **🗗 Otra consola aquí** abren otra shell en el mismo contenedor; la
+  segunda, siempre por la conexión que ya hay (en los contenedores de otro
+  equipo).
 - **📄** abre su registro en una pestaña: las últimas 200 líneas y lo que
   vaya llegando. `Ctrl+C` o cerrar la pestaña lo corta.
 - **▶ ⏹ ⟳** arrancan, paran y reinician (Docker y Podman), con
@@ -2023,19 +2426,93 @@ grupo). `kubectl` va siempre sin sudo.
 
 - **Enlaces**: las direcciones `http://`, `https://`, `ftp://` y `www.…` que
   aparezcan en el terminal se subrayan al pasar el ratón y se abren en el
-  navegador con **Ctrl+clic**, o con el botón derecho (**🔗 Abrir enlace** /
+  navegador con **un clic**, o con el botón derecho (**🔗 Abrir enlace** /
   **Copiar enlace**). Un enlace partido en dos filas se reconoce entero. Los
   que marca el propio servidor con un texto propio, en «Enlaces con texto
   propio (OSC 8)».
+  - El doble y el triple clic siguen eligiendo la palabra y la línea, y
+    arrastrar selecciona, también desde un enlace. Si hay algo seleccionado,
+    el clic solo quita la selección.
+  - Si prefieres **Ctrl+clic** (`Cmd` en macOS), desmarca **⚙ Ajustes →
+    Resaltado y enlaces → Abrir los enlaces con un clic**. Ctrl+clic abre
+    siempre, esté como esté la casilla.
+  - Si el programa del servidor usa el ratón (htop, mc…), el clic es suyo:
+    **Mayús+clic** abre el enlace.
+  - Si el texto aparenta otra dirección, o la dirección lleva un usuario
+    delante del equipo (`https://banco.example@otro.example`), se pregunta
+    antes de abrirla y se enseña adónde va de verdad.
+- **`localhost` es el del servidor**: lo que un servidor escribe como
+  `http://localhost:3000` es suyo, no de tu ordenador. En un terminal SSH
+  conectado, `localhost`, `*.localhost`, `127.x.x.x`, `[::1]` y `0.0.0.0` se
+  abren en el [navegador que sale por ese
+  equipo](#navegador-tunelizado-por-el-servidor).
+  - Al pasar el ratón se dice por qué equipo saldrá. Si desde él has saltado
+    con `ssh` a otra máquina, el `localhost` que escriba esa otra se busca en
+    el equipo de la pestaña. Lo mismo con el de un contenedor, en su shell o
+    en su registro: se llega si publica ese mismo puerto.
+  - Si ya tienes abierto un túnel local hacia ese puerto, se usa ese, con tu
+    navegador de siempre.
+  - Con cualquier otra dirección, **🌐 Abrir por este servidor**, en el menú
+    del botón derecho, la abre por él.
+  - Sin un navegador compatible, se abre con el del sistema y se avisa.
+  - En los terminales locales, por el puerto serie o por Telnet, y en las
+    grabaciones, siempre se usa el navegador del sistema.
 - **Palabras resaltadas**: `error`, `failed`, `denied`… salen en rojo;
-  `warning`, `timeout`… en amarillo; `ok`, `success`, `done`… en verde. En
-  **⚙ Ajustes → Resaltado y enlaces** se cambian las listas, se añaden reglas con su color (uno
-  de la paleta del tema o uno propio) o se apaga todo. Solo cuentan las
-  palabras enteras, sin distinguir mayúsculas, y lo que el servidor ya haya
-  coloreado se deja como está.
+  `warning`, `timeout`… en amarillo; `ok`, `success`, `done`… en verde. En **⚙
+  Ajustes → Resaltado y enlaces** se cambian esas reglas, se añaden otras
+  (véase «Reglas de resaltado») o se apaga todo. Lo que el servidor ya haya
+  coloreado se deja como está, y dentro de una dirección web no se pinta nada.
 - **Actividad**: una pestaña de terminal que recibe salida mientras miras
-  otra se destaca; si además ha sonado la campana, lleva un 🔔. Se quita al
-  abrirla, y se puede desactivar en **⚙ Ajustes → Apariencia → Pestañas**.
+  otra se destaca; si además ha sonado la campana, lleva un 🔔. Se destacan
+  también la de un fichero que se sigue, cuando le llegan líneas, y la de un
+  explorador con un fichero editado fuera que no se sube porque ha cambiado en
+  el servidor. Se quita al abrirla, y se puede desactivar en **⚙ Ajustes →
+  Apariencia → Pestañas**.
+
+### Reglas de resaltado
+
+En **⚙ Ajustes → Resaltado y enlaces** hay una lista de reglas: cada una busca
+algo y lo pinta de un color, en los terminales y en **📜 Seguir**. **➕ Añadir
+regla** ofrece cuatro clases:
+
+| Regla | Qué pinta |
+|-------|-----------|
+| **Palabras** | Palabras o frases separadas por comas, solo si están enteras |
+| **Direcciones IP** | IPv4 e IPv6, o solo una de las dos, con su `/24` o su `%eth0` si los llevan |
+| **Direcciones MAC** | `00:1a:2b:3c:4d:5e`, `00-1A-2B-3C-4D-5E` y `001a.2b3c.4d5e`, y como las escribe macOS, sin el cero de delante (`0:1c:42:0:0:8`) |
+| **Expresión regular** | Lo que coincida con ella. **Plantillas** inserta una para direcciones IPv4, direcciones MAC, identificadores UUID o fecha y hora, y se retoca |
+
+Ninguna distingue mayúsculas. Una hora, la huella de una clave, un UUID o un
+`std::vec` no se confunden con una dirección.
+
+**El color.** Una regla nueva nace con un color que no use ninguna otra. Al
+pulsar el botón del color se abre un panel con los seis del tema (cambian con
+él), ocho fijos, un selector para cualquier otro y un campo para el código
+(`#3fa7d6`). Si el elegido apenas se distingue del fondo del terminal, sale un
+⚠ a su lado, pero se respeta.
+
+**El orden.** Si dos reglas chocan, gana la que va antes: con ⬆ y ⬇ se suben y
+se bajan. **Restablecer** vuelve a las tres de fábrica, y pregunta antes de
+borrar las tuyas. Caben 32.
+
+**Probar con.** Debajo de la lista hay una línea de ejemplo, pintada como
+saldría en un terminal: escribe o pega encima lo que quieras probar.
+
+**Las expresiones regulares:**
+
+- No distinguen mayúsculas; `(?-i)` al principio lo cambia.
+- No admiten `(?=…)`, `(?!…)`, `(?<=…)` ni `(?<!…)`, referencias como `\1` ni
+  clases como `\p{L}`.
+- Una mal escrita se guarda, pero no pinta, y debajo dice en rojo por qué. Las
+  demás reglas siguen funcionando.
+- Tienen topes para que una mala no frene la ventana: 500 caracteres, los 2000
+  primeros de cada línea y unos milisegundos cada vez que cambia la pantalla.
+  La que los agota una y otra vez se apaga hasta que la cambies, pulses
+  **Volver a probar** o reinicies GodRemote.
+
+Las reglas se sincronizan con los demás ajustes. Un equipo con la 0.15 no
+pinta las direcciones ni las expresiones (las enseña como texto, con un
+marcador como `{{ip}}`), pero no las pierde.
 
 ### Portapapeles desde el servidor (OSC 52)
 
@@ -2061,13 +2538,13 @@ servidor: con lo de fábrica (`external`), tmux no lo reenvía.
 
 - El texto que el servidor marca como enlace se ve subrayado, más tenue que
   el enlace bajo el puntero.
-- Se abre con **Ctrl+clic** o con **🔗 Abrir enlace** / **Copiar enlace**
-  del botón derecho, como los demás enlaces. Solo `http`, `https` y `ftp`;
-  el resto (los `file://` de `ls --hyperlink`, `javascript:`, `ssh://`…) se
-  queda como texto normal.
+- Se abre con **un clic** o con **🔗 Abrir enlace** / **Copiar enlace** del
+  botón derecho, como los demás enlaces. Solo `http`, `https` y `ftp`; el
+  resto (los `file://` de `ls --hyperlink`, `javascript:`, `ssh://`…) se queda
+  como texto normal.
 - Al pasar el ratón se ve la dirección **real**. Si el texto parece otra
-  dirección, se avisa: «⚠ El texto dice «banco.es», pero el enlace lleva a
-  otro sitio».
+  dirección, se avisa: «⚠ El texto dice «banco.example», pero el enlace lleva
+  a otro sitio». Y al pulsarlo se pregunta antes de abrirlo.
 - Los enlaces siguen al texto al desplazarse, al redimensionar y en el
   historial.
 - Si se desmarca **⚙ Ajustes → Resaltado y enlaces →
@@ -2193,8 +2670,8 @@ este texto, haz algo»:
   `?` (un carácter); `\*` y `\?` son los signos tal cual. No distingue
   mayúsculas salvo que se pida. «Probar con» dice si una línea de ejemplo
   dispararía la regla.
-- **Ámbito**: todos los terminales (también los locales), una carpeta o un
-  equipo.
+- **Ámbito**: todos los terminales (también los locales), una carpeta (con las
+  conexiones temporales que se abren con sus ajustes) o un equipo.
 - **Avisar**: aviso en la barra de estado de la aplicación y marca ❗ en la
   pestaña si no se está mirando; *con campana* la marca es 🔔 y, si
   GodRemote no está en primer plano, pide atención en la barra de tareas.
@@ -2358,8 +2835,9 @@ ejemplo, «Administrador del dominio» o «root producción».
   - Cada una sale con su nombre y `usuario@host`; si es de una carpeta, con
     cuántos equipos la heredan. Con nombres repetidos, con su ruta en el
     árbol («Cliente A / web»). El secreto nunca se enseña.
-  - Con 8 o más, el desplegable lleva un buscador (por nombre,
-    `usuario@host`, ruta o los equipos que heredan de una carpeta).
+  - Con 8 o más, el desplegable lleva un buscador (por nombre, `usuario@host`,
+    ruta, los equipos que heredan de una carpeta o `#etiqueta`: las del equipo
+    o, en una credencial con nombre, las de quien la usa).
   - No salen las maestras de KeePass, los secretos TOTP ni las contraseñas
     del proxy, la sincronización o las carpetas compartidas. Los equipos que
     ya usan una credencial salen como esa credencial.
@@ -2437,7 +2915,8 @@ baúl**, **De KeePass** o **De Bitwarden**. Con KeePass:
 - **Elegir entrada…** abre la ventana «Entradas de “base”»: pide la
   **Contraseña maestra de la base de KeePass** (con la casilla **Guardarla en
   el baúl de GodRemote**, sin marcar de fábrica) y deja buscar por título,
-  grupo o usuario.
+  grupo, usuario o `#etiqueta` (las que tengan en KeePass la entrada y sus
+  grupos).
 - Se guarda el identificador de la entrada, así que se puede renombrar o
   mover en KeePass. La ficha enseña su ruta, «Grupo / Título».
 - **Si la entrada trae TOTP, usarlo como segundo factor** usa el TOTP de la
@@ -2538,6 +3017,8 @@ En la cabecera de un terminal SSH conectado está **⬆ Elevar a root**: escribe
   hay un botón **⬇ Salir de root**, que escribe `exit`. El aviso también
   desaparece cuando se sale a mano (con `exit`, `logout` o Ctrl+D) y al
   reconectar.
+- **🗗 Otra consola aquí** desde una pestaña como root abre la nueva con el
+  usuario de siempre.
 - Si el usuario no tiene sudo, si la contraseña no vale o si no se puede
   averiguar qué ha pasado, se dice claro en la barra de estado (con lo que
   haya escrito sudo, recortado y sin caracteres de control) y **el terminal se
@@ -2590,8 +3071,9 @@ comparte explorador):
   suma y quita de uno en uno, y **Mayús+Ctrl+clic** suma el rango.
 - **Ctrl+A** marca todo lo que se ve en ese panel; **Escape**, o un clic en
   el hueco, lo desmarca.
-- El clic derecho actúa sobre la selección: si la entrada pulsada no estaba
-  en ella, pasa a ser lo único marcado.
+- El clic derecho actúa sobre la selección: si la entrada pulsada no estaba en
+  ella, pasa a ser lo único marcado. En el hueco la desmarca: ese menú es el
+  de la carpeta que se ve.
 
 **Cuáles son los errores.** Cuando una operación deja fallos, el aviso de
 abajo sale subrayado y **se puede pulsar**: abre **«Qué ha fallado»**, con
@@ -2613,8 +3095,8 @@ con el mismo botón.
 
 - Si `sudo` no pide contraseña, se enciende sin preguntar. Si la pide,
   GodRemote la pide en una ventana y la manda por la entrada estándar,
-  nunca en la línea de órdenes ni en un fichero. **No se guarda**: al
-  apagar el modo o cerrar la pestaña no queda nada.
+  nunca en la línea de órdenes ni en un fichero. **No se guarda**: se usa para
+  abrir la sesión y se olvida. Al apagar el modo no queda nada.
 - Si el usuario no tiene sudo, si la contraseña no vale o si en el equipo no
   está el `sftp-server` de OpenSSH, se dice claro y el explorador se queda
   como estaba. En FTP el botón no aparece.
@@ -2622,6 +3104,31 @@ con el mismo botón.
   un servidor que no esté abierto en un panel («🔀 Copiar a otro
   servidor…») **no** usa sudo: abre su propia sesión y escribe como el
   usuario.
+
+**Editar, seguir y comparar como root.** Con el modo sudo encendido en un
+panel, lo que se abre desde él con **📝 Editar aquí**, **📜 Seguir** o **🔍
+Comparar con el otro panel…** va también como root (y «Editar un fichero
+remoto…» de la paleta, con ese explorador delante). Con el modo apagado todo
+va con el usuario de la conexión: nada se eleva por su cuenta.
+
+- **Se ve siempre**: la cabecera lleva la marca **⚠ como root** y la pestaña
+  empieza por **⚠ root**, también en su propia ventana. En una comparación, la
+  marca está solo en el lado que lo es.
+- **No se vuelve a pedir la contraseña** mientras el panel siga elevado. Si el
+  modo se apaga o se cae la conexión, sudo la pide otra vez cuando haga falta
+  (al guardar, al copiar, al volver a seguir), y la pregunta dice para qué
+  fichero y en qué equipo. Si falla no se repite sola.
+- **Al guardar** se conservan el dueño, el grupo, los permisos, el contexto de
+  SELinux, las ACL y los atributos extendidos. O queda el fichero nuevo entero
+  o se queda el viejo: uno de root nunca se sobrescribe en el sitio. Un enlace
+  simbólico sigue siendo un enlace.
+- **Si se pierde la conexión o se apaga sudo** con cambios sin guardar, lo
+  escrito sigue en la pestaña, se dice, y **Guardar** vuelve a pedir permiso.
+- Cerrar el explorador no cierra lo que se abrió desde él: la sesión de root
+  dura hasta cerrar el último de esos ficheros. Apagar el modo sudo sí la
+  corta para todos.
+- Un fichero seguido como root no se reabre solo: su pestaña vuelve
+  **parada**, con **▶ Seguir como root**.
 
 ### SFTP: soltar, permisos, reanudar y sincronizar
 
@@ -2670,8 +3177,9 @@ con el mismo botón.
   **🖥 Este equipo** o, si se elige en el botón de su cabecera, otro servidor
   guardado: cualquier equipo SSH o SFTP del árbol, y FTP en la edición
   completa.
-  - El selector tiene búsqueda (Intro abre el primero que coincide) y pone
-    arriba **⭐ Favoritos** y **🕘 Recientes**.
+  - El selector tiene la búsqueda del árbol, también por `#etiqueta` (Intro
+    abre el primero que coincide) y pone arriba **⭐ Favoritos** y **🕘
+    Recientes**.
   - Se conecta como al abrir su SFTP: saltos, proxy de salida, huella del
     servidor, baúl, KeePass o Bitwarden y segundo factor.
   - Empieza en la carpeta inicial del equipo o, mientras GodRemote siga
@@ -2685,7 +3193,7 @@ con el mismo botón.
     dos conexiones.
   - La pestaña se llama «izquierda 🔀 derecha» y su texto emergente dice los
     dos equipos. Al reabrir las pestañas y en los espacios de trabajo se
-    recuerda el equipo del panel izquierdo.
+    recuerdan el equipo del panel izquierdo y las carpetas de los dos.
 - **Copiar entre los dos servidores**: con **⬅ Copiar** y **Copiar ➡**, con
   el menú del botón derecho o arrastrando de un panel al otro.
   - Va a la carpeta que se ve en el otro panel o, si se suelta encima de una
@@ -2750,12 +3258,59 @@ con el mismo botón.
   asociado en el sistema, o el que indiques en **⚙ Ajustes → Ficheros y
   registros**, por ejemplo
   `code -w` o `notepad`). Cada vez que lo guardes se sube solo; el panel
-  muestra los ficheros en edición y cuándo se subieron. Para editarlo dentro
-  de GodRemote, véase «Editor de ficheros remotos».
+  muestra los ficheros en edición y cuándo se subieron. Si el fichero ha
+  cambiado también en el servidor, no se pisa: se enseñan el tamaño y la fecha
+  de cada lado y eliges **Subir la mía**, **Traer la del servidor**,
+  **Comparar** o **Decidir luego**. La copia de este equipo no se borra
+  mientras tenga cambios sin subir. Para editarlo dentro de GodRemote, véase
+  «Editor de ficheros remotos».
 - Un panel SFTP abierto desde un terminal (**📂 SFTP**) puede **seguir al
   terminal**: va a la carpeta en la que esté la shell. Necesita que la shell
   la anuncie en el título de la ventana (lo hace el `bash` de Debian, Ubuntu
   o Fedora tal como viene) o con la secuencia OSC 7.
+- **💻 Abrir terminal aquí** (clic derecho en una carpeta del servidor, o en el
+  hueco de la lista para la que se ve) abre un terminal en esa carpeta por la
+  misma conexión, sin volver a entrar. También en el panel izquierdo cuando
+  enseña otro servidor; no en FTP. Entra con el usuario normal aunque el panel
+  esté en modo sudo, y cerrar el explorador no lo corta.
+- **📋 Copiar la ruta** (en los dos lados) copia la ruta entera de lo pulsado
+  o, en el hueco, la de la carpeta que se ve. Con varios elegidos, una por
+  línea.
+
+### SFTP: si se corta la conexión
+
+Un explorador que se queda sin conexión vuelve a conectar solo, como los
+terminales: el mismo ajuste (**⚙ Ajustes → Conexiones**), las mismas esperas y
+los mismos motivos para no insistir. Mientras tanto la pestaña sigue como
+estaba:
+
+- **Lo dice ahí mismo**: «Reconectando en 4 s (intento 2 de 6)», con
+  **Cancelar**, **⟳ Reconectar** y **Diagnosticar**, y deja ver en gris lo
+  último que enseñaba el servidor. El panel de este equipo sigue funcionando.
+  Con un servidor en cada panel, cada uno tiene su aviso y vuelve por su
+  cuenta; el de la izquierda ofrece también **🖥 Volver a este equipo**.
+- **Al volver están las mismas carpetas**, con su orden, su filtro y lo
+  marcado que siga existiendo. Si la carpeta ya no está, se enseña la más
+  cercana y se dice.
+- **Si hay que escribir la contraseña o un código, no insiste** ni saca
+  preguntas: queda el botón. Con el baúl bloqueado, espera a que lo
+  desbloquees.
+- **El que se abrió desde un terminal** espera a que vuelva el terminal y va
+  otra vez por su conexión.
+- **Lo que tengas abierto con 📝 Editar sigue vigilado**: lo que guardes
+  durante el corte se sube al volver.
+- **Las subidas y descargas cortadas** no se repiten solas: quedan como
+  fallidas, con **Repetir** (o **Repetir las que fallaron**), que deja
+  **Reanudar** donde se cortaron. Una sincronización o una copia entre
+  servidores se vuelven a pedir en su sitio.
+- **El modo sudo no vuelve solo**, y se dice: hay que encenderlo otra vez.
+
+Al reabrir las pestañas, en los espacios de trabajo y con `Ctrl+Mayús+Z`, cada
+explorador vuelve también a las carpetas en las que estaba.
+
+En FTP y FTPS no se reintenta solo, porque el corte no se nota hasta que se
+usa: entonces conecta otra vez sin salir de la carpeta, o se pide con **🔄
+Reconectar** en el menú de la pestaña.
 
 ### Seguir un fichero del servidor
 
@@ -2785,15 +3340,18 @@ final del fichero.
 
 Un fichero seguido **entra en los espacios de trabajo** y vuelve a abrirse al
 arrancar si está puesto reabrir las pestañas de la última vez; se vuelve a
-leer desde **el final del fichero**, no lo que había en pantalla.
+leer desde **el final del fichero**, no lo que había en pantalla. Si se seguía
+como root, su pestaña vuelve parada.
 
 Se lee por SFTP desde el desplazamiento al que se había llegado, **sin
 ejecutar ninguna orden en el servidor**: la ruta viaja como argumento del
 protocolo y nunca pegada en una línea de shell. Si se cae la conexión se dice
 allí mismo, se vuelve a conectar sola y **se sigue desde donde iba** (eso es
-lo que se pierde al teclear `tail -F` en un terminal). Si el fichero se
-trunca, o desaparece y vuelve (lo han rotado), se dice y se empieza de nuevo,
-como hace `tail -F`.
+lo que se pierde al teclear `tail -F` en un terminal). Uno seguido como root
+se para y lo dice: queda **▶ Seguir como root**. Si al volver el servidor ha
+cambiado de clave, se dice y se deja de seguir: **🔄 Reconectar** enseña las
+dos huellas. Si el fichero se trunca, o desaparece y vuelve (lo han rotado),
+se dice y se empieza de nuevo, como hace `tail -F`.
 
 Ajuste: ⚙ Ajustes → **Ficheros y registros** → «Seguir ficheros» → *Líneas que
 se guardan de cada fichero seguido* (de fábrica 5000; se olvidan las más
@@ -2837,8 +3395,8 @@ alguien lo toca. Se llega de tres maneras:
   cambios…** (solo en equipos guardados con SSH);
 - menú **🛠 Herramientas → 👁 Ficheros vigilados…** (entre paréntesis, cuántos
   hay);
-- la paleta de órdenes → **Ficheros vigilados**, que además tiene su atajo
-  configurable.
+- la paleta de órdenes → **Ficheros vigilados**, que también se puede poner en
+  la barra de arriba (**⚙ Ajustes → Menú**).
 
 En la ventana **👁 Ficheros vigilados** se añaden con **+ Vigilar otro
 fichero…**, y de cada uno se elige *Equipo*, *Fichero del servidor*, *Mirarlo
@@ -2862,9 +3420,10 @@ todavía no hay copia, lo dice en vez de fallar.
 Se mira **solo por SFTP, sin ejecutar ninguna orden en el servidor**. Las
 miradas corren con GodRemote abierto, y si un equipo pide una contraseña que no
 está en el baúl la mirada **no se queda esperando**: se anota el motivo y se
-sigue. La lista vive en `vigilados.json`, en la carpeta de datos y solo para tu
-usuario: **no se sincroniza ni viaja en las carpetas compartidas**, así que una
-carpeta que te comparta otra persona nunca puede colar una ruta vigilada.
+sigue. Al abrir GodRemote, las que estén pendientes esperan a que contestes al
+baúl. La lista vive en `vigilados.json`, en la carpeta de datos y solo para tu
+usuario: **no se sincroniza ni viaja en las carpetas compartidas**, así que
+una carpeta que te comparta otra persona nunca puede colar una ruta vigilada.
 
 ### Copias programadas de carpetas
 
@@ -2890,7 +3449,8 @@ avisa por donde avisan las comprobaciones programadas del panel de estado.
 Las preguntas de la conexión (una contraseña que no está en el baúl, la clave
 de un servidor desconocido) se contestan que no y se cuentan en el resultado
 («falta una contraseña (¿está bloqueado el baúl?)»): **nunca se queda
-esperando a nadie**.
+esperando a nadie**. Al abrir GodRemote, las que estén pendientes esperan a
+que contestes al baúl (abrirlo o «Ahora no»).
 
 Las rutas locales son de cada máquina, así que las tareas se guardan con los
 ajustes de este equipo y **no se sincronizan** con los demás.
@@ -2918,7 +3478,8 @@ ajustes de este equipo y **no se sincronizan** con los demás.
 - **Certificado**: si lo firma una autoridad conocida para ese nombre, no se
   pregunta nada. Si no (autofirmado, de otro nombre, caducado…), se pregunta
   como en RDP, con el motivo y la huella (**Confiar y conectar**). Queda
-  recordado y, si cambia, la conexión se rechaza.
+  recordado y, si cambia, la conexión se para y se pregunta con las dos
+  huellas (véase «Cuando un servidor cambia de clave»).
 - Los canales de datos también van cifrados y reanudan la sesión TLS del de
   control, como exige vsftpd con `require_ssl_reuse`.
 - **El explorador** es el mismo que el de SFTP:
@@ -2931,9 +3492,10 @@ ajustes de este equipo y **no se sincronizan** con los demás.
     **📝 Editar** con el editor de este equipo;
   - otro servidor (SFTP o FTP) en el panel izquierdo y copiar entre los dos,
     también con **🔀 Copiar a otro servidor…**.
-- **No están**, porque necesitan SSH: **📝 Editar aquí**, **Comparar también
-  el contenido (SHA-256)** (sale desactivada, con su explicación) y seguir al
-  terminal.
+- **No están**, porque necesitan SSH: **📝 Editar aquí**, **💻 Abrir terminal
+  aquí**, **📜 Seguir**, **🔍 Comparar con el otro panel…**, **👁 Vigilar los
+  cambios…**, el modo sudo, **Comparar también el contenido (SHA-256)** (sale
+  desactivada, con su explicación) y seguir al terminal.
 - **Modo pasivo**: `EPSV`, o `PASV` si el servidor no lo tiene. De `PASV`
   solo se usa el puerto: el canal de datos se abre siempre con el mismo
   servidor. Así no hay «rebote FTP» y valen los servidores detrás de NAT.
@@ -2984,11 +3546,14 @@ equipo, GodRemote lo abre en una pestaña propia:
   - Escribe un temporal junto al fichero, con su dueño y permisos, y lo
     renombra encima. Si el servidor no lo permite (carpeta sin permiso de
     escritura, servidor que no renombra), sobrescribe el fichero y lo avisa.
+    Uno de root no se sobrescribe: se dice y se queda como estaba.
   - Conserva la marca BOM, los finales de línea LF o CRLF (si están
     mezclados, no los toca) y el salto final o su ausencia.
   - Si el fichero cambió en el servidor desde que se cargó (tamaño o fecha),
     pregunta: **Sobrescribir**, **Recargar** (se pierde lo local) o
     **Cancelar**.
+  - **Como root**: desde un explorador con el modo sudo encendido (véase
+    «SFTP: seleccionar, errores y sudo»).
 - **⟳ Recargar** vuelve a leer el fichero y pregunta antes si hay cambios.
 - **Indicadores**: «•» en la pestaña y «Modificado» en la cabecera si hay
   cambios sin guardar; punto rojo si el último guardado perdió la conexión.
@@ -3045,9 +3610,11 @@ sincronización, la misma en todos.
   ruta, como texto; si en un equipo no existe, se anota en «Últimos avisos»
   y al conectar sale el error de siempre), los registros, las grabaciones,
   el historial de órdenes, los recientes, las huellas TLS aceptadas ni los
-  ajustes propios de cada máquina (editor, shell local, carpeta de
-  registros, proxy, servidor X, agente SSH y su ruta, herramienta `bw`,
-  marcadores SFTP locales y desbloqueo del baúl con el sistema).
+  ajustes propios de cada máquina (editor, shell local, registro de sesiones,
+  proxy, perfil de red en uso, servidor X, navegador tunelizado, agente SSH y
+  su ruta, herramienta `bw`, teclado del RDP, marcadores SFTP locales, copias
+  programadas, barra de título, modo presentación, desbloqueo del baúl con el
+  sistema y si las versiones nuevas se instalan solas).
 - **Cuándo**: al arrancar (en cuanto hay contraseña), a los pocos segundos de
   cambiar algo aquí o en la carpeta, cada cierto tiempo (5 minutos de
   fábrica) y con **🔄 Sincronizar ahora**. También con la ventana
@@ -3091,19 +3658,20 @@ sincronización, la misma en todos.
   saltos, notas, colores, etiquetas y marcadores SFTP. **No se publican**
   contraseñas ni nada del baúl, órdenes al conectar, túneles, reenvío del
   agente o de X11, autorrelleno TOTP, «saltarse el proxy», favoritos, la
-  opción de tmux, la referencia a KeePass, a Bitwarden o a una credencial
-  guardada del baúl, «No volver a avisar» del FTP sin cifrar, carpetas de
-  inventario ni equipos de puerto serie. Se
-  vuelve a publicar con **Publicar ahora** o sola al cambiar la carpeta, y
-  nunca pisa un fichero que no sea una publicación anterior suya.
+  opción de tmux, el permiso para los algoritmos SSH antiguos, la referencia a
+  KeePass, a Bitwarden o a una credencial guardada del baúl, «No volver a
+  avisar» del FTP sin cifrar, carpetas de inventario ni equipos de puerto
+  serie. Se vuelve a publicar con **Publicar ahora** o sola al cambiar la
+  carpeta, y nunca pisa un fichero que no sea una publicación anterior suya.
 - **Suscribirse**: ruta del fichero y contraseña. La carpeta aparece en el
-  árbol como «👥 Nombre (compartida)», de solo lectura: puedes conectar,
-  abrir SFTP, ejecutar en sus equipos y duplicar un equipo (la copia sale
-  fuera de la carpeta y ya es tuya), pero no editar, mover, borrar ni crear
-  dentro. Con **Mi usuario** y **Mi autenticación** (clave privada o agente)
-  usas lo tuyo en sus equipos SSH sin tocar lo publicado. Se actualiza sola
-  (se mira cada 30 segundos); sin conexión se usa la última copia.
-  **Dejar de seguir…** quita sus equipos o los deja como carpeta tuya.
+  árbol como «👥 Nombre (compartida)», de solo lectura: puedes conectar
+  (también con todos a la vez), abrir SFTP, leer sus notas (**📃 Ver notas**),
+  ejecutar en sus equipos y duplicar un equipo (la copia sale fuera de la
+  carpeta y ya es tuya), pero no editar, mover, borrar ni crear dentro. Con
+  **Mi usuario** y **Mi autenticación** (clave privada o agente) usas lo tuyo
+  en sus equipos SSH sin tocar lo publicado. Se actualiza sola (se mira cada
+  30 segundos); sin conexión se usa la última copia. **Dejar de seguir…**
+  quita sus equipos o los deja como carpeta tuya.
 - Si un equipo compartido desaparece, sus pestañas abiertas siguen
   funcionando (se avisa), pero no se guardan para reabrirse al arrancar. Si
   le cambian la dirección, el puerto o el protocolo, se avisa y se olvida la
@@ -3126,8 +3694,9 @@ registro no cambian con el idioma.
 
 Como mucho una vez al día, al arrancar y también con GodRemote abierto, se
 pregunta a `github.com` cuál es la última versión publicada. Si hay una más
-nueva, la barra de estado dice «⬆ Versión X disponible», con un enlace a la
-página de descargas.
+nueva, GodRemote la descarga y la instala al cerrarse (véase [Actualizarse
+solo](#actualizarse-solo)). Si esa parte está apagada, o tu copia no puede
+actualizarse sola, la barra de estado dice «⬆ Versión X disponible».
 
 - Si la consulta falla, se reintenta a los 15 minutos, a la hora y luego
   cada 6 horas. Al volver de la suspensión, si tocaba preguntar, se pregunta
@@ -3157,12 +3726,100 @@ siguiente.
 **⚙ Ajustes → Acerca de** (o «ℹ Acerca de» en la paleta, que abre los ajustes
 en esa categoría) muestra el icono, la versión, la edición y la librería SSH, el autor, la licencia
 (GPL-3.0-or-later) y los enlaces a la página del proyecto y a las descargas.
-Su botón **Buscar actualizaciones** pregunta en el acto; el resultado sale
-ahí mismo y también actualiza `version.json` y la barra de estado.
+**✨ Novedades de esta versión** abre la pestaña de las novedades. El botón
+**Buscar actualizaciones** pregunta en el acto; el resultado sale ahí mismo y
+también actualiza `version.json` y la barra de estado.
 
-La edición «SSH reforzada» no hace esta consulta. En los ajustes y en
-«Acerca de» lo explica con una frase y un enlace a las descargas; allí el
-botón **Buscar actualizaciones** abre esa página en el navegador.
+La edición «SSH reforzada» no hace esta consulta ni descarga nada. En los
+ajustes y en «Acerca de» lo explica con una frase y un enlace a las descargas;
+allí el botón **Buscar actualizaciones** abre esa página en el navegador.
+
+### Actualizarse solo
+
+Cuando el aviso encuentra una versión nueva, GodRemote la descarga en segundo
+plano, la comprueba y la deja lista. **Nunca se cierra ni se reinicia por su
+cuenta**, porque cortaría tus sesiones: la versión nueva se instala cuando lo
+cierras tú. Es cosa de la edición completa.
+
+La barra de estado dice cómo va («Descargando la 0.17.0… 43 %», «⬆ Versión
+0.17.0 lista»), y la descarga sale también en el [panel de
+actividad](#panel-de-actividad), donde se puede parar. Al pulsar el aviso se
+abre la ventana **Versión nueva**:
+
+- **Actualizar y volver a abrir** cierra GodRemote, con las preguntas de
+  siempre si hay sesiones abiertas o ficheros sin guardar, instala la versión
+  nueva y lo abre otra vez con las pestañas que tenías, aunque no tengas
+  puesto reabrirlas al arrancar. Las de conexiones que no están guardadas no
+  vuelven.
+- **Ver los cambios** abre en el navegador la página de esa versión.
+- **Saltar esta versión** hace que no se vuelva a hablar de ella hasta que
+  haya otra. En los ajustes puedes cambiar de idea con **Volver a ofrecerla**.
+
+Se usa el mismo paquete del que salió tu copia:
+
+| Tu copia | Cómo se actualiza |
+|----------|-------------------|
+| Instalador de Windows | Con el instalador nuevo, al cerrar la última ventana de GodRemote. |
+| `.zip` de Windows, `.tar.gz` de Linux y macOS | Se cambia el ejecutable donde está. Tiene que seguir llamándose `GodRemote`, y tiene que poderse escribir en su carpeta. |
+| Aplicación de macOS | Se cambia entera por la de la imagen de disco nueva. Si no se puede (por ejemplo, porque la has abierto desde la propia imagen), la imagen queda descargada y la ventana te ofrece abrirla para arrastrarla a Aplicaciones. |
+| Paquete `.deb` | Se descarga sola, pero instalarla necesita permisos de administrador: **Abrir un terminal** deja escrita la orden `sudo apt install …`, para que la leas y pulses Intro. |
+| Compilada por ti | Solo avisa. |
+
+**Qué se comprueba.** Con cada versión se publica un fichero firmado que dice
+qué paquetes trae, cuánto miden y su suma SHA-256. GodRemote lleva dentro la
+clave pública de quien lo publica, y sin esa firma no usa nada de lo que le
+llega. Después mira que la versión sea posterior a la que tienes y que el
+paquete mida y sume lo que dice el fichero, al descargarlo y otra vez justo
+antes de instalarlo. Solo descarga por HTTPS de `github.com` y
+`githubusercontent.com`.
+
+**Si algo sale mal, te quedas como estabas.** Antes de cambiar el programa se
+comprueba que el nuevo funciona en tu equipo, y el anterior se guarda a su
+lado hasta que el nuevo lleva unos segundos abierto. Si al usar **Actualizar y
+volver a abrir** el nuevo se cierra nada más abrirse, vuelve el de antes y la
+ventana dice por qué. GodRemote no lo intenta más de dos veces por su cuenta:
+a partir de ahí decides tú, con **Volver a intentarlo**. (Con el instalador de
+Windows el cambio lo hace él; si no termina, también se dice.)
+
+Además:
+
+- Si falla la descarga, se reintenta a los 15 minutos, a la hora y luego cada
+  6 horas.
+- Una versión recién creada tarda un rato en tener sus paquetes. Mientras
+  tanto se lee «⬆ Versión 0.17.0, publicándose» y se vuelve a mirar cada 15
+  minutos.
+- Con varias ventanas de GodRemote abiertas, la descarga una sola. Si una la
+  instala al cerrarse, las demás lo dicen y siguen con la versión que tenían.
+
+En **⚙ Ajustes → General → Actualizaciones** hay dos casillas. Con
+**Descargarla e instalarla sola** apagada, GodRemote solo avisa, y la descarga
+si se lo pides con **Descargar y actualizar**; es de cada equipo y no se
+sincroniza. Con **Avisar cuando haya una versión nueva** apagada no hace
+ninguna de las dos cosas por su cuenta. Si tu copia no puede actualizarse
+sola, ahí mismo se explica por qué.
+
+### Novedades de cada versión
+
+La primera vez que abres una versión sale una pestaña, **✨ Novedades**, con lo
+que trae: por grupos, una o dos frases por mejora y dónde está cada cosa.
+Espera a que contestes al baúl y a que se reabran las pestañas de la última
+vez, y se queda delante. Si has abierto GodRemote para otra cosa (un equipo en
+la línea de órdenes, un enlace o un espacio de trabajo), sale detrás, con su
+punto en color hasta que la mires.
+
+- Es una pestaña como las demás: se mueve, se lleva a su propia ventana y se
+  cierra, y al cerrarla vuelves a la que tapaba. No se reabre al arrancar, no
+  entra en los espacios de trabajo y `Ctrl+Mayús+Z` no la recupera.
+- Si te has saltado versiones, están las de todas las que te faltan: la más
+  nueva desplegada y las anteriores, plegadas debajo.
+- Para volver a verla: **⚙ Ajustes → Acerca de → ✨ Novedades de esta
+  versión**, o «Novedades» en la paleta de órdenes. La orden también se puede
+  poner en la barra de arriba.
+- El texto va dentro del programa, en el idioma de la interfaz: no se descarga
+  nada. Al final hay un enlace a la lista completa de cambios, en GitHub.
+- La edición «SSH reforzada» no enseña lo que solo lleva la completa.
+- En una instalación nueva no sale. La última versión cuyas novedades has
+  visto se guarda en `novedades.json`, en la carpeta de datos.
 
 ### Avisos del sistema operativo
 
@@ -3180,15 +3837,17 @@ Se configuran en **⚙ Ajustes → General → Avisos del sistema operativo**:
 - **Avisar de:** *Cuando termina una orden larga*, *Cuando salta un
   disparador*, *Cuando falla una comprobación programada*, *Cuando termina una
   transferencia de ficheros* y *Cuando se pierde una conexión*. Cada uno se
-  activa por separado.
+  activa por separado; el de las comprobaciones vale también para las demás
+  alertas del panel de estado, una copia programada que falla y los ficheros
+  vigilados.
 - **🔔 Probar el aviso**: enseña un aviso de ejemplo para ver cómo lo pinta
   este escritorio.
 
-El aviso lleva el nombre de la pestaña (el del equipo) y qué ha pasado, y nada
-más. **Al pulsarlo, GodRemote se trae al frente y se abre la pestaña que lo
-provocó.** Diez avisos iguales seguidos son uno solo (el mismo texto no se
-repite en un minuto) y, como mucho, salen cinco por minuto: una ráfaga no
-llena el escritorio.
+El aviso lleva el nombre (de la pestaña, del equipo, del fichero vigilado o de
+la copia programada) y qué ha pasado, y nada más. **Al pulsarlo, GodRemote se
+trae al frente y se abre la pestaña que lo provocó**, si la hay. Diez avisos
+iguales seguidos son uno solo (el mismo texto no se repite en un minuto) y,
+como mucho, salen cinco por minuto: una ráfaga no llena el escritorio.
 
 En Linux se usa el escritorio por D-Bus con la herramienta que haya:
 `notify-send` (paquete `libnotify-bin`), que además sabe decir si has pulsado
@@ -3197,6 +3856,28 @@ ninguna de las dos o no hay sesión de escritorio, GodRemote se calla y lo dice
 en los ajustes. En Windows se usa el globo del área de notificación, que
 Windows 10 y 11 enseñan como una notificación y guardan en el centro de
 actividades. En macOS se usa `osascript`.
+
+### Felicitación de Navidad y de Año Nuevo
+
+En estas fiestas, la primera vez que se abre cada día, GodRemote felicita a su
+manera, con una animación de unos 11 segundos a ventana completa:
+
+- **Del 20 al 31 de diciembre de 2026** entra por SSH en el polo norte y
+  compila un árbol de Navidad hecho de código, mientras nievan ceros y unos.
+- **Del 1 al 9 de enero de 2027** el año pasa de `11111101010` a
+  `11111101011`, y suben cohetes que estallan en caracteres.
+
+Se quita con cualquier tecla o con un clic. Lo que se pulse para quitarla no
+le llega al terminal ni a lo que haya detrás, que mientras tanto sigue
+funcionando. Abajo, **No volver a mostrar** la apaga del todo, la de Navidad y
+la de Año Nuevo. Mientras duran las fechas se puede ver otra vez desde la
+paleta de órdenes (`Ctrl+Mayús+P` → «Ver la felicitación de Navidad» o «Ver la
+felicitación de Año Nuevo»).
+
+No sale si se abre con un destino (un enlace o la línea de órdenes), en modo
+presentación o si ya se está escribiendo; con la ventana minimizada, espera a
+que se vea. Si una conexión pregunta algo, se quita al momento. No se repite
+otros años, no tiene sonido y no conecta con nada.
 
 ### Informes de fallo
 
@@ -3263,7 +3944,9 @@ terminal del grupo se envía también a los demás: escribes `hola` y aparece
 en todos. Mientras escribes para varios, el terminal lleva un marco de color,
 la cabecera dice en cuántos estás escribiendo y sus pestañas cambian de
 color. Un terminal que no está en el grupo sigue funcionando por separado.
-La difusión se desactiva sola al cerrar la aplicación.
+La difusión se desactiva sola al cerrar la aplicación. **🔌 Conectar con
+todos** puede encenderla por ti con los equipos de una carpeta, cuando han
+acabado de conectar.
 
 ## Dónde se guardan los datos
 
@@ -3280,58 +3963,83 @@ Linux, `%APPDATA%\godremote` en Windows; se puede cambiar con la variable
 | `themes/` | Temas del usuario. |
 | `settings.json` | Tema elegido y demás ajustes, entre ellos los atajos de teclado (`teclado`), el keepalive, los disparadores, los del panel de estado y sus comprobaciones programadas (`panel_estado`) y los marcadores SFTP locales (`marcadores_locales`). |
 | `vistas.json` | Vistas guardadas del árbol. Se sincroniza y entra en la copia de seguridad. |
-| `espacios.json` | Espacios de trabajo: pestañas, vista dividida, túneles y panel de cada uno (solo identificadores, sin secretos). Se sincroniza y entra en la copia de seguridad. Si está dañado, antes de escribir encima se aparta como `espacios.danado.json`. |
+| `espacios.json` | Espacios de trabajo: pestañas, vista dividida, túneles y panel de cada uno (identificadores, nombres y rutas; sin secretos). Se sincroniza y entra en la copia de seguridad. Si está dañado, antes de escribir encima se aparta como `espacios.danado.json`. |
 | `recientes.json` | Últimas conexiones y secciones plegadas de arriba del árbol. Es de este equipo: no se sincroniza ni entra en la copia. |
 | `inventarios.json` | Estado de las carpetas de inventario en este equipo (última actualización, último error, máquinas paradas). No se sincroniza ni entra en la copia. |
 | `instancia.sock` | Solo mientras hay una ventana abierta, en Linux y macOS: el canal por el que otra invocación le pasa sus destinos (si la ruta es demasiado larga, va en `$XDG_RUNTIME_DIR`). En Windows, `instancia` guarda el nombre de la tubería. |
-| `state.json` | Pestañas abiertas al cerrar (para reabrirlas, con su sesión de tmux si la tenían y, en el explorador, el equipo del panel izquierdo). |
+| `state.json` | Pestañas abiertas al cerrar (para reabrirlas, con su sesión de tmux si la tenían y, en el explorador, el equipo del panel izquierdo y las carpetas). |
 | `version.json` | Cuándo se consultó bien por última vez si hay versión nueva, la mayor versión publicada que se ha visto y, si la última consulta falló, cuándo, cuántas veces seguidas y un código del motivo (sin datos tuyos). Lo comparten las instancias que usan la misma carpeta. |
+| `actualizaciones/` | La versión nueva descargada, con su fichero firmado, hasta que se instala, y cómo fue el último intento de cada copia de GodRemote. Entre «Actualizar y volver a abrir» y el arranque siguiente guarda también las pestañas que había. No se sincroniza ni entra en la copia de seguridad. |
+| `novedades.json` | La versión más alta cuyas novedades ya has visto: por eso la pestaña sale una sola vez con cada versión. Es de este equipo: no se sincroniza ni entra en la copia de seguridad. |
 | `ventanas.json` | Posición y tamaño de la última ventana suelta de cada equipo y tipo de pestaña. Es de este equipo: no se sincroniza ni entra en la copia de seguridad. |
+| `ventana-principal.json` | Tamaño y sitio de la ventana principal, si estaba maximizada, el ancho del árbol y las carpetas plegadas. Es de este equipo: no se sincroniza ni entra en la copia de seguridad. (`ventana-principal.lock`, vacío, solo sirve para saber si ya hay otra ventana abierta.) |
+| `felicitacion.json` | El último día que salió la felicitación de Navidad o de Año Nuevo (`ultima`) y si se ha pulsado «No volver a mostrar» (`no_volver`). Es de este equipo: no se sincroniza ni entra en la copia de seguridad. |
 | `logs/` | Registros de las sesiones de terminal y grabaciones `.cast`. |
 | `command_history.json` | Historial de órdenes por equipo. No entra en la copia de seguridad. |
-| `edit/` | Copias temporales de los ficheros remotos abiertos con el editor de este equipo (**📝 Editar**). |
+| `edit/` | Copias temporales de los ficheros remotos abiertos con el editor de este equipo (**📝 Editar**). Las que se cierran con cambios sin subir se quedan aquí hasta que las borres. |
 | `macros.json` | Snippets y sus atajos. |
 | `tunnels.json` | Túneles del gestor de túneles, con cuál es el favorito de la barra de estado (`favorito`). |
-| `navegador/` | Un perfil del navegador tunelizado por equipo (`navegador/<id>/`), creado solo para tu usuario. Guarda las cookies y las sesiones de ese servidor. No se sincroniza ni entra en la copia de seguridad; se borra desde los ajustes o desde la ficha del equipo. |
+| `navegador/` | Un perfil del navegador tunelizado por equipo (`navegador/<id>/`), creado solo para tu usuario. Guarda las cookies y las sesiones de ese servidor. No se sincroniza ni entra en la copia de seguridad; se borra desde los ajustes o desde la ficha del equipo. El de una conexión temporal se borra solo al cerrarla. |
 | `sync.json` | Carpeta, intervalo y nombre de este equipo para la sincronización. |
 | `sync-estado.json` | Lo último acordado con la carpeta de sincronización (base de la fusión) y los conflictos pendientes. |
 | `antes-de-sincronizar-*.json` | Copias previas a aplicar cambios sincronizados (las 10 últimas). |
 | `shares.json` | Carpetas que publico y que sigo, con la última copia de estas. |
 | `tls_known_hosts.json` | Huellas de los certificados RDP y FTPS aceptados. |
-| `rdp/` | Registros de la última ejecución del cliente RDP externo. |
+| `rdp/` | Registros de la última ejecución del cliente RDP externo. Los de una conexión temporal se borran al cerrarse el cliente. |
 | `vigilados.json` | Ficheros del servidor que se vigilan: equipo, ruta, cada cuánto se mira, cómo avisar y lo último que se vio de cada uno (fecha, tamaño y suma). Se guarda solo para tu usuario. No se sincroniza ni viaja en las carpetas compartidas, porque es de este equipo. |
 | `vigilados/` | La última copia conocida de cada fichero vigilado (hasta 4 MB), para poder enseñar qué cambió. Solo para tu usuario; no se sincroniza ni entra en la copia de seguridad. |
 | `informes/` | Informes de las veces que GodRemote se cerró solo (fecha, versión, sistema y traza del fallo; las rutas personales se sustituyen). Los 10 últimos. No se sincroniza ni entra en la copia de seguridad, y no se envía a ninguna parte. `vistos.json` guarda cuál fue el último que viste. |
+
+Las claves de los servidores SSH no están aquí, sino en `~/.ssh/known_hosts`,
+que se comparte con el `ssh` del sistema (`known_hosts.old` es la copia de
+antes de la última sustitución).
 
 Si se olvida la contraseña maestra, los secretos del baúl no se pueden
 recuperar; el resto de la configuración sigue intacta.
 
 ## Seguridad
 
-- **Lo único que GodRemote conecta sin que se le pida** es el aviso de
-  versión nueva: como mucho una vez al día (al arrancar o con el programa
-  abierto; si falla, se reintenta a los 15 minutos, a la hora y luego cada
-  6 horas), hace una petición HTTPS a `github.com` (sin cuerpo ni datos del
-  usuario; por el proxy de salida si lo hay) y lee de la respuesta el número
-  de la última versión publicada. Si es más nueva, lo dice en la barra de
-  estado con un enlace a la página de descargas; no descarga ni instala
-  nada. El certificado se comprueba con las autoridades de Mozilla que trae
-  el programa y con las del sistema (para funcionar tras un proxy de empresa
-  que inspecciona HTTPS); solo esta consulta usa las del sistema. Se
-  desactiva en **⚙ Ajustes → General → Actualizaciones → Avisar cuando haya una versión
-  nueva**. La edición «SSH reforzada» no lo lleva: no incluye TLS y no hace
-  ninguna conexión por su cuenta.
+- **Lo único que GodRemote conecta sin que se le pida** es para mantenerse al
+  día, y siempre con GitHub. Como mucho una vez al día (al arrancar o con el
+  programa abierto; si falla, se reintenta a los 15 minutos, a la hora y luego
+  cada 6 horas) hace una petición HTTPS a `github.com`, sin cuerpo ni datos
+  del usuario, y lee de la respuesta el número de la última versión publicada.
+  Si es más nueva, la descarga de `github.com` y `githubusercontent.com` y la
+  instala cuando cierras GodRemote. Todo sale por el proxy de salida, si lo
+  hay.
+  - Nada de lo descargado se usa sin comprobar la firma (Ed25519) de quien
+    publica GodRemote con la clave pública que lleva dentro el ejecutable. La
+    firma cubre la versión, el tamaño y la suma SHA-256 de cada paquete, y se
+    mira otra vez justo antes de instalar: controlar la red, un certificado o
+    la página de descargas no basta para colar un programa. Tampoco se acepta
+    una versión igual o anterior a la que tienes.
+  - El certificado del servidor se comprueba con las autoridades de Mozilla
+    que trae el programa y con las del sistema (para funcionar tras un proxy
+    de empresa que inspecciona HTTPS); solo la consulta y la descarga de
+    versiones usan las del sistema.
+  - El aviso y la descarga se apagan por separado en **⚙ Ajustes → General →
+    Actualizaciones**. La edición «SSH reforzada» no lleva nada de esto: no
+    incluye TLS y no hace ninguna conexión por su cuenta.
 - **Telnet, VNC y FTP sin cifrar no cifran nada**: úsalos solo en redes de
   confianza o a través de un túnel SSH.
+- **Teclear la contraseña** de un equipo solo ocurre al elegirlo en el menú,
+  nunca solo. No se enseña, no sale en ningún registro ni traza y se borra de
+  la memoria al acabar. Va a donde esté el cursor en el equipo remoto: mira
+  antes que sea el campo de la contraseña. Por VNC viaja sin cifrar, como todo
+  lo demás.
 - **FTP**: con «Sin cifrar», la contraseña y los ficheros viajan en claro;
   antes de enviar la contraseña se avisa (salvo con «No volver a avisar para
   este equipo» o con «Anónimo»). Con FTPS explícito, si el servidor no admite
   TLS no se sigue en claro. El certificado se comprueba con las autoridades
-  de Mozilla que trae el programa; si no pasa, se pregunta con su huella, y
-  si cambia se rechaza la conexión. Los canales de datos deben presentar el
-  mismo certificado que el de control. De la respuesta a `PASV` solo se usa
-  el puerto: el canal de datos nunca va a una dirección que diga el servidor.
-  Un nombre con saltos de línea no puede colar otra orden.
+  de Mozilla que trae el programa; si no pasa, se pregunta con su huella, y si
+  cambia se para la conexión y se pregunta con las dos. Los canales de datos
+  deben presentar el mismo certificado que el de control. De la respuesta a
+  `PASV` solo se usa el puerto: el canal de datos nunca va a una dirección que
+  diga el servidor. Un nombre con saltos de línea no puede colar otra orden.
+- **Algoritmos SSH antiguos**: de fábrica no se usan. Con un equipo que los
+  tenga permitidos se ofrecen los últimos, y mientras se usen la pestaña lo
+  avisa. Alguien con medios que esté en la red podría descifrar esa conexión o
+  hacerse pasar por el equipo: permítelos solo donde no haya otra cosa.
 - Con el cliente RDP externo la contraseña se entrega por la entrada estándar
   (FreeRDP 2 y 3), nunca en la línea de órdenes.
 - Los túneles dinámicos y locales escuchan en `127.0.0.1` salvo que se indique
@@ -3369,10 +4077,11 @@ recuperar; el resto de la configuración sigue intacta.
   autenticación**: cualquier programa de tu equipo puede conectarse.
 - Los enlaces del terminal los escribe el servidor: solo se abren los que
   empiezan por `http`, `https` o `ftp`, y se entregan al navegador sin pasar
-  por un intérprete de órdenes. Aun así, mira a dónde lleva un enlace antes
-  de abrirlo (aparece al pasar el ratón). En los enlaces con texto propio
-  (OSC 8) el texto lo elige el servidor: al pasar el ratón se ve la dirección
-  real y, si el texto parece otra dirección, se avisa.
+  por un intérprete de órdenes. Una dirección escrita tal cual es la que se
+  abre. En los enlaces con texto propio (OSC 8) el texto lo elige el servidor:
+  al pasar el ratón se ve la dirección real y, si el texto parece otra
+  dirección, o la dirección lleva un usuario delante del equipo, se pregunta
+  antes de abrirla.
 - **Portapapeles desde el servidor (OSC 52)**: el servidor puede escribir en
   el portapapeles, nunca leerlo: las peticiones de lectura no se contestan.
   Más de 1 MiB se descarta, y la reproducción de una grabación no copia nada.
@@ -3407,13 +4116,13 @@ recuperar; el resto de la configuración sigue intacta.
 - De una carpeta compartida no se acepta nada que haga actuar a GodRemote
   por cuenta de otro (órdenes al conectar, túneles, reenvíos, la opción de
   tmux, la referencia a KeePass, a Bitwarden o a una credencial del baúl,
-  «No volver a avisar» del FTP sin cifrar, definiciones de inventario), ni
-  saltos de
-  línea en textos de una línea. Los identificadores de sus equipos se
-  derivan: quien publica no puede hacerlos coincidir con los de tus equipos
-  para llevarse sus credenciales. Una contraseña guardada es siempre de un
-  equipo, nunca de la carpeta, y un fichero más antiguo que el último visto
-  no se acepta.
+  «No volver a avisar» del FTP sin cifrar, definiciones de inventario) ni que
+  rebaje la seguridad de tus conexiones (el permiso para los algoritmos SSH
+  antiguos), ni saltos de línea en textos de una línea. Los identificadores de
+  sus equipos se derivan: quien publica no puede hacerlos coincidir con los de
+  tus equipos para llevarse sus credenciales. Una contraseña guardada es
+  siempre de un equipo, nunca de la carpeta, y un fichero más antiguo que el
+  último visto no se acepta.
 - Quien tenga la contraseña de una carpeta compartida y pueda escribir en
   su ruta puede sustituir lo publicado: dásela solo a quien deba publicar o
   leer.
@@ -3521,20 +4230,19 @@ recuperar; el resto de la configuración sigue intacta.
   que solo avisan si fallan, prueba además el portapapeles de texto, el texto
   no ASCII, los ficheros en los dos sentidos (con cinco rondas de subida: de
   0 B a 20 MiB, con eñes y espacios, hasta veinte ficheros seguidos), que
-  llegue el sonido, el teclado español y que Ctrl+Alt+Supr abra la pantalla
-  de seguridad. Sin
-  probar contra xrdp ni GNOME Remote Desktop. Autenticación de red (NLA) con
-  NTLM, sin Kerberos. Sin RD Gateway, redirección de granjas ni tarjetas
-  inteligentes; sin micrófono, discos, impresoras ni varios monitores.
-  Ficheros: hasta 10 000 entradas y 1 TiB por copia; los de más de 2 GiB
-  solo si el servidor admite ficheros grandes; no se ofrecen rutas de más de
-  259 caracteres ni enlaces de dentro de las carpetas. Lo copiado en el
-  remoto no se puede pegar directamente en una aplicación de este equipo: se
-  guarda con el botón. Sonido: por el canal estático RDPSND o por los canales
-  dinámicos de audio (sin UDP), en PCM, G.711 o ADPCM, con unos 120 ms de
-  retraso; en Windows Server la redirección del sonido viene prohibida de
-  fábrica y hay que permitirla en el servidor; en
-  Linux, la edición completa necesita la librería ALSA (`libasound2`). Si
+  llegue el sonido, el teclado español, **Teclear** con tildes, ñ y € y que
+  Ctrl+Alt+Supr abra la pantalla de seguridad. Sin probar contra xrdp ni GNOME
+  Remote Desktop. Autenticación de red (NLA) con NTLM, sin Kerberos. Sin RD
+  Gateway, redirección de granjas ni tarjetas inteligentes; sin micrófono,
+  discos, impresoras ni varios monitores. Ficheros: hasta 10 000 entradas y 1
+  TiB por copia; los de más de 2 GiB solo si el servidor admite ficheros
+  grandes; no se ofrecen rutas de más de 259 caracteres ni enlaces de dentro
+  de las carpetas. Lo copiado en el remoto no se puede pegar directamente en
+  una aplicación de este equipo: se guarda con el botón. Sonido: por el canal
+  estático RDPSND o por los canales dinámicos de audio (sin UDP), en PCM,
+  G.711 o ADPCM, con unos 120 ms de retraso; en Windows Server la redirección
+  del sonido viene prohibida de fábrica y hay que permitirla en el servidor;
+  en Linux, la edición completa necesita la librería ALSA (`libasound2`). Si
   algo falla, la misma sesión se puede abrir con el cliente externo (clic
   derecho → «Abrir con el cliente externo»). La primera ejecución contra
   Windows enseñó que Windows pierde pulsaciones si le llegan muchas de golpe
@@ -3575,7 +4283,8 @@ recuperar; el resto de la configuración sigue intacta.
   GodRemote no tiene. Los `Include` y `Match` de OpenSSH no se siguen.
 - **Carpetas con valores**: cambiar una carpeta no afecta a las pestañas ya
   abiertas, solo a las conexiones nuevas (salvo el color, que cambia al
-  momento).
+  momento, y el permiso para los algoritmos SSH antiguos, que vale al
+  reconectar).
 - **Árbol: arrastrar, colores y marcas**:
   - Solo se arrastra en el árbol completo, de uno en uno. Desde Favoritos,
     Recientes, vistas guardadas o resultados de búsqueda no se arrastra; ahí
@@ -3621,8 +4330,8 @@ recuperar; el resto de la configuración sigue intacta.
   - La sesión de la nube (`aws sso login`, `az login`, `gcloud auth login`)
     la inicia el usuario en un terminal; GodRemote ni la inicia ni la
     renueva.
-  - Una carpeta por perfil o región, suscripción o proyecto. No se agrupa
-    por zona ni por grupo de recursos: va en las notas.
+  - Una carpeta por perfil o región, suscripción o proyecto. No se agrupa por
+    zona ni por grupo de recursos: va en las notas (**📃 Ver notas**).
   - Sin usuario en la carpeta ni en el inventario, los equipos de la nube no
     tienen usuario y la conexión falla al autenticar: hay que ponerlo en
     «Usuario». El `adminUsername` de Azure solo aparece en las notas.
@@ -3640,7 +4349,8 @@ recuperar; el resto de la configuración sigue intacta.
     del propio nodo y comprobados antes (letras, cifras, puntos y guiones; un
     número). Las actualizaciones automáticas nunca piden contraseña ni
     aceptan una clave de servidor nueva: hace falta «Actualizar ahora» la
-    primera vez.
+    primera vez. Si la clave ha cambiado, tampoco «Actualizar ahora» pregunta:
+    hay que conectarse a ese nodo.
 - **Barra de título integrada**:
   - En Windows 11 no aparece el menú de diseños de ajuste al pasar el ratón
     sobre maximizar, y el menú de ventana del sistema (Alt+Espacio) puede no
@@ -3651,8 +4361,9 @@ recuperar; el resto de la configuración sigue intacta.
   - En macOS no se ofrece.
   - En Windows no se ha visto funcionar: la sombra, maximizar sin la barra
     del sistema y el doble clic solo se han compilado.
-  - GodRemote no guarda el tamaño ni la posición de la ventana entre
-    arranques (tampoco antes).
+- **La ventana, como la dejaste**: en Linux con X11, maximizada se ve un
+  instante a su tamaño normal. En Wayland no se ha visto funcionar. No se
+  recuerda la pantalla completa de macOS.
 - **Tema claro**: el negro sobre los fondos de color del terminal (cabeceras
   y barra de htop) queda en unos 3,4:1; si esos colores se aclaran más,
   dejan de leerse como texto sobre el fondo.
@@ -3660,9 +4371,10 @@ recuperar; el resto de la configuración sigue intacta.
   la principal, así que con muchas abiertas todo va algo más despacio. Una
   pestaña suelta no se renombra ni se duplica (hay que devolverla antes).
   Las preguntas que no son de la pestaña (ficheros sin guardar, avisos de
-  enlaces, diagnóstico) salen en la principal, que se trae al frente. En
-  Wayland el sistema coloca las ventanas a su manera. Solo se ha probado en
-  Linux con X11.
+  enlaces, diagnóstico) salen en la principal, que se trae al frente.
+  **Pegar**, en el menú del botón derecho, no hace nada en una ventana suelta:
+  ahí se pega con `Ctrl+V`. En Wayland el sistema coloca las ventanas a su
+  manera. Solo se ha probado en Linux con X11.
 - **Menú de la barra superior**: las otras shells de la flecha de «Terminal
   local» y las últimas grabaciones de «Herramientas» no tienen orden en la
   paleta: si se ocultan esos menús, hay que volver a mostrarlos. Hasta 4
@@ -3672,11 +4384,13 @@ recuperar; el resto de la configuración sigue intacta.
 - **Vista dividida**: solo terminales (no SFTP ni escritorios), 16 como
   máximo; en el mosaico cada terminal lleva una cabecera reducida.
 - **Espacios de trabajo**:
-  - Un espacio guarda lo mismo que se reabre al arrancar: sí, terminales y
-    SFTP de equipos guardados, escritorios integrados y terminales locales
-    (con la shell de los ajustes); no, contenedores, conexiones rápidas o
-    enlaces, el editor de ficheros remotos ni el servidor X; tampoco la
-    carpeta de cada SFTP, lo que había en pantalla ni otras ventanas.
+  - Un espacio guarda lo mismo que se reabre al arrancar: sí, terminales,
+    exploradores y ficheros que se siguen de equipos guardados, escritorios
+    integrados y terminales locales (con la shell de los ajustes); no,
+    contenedores, conexiones rápidas, temporales o de un enlace, el editor de
+    ficheros remotos, las comparaciones, el servidor X ni las novedades de la
+    versión; tampoco lo que había en pantalla ni otras ventanas. De cada
+    explorador se guardan sus carpetas.
   - Solo cabe un panel de estado a la vez: el del espacio sustituye al que
     hubiera abierto.
   - «Cerrar lo abierto» cierra pestañas; los túneles ya en marcha y el panel
@@ -3688,16 +4402,18 @@ recuperar; el resto de la configuración sigue intacta.
     pestañas», así que vale para todos tus equipos.
   - Los nombres no se repiten (sin distinguir mayúsculas ni acentos). Si la
     sincronización trae dos iguales, `--espacio` pide renombrar uno.
-  - Sin probar: pestañas SFTP y de escritorio remoto dentro de un espacio
-    (van por el mismo camino que la restauración al arrancar) y el panel de
-    estado de una vista guardada.
-- **Reconexión automática**: solo en terminales; en Telnet no se distingue
-  un corte de un cierre normal y no se reintenta. De fábrica hace 6 intentos
-  (unos 2 minutos): tras una suspensión con una VPN lenta puede rendirse; se
-  puede subir hasta 50 en **⚙ Ajustes → Conexiones**. Mientras una reconexión espera a
-  que se desbloquee el baúl, la cabecera de la pestaña sigue diciendo
-  «Reconectando en 1 s (intento N de M)». La reconexión con GodRemote minimizado no se ha
-  probado con una minimización real (ni en Windows, macOS o Wayland).
+  - Sin probar: pestañas de escritorio remoto dentro de un espacio (van por el
+    mismo camino que la restauración al arrancar) y el panel de estado de una
+    vista guardada.
+- **Reconexión automática**: en terminales y exploradores SFTP; en Telnet no
+  se distingue un corte de un cierre normal y no se reintenta, y en FTP el
+  corte no se nota hasta que se usa. De fábrica hace 6 intentos (unos 2
+  minutos): tras una suspensión con una VPN lenta puede rendirse; se puede
+  subir hasta 50 en **⚙ Ajustes → Conexiones**. Mientras una reconexión espera
+  a que se desbloquee el baúl, la cabecera de la pestaña sigue diciendo
+  «Reconectando en 1 s (intento N de M)». La reconexión con GodRemote
+  minimizado no se ha probado con una minimización real (ni en Windows, macOS
+  o Wayland).
 - **Keepalive**:
   - Con «0 sin respuesta», una conexión muerta solo se nota al escribir o
     cuando TCP se rinde, que puede tardar minutos.
@@ -3709,6 +4425,12 @@ recuperar; el resto de la configuración sigue intacta.
     macOS solo se ha compilado.
   - Sin probar: servidores que de verdad no contestan al keepalive y una
     suspensión real del equipo.
+- **Algoritmos SSH antiguos**: la librería SSH no tiene claves de servidor DSA
+  (`ssh-dss`), cifrados arcfour y blowfish ni integridades `hmac-md5` y
+  `hmac-sha1-96`: si un equipo solo habla eso, el mensaje dice que no hay nada
+  en común. Tampoco vale un group-exchange de menos de 2048 bits ni una clave
+  RSA de servidor de menos de 1024. Se ha probado con OpenSSH 9.6 configurado
+  solo con lo viejo, no con un switch ni un router de verdad.
 - **tmux**:
   - Hace falta tmux y una shell POSIX (`sh`) en el servidor. En equipos sin
     ella (Windows, equipos de red) se abre la shell normal.
@@ -3753,9 +4475,10 @@ recuperar; el resto de la configuración sigue intacta.
     `DOCKER_HOST` no llegan a docker.
 - **Seguir al terminal**: depende de que la shell anuncie su carpeta; en
   `zsh`, `fish` o shells mínimas puede hacer falta configurarlo.
-- **Edición remota con el editor de este equipo** (**📝 Editar**): si otra
-  persona cambia el fichero en el servidor mientras lo editas, al guardar se
-  sobrescribe sin aviso (el editor integrado sí lo detecta).
+- **Edición remota con el editor de este equipo** (**📝 Editar**): para saber
+  si el fichero ha cambiado en el servidor se miran su fecha y su tamaño; un
+  cambio que deje los dos iguales no se nota. En FTP depende de lo que dé el
+  servidor.
 - **Editor de ficheros remotos**:
   - Como mucho 4 MB por fichero y 20 000 bytes por línea. Las líneas de más
     de 4000 bytes se ven sin resaltar.
@@ -3767,16 +4490,16 @@ recuperar; el resto de la configuración sigue intacta.
     se olvida.
   - Buscar recorre el fichero entero cada vez que cambia lo buscado: con
     4 MB, unos 10–15 ms por letra.
-  - Sin `sudo`: el fichero se escribe con el usuario de la conexión. Tampoco
-    hay varios cursores, plegado, autocompletado ni ficheros locales.
+  - No hay varios cursores, plegado, autocompletado ni ficheros locales.
   - El resaltado es aproximado, línea a línea: no reconoce los heredocs de
     shell ni los bloques `|` y `>` de YAML.
   - El cambio en el servidor se detecta por tamaño y fecha, con resolución
     de 1 s: un cambio del mismo tamaño en el mismo segundo de la carga no se
     nota.
   - Sustituir el fichero crea uno nuevo, así que se pierden los enlaces duros
-    y las ACL o atributos extendidos. Si no se puede conservar el dueño (no
-    somos ni root ni el dueño), se sobrescribe en el sitio y se avisa.
+    y, salvo como root desde el modo sudo, las ACL y los atributos extendidos.
+    Si no se puede conservar el dueño (no somos ni root ni el dueño), se
+    sobrescribe en el sitio y se avisa.
   - Un fichero borrado en el servidor y guardado con «Sobrescribir» se recrea
     con permisos 600.
   - El mismo fichero abierto por dos enlaces distintos ocupa dos pestañas.
@@ -3807,8 +4530,9 @@ recuperar; el resto de la configuración sigue intacta.
   - Lo que se suelta desde el explorador del sistema siempre sube al panel
     derecho.
   - El panel izquierdo abre su propia conexión aunque ese equipo ya tenga
-    otra pestaña abierta, así que se vuelve a autenticar. La última carpeta
-    de cada equipo se recuerda solo mientras GodRemote está abierto.
+    otra pestaña abierta, así que se vuelve a autenticar. La última carpeta de
+    cada equipo se recuerda solo mientras GodRemote está abierto (las pestañas
+    que se reabren sí vuelven a las suyas).
   - Ya no hay copia a «otra pestaña SFTP abierta»: se elige el equipo a la
     izquierda.
   - El panel izquierdo con FTP solo se ha probado de forma automática (no a
@@ -3843,7 +4567,9 @@ recuperar; el resto de la configuración sigue intacta.
     falta.
   - Si un servidor exige reanudar TLS en los canales de datos y no se
     consigue, da el error 522. En vsftpd se quita con `require_ssl_reuse=NO`.
-  - Una pestaña FTP no se cierra sola si se cae la red: cada orden da error.
+  - Una pestaña FTP no se entera de que se ha caído la red hasta que se usa:
+    entonces conecta otra vez sin salir de la carpeta y, si no puede, da
+    error.
   - Probado de forma automática contra vsftpd 3.0.5 y a mano contra
     pure-ftpd 1.0.50 (`MLSD`, `MLST`, `MFMT`, `SITE CHMOD` y reanudar). El
     formato de listado de Windows, solo con pruebas unitarias. Sin probar:
@@ -3858,6 +4584,14 @@ recuperar; el resto de la configuración sigue intacta.
 - Escritorios remotos: la tecla Windows y Ctrl+Alt+Supr solo desde los
   botones (en RDP, Ctrl+Alt+Supr también con Ctrl+Alt+Fin); Ctrl+Alt a la
   vez se trata como AltGr.
+- **Teclear** no puede saber qué distribución usa el equipo remoto. En RDP, si
+  su sesión usa otra que la anunciada, los signos cambian: elígela en la ficha
+  del equipo; y lo que va como Unicode no llega a la consola de una máquina
+  virtual abierta dentro del escritorio, que solo entiende teclas. En la
+  consola VNC de una máquina virtual (QEMU, Proxmox) solo llega lo que tiene
+  tecla en su teclado, el estadounidense de fábrica: ni ñ, ni €, ni tildes. En
+  VNC no se puede quitar el Bloq Mayús del equipo remoto (en RDP se quita
+  antes de empezar). Las contraseñas de KeePass y Bitwarden no se ofrecen.
 - **Servidor X integrado**: protocolo básico de X11, BIG-REQUESTS, RENDER,
   SHAPE, RANDR (este solo informa: no cambia resoluciones), XKEYBOARD y
   XInput 2.0. Sin XFIXES, MIT-SHM, XTEST, Composite, DAMAGE, SYNC,
@@ -3944,6 +4678,13 @@ recuperar; el resto de la configuración sigue intacta.
   una llave simulada en software y con `sk-dummy`, el proveedor de pruebas
   de OpenSSH; nunca con una llave física (toque real, PIN, llave
   desconectada).
+- **Servidor que cambia de clave**:
+  - Un `ssh` anterior a la 8.5, que comprueba también la dirección, puede
+    avisar por ella si la línea llevaba nombre y dirección: ahí sigue la clave
+    de antes.
+  - Si cierras la ventana suelta de un SFTP, un FTP, un RDP o un VNC con la
+    pregunta abierta, la pregunta pasa a la ventana principal. La de un
+    terminal se cierra con él.
 - **Proxy de salida**: HTTP `CONNECT` con autenticación básica y SOCKS5 sin
   autenticación o con usuario y contraseña; sin NTLM ni Kerberos, sin
   proxies encadenados y sin fichero de configuración automática (PAC). El
@@ -3963,8 +4704,6 @@ recuperar; el resto de la configuración sigue intacta.
     aparezca en un mensaje de error del servidor puede quedar. En los
     mensajes de error, un equipo llamado como una palabra corriente
     («servidor») puede sustituir esa palabra.
-  - Desde la ficha, una contraseña escrita y aún sin guardar no se usa: se
-    pregunta.
   - El tiempo de un paso en el que se pregunta algo (contraseña, segundo
     factor) incluye lo que se tarde en contestar.
   - FTP: el canal de datos se prueba con `LIST` aunque el servidor tenga
@@ -4047,6 +4786,22 @@ recuperar; el resto de la configuración sigue intacta.
 - **Órdenes al conectar**: solo en SSH; se escriben en el terminal como si
   se teclearan, así que dependen de que la shell esté lista (se espera a que
   deje de saludar, o cuatro segundos).
+- **Otra consola en el mismo equipo**:
+  - Cada consola gasta una sesión de la conexión y su barra del servidor,
+    otra: con el `MaxSessions 10` que trae OpenSSH, la sexta ya conecta de
+    nuevo (y lo dice).
+  - Al reabrir las pestañas (al arrancar, desde un espacio de trabajo o con
+    `Ctrl+Mayús+Z`), cada una vuelve con su propia conexión y, si el equipo
+    tiene túneles, las que no los llevan dicen que el puerto está en uso.
+  - Tras un corte, los túneles los lleva la primera que vuelve: al cerrarla se
+    cierran.
+  - No enseña el saludo del servidor (motd, «Last login»). Si el perfil de la
+    shell cambia de carpeta, gana él.
+  - Si dentro del terminal se ha saltado a otro equipo con `ssh`, la nueva se
+    abre en el de la pestaña.
+  - En servidores Windows empieza en la carpeta de inicio. También en los que
+    no tienen idioma puesto, si el nombre de la carpeta lleva mayúsculas
+    acentuadas o Ñ.
 - **Ejecutar en varios equipos**: sin terminal (como `ssh equipo 'orden'`),
   de modo que no sirve para órdenes que preguntan algo; guarda hasta 512 KB
   de salida por equipo; si se agota el tiempo o se cancela, la orden puede
@@ -4072,18 +4827,15 @@ recuperar; el resto de la configuración sigue intacta.
   - El disco más lleno descarta por tipo tmpfs, squashfs, overlay, FUSE de
     usuario y los de solo lectura, salvo la raíz.
   - La latencia es la de un sondeo SSH de extremo a extremo, no un ping.
-  - Los avisos son los de la barra de estado de la aplicación, no
-    notificaciones del sistema.
   - Al cerrar, la consulta remota termina en su siguiente escritura, como
     mucho un intervalo después.
   - La ventana necesita unos 980 puntos de ancho.
   - Sin comprobar: Windows (solo se sabe que compila), servidores reales que
     no sean Linux o que lleven BusyBox (se han simulado), la contraseña como
     credencial (se probó con una passphrase, que usa la misma pregunta), el
-    caso «la clave del servidor ha cambiado», el bloqueo del baúl por
-    inactividad (se probó bloqueándolo desde la paleta), carpetas de cientos
-    de equipos, sesiones de horas y, desde la interfaz, equipos tras un
-    salto (sí en las pruebas automáticas).
+    bloqueo del baúl por inactividad (se probó bloqueándolo desde la paleta),
+    carpetas de cientos de equipos, sesiones de horas y, desde la interfaz,
+    equipos tras un salto (sí en las pruebas automáticas).
 - **Comprobaciones programadas**:
   - Un solo panel a la vez: abrir el de otra carpeta sustituye al que
     vigilaba en segundo plano.
@@ -4195,18 +4947,24 @@ recuperar; el resto de la configuración sigue intacta.
   probar), y en FTP no existe. Mientras está encendido, el panel ve y toca
   el servidor como root, también las transferencias. La copia a un servidor
   que no esté abierto en un panel no lo usa. La contraseña no se guarda: al
-  volver a encenderlo se pregunta otra vez. Cambiar permisos de forma
+  volver a encenderlo se pregunta otra vez. Los atributos de un fichero de
+  root se copian con el `cp` de GNU: donde no lo hay (BusyBox, BSD), o si en
+  su carpeta puede escribir alguien más que root, se guarda igual sin ellos, y
+  se avisa si el equipo usa SELinux (no se ha probado en uno que lo tenga de
+  verdad). Las banderas de `chattr` y los enlaces duros se pierden, y un
+  fichero montado en su sitio (como `/etc/hosts` en un contenedor) no se puede
+  guardar: se dice y queda como estaba. **👁 Vigilar** y la comparación de
+  carpetas por contenido van siempre con el usuario. Cambiar permisos de forma
   recursiva y los borrados de una sincronización siguen deteniéndose en el
-  primer fallo, diciendo en cuál. De una operación se detallan como mucho
-  100 fallos.
+  primer fallo, diciendo en cuál. De una operación se detallan como mucho 100
+  fallos.
 - **Perfiles del navegador**: la lista mide las carpetas recorriéndolas, así
   que con un perfil muy grande tarda un momento y, pasadas unas 200 000
   entradas, enseña «más de X». No sigue enlaces simbólicos. La fecha de
   «usado el …» es la del fichero más reciente dentro, no un registro de uso.
-- **🔄 Reconectar**: al reconectar un explorador SFTP deja de «Seguir al
-  terminal» y vuelve a su carpeta inicial, y el terminal reconectado empieza
-  con el historial en blanco, porque es una sesión nueva. No sale en los
-  terminales locales, en la pantalla del servidor X ni en el editor.
+- **🔄 Reconectar**: un terminal reconectado empieza con el historial en
+  blanco, porque es una sesión nueva. No sale en los terminales locales, en la
+  pantalla del servidor X ni en el editor.
 - **Entrada al conectar con el escritorio remoto**: si el servidor
   renegocia las capacidades justo después de activar la sesión (lo hacen
   los que imponen su propio tamaño de escritorio), hay unos milisegundos en
@@ -4249,7 +5007,8 @@ recuperar; el resto de la configuración sigue intacta.
 - **Enlaces**: solo direcciones web, escritas tal cual o marcadas por el
   servidor (OSC 8); no se reconocen rutas de ficheros. Si la línea de una
   dirección escrita tal cual empieza más arriba de lo que se ve en pantalla,
-  el trozo visible no se reconoce como enlace.
+  el trozo visible no se reconoce como enlace. Si el clic con el que traes
+  GodRemote al frente cae en un enlace, lo abre.
 - **Portapapeles desde el servidor (OSC 52)**: hay un solo portapapeles (las
   selecciones primaria y secundaria también van a él). Más de 1 MiB se
   descarta. Con «Preguntar» solo se recuerda la última petición de cada
@@ -4319,10 +5078,15 @@ recuperar; el resto de la configuración sigue intacta.
   - Sin probar: puerto serie, Windows y macOS en ejecución, Wayland sin
     XWayland («Copiar imagen»), `kitten icat`, el `imgcat` de iTerm2, mpv y
     los exploradores de ficheros de terminal (ranger, yazi, lf).
-- **Palabras resaltadas**: las reglas son listas de palabras o frases, no
-  expresiones regulares, y son las mismas para todos los terminales.
-- **Aviso de actividad**: solo en pestañas de terminal; un programa que
-  escribe sin parar (`top`, `tail -f`) mantiene su pestaña siempre marcada.
+- **Resaltado**: las reglas son las mismas para todos los terminales. Una
+  versión de cuatro números (`1.2.3.4`) no se distingue de una dirección IPv4.
+  En el terminal no se encuentran textos con caracteres de ancho doble (chino,
+  japonés). En **📜 Seguir** también se pinta lo que vaya dentro de una
+  dirección web.
+- **Aviso de actividad**: solo en los terminales, en los ficheros que se
+  siguen y, en un explorador, cuando un fichero que editas fuera ha cambiado
+  también en el servidor; un programa que escribe sin parar (`top`, `tail -f`)
+  mantiene su pestaña siempre marcada.
 - **Disparadores**: trabajan sobre líneas, así que no ven lo que dibuja una
   aplicación a pantalla completa. Una línea en la que pulsas una tecla deja
   de vigilarse hasta su salto de línea. Con salida torrencial solo se miran
@@ -4425,17 +5189,39 @@ recuperar; el resto de la configuración sigue intacta.
   - Si el proxy pide contraseña y está en el baúl, con el baúl bloqueado la
     consulta falla (se ve y se reintenta).
   - La versión vista nunca baja: si se retirara una versión publicada, el
-    aviso seguiría hasta que salga otra mayor o se borre `version.json`.
+    aviso seguiría hasta que salga otra mayor, pulses **Saltar esta versión**
+    o se borre `version.json`.
   - Con dos instancias abiertas a la vez, al cumplirse las 24 h pueden
     preguntar las dos (como mucho una petición de más).
   - El detalle técnico del fallo solo se guarda en memoria: tras reiniciar
     quedan el motivo y la hora.
-  - Las autoridades del sistema solo se usan para esta consulta; FTPS sigue
-    con las de Mozilla más la pregunta por la huella.
+  - Las autoridades del sistema solo se usan para esta consulta y para
+    descargar versiones; FTPS sigue con las de Mozilla más la pregunta por la
+    huella.
   - Sin probar: la lectura del almacén de certificados en Windows (solo se
     ha compilado), el llavero de macOS, una suspensión real (solo con un
     reloj simulado) y un proxy de empresa real como Netskope (sí una
     pasarela con autoridad propia).
+- **Actualizarse solo**:
+  - Funciona de la 0.16 en adelante: a la 0.16 se pasa a mano. Una compilación
+    sin la clave pública dentro solo avisa.
+  - Con el `.deb`, GodRemote deja escrita la orden; no la ejecuta.
+  - En macOS, el sistema puede no dejar que se cambie la aplicación («Gestión
+    de apps», en Privacidad y seguridad). Al cerrar para actualizar, la
+    ventana puede tardar unos segundos en irse, y si la aplicación nueva no
+    arranca no se vuelve atrás sola.
+  - Al actualizar no vuelven las pestañas de conexiones sin guardar, ni lo que
+    hubiera escrito en los terminales.
+  - Si Windows se apaga con GodRemote abierto no se instala nada: queda para
+    el siguiente cierre.
+  - Si se instala al cerrar y la versión nueva no llega a abrirse la vez
+    siguiente, el programa anterior sigue a su lado, con el nombre
+    `GodRemote.anterior` (con `.exe` en Windows): basta con devolverle el
+    suyo.
+  - Una copia compilada por ti y llevada a otra carpeta con el nombre
+    `GodRemote` no se distingue de una publicada y se actualizaría a la
+    oficial: apaga la casilla. Las de la carpeta de cargo y las de
+    `cargo install` sí se reconocen.
 - **Elevar a root** necesita `sudo` y una shell tipo POSIX en el servidor:
   escribe `sudo -i` y una línea con `printf` e `id -u` por el terminal, así
   que esas dos líneas se ven, y en una shell que no sea de Unix (o si una
@@ -4458,8 +5244,8 @@ recuperar; el resto de la configuración sigue intacta.
 - **Reabrir una pestaña** la abre de nuevo, no la devuelve como estaba: la
   sesión es nueva, sin su contenido anterior. Solo se recuerdan las cinco
   últimas y solo durante la ejecución: al cerrar GodRemote se olvidan. Las
-  conexiones temporales y las rápidas no se reabren porque no hay nada
-  guardado de ellas.
+  conexiones temporales y las rápidas no se reabren porque no están en el
+  árbol.
 - **La orden `ssh` pegada** se lee con lo que GodRemote sabe hacer: no se
   miran `~/.ssh/config` ni los alias de host, de los saltos encadenados
   (`-J a,b`) solo se usa el primero, y el salto tiene que ser un equipo que ya
@@ -4497,7 +5283,10 @@ recuperar; el resto de la configuración sigue intacta.
 - Una **conexión temporal** no tiene historial de órdenes propio, ni
   marcadores del explorador, ni se puede encender con Wake-on-LAN: todo eso es
   de los equipos del árbol. Tampoco se reabre al arrancar ni entra en un
-  espacio de trabajo, a propósito.
+  espacio de trabajo, a propósito. Si GodRemote se cierra de golpe, el perfil
+  de su navegador se queda: sale como **huérfano** en **⚙ Ajustes →
+  Conexiones** y se borra desde ahí. Y si se sale antes de cerrar el cliente
+  RDP externo, queda su fichero en `rdp/`.
 - El **Wake-on-LAN** solo manda a direcciones IPv4 de difusión o de la red
   local: para despertar un equipo de otra red hace falta que su router
   reenvíe la difusión. No hay respuesta posible, así que GodRemote nunca puede
@@ -4530,16 +5319,17 @@ recuperar; el resto de la configuración sigue intacta.
   informes por sesión.
 - **Seguir un fichero** pregunta por el tamaño del fichero cada segundo, así
   que lo nuevo puede tardar ese segundo en verse; el servidor no avisa. Solo
-  vale para SFTP (no para FTP ni para ficheros con sudo). Se reconoce que el
-  fichero ha rotado si se queda más corto de lo ya leído o si desaparece y
-  vuelve; si lo sustituyen por otro **exactamente del mismo tamaño**, no hay
-  forma de notarlo. Las líneas se cortan a 2000 caracteres y solo se guardan
-  las últimas N (ajustable); lo que se vaya no se recupera. Lo recibido vive
-  en memoria: al cerrarlo se pierde si no se ha guardado. Su pestaña se marca
-  con actividad cuando llegan líneas, pero no tiene campana ni aviso del
-  escritorio como un terminal. Al reabrirla (al arrancar, desde un espacio de
-  trabajo o con `Ctrl+Mayús+Z`) se vuelve a leer el final del fichero, no lo
-  que había en pantalla.
+  vale para SFTP, no para FTP. Uno seguido como root no vuelve solo, ni tras
+  un corte ni al reabrir su pestaña. Se reconoce que el fichero ha rotado si
+  se queda más corto de lo ya leído o si desaparece y vuelve; si lo sustituyen
+  por otro **exactamente del mismo tamaño**, no hay forma de notarlo. Las
+  líneas se cortan a 2000 caracteres y solo se guardan las últimas N
+  (ajustable); lo que se vaya no se recupera. Lo recibido vive en memoria: al
+  cerrarlo se pierde si no se ha guardado. Su pestaña se marca con actividad
+  cuando llegan líneas, pero no tiene campana ni aviso del escritorio como un
+  terminal. Al reabrirla (al arrancar, desde un espacio de trabajo o con
+  `Ctrl+Mayús+Z`) se vuelve a leer el final del fichero, no lo que había en
+  pantalla.
 - **Comparar ficheros** hereda los límites del editor integrado: hasta 4 MB,
   nada de ficheros binarios ni con líneas de más de 20 000 caracteres (se dice
   por qué en vez de pintar basura). Compara línea a línea: no marca lo que
@@ -4552,23 +5342,24 @@ recuperar; el resto de la configuración sigue intacta.
   recupera: son dos ficheros, cada uno con su equipo, y al volver a abrirla
   habría que leerlos otra vez, con lo que podrían ya no ser los mismos.
 - **Copias programadas**: solo se ejecutan con GodRemote abierto; si al equipo
-  le tocaba mientras estaba cerrado, la copia se hace al arrancar. Cada tarea
-  no se solapa consigo misma, pero varias tareas pueden coincidir y no hay un
-  tope de copias a la vez. Si el equipo necesita una contraseña que no está en
-  el baúl (o el baúl está bloqueado), la pasada no se hace: lo dice en el
-  resultado y no se queda colgada. El motivo guardado de la última pasada se
-  queda en el idioma en que se escribió. No se sincronizan con los demás
-  equipos del usuario (sus rutas son de esta máquina) ni viajan en las
-  carpetas compartidas.
+  le tocaba mientras estaba cerrado, la copia se hace al arrancar, en cuanto
+  contestas al baúl. Cada tarea no se solapa consigo misma, pero varias tareas
+  pueden coincidir y no hay un tope de copias a la vez. Si el equipo necesita
+  una contraseña que no está en el baúl (o el baúl está bloqueado), la pasada
+  no se hace: lo dice en el resultado y no se queda colgada. El motivo
+  guardado de la última pasada se queda en el idioma en que se escribió. No se
+  sincronizan con los demás equipos del usuario (sus rutas son de esta
+  máquina) ni viajan en las carpetas compartidas.
 - **Vigilar ficheros del servidor**: las miradas solo corren con GodRemote
-  abierto (al arrancar se mira lo que estuviera vencido). De los ficheros de
-  más de 4 MB solo se comparan la fecha y el tamaño, y no se guarda copia, así
-  que de esos no se puede enseñar qué cambió. Solo se pueden vigilar ficheros
-  de equipos **guardados** con SSH: no de una conexión rápida ni temporal.
-  Hasta 50 ficheros vigilados, con rutas de hasta 1024 caracteres. Un cambio
-  que deje el fichero con el mismo contenido, el mismo tamaño y la misma fecha
-  es indistinguible de no haber cambiado. No dice **quién** lo cambió: eso lo
-  sabe el servidor, no GodRemote.
+  abierto (al arrancar, en cuanto contestas al baúl, se mira lo que estuviera
+  vencido). De los ficheros de más de 4 MB solo se comparan la fecha y el
+  tamaño, y no se guarda copia, así que de esos no se puede enseñar qué
+  cambió. Solo se pueden vigilar ficheros de equipos **guardados** con SSH: no
+  de una conexión rápida ni temporal. Hasta 50 ficheros vigilados, con rutas
+  de hasta 1024 caracteres. Un cambio que deje el fichero con el mismo
+  contenido, el mismo tamaño y la misma fecha es indistinguible de no haber
+  cambiado. No dice **quién** lo cambió: eso lo sabe el servidor, no
+  GodRemote.
 - **Perfiles de red**: la detección mira solo la configuración de esta máquina
   (sufijos DNS, red inalámbrica y si resuelven unos nombres), nunca la red, así
   que no distingue dos sitios que se vean igual desde el sistema; en Windows
@@ -4606,18 +5397,23 @@ recuperar; el resto de la configuración sigue intacta.
   registro y en la grabación. Las tablas de los paneles de la barra del
   servidor (procesos, usuarios conectados, interfaces) enseñan lo que cuenta
   el servidor y no se tapan; sí se tapan sus filas de identidad. Algunas
-  ventanas de menos tránsito siguen enseñando el nombre de verdad: el
-  navegador tunelizado, Wake-on-LAN, las carpetas compartidas, los
-  inventarios y la ficha de un equipo o de una carpeta (estas dos, a
-  propósito: son formularios para editar datos reales). La correspondencia
-  equipo → «equipo-3» vale mientras GodRemote está abierto; al cerrarlo se
-  reparte otra vez recorriendo el árbol, así que un árbol que no cambia da
-  los mismos números, y cambiar de idioma con el modo puesto los reparte de
-  nuevo (los marcadores llevan la palabra del idioma en uso). Los nombres y
-  las direcciones sueltas se numeran por separado: `equipo-2` y `10.0.0.2`
-  pueden ser equipos distintos. En la ventana del diagnóstico, los números de
-  la pantalla y los del informe que se copia con «Ocultar nombres y
-  direcciones» pueden no coincidir.
+  ventanas siguen enseñando el nombre de verdad; entre ellas, la barra de una
+  pestaña en su propia ventana, la orden en varios equipos, las preguntas al
+  conectar (la contraseña, un servidor desconocido), las conexiones rápidas de
+  los recientes, los perfiles del navegador, el contenido del baúl y sus
+  credenciales con nombre, el selector de KeePass, Wake-on-LAN, las carpetas
+  compartidas, la sincronización, los inventarios y la ficha de un equipo o de
+  una carpeta (estas dos, a propósito: son formularios para editar datos
+  reales). Las etiquetas siguen saliendo en la paleta, al completar una con
+  `#` y al pasar el ratón por el árbol: si alguna lleva el nombre de un
+  cliente, se ve. La correspondencia equipo → «equipo-3» vale mientras
+  GodRemote está abierto; al cerrarlo se reparte otra vez recorriendo el
+  árbol, así que un árbol que no cambia da los mismos números, y cambiar de
+  idioma con el modo puesto los reparte de nuevo (los marcadores llevan la
+  palabra del idioma en uso). Los nombres y las direcciones sueltas se numeran
+  por separado: `equipo-2` y `10.0.0.2` pueden ser equipos distintos. En la
+  ventana del diagnóstico, los números de la pantalla y los del informe que se
+  copia con «Ocultar nombres y direcciones» pueden no coincidir.
 - **Inglés**: la traducción se ha revisado a ojo ventana por ventana en
   Linux, no la ha revisado un hablante nativo. Los mensajes de error que
   vienen del sistema operativo o de las librerías (casi siempre en inglés)
@@ -4651,18 +5447,21 @@ recuperar; el resto de la configuración sigue intacta.
   0.11 (arrastrar en el árbol, la barra de título integrada, los atajos y la
   selección del terminal, la detección de la distribución de teclado del
   RDP, el keepalive, las credenciales guardadas, el panel izquierdo con
-  otro servidor, el editor con ficheros de 4 MB, los paneles de detalle de
-  la barra y las autoridades del sistema en el aviso de versiones) ni la
-  apertura desde fuera (en Windows, la
-  tubería entre ventanas, el registro de los esquemas y la ayuda sin
-  consola). Sus pruebas automáticas sí pasan en los tres sistemas, salvo las
-  que necesitan servidores de Unix. El RDP integrado sí se prueba contra un
-  Windows de verdad, pero solo con la prueba automática del CI (véase «RDP
-  integrado»). Sigue siendo experimental el desbloqueo del baúl con Touch
-  ID, que solo se ha compilado; en macOS, además,
-  los enlaces `ssh://` no llegan a la aplicación. Las carpetas de AWS,
-  Azure, Google Cloud y Proxmox solo se han probado con respuestas simuladas
-  de sus herramientas.
+  otro servidor, el editor con ficheros de 4 MB, los paneles de detalle de la
+  barra y las autoridades del sistema en el aviso de versiones), lo nuevo de
+  la 0.16 (otra consola, «Conectar con todos», los enlaces con un clic, las
+  reglas de resaltado, la pregunta por una clave cambiada, los algoritmos SSH
+  antiguos, la vuelta de los exploradores tras un corte, los ficheros abiertos
+  como root, **Teclear**, las notas, la ventana como se dejó, actualizarse
+  solo, las novedades y la felicitación) ni la apertura desde fuera (en
+  Windows, la tubería entre ventanas, el registro de los esquemas y la ayuda
+  sin consola). Sus pruebas automáticas sí pasan en los tres sistemas, salvo
+  las que necesitan servidores de Unix. El RDP integrado sí se prueba contra
+  un Windows de verdad, pero solo con la prueba automática del CI (véase «RDP
+  integrado»). Sigue siendo experimental el desbloqueo del baúl con Touch ID,
+  que solo se ha compilado; en macOS, además, los enlaces `ssh://` no llegan a
+  la aplicación. Las carpetas de AWS, Azure, Google Cloud y Proxmox solo se
+  han probado con respuestas simuladas de sus herramientas.
 
 ## Pruebas
 
@@ -4674,9 +5473,9 @@ cargo test
 cargo test --manifest-path reforzado/Cargo.toml --target-dir target
 ```
 
-La segunda orden pasa las mismas pruebas (menos las del RDP integrado, las
-de FTP y la de los certificados del aviso de versiones) con la edición «SSH
-reforzada», es decir, contra russh 0.65.4.
+La segunda orden pasa las mismas pruebas (menos las del RDP integrado, las de
+FTP, la de los certificados del aviso de versiones y la de la actualización)
+con la edición «SSH reforzada», es decir, contra russh 0.65.4.
 
 - Pruebas unitarias del modelo y la herencia por carpetas, baúl, claves
   (también certificados y llaves de seguridad), códigos TOTP (vectores de la
@@ -4686,45 +5485,45 @@ reforzada», es decir, contra russh 0.65.4.
   hostiles), historial de órdenes, temas, tipos de letra, fondos, barra de
   información, panel de estado (alertas, tendencia, orden y filtro),
   snippets (atajos y variables), difusión, vista dividida, importadores,
-  copia de seguridad, enlaces y palabras resaltadas, Telnet, X11, servidor X
-  (cursores, minimizar, XKB, XInput 2, ventanas sueltas y peticiones al azar
-  que no deben tumbarlo), túneles, VNC y RDP (también el cambio de tamaño,
-  los ficheros del portapapeles frente a servidores que mienten y el
-  sonido). También la búsqueda por etiquetas, las vistas y los recientes,
-  los enlaces y argumentos de la línea de órdenes (con unas 50 entradas
-  hostiles), tmux, el editor de ficheros remotos (formatos, sangría,
-  resaltado con texto raro, búsqueda, guardado y conflictos), KeePass, el
-  desbloqueo con el sistema (con un almacén de pruebas), las salidas
-  agrupadas y su diff, las comprobaciones programadas, los inventarios (YAML,
-  INI de Ansible con sus rangos y precedencias, adaptadores de las nubes y
-  Proxmox) y la comparación y los marcadores SFTP. Y de la 0.10: lo que
-  contesta `bw` (también malformado, enorme o muy anidado) y sus errores
-  reales; OSC 52, OSC 8 y OSC 133 con flujos de bytes reales (troceados byte
-  a byte, desmedidos, con desplazamiento, historial y cambio de tamaño, y
-  sesiones grabadas de bash 5.2 y zsh 5.9); las imágenes sixel, kitty e
-  iTerm2 con los bytes reales de chafa, img2sixel y timg (troceadas,
-  malformadas, con cabeceras gigantes, bombas de descompresión, `t=f`
-  rechazado, borrado, desplazamiento, historial, pantalla alternativa,
-  límites y respuestas a DA1, `CSI 14/16/18 t` y XTSMGRAPHICS); los espacios de trabajo
-  (ficheros viejos, dañados u hostiles, `--espacio` y su fusión en la
-  sincronización, y sus ventanas con un arnés de egui); el ocultado y el
-  formato del informe de diagnóstico, y Telnet, VNC, RDP (X.224) y serie
-  contra servidores falsos; y el FTP (listados `LIST` de Unix y Windows,
-  `MLSD`, respuestas de varias líneas, `PASV`/`EPSV` que nunca usa una
-  dirección ajena y nombres que no cuelan órdenes). Y de la 0.11: el árbol
-  (dónde se puede soltar, mover y reordenar, herencia del color, texto de la
-  marca de salto con saltos heredados o borrados, el color al publicar una
-  carpeta compartida); la fila de pestañas (dejar a la vista, flechas,
-  arrastre junto al borde), las zonas de redimensionado y la barra de
-  arriba con poco ancho, y el contraste del tema claro; el mapa de teclas
-  (choques, ficheros viejos o rotos, el Ctrl derecho), copiar y pegar con y
-  sin selección y los límites de palabra del doble clic (rutas, IP, URL,
-  rutas de Windows, caracteres anchos, líneas partidas); las distribuciones
-  de teclado del RDP (cada tabla, los formatos de XKB, GNOME, KDE,
-  `localectl`, consola, macOS e idioma, y el texto con AltGr y Mayús) y la
-  subida de ficheros contra el extremo servidor de IronRDP (de 1 a 20
-  ficheros de hasta 50 MiB, datos pedidos antes que la lista, bloqueos,
-  pegado cancelado, nombres repetidos o que no caben en UTF-16); el
+  copia de seguridad, enlaces y reglas de resaltado (direcciones IP y MAC,
+  expresiones regulares y lo que tardan), Telnet, X11, servidor X (cursores,
+  minimizar, XKB, XInput 2, ventanas sueltas y peticiones al azar que no deben
+  tumbarlo), túneles, VNC y RDP (también el cambio de tamaño, los ficheros del
+  portapapeles frente a servidores que mienten y el sonido). También la
+  búsqueda por etiquetas, las vistas y los recientes, los enlaces y argumentos
+  de la línea de órdenes (con unas 50 entradas hostiles), tmux, el editor de
+  ficheros remotos (formatos, sangría, resaltado con texto raro, búsqueda,
+  guardado y conflictos), KeePass, el desbloqueo con el sistema (con un
+  almacén de pruebas), las salidas agrupadas y su diff, las comprobaciones
+  programadas, los inventarios (YAML, INI de Ansible con sus rangos y
+  precedencias, adaptadores de las nubes y Proxmox) y la comparación y los
+  marcadores SFTP. Y de la 0.10: lo que contesta `bw` (también malformado,
+  enorme o muy anidado) y sus errores reales; OSC 52, OSC 8 y OSC 133 con
+  flujos de bytes reales (troceados byte a byte, desmedidos, con
+  desplazamiento, historial y cambio de tamaño, y sesiones grabadas de bash
+  5.2 y zsh 5.9); las imágenes sixel, kitty e iTerm2 con los bytes reales de
+  chafa, img2sixel y timg (troceadas, malformadas, con cabeceras gigantes,
+  bombas de descompresión, `t=f` rechazado, borrado, desplazamiento,
+  historial, pantalla alternativa, límites y respuestas a DA1,
+  `CSI 14/16/18 t` y XTSMGRAPHICS); los espacios de trabajo (ficheros viejos,
+  dañados u hostiles, `--espacio` y su fusión en la sincronización, y sus
+  ventanas con un arnés de egui); el ocultado y el formato del informe de
+  diagnóstico, y Telnet, VNC, RDP (X.224) y serie contra servidores falsos; y
+  el FTP (listados `LIST` de Unix y Windows, `MLSD`, respuestas de varias
+  líneas, `PASV`/`EPSV` que nunca usa una dirección ajena y nombres que no
+  cuelan órdenes). Y de la 0.11: el árbol (dónde se puede soltar, mover y
+  reordenar, herencia del color, texto de la marca de salto con saltos
+  heredados o borrados, el color al publicar una carpeta compartida); la fila
+  de pestañas (dejar a la vista, flechas, arrastre junto al borde), las zonas
+  de redimensionado y la barra de arriba con poco ancho, y el contraste del
+  tema claro; el mapa de teclas (choques, ficheros viejos o rotos, el Ctrl
+  derecho), copiar y pegar con y sin selección y los límites de palabra del
+  doble clic (rutas, IP, URL, rutas de Windows, caracteres anchos, líneas
+  partidas); las distribuciones de teclado del RDP (cada tabla, los formatos
+  de XKB, GNOME, KDE, `localectl`, consola, macOS e idioma, y el texto con
+  AltGr y Mayús) y la subida de ficheros contra el extremo servidor de IronRDP
+  (de 1 a 20 ficheros de hasta 50 MiB, datos pedidos antes que la lista,
+  bloqueos, pegado cancelado, nombres repetidos o que no caben en UTF-16); el
   keepalive y las credenciales guardadas (herencia, cambiar y borrar, JSON,
   carpetas compartidas); el área de texto del editor contra 600 cambios al
   azar, deshacer agrupado y con tope, teclas y ratón; el panel izquierdo del
@@ -4734,35 +5533,43 @@ reforzada», es decir, contra russh 0.65.4.
   futuros); y el análisis de los paneles de detalle con salidas reales y
   hostiles de `ps`, `who`, `ip`, `ifconfig` y `mount` (números imposibles,
   caracteres de control, 5000 líneas de 2000 caracteres). Y de la 0.12: la
-  selección atada al texto (desplazamiento solo hacia arriba y hacia abajo
-  con su velocidad, texto copiado a través del historial, salida nueva y
-  rueda durante el arrastre, recorte del historial, limpiar la pantalla,
-  pantalla alternativa, `Mayús+clic`); la tecla Opción, AltGr y Alt con el
-  sistema como parámetro (macOS de fábrica y como Meta, Windows y Linux),
-  también en el escritorio remoto; la barra del servidor por equipo
-  (propia, de la carpeta o general, JSON viejo y nuevo, rutas que llegan
-  sincronizadas o compartidas) y el resumen de avisos (orden, «+N», recorte,
-  la orden que repasa los discos ejecutada en `sh`); y la reutilización de
-  contraseñas de otros equipos (qué entra en la lista, convertir, copiar,
-  carpetas que heredan, fallo al guardar el árbol, carpetas compartidas y
-  sincronización); el buscador de los ajustes (tildes, mayúsculas,
-  principio de palabra, sinónimos, inglés y original, que cada apartado
-  tiene su categoría y que pintar una categoría no cambia ningún ajuste). Y
-  de la 0.14: el atenuado del terminal (sobre el fondo del tema y sobre
-  fondos puestos por la aplicación, con `inverse` y con selección, que nunca
-  baja la opacidad y que siempre llega al contraste mínimo) y el aviso del
-  zoom; el rango de la selección del explorador con la lista ordenada y
-  filtrada y el rectángulo; la recogida de errores y su recorte; el armado
-  de las órdenes de sudo solo con constantes, contra nombres hostiles; qué
-  túnel enseña la barra de estado y el turno de los avisos; el recorte a dos
-  avisos y «+N»; las flechas de los campos numéricos movidas de verdad en un
-  contexto de egui; qué entradas del menú del editor salen activas; y el
-  puntero del escritorio remoto, mirando qué pide la interfaz al sistema en
-  cada caso.
+  selección atada al texto (desplazamiento solo hacia arriba y hacia abajo con
+  su velocidad, texto copiado a través del historial, salida nueva y rueda
+  durante el arrastre, recorte del historial, limpiar la pantalla, pantalla
+  alternativa, `Mayús+clic`); la tecla Opción, AltGr y Alt con el sistema como
+  parámetro (macOS de fábrica y como Meta, Windows y Linux), también en el
+  escritorio remoto; la barra del servidor por equipo (propia, de la carpeta o
+  general, JSON viejo y nuevo, rutas que llegan sincronizadas o compartidas) y
+  el resumen de avisos (orden, «+N», recorte, la orden que repasa los discos
+  ejecutada en `sh`); y la reutilización de contraseñas de otros equipos (qué
+  entra en la lista, convertir, copiar, carpetas que heredan, fallo al guardar
+  el árbol, carpetas compartidas y sincronización); el buscador de los ajustes
+  (tildes, mayúsculas, principio de palabra, sinónimos, inglés y original, que
+  cada apartado tiene su categoría y que pintar una categoría no cambia ningún
+  ajuste). Y de la 0.14: el atenuado del terminal (sobre el fondo del tema y
+  sobre fondos puestos por la aplicación, con `inverse` y con selección, que
+  nunca baja la opacidad y que siempre llega al contraste mínimo) y el aviso
+  del zoom; el rango de la selección del explorador con la lista ordenada y
+  filtrada y el rectángulo; la recogida de errores y su recorte; el armado de
+  las órdenes de sudo solo con constantes, contra nombres hostiles; qué túnel
+  enseña la barra de estado y el turno de los avisos; el recorte a dos avisos
+  y «+N»; las flechas de los campos numéricos movidas de verdad en un contexto
+  de egui; qué entradas del menú del editor salen activas; y el puntero del
+  escritorio remoto, mirando qué pide la interfaz al sistema en cada caso. Y
+  de la 0.16, la felicitación de Navidad y de Año Nuevo: las fechas con sus
+  bordes, una vez al día, los casos en que no sale, que la tecla y el clic que
+  la quitan no llegan a lo de detrás, que nada se sale ni se pisa de 760×480 a
+  4K en los dos idiomas, y que el mismo instante se pinta siempre igual.
 - `tests/auth_methods.rs`: contraseña y keyboard-interactive contra un
   servidor SSH en el propio proceso.
 - `tests/ssh_integration.rs`: clave con passphrase, verificación de host,
   shell y SFTP contra un `sshd` real.
+- `tests/changed_key.rs`: un `sshd` real que cambia de clave: cancelar lo deja
+  todo igual, sustituir cambia una línea y conecta, y el `ssh` del sistema
+  entra después sin quejarse; líneas con varios nombres, comodines y hash;
+  saltos; dos conexiones a la vez; otra clave con la pregunta abierta; clave
+  revocada; fichero de solo lectura; reconexiones y ficheros seguidos, que no
+  preguntan; y cerrar el terminal con la pregunta abierta.
 - `tests/ssh_certificates.rs`: certificados OpenSSH, firmados con
   `ssh-keygen -s`, contra un `sshd` real que confía en una autoridad
   (`TrustedUserCAKeys`): Ed25519, ECDSA y RSA, clave con passphrase,
@@ -4773,6 +5580,17 @@ reforzada», es decir, contra russh 0.65.4.
   propio proceso que rechaza los códigos repetidos: contraseña y código
   juntos, clave y código, contraseña y luego código, sin secreto, secreto
   equivocado, tres fallos y dos conexiones seguidas.
+- `tests/pasted_key.rs`: claves privadas pegadas en el baúl contra un `sshd`
+  real: con passphrase y sin ella entran igual que desde su fichero, sin
+  preguntar nada y sin que se escriban en ningún sitio, y con la passphrase
+  equivocada no entran. Y una conexión temporal, con la clave solo en memoria,
+  que no deja nada en el baúl, ni en los recientes, ni en el árbol.
+- `tests/temporary_connection.rs`: «⌛ Conexión temporal» en «Nueva sesión»,
+  con la ficha pintada sin ventana y pulsando sus botones: no cambian ni el
+  árbol, ni el baúl, ni los recientes; sale como un equipo guardado en la
+  carpeta elegida; solo lleva el secreto del método elegido; el botón no está
+  al editar; la fila cabe en los dos idiomas; y conecta a un `sshd` real con
+  una clave pegada.
 - `tests/security_keys.rs`: llaves FIDO2 a través del agente contra un
   `sshd` real, sin hardware. Una parte usa un agente de mentira con una
   llave simulada en software (incluida la llave que no firma) y corre
@@ -4789,7 +5607,9 @@ reforzada», es decir, contra russh 0.65.4.
   llega por el túnel, **sin `--proxy-bypass-list=<-loopback>` no llega**, y
   con esas mismas banderas por el camino directo sí llega (para que la
   prueba no pase en falso si el navegador no arrancara). Y que al cerrar la
-  ventana se va su túnel.
+  ventana se va su túnel. Y que un enlace pulsado en un terminal llega al
+  navegador que ya está abierto, con un programa de mentira y con el Chromium
+  de verdad en una pantalla virtual (Xvfb).
 - `tests/sftp_sudo.rs`: el modo sudo del explorador contra un `sshd` real,
   con un usuario que no puede ni listar la carpeta de root: sin sudo falla,
   con sudo lista, descarga, sube, cambia permisos, renombra y borra, y al
@@ -4798,6 +5618,18 @@ reforzada», es decir, contra russh 0.65.4.
   línea y algo que parece una opción) **no ejecuta nada**: se busca la marca
   en todas las carpetas donde podría haber caído. Y los tres casos de error:
   sin derecho a sudo, con contraseña correcta y con contraseña equivocada.
+- `tests/sftp_root.rs`: editar, seguir y comparar como root contra un `sshd`
+  real, con sudo con y sin contraseña: dueño, permisos y atributos tras
+  guardar, enlace simbólico, corte con cambios sin guardar, contraseña
+  equivocada, cerrar el explorador, y la aplicación entera sin ventana con las
+  marcas y la pestaña que vuelve parada.
+- `tests/sftp_outage.rs`: el explorador que se queda sin conexión, con la
+  aplicación entera sin ventana y un `sshd` y un vsftpd detrás de un repetidor
+  que corta: vuelve solo a sus carpetas (también con un servidor en cada
+  panel, desde un terminal, con el baúl bloqueado y en un espacio de trabajo),
+  no insiste sin secreto guardado, sube lo guardado durante el corte o
+  pregunta si ha cambiado en el servidor, deja reanudar una subida cortada y
+  no recupera el modo sudo. Hace falta ejecutarlo como root.
 - `tests/tunnel_manager.rs`: gestor de túneles contra un `sshd` real: local,
   SOCKS a través de un salto y remoto, sin terminal; parar y volver a
   iniciar, puerto ocupado, caída de la conexión y servidor apagado.
@@ -4829,6 +5661,18 @@ reforzada», es decir, contra russh 0.65.4.
   un fichero de 12 MB y carpetas con subcarpetas, espacios y eñes;
   conflictos; cancelar y reanudar con 48 MB. Con vsftpd (solo en la edición
   completa), también SFTP→FTP, FTP→FTP y FTP→SFTP, con cancelar y reanudar.
+- `tests/sftp_drop.rs`: arrastrar varios ficheros de un servidor a otro, con
+  el explorador pintado sin ventana y dos `sshd` reales: soltados encima de
+  una carpeta del otro panel acaban dentro de ella, y soltados en el hueco de
+  la lista, en la carpeta que se está viendo.
+- `tests/sftp_follow_copies.rs`: seguir un fichero que crece contra un `sshd`
+  real, con un corte de la conexión en medio: ninguna línea se pierde ni se
+  repite. Y una copia programada: deja los ficheros donde debe, la segunda vez
+  no copia nada y solo borra lo que sobra si se le pide.
+- `tests/watch_file.rs`: vigilar un fichero contra un `sshd` real: un aviso
+  por cambio y uno solo, también si deja el mismo tamaño y la misma fecha; la
+  copia de antes, para comparar; el fichero que desaparece y vuelve; y un
+  equipo que pide una contraseña que no hay no deja la mirada esperando.
 - `tests/sftp_bookmarks.rs`: marcadores SFTP: se guardan con su equipo, se
   leen de ficheros antiguos y ajenos (acotados), viajan con la
   sincronización (los locales no) y se publican, saneados, en las carpetas
@@ -4844,6 +5688,10 @@ reforzada», es decir, contra russh 0.65.4.
 - `tests/view_fleet.rs`: «Ejecutar una orden en sus equipos» sobre una vista
   guardada, contra un `sshd` real: corre en los equipos que cumplen la
   vista, estén en la carpeta que estén, y en ninguno más.
+- `tests/connect_all.rs`: «Conectar con todos» con la aplicación entera, sin
+  ventana y pulsando en ella, contra equipos de mentira y un `sshd` real: de
+  cuatro en cuatro, parar, aprovechar las abiertas, mosaico y difusión, baúl
+  bloqueado y ocho equipos a la vez. Solo en Linux.
 - `tests/dashboard.rs`: panel de estado contra `sshd` reales (varios
   equipos, puerto cerrado, caída y vuelta, tope de conexiones, credenciales,
   servidores sin datos, salto).
@@ -4855,7 +5703,12 @@ reforzada», es decir, contra russh 0.65.4.
 - `tests/containers.rs`: contenedores contra un `sshd` real con `docker`,
   `podman`, `kubectl` y `sudo` simulados (contestan con salidas grabadas de
   las herramientas reales): listas, acciones, `sudo -n`, shell y registro
-  dentro del «contenedor» y nombres hostiles que no llegan a ejecutarse.
+  dentro del «contenedor», la conexión por la que salen sus enlaces y nombres
+  hostiles que no llegan a ejecutarse.
+- `tests/console.rs`: otra consola por una conexión ya abierta contra un
+  `sshd` real que cuenta las entradas: una sola para las dos, la misma carpeta
+  (con espacios y acentos), `MaxSessions 1`, cerrar la primera, un corte, los
+  túneles, las aplicaciones gráficas, el agente, tmux y desde el explorador.
 - `tests/tmux.rs`: tmux contra un `sshd` real: listar sesiones (también con
   nombres hostiles), engancharse o crear, volver a la misma tras cortar la
   conexión a lo bruto, órdenes al conectar (una vez al crear, ninguna al
@@ -4866,6 +5719,15 @@ reforzada», es decir, contra russh 0.65.4.
   pregunta, lo tecleado sin eco no aparece ni en el historial ni en el
   `.cast`, la grabación reproduce la pantalla y una orden larga con
   marcadores OSC 133 avisa con su código de salida.
+- `tests/terminal_drop.rs`: ficheros soltados sobre la pestaña de un terminal
+  SSH, contra un `sshd` real: van a la carpeta en la que está, también una
+  carpeta entera con un nombre hostil dentro, que no ejecuta nada; si no se
+  sabe en qué carpeta está, se ofrece la de inicio y no se sube nada hasta
+  contestar.
+- `tests/terminal_root.rs`: **⬆ Elevar a root** contra un `sshd` real, con un
+  usuario de usar y tirar: sin contraseña, con ella, con una equivocada,
+  cancelando y sin derecho a sudo. La contraseña no se ve en el terminal, y al
+  salir de root se quita el aviso.
 - `tests/sync_devices.rs`: sincronización con dos carpetas de configuración
   sobre la misma carpeta compartida: nada legible en ella y convergencia,
   conflictos que esperan respuesta, escrituras simultáneas, fichero a
@@ -4904,6 +5766,14 @@ reforzada», es decir, contra russh 0.65.4.
   1)` segundos y la reconexión la reintenta; con «0 sin respuesta» nunca se
   da por perdida; el cierre por `TMOUT` de la shell se explica; y el
   keepalive de TCP queda puesto en el socket de Telnet, VNC, RDP y FTP.
+- `tests/old_algorithms.rs`: algoritmos SSH antiguos contra un `sshd` real que
+  solo admite lo viejo: sin permiso no se conecta y se dice por qué; con él
+  entran el terminal, SFTP, el fichero que se sigue, un túnel y una orden en
+  varios equipos, también con ese equipo como salto; con cada algoritmo
+  añadido pasan datos en los dos sentidos; un servidor de ahora sigue
+  negociando lo de ahora; una clave RSA de usuario entra donde solo se
+  entiende `ssh-rsa`; y el diagnóstico lo cuenta. También en la reforzada, que
+  no los lleva y lo dice.
 - `tests/credentials.rs`: credenciales guardadas del baúl contra un `sshd`
   real: la passphrase de una clave sale de una credencial que usan varios
   equipos y una carpeta, cambiarla la cambia para todos, el usuario puede
@@ -4942,13 +5812,13 @@ reforzada», es decir, contra russh 0.65.4.
   entrada de Bitwarden y que el informe no lleva nada de ella.
 - `tests/ftp_servers.rs`: explorador FTP contra un vsftpd real que arranca
   cada prueba: FTPS explícito (con `require_ssl_reuse`) e implícito, sin
-  cifrar, anónimo, contraseña equivocada, certificado cambiado, rechazo de
-  bajar a claro y a través de un salto SSH. Cubre listar, subir y bajar,
-  reanudar en los dos sentidos, carpetas, renombrar, borrar, `chmod`
-  (también recursivo), sincronizar hasta «nada que hacer», tres subidas a la
-  vez navegando mientras, y cancelar. Necesita vsftpd y openssl y ejecutarse
-  como root (crea y borra `/etc/pam.d/godremote-ftp-test` para comprobar la
-  contraseña).
+  cifrar, anónimo, contraseña equivocada, certificado cambiado (sin nadie
+  delante, cancelando y sustituyéndolo), rechazo de bajar a claro y a través
+  de un salto SSH. Cubre listar, subir y bajar, reanudar en los dos sentidos,
+  carpetas, renombrar, borrar, `chmod` (también recursivo), sincronizar hasta
+  «nada que hacer», tres subidas a la vez navegando mientras, y cancelar.
+  Necesita vsftpd y openssl y ejecutarse como root (crea y borra
+  `/etc/pam.d/godremote-ftp-test` para comprobar la contraseña).
 - `tests/os_unlock.rs`: desbloquear el baúl con el llavero del escritorio, de
   verdad: un bus D-Bus propio con su `gnome-keyring-daemon` y `secret-tool`
   (activar, abrir, perfiles separados, cambio de contraseña, olvidar,
@@ -4959,6 +5829,21 @@ reforzada», es decir, contra russh 0.65.4.
   sus destinos y termina con 0, lo tecleado se abre (llega la conexión a un
   puerto local), un enlace espera la confirmación y Escape lo cancela, y un
   enlace hostil termina con 2.
+- `tests/startup.rs`: el arranque, con la aplicación de verdad bajo Xvfb. Las
+  novedades de la versión salen una vez, delante de las pestañas que se
+  reabren pero detrás de lo que se pida en la línea de órdenes o del espacio
+  de trabajo de arranque, y en una instalación nueva no salen. Las copias
+  programadas y los ficheros vigilados esperan al baúl (con un `sshd` de
+  pruebas: necesita root).
+- `tests/main_window.rs`: la ventana se abre como se dejó, con la aplicación
+  de verdad bajo Xvfb: se mueve, se cambia de tamaño, se pliegan dos carpetas
+  y se cierra, y en los tres arranques siguientes está igual, sin moverse ni
+  un punto. También maximizada y de vuelta (con openbox; sin él se omite), con
+  un monitor que ya no está, con el fichero roto y con dos GodRemote a la vez.
+- `tests/greeting.rs`: la felicitación con la aplicación entera y un terminal
+  local que apunta lo que recibe: sale al abrir, la tecla que la quita no le
+  llega a la shell y la siguiente sí, se puede pedir otra vez en la paleta, y
+  no sale una segunda vez ni cuando se abre con un destino. Solo en Linux.
 - `tests/inventory.rs`: carpetas de inventario con herramientas de pega en
   el PATH (`aws`, `az`, `gcloud`, `ansible-inventory`) que devuelven JSON
   grabado con el formato real: crear y rellenar, opciones como argumentos
@@ -4982,15 +5867,18 @@ reforzada», es decir, contra russh 0.65.4.
   dos `sshd`, la ruta propia de un equipo solo se consulta en su servidor,
   cambiarla relanza solo esa consulta, y un ext4 lleno montado en un
   dispositivo de bucle sale como aviso aunque no esté en la lista.
-- `tests/vnc_integration.rs`: cliente VNC contra `x11vnc`, directo y a
-  través de un salto SSH.
+- `tests/vnc_integration.rs`: cliente VNC contra `x11vnc`, directo y a través
+  de un salto SSH; y teclear un texto a su ritmo con el teclado
+  estadounidense, con el español y con un servidor que solo pulsa las teclas
+  que tiene.
 - `tests/rdp_integration.rs`: cliente RDP integrado contra
-  `freerdp-shadow-cli3` (NLA y solo TLS, confianza en el certificado,
-  contraseñas, ratón y teclado con la distribución de EE. UU. fijada, sesión
-  con el sonido activado; directo y a través de un salto SSH). Con
-  `setxkbmap`, además, una conexión con la distribución española contra la
-  pantalla X puesta en español: `@ # | \ [ ] { }`, los signos con Mayús y la
-  ñ llegan tal cual al `xterm`.
+  `freerdp-shadow-cli3` (NLA y solo TLS, confianza en el certificado y su
+  cambio, contraseñas, ratón y teclado con la distribución de EE. UU. fijada,
+  sesión con el sonido activado; directo y a través de un salto SSH). También
+  teclea un texto a su ritmo, lo para a medias y comprueba que las tildes
+  llegan como Unicode. Con `setxkbmap`, además, una conexión con la
+  distribución española contra la pantalla X puesta en español:
+  `@ # | \ [ ] { }`, los signos con Mayús y la ñ llegan tal cual al `xterm`.
 - `tests/rdp_windows.rs`: cliente RDP integrado contra un Windows de verdad
   (en el CI, el Escritorio remoto del propio Windows Server): NLA,
   certificado, escritorio, ratón y teclado, cambio de tamaño sin reconectar,
@@ -4999,10 +5887,11 @@ reforzada», es decir, contra russh 0.65.4.
   portapapeles de texto, texto no ASCII, ficheros en los dos sentidos (con
   cinco rondas de subida pegadas en el Explorador remoto: uno, cinco con
   vacío, eñes y espacios, uno de 20 MiB, veinte seguidos y los cinco otra
-  vez), tamaño con medidas impares, un tono de 440 Hz, el teclado español
-  (lo que va con AltGr y la eñe) y que Ctrl+Alt+Supr abra la pantalla de
-  seguridad. Solo corre si se le dan las credenciales en
-  `GODREMOTE_RDP_WINDOWS_USER` y `GODREMOTE_RDP_WINDOWS_PASSWORD`.
+  vez), tamaño con medidas impares, un tono de 440 Hz, el teclado español (lo
+  que va con AltGr y la eñe), **Teclear** con tildes, ñ y € y que
+  Ctrl+Alt+Supr abra la pantalla de seguridad. Solo corre si se le dan las
+  credenciales en `GODREMOTE_RDP_WINDOWS_USER` y
+  `GODREMOTE_RDP_WINDOWS_PASSWORD`.
 - `tests/update_check.rs`: el aviso de versión nueva confía también en las
   autoridades del sistema: un servidor TLS local hace de github.com con un
   certificado de una autoridad propia que solo está en el almacén «del
@@ -5010,6 +5899,20 @@ reforzada», es decir, contra russh 0.65.4.
   autoridad desconocida; con ella da la versión. También un certificado de
   otro nombre y el puerto cerrado. Solo en la edición completa; necesita
   `openssl`.
+- `tests/updater.rs`: la actualización, con programas de verdad y paquetes
+  firmados con una clave de prueba. En los tres sistemas se cambia un programa
+  que está abierto, se vuelve a abrir, vuelve el anterior si el nuevo se
+  cierra al arrancar y no cambia nada si el paquete no es el firmado. En
+  Windows, además, se espera a la última ventana; en macOS, la aplicación sale
+  de una imagen de disco; y en Linux, GodRemote encuentra una versión nueva en
+  un «GitHub» local, la baja y la instala al cerrarse. Solo en la edición
+  completa; necesita `rustc` y, en Linux, `Xvfb`, `xdotool` y `openssl`.
+- `tests/publicacion.rs`: los guiones con los que se publica una versión
+  (`empaquetado/`), ejecutados de verdad. Los paquetes que hace
+  `empaquetar.sh` son los que apunta `actualizacion.json`; la firma vale para
+  la aplicación, se pegue como se pegue la clave; y una clave que no sirve
+  dice por qué y no deja firma. Solo en Linux; necesita `jq`, `ssh-keygen` y
+  `dpkg-deb`.
 
 Las pruebas contra servidores reales se omiten solas si falta el programa
 necesario (`sshd`, `telnetd`, `socat`, `Xvfb`, `x11vnc`, `tmux`, `xdotool`,
@@ -5023,9 +5926,12 @@ src/
   model.rs        árbol de carpetas y sesiones
   tree_look.rs    árbol: arrastrar y soltar, colores heredados y marcas de
                   protocolo y de salto (el dibujo, en ui/tree_look_view.rs)
-  tags.rs         etiquetas y buscador del árbol (#etiqueta)
+  tags.rs         etiquetas y búsqueda de equipos (#etiqueta, notas), la
+                  misma en el árbol y en los desplegables
+                  (ui/host_combo.rs)
   views.rs        vistas guardadas del árbol
   recents.rs      últimas conexiones
+  temporary.rs    conexiones temporales: equipos que se usan sin guardarlos
   inventory/      carpetas de inventario: Ansible, AWS, Azure, Google Cloud
                   y Proxmox
   launch/         abrir desde fuera: línea de órdenes, enlaces, registro de
@@ -5041,13 +5947,26 @@ src/
   keys.rs         claves SSH y certificados
   totp.rs         códigos TOTP del segundo factor
   ssh.rs          conexión, saltos, autenticación y shell
+  console.rs      otra consola por una conexión ya abierta, y en qué carpeta
+                  empieza
+  known_hosts.rs  las claves de los servidores: leer known_hosts como ssh y
+                  cambiar solo la de uno
+  changed_key.rs  servidor que ha cambiado de clave o de certificado: a quién
+                  se le pregunta (la ventana, en ui/changed_key_view.rs)
   keepalive.rs    keepalive de las conexiones (el de SSH y el de TCP)
+  old_algorithms.rs  algoritmos SSH antiguos: qué se añade con permiso, qué
+                  ofrece un servidor y con cuáles se ha conectado
   agent.rs        agente SSH (OpenSSH, Pageant o el de la ruta de los
                   ajustes) y su reenvío
   tunnels.rs      reenvío de puertos y SOCKS5
   browser.rs      navegador tunelizado: encontrarlo, sus banderas, su perfil
                   y el SOCKS5 sobre la conexión del equipo
+  links.rs        por dónde se abre cada dirección de un terminal (el clic, en
+                  terminal/links.rs; quien lo atiende, ui/links_view.rs)
   sftp/sudo.rs    abrir otro sftp-server como root por la misma conexión
+  sftp/root.rs    la sesión de root con la que se abren ficheros fuera del
+                  explorador
+  sftp/attributes.rs  SELinux, ACL y atributos extendidos al guardar como root
   tunnel_manager.rs  túneles guardados, con su propia conexión
   x11.rs          reenvío X11
   xserver/        servidor X propio (protocolo, dibujo, fuentes, ventanas,
@@ -5055,15 +5974,20 @@ src/
   xhost.rs        arranque del servidor X integrado bajo demanda
   sftp.rs         cliente SFTP y transferencias
   sftp/           copiar entre servidores (también FTP), comparar carpetas,
-                  marcadores, ficheros vigilados (watch.rs) y el rasgo común a
-                  SFTP y FTP (RemoteFs)
+                  marcadores, ficheros vigilados (watch.rs), enterarse de
+                  que se ha caído la conexión (link.rs), ficheros
+                  abiertos en el editor de este equipo (edit.rs) y el
+                  rasgo común a SFTP y FTP (RemoteFs)
   ftp.rs          cliente FTP y FTPS (solo en la edición completa)
   ftp/            conexión, TLS, modo pasivo, listados y respuestas de FTP
   remote_edit.rs  editor de ficheros remotos: cargar y guardar por SFTP (la
                   pestaña está en ui/text_editor.rs)
   telnet.rs       cliente Telnet
   serial.rs       consola por puerto serie
+  wol.rs          Wake-on-LAN: encender un equipo y esperar a que arranque (en
+                  la interfaz, ui/wol_view.rs)
   desktop.rs      interfaz común de los escritorios remotos
+  desktop/        ficheros por el portapapeles y teclear un texto a su ritmo
   vnc.rs          cliente VNC
   rdp_client.rs   cliente RDP integrado
   rdp_client/     cambio de tamaño en caliente, ficheros por el portapapeles
@@ -5091,7 +6015,8 @@ src/
   checks.rs       comprobaciones programadas del panel de estado
   session_log.rs  registro de sesiones en ficheros
   cast.rs         grabación y reproducción de sesiones (asciicast)
-  highlight.rs    enlaces y palabras resaltadas del terminal
+  highlight.rs    enlaces y reglas de resaltado del terminal
+  highlight/      direcciones IP y MAC, y expresiones regulares con sus topes
   triggers.rs     disparadores: reglas sobre la salida del terminal
   shell_marks.rs  estado de la shell (OSC 133) y fin de las órdenes
   cmd_history.rs  historial de órdenes por equipo
@@ -5103,11 +6028,20 @@ src/
   palette.rs      búsqueda de la paleta de órdenes
   fleet.rs        una orden en varios equipos a la vez
   fleet_groups.rs salidas iguales agrupadas y sus diferencias
+  connect_all.rs  conectar con todos: qué equipos, de cuatro en cuatro y qué
+                  se cuenta al acabar (la ventana, en ui/connect_all_view.rs)
   workspaces.rs   espacios de trabajo: conjuntos de pestañas con nombre
   activity.rs     registro de lo que corre de fondo, para el panel de
                   actividad (la ventana, en ui/activity_view.rs)
+  greeting.rs     felicitación de Navidad y de Año Nuevo: fechas y último día
+                  que salió (cómo se ve, en ui/greeting_view.rs y
+                  ui/greeting_view/)
+  system_notice.rs  avisos del sistema operativo: qué se cuenta y cuándo; en
+                  system_notice/, cómo los enseña cada sistema
   diagnostics.rs  diagnóstico de conexión paso a paso y su informe
   diagnostics/    red, sondas de cada protocolo y ocultado del informe
+  crash.rs        informe de fallo, cuando GodRemote se cierra solo (el aviso y
+                  la ventana, en ui/crash_view.rs)
   mask.rs         tapar nombres, usuarios y direcciones: el modo
                   presentación de la interfaz y el ocultado del informe
   shells.rs       shells locales disponibles
@@ -5117,11 +6051,21 @@ src/
                   ui/net_profile_view.rs)
   import.rs       importación de OpenSSH, PuTTY y MobaXterm
   backup.rs       copia de seguridad de la configuración
+  paths.rs        dónde está cada fichero de la carpeta de datos
   sync.rs         sincronización cifrada de la configuración entre equipos
   share.rs        carpetas de equipos publicadas y seguidas
   i18n.rs         idioma de la interfaz; i18n/en/ son las tablas en inglés
   update_check.rs aviso de versión nueva
-  update_check/   autoridades de certificación del sistema para el aviso
+  update_check/   autoridades de certificación del sistema para el aviso y
+                  la descarga
+  updater.rs      descargar, comprobar e instalar la versión nueva (las
+                  partes, en updater/; la ventana, en ui/updater_view.rs)
+  running.rs      el mutex que le dice al instalador de Windows que
+                  GodRemote está abierto
+  whats_new.rs    novedades de cada versión: su texto (docs/novedades/) y
+                  cuáles se han visto ya
+  whats_new/      cómo se escribe y se lee ese texto (la pestaña, en
+                  ui/whats_new_view.rs)
   system_theme.rs modo claro u oscuro del sistema
   render.rs       con qué se pinta la ventana (DirectX u OpenGL)
   ui/             interfaz (egui); entre lo de la 0.11, titlebar.rs y
@@ -5143,7 +6087,14 @@ src/
                   de la 0.14, status_bar.rs (el túnel y los avisos de la
                   barra de abajo), number.rs (los números con flechas) y
                   terminal/dim.rs y notice.rs (el texto atenuado y el aviso
-                  del zoom)
+                  del zoom); y de la 0.16, console_view.rs (otra consola en
+                  el mismo equipo), notes_view.rs (las notas de un equipo a
+                  la vista), main_window.rs (la ventana se abre como se
+                  dejó), sftp_view/here.rs («Abrir terminal aquí» y «Copiar
+                  la ruta»), sftp_outage.rs, sftp_view/outage.rs y
+                  sftp_view/edited.rs (la caída, la vuelta y lo que se edita
+                  fuera) y root_files.rs (la marca «como root» y de dónde
+                  viene el permiso)
 ```
 
 ## Privacidad
@@ -5156,7 +6107,8 @@ sincronización, en la carpeta que elijas, cifradas).
 Si usas el **navegador tunelizado**, todo lo que haga ese navegador sale por
 el servidor elegido y lo ve ese servidor, incluidas las consultas propias del
 navegador (comprobación de versiones, servicios de su fabricante…). Su perfil
-guarda las cookies y las sesiones de ese servidor hasta que lo borres.
+guarda las cookies y las sesiones de ese servidor hasta que lo borres; el de
+una conexión temporal se borra al cerrarla.
 
 Si GodRemote se cierra solo deja un **informe de fallo** en `informes/` del
 directorio de datos (fecha, versión, sistema, mensaje y traza del fallo).
@@ -5173,21 +6125,25 @@ sincroniza, no viaja en las carpetas compartidas y no entra en la copia de
 seguridad; al dejar de vigilar el fichero se borra.
 
 Los **avisos del sistema operativo** se los das al escritorio, que suele
-guardarlos en su historial: por eso llevan solo el nombre de la pestaña y qué
-ha pasado, nunca contraseñas, órdenes ni lo que muestra el terminal (el
-detalle de una comprobación, que puede traer una línea de su salida, tampoco
-sale). Se apagan en **⚙ Ajustes → General → Avisos del sistema operativo**.
+guardarlos en su historial: por eso llevan solo el nombre (de la pestaña, del
+equipo, del fichero vigilado o de la copia programada) y qué ha pasado, nunca
+contraseñas, órdenes ni lo que muestra el terminal (el detalle de una
+comprobación, que puede traer una línea de su salida, tampoco sale). Se apagan
+en **⚙ Ajustes → General → Avisos del sistema operativo**.
 
-La única conexión que hace por su cuenta es el **aviso de versión nueva**:
-como mucho una vez al día (al arrancar o con el programa abierto; si falla,
-se reintenta a los 15 minutos, a la hora y luego cada 6 horas), pregunta a
-`github.com` cuál es la última versión publicada, sin enviar ningún dato
-tuyo; no descarga ni instala nada. El certificado se comprueba con las
-autoridades de Mozilla y con las del sistema. Se desactiva en **⚙ Ajustes →
-General → Actualizaciones → Avisar cuando haya una versión nueva**, el instalador de
-Windows lo explica antes de instalar y la edición «SSH reforzada» no hace
-esa consulta. Esa petición la recibe GitHub, que aplica su propia
-[declaración de privacidad](https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement).
+Lo único que hace por su cuenta es **mantenerse al día**: como mucho una vez
+al día (al arrancar o con el programa abierto; si falla, se reintenta a los 15
+minutos, a la hora y luego cada 6 horas), pregunta a `github.com` cuál es la
+última versión publicada. Si hay una más nueva, la descarga de la página del
+proyecto en GitHub (`github.com` y `githubusercontent.com`), comprueba la
+firma de quien publica GodRemote y la instala al cerrarlo. No envía ningún
+dato tuyo. El certificado se comprueba con las autoridades de Mozilla y con
+las del sistema. Cada cosa se apaga con su casilla en **⚙ Ajustes → General →
+Actualizaciones**: sin la descarga, solo avisa; sin el aviso, no hace ninguna
+de las dos. El instalador de Windows lo explica antes de instalar, y la
+edición «SSH reforzada» no hace nada de esto. Esas peticiones las recibe
+GitHub, que aplica su propia [declaración de
+privacidad](https://docs.github.com/es/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Ejecutables sin firmar
 
@@ -5216,7 +6172,23 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 En macOS, `shasum -a 256 <fichero>`; en Windows (PowerShell),
 `Get-FileHash <fichero>`. Las sumas vienen de la misma página que los
-ejecutables: detectan una descarga dañada, pero no sustituyen a una firma.
+ejecutables: detectan una descarga dañada, pero no demuestran de quién es.
+
+Para eso, desde la 0.16 cada versión trae `actualizacion.json`, con el tamaño
+y la suma de cada paquete, y su firma, `actualizacion.json.sig`. Es lo que
+comprueba GodRemote al [actualizarse solo](#actualizarse-solo), y se puede
+hacer a mano con OpenSSH y el fichero
+[`claves-actualizacion.pub`](empaquetado/claves-actualizacion.pub) de este
+repositorio:
+
+```bash
+sed -n 's/^ssh-ed25519 /godremote &/p' claves-actualizacion.pub > firmantes
+ssh-keygen -Y verify -f firmantes -I godremote -n godremote-actualizacion \
+  -s actualizacion.json.sig < actualizacion.json
+```
+
+Si contesta `Good "godremote-actualizacion" signature`, el fichero es de quien
+publica GodRemote, y la suma de cada paquete tiene que ser la que dice ahí.
 
 ## Licencia
 
