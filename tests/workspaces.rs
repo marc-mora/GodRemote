@@ -400,6 +400,8 @@ mod window {
         )
         .unwrap();
         godremote::vault::Vault::create(&home.join("vault.json"), PASSWORD).unwrap();
+        // (Que no salgan las novedades de la versión.)
+        godremote::whats_new::mark_seen(home).unwrap();
         // Dos equipos del árbol: al conectar, cada uno apunta su nombre.
         let (uno, dos) = (Uuid::new_v4(), Uuid::new_v4());
         let session = |id: Uuid, name: &str| {
@@ -581,6 +583,8 @@ mod window {
         .unwrap();
         // (Las pestañas se reabren con el baúl ya abierto.)
         godremote::vault::Vault::create(&home.join("vault.json"), PASSWORD).unwrap();
+        // (Que no salgan las novedades de la versión.)
+        godremote::whats_new::mark_seen(home).unwrap();
         let id = Uuid::new_v4();
         std::fs::write(
             home.join("sessions.json"),

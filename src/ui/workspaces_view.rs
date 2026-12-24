@@ -317,7 +317,7 @@ impl App {
         }
     }
 
-    /// Pide abrir un espacio: si ya hay pestañas, pregunta antes.
+    /// Pide abrir un espacio: si ya hay algo abierto, pregunta antes.
     pub(super) fn request_workspace(&mut self, id: Uuid) {
         if self.workspaces.replacing.is_some() {
             return;
@@ -326,7 +326,7 @@ impl App {
             self.notify(tr("El espacio de trabajo ya no existe"), true);
             return;
         };
-        if self.tabs.is_empty() {
+        if self.nothing_open() {
             self.open_workspace_now(id);
         } else {
             self.workspaces.asking = Some(OpenQuestion {
@@ -585,6 +585,8 @@ impl App {
             .tabs
             .iter()
             .filter(|tab| !ids.contains(&tab.id))
+            // (Las novedades no se echan en falta.)
+            .filter(|tab| !matches!(tab.kind, TabKind::WhatsNew(_)))
             .map(|tab| (tab.title.clone(), self.unsaved_reason(tab)))
             .collect();
         let tunnels = self
@@ -726,7 +728,7 @@ impl App {
             return;
         };
         // Sin nada más abierto, el espacio es todo lo que hay.
-        let alone = self.tabs.is_empty();
+        let alone = self.nothing_open();
         let notices_before = self.notices.given();
         let mut skipped: Vec<String> = vec![];
         let mut opened: Vec<Option<u64>> = vec![];

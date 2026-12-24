@@ -20,8 +20,9 @@ pub struct AboutPart {
 }
 
 impl AboutPart {
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        self.header(ui);
+    /// Devuelve `true` si se han pedido las novedades.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let news = self.header(ui);
         ui.separator();
         egui::Grid::new("about_grid")
             .num_columns(2)
@@ -50,9 +51,10 @@ impl AboutPart {
         } else {
             no_updates_part(ui);
         }
+        news
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
+    fn header(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
             let icon = self.icon.get_or_insert_with(|| load_icon(ui.ctx()));
             ui.image((icon.id(), egui::vec2(72.0, 72.0)))
@@ -72,8 +74,14 @@ impl AboutPart {
                     version = crate::RUSSH_VERSION
                 ));
                 ui.weak(tr("Gestor de conexiones remotas"));
-            });
-        });
+                ui.add_space(4.0);
+                ui.button(tr("✨ Novedades de esta versión"))
+                    .on_hover_text(tr("Lo que ha cambiado, en una pestaña"))
+                    .clicked()
+            })
+            .inner
+        })
+        .inner
     }
 }
 
@@ -120,7 +128,7 @@ fn link(ui: &mut egui::Ui, url: &str) {
 }
 
 /// El icono de la aplicación (el mismo que el de la ventana).
-fn load_icon(ctx: &egui::Context) -> egui::TextureHandle {
+pub(super) fn load_icon(ctx: &egui::Context) -> egui::TextureHandle {
     let image = image::load_from_memory_with_format(
         include_bytes!("../../assets/icono-256.png"),
         image::ImageFormat::Png,

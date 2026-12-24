@@ -78,6 +78,7 @@ pub mod updater;
 pub mod vault;
 pub mod views;
 pub mod vnc;
+pub mod whats_new;
 pub mod wol;
 pub mod workspaces;
 pub mod x11;

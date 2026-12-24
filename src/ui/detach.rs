@@ -221,6 +221,7 @@ fn place_key(tab: &Tab) -> String {
         TabKind::Editor(_) => "editor",
         TabKind::Follow(_) => "seguir",
         TabKind::Diff(_) => "comparar",
+        TabKind::WhatsNew(_) => "novedades",
     };
     format!("{who}/{kind}")
 }
@@ -673,7 +674,8 @@ impl App {
                 TabKind::Terminal(view) => view.request_focus(),
                 TabKind::Desktop(view) => view.request_focus(),
                 TabKind::Editor(view) => view.request_focus(),
-                TabKind::Sftp(_) | TabKind::Follow(_) | TabKind::Diff(_) => {}
+                TabKind::Sftp(_) | TabKind::Follow(_) | TabKind::Diff(_) | TabKind::WhatsNew(_) => {
+                }
             }
         }
         // (Ni en el mosaico ni en la difusión cambia nada más: el mosaico

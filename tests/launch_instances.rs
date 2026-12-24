@@ -171,6 +171,8 @@ fn a_second_invocation_hands_its_targets_to_the_open_window() {
     .unwrap();
     // Un baúl con contraseña conocida: se desbloquea tecleándola.
     godremote::vault::Vault::create(&home.join("vault.json"), PASSWORD).unwrap();
+    // (Que no salgan las novedades de la versión.)
+    godremote::whats_new::mark_seen(home).unwrap();
 
     // La ventana abierta, y su canal.
     let _first = Killed(
