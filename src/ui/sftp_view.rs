@@ -7,6 +7,7 @@ mod compare;
 mod drop;
 mod files;
 mod ftp;
+mod here;
 mod issues;
 mod panes;
 mod select;
@@ -14,6 +15,7 @@ mod sudo;
 
 use drop::DropSpot;
 pub use files::FileRef;
+use here::Here;
 use issues::Issues;
 pub use panes::PaneHost;
 use panes::{HostPicker, LeftHost, PaneDrag, Place, RemotePane};
@@ -296,6 +298,9 @@ pub struct Requests {
     /// Dos ficheros que se han pedido comparar, el del panel izquierdo y el
     /// del derecho.
     pub compare: Option<(FileRef, FileRef)>,
+    /// Carpeta de un servidor en la que se ha pedido una consola («💻 Abrir
+    /// terminal aquí»), con la conexión de su panel (véase [`here`]).
+    pub console: Option<here::ConsoleHere>,
 }
 
 /// Acción diferida al cerrar un diálogo.
@@ -475,6 +480,9 @@ struct ListAction {
     activated: Option<(String, bool)>,
     /// Orden del menú contextual sobre la entrada con ese nombre.
     menu: Option<(String, MenuCmd)>,
+    /// «Abrir terminal aquí» o «Copiar la ruta», en ese menú o en el del
+    /// hueco (véase [`here`]).
+    here: Option<Here>,
     /// Se ha pulsado o arrastrado en la lista: es la que manda ahora para
     /// `Ctrl+A` y Escape.
     touched: bool,
@@ -651,10 +659,12 @@ fn file_list(
     {
         selection.band_start(pos, mods);
     }
-    if gap.clicked() {
+    // (El menú del hueco es de la carpeta que se ve, no de lo seleccionado.)
+    if gap.clicked() || gap.secondary_clicked() {
         selection.clear();
     }
-    action.touched |= gap.clicked() || gap.drag_started();
+    action.touched |= gap.clicked() || gap.secondary_clicked() || gap.drag_started();
+    gap.context_menu(|ui| action.here = here::entries(ui, menu, None, 0));
     // El rectángulo de este fotograma (acotado a la lista: lo que no se ve
     // no se marca).
     let band = match (selection.banding(), ui.ctx().pointer_latest_pos()) {
@@ -814,7 +824,9 @@ fn file_list(
                             item(ui, tr("👁 Vigilar los cambios…"), MenuCmd::Watch);
                         }
                     }
+                    let entry = Some((row.name, row.is_dir));
                     let Some(features) = menu.remote else {
+                        action.here = here::entries(ui, menu, entry, selection.len());
                         return;
                     };
                     if menu.other_server {
@@ -827,6 +839,7 @@ fn file_list(
                             item(ui, tr("📝 Editar aquí"), MenuCmd::EditHere);
                         }
                     }
+                    action.here = here::entries(ui, menu, entry, selection.len());
                     item(ui, tr("✏ Renombrar…"), MenuCmd::Rename);
                     if features.chmod {
                         item(ui, tr("🔒 Permisos…"), MenuCmd::Permissions);
@@ -2125,6 +2138,9 @@ impl SftpView {
             // El menú de este equipo no tiene más.
             Some(_) | None => {}
         }
+        if let Some(asked) = action.here {
+            self.do_here(ui.ctx(), Place::Local, asked);
+        }
         self.drop_zone(ui, &zone, Place::Local, action.drop);
     }
 
@@ -2384,6 +2400,9 @@ impl SftpView {
             Some((name, MenuCmd::Permissions)) => self.open_permissions(place, &name),
             Some((_, MenuCmd::Delete)) => self.confirm_delete(place),
             None => {}
+        }
+        if let Some(asked) = action.here {
+            self.do_here(ui.ctx(), place, asked);
         }
         if action.touched {
             self.focus = place;

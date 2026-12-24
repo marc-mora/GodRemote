@@ -1,5 +1,5 @@
 //! (Véase `mod.rs`.) Otra consola en el mismo equipo por la conexión que ya
-//! está abierta.
+//! está abierta, y «Abrir terminal aquí» y «Copiar la ruta» del explorador.
 
 pub(super) const T: super::Table = &[
     // --- src/console.rs, src/ssh.rs ---
@@ -26,6 +26,14 @@ pub(super) const T: super::Table = &[
         "Para abrir otra consola hace falta un terminal SSH conectado",
         "Opening another console needs a connected SSH terminal",
     ),
+    // --- src/ui/sftp_view/here.rs ---
+    ("💻 Abrir terminal aquí", "💻 Open terminal here"),
+    (
+        "En otra pestaña, por esta misma conexión: sin volver a entrar",
+        "In another tab, over this same connection: no need to log in again",
+    ),
+    ("📋 Copiar la ruta", "📋 Copy the path"),
+    ("📋 Copiar las rutas", "📋 Copy the paths"),
     // --- src/keymap.rs, src/ui/menu_bar.rs ---
     ("Otra consola aquí", "Another console here"),
     (

@@ -1,6 +1,7 @@
 //! «Otra consola aquí»: otra pestaña en el mismo equipo por la conexión que
 //! ya está abierta (véase [`crate::console`]). Se pide en el menú de la
-//! pestaña, en el del terminal, con su atajo o en la paleta.
+//! pestaña, en el del terminal, con su atajo, en la paleta o, como «Abrir
+//! terminal aquí», sobre una carpeta del explorador.
 //!
 //! Qué lleva la consola nueva:
 //! - Es del mismo equipo (nombre, color, fondo, protecciones, registro), pero
@@ -15,10 +16,14 @@
 
 use std::collections::HashMap;
 
-use super::{App, TabKind};
-use crate::console::{Guest, Link};
+use tokio::sync::oneshot;
+
+use super::sftp_view::FileRef;
+use super::{App, Tab, TabKind};
+use crate::console::{Guest, Link, Place};
+use crate::i18n::tr;
 use crate::model::Session;
-use crate::ssh::Endpoint;
+use crate::ssh::{Endpoint, SshHandle};
 use crate::terminal::{ConnState, INITIAL_COLS, INITIAL_ROWS, TerminalView};
 use crate::tmux::Mode;
 
@@ -101,6 +106,66 @@ impl App {
         };
         // Los lleva ya la primera: tampoco si hay que conectar de nuevo.
         endpoint.session.tunnels.clear();
+        self.open_console(from, session, endpoint, guest);
+    }
+
+    /// «Abrir terminal aquí» en los exploradores.
+    pub(super) fn serve_console_requests(&mut self) {
+        let mut asked = vec![];
+        for tab in &mut self.tabs {
+            if let TabKind::Sftp(view) = &mut tab.kind
+                && let Some(console) = view.requests.console.take()
+            {
+                asked.push((tab.id, tab.session.clone(), console));
+            }
+        }
+        for (from, session, console) in asked {
+            let folder = console.folder.path();
+            let session = match console.folder {
+                // El servidor del panel izquierdo.
+                FileRef::Host { id, .. } => self.tree.resolved_session(id).map(|mut session| {
+                    crate::net_profile::fill(&mut session);
+                    session
+                }),
+                _ => session,
+            };
+            match session {
+                Some(session) => {
+                    self.open_console_in_folder(from, session, console.connection, folder);
+                }
+                None => self.notify(tr("Ese equipo ya no está en el árbol").to_string(), true),
+            }
+        }
+    }
+
+    /// Una consola en una carpeta de la pestaña `from`, un explorador que
+    /// presta su conexión.
+    fn open_console_in_folder(
+        &mut self,
+        from: u64,
+        session: Session,
+        lent: oneshot::Receiver<SshHandle>,
+        folder: String,
+    ) {
+        let mut endpoint = match self.endpoint_for(&session) {
+            Ok(endpoint) => endpoint,
+            Err(e) => return self.notify(e, true),
+        };
+        // Los túneles del equipo, como en cualquiera de sus terminales,
+        // salvo que otro los tenga ya abiertos.
+        let same_host = |tab: &Tab| tab.session.as_ref().is_some_and(|s| s.id == session.id);
+        let carried = self.tabs.iter().any(|tab| {
+            matches!(&tab.kind, TabKind::Terminal(term) if !term.tunnels.is_empty())
+                && same_host(tab)
+        });
+        if carried {
+            endpoint.session.tunnels.clear();
+        }
+        let guest = Guest {
+            link: Link::Lent(lent),
+            place: Some(Place::Folder(folder)),
+            chosen: true,
+        };
         self.open_console(from, session, endpoint, guest);
     }
 
