@@ -296,6 +296,9 @@ impl FirstLogin<'_> {
             (self.status)(tr("Autenticando…").to_string());
             match control.login(user, &pass).await? {
                 Login::Done => {
+                    if !anonymous && let Some(typed) = &self.session.secrets {
+                        typed.accepted(&pass);
+                    }
                     control.setup().await?;
                     return Ok((control, pass, save && !anonymous));
                 }

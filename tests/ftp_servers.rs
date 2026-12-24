@@ -701,6 +701,16 @@ fn the_password_of_a_temporary_connection_is_never_saved() {
         assert_eq!((c.answers.secrets_asked(), offers(&c)), (1, 0), "{typed:?}");
         assert!(c.saved.is_empty(), "{typed:?}");
     }
+    // Mal escrita en la ficha: al reconectar se manda ya la corregida.
+    let mut typed = godremote::temporary::Secrets::default();
+    typed.password = "equivocada".into();
+    session.secrets = typed.held();
+    for asked in [1, 0] {
+        let typed = session.secrets.as_ref().map(|typed| typed.password());
+        let mut c = Client::spawn(session.clone(), typed.as_deref(), &[PASSWORD]);
+        c.ready();
+        assert_eq!(c.answers.secrets_asked(), asked);
+    }
     // En un equipo guardado sí se ofrece.
     let mut c = Client::spawn(env.session(), None, &[PASSWORD]);
     c.ready();
