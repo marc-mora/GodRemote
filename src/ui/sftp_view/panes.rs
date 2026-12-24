@@ -553,9 +553,9 @@ impl SftpView {
         }
     }
 
-    /// El botón de la cabecera del panel izquierdo: qué enseña, y al
-    /// pulsarlo, el selector.
-    pub(super) fn left_selector(&mut self, ui: &mut egui::Ui) {
+    /// El botón de la cabecera del panel izquierdo (`header`): qué enseña, y
+    /// al pulsarlo, el selector.
+    pub(super) fn left_selector(&mut self, ui: &mut egui::Ui, header: egui::Id) {
         let text = match &self.left {
             Some(left) => format!("🖧 {}", crate::mask::names(&left.host.name)),
             None => format!("🖥 {}", tr("Este equipo")),
@@ -574,7 +574,6 @@ impl SftpView {
         };
         // (El nombre de un servidor puede ser largo: la pestaña lo dice
         // entero.)
-        let header = header_id(ui, Place::Left);
         let selector =
             chrome::header_name(ui, header, |ui| dropdown(ui, RichText::new(text).strong()));
         if selector.on_hover_text(hint).clicked() {
@@ -615,7 +614,8 @@ impl SftpView {
             SftpState::Ready => return false,
             SftpState::Connecting(status) => {
                 let status = status.clone();
-                ui.horizontal(|ui| self.left_selector(ui));
+                let header = header_id(ui, Place::Left);
+                ui.horizontal(|ui| self.left_selector(ui, header));
                 ui.separator();
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| {
@@ -628,7 +628,8 @@ impl SftpView {
             }
             SftpState::Closed(error) => {
                 let error = error.clone();
-                ui.horizontal(|ui| self.left_selector(ui));
+                let header = header_id(ui, Place::Left);
+                ui.horizontal(|ui| self.left_selector(ui, header));
                 ui.separator();
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| {

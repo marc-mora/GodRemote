@@ -4517,8 +4517,8 @@ impl App {
         let allow = old_algorithms_view::offer(tab, &self.tree).filter(|offer| offer.banner(ui));
         ui.push_id(tab_id, |ui| match &mut tab.kind {
             TabKind::Terminal(term) => {
-                ui.horizontal(|ui| {
-                    let header = ui.make_persistent_id("header");
+                let header = ui.make_persistent_id("header");
+                let state = |ui: &mut egui::Ui, term: &mut TerminalView| {
                     match &term.state {
                         ConnState::Connecting => {
                             ui.spinner();
@@ -4616,118 +4616,114 @@ impl App {
                         }
                     }
                     broadcast_button(ui, &mut self.broadcast, &terminals, tab_id);
-                    let start = ui.next_widget_position().x;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let now = ui.input(|i| i.time);
-                        if ui
-                            .small_button("A+")
-                            .on_hover_text(tr("Letra más grande"))
-                            .clicked()
-                        {
-                            term.zoom_by(1.0, now);
-                        }
-                        if ui
-                            .small_button("A−")
-                            .on_hover_text(tr("Letra más pequeña"))
-                            .clicked()
-                        {
-                            term.zoom_by(-1.0, now);
-                        }
-                        // Con zoom, su porcentaje: pulsándolo se vuelve al
-                        // tamaño del tema.
-                        if term.font_delta != 0.0
-                            && ui
-                                .small_button(trf!("{pct} %", pct = term.zoom_percent()))
-                                .on_hover_text(tr(
-                                    "Zoom de esta pestaña: pulsa para volver al 100 %. También \
+                };
+                let tools = |ui: &mut egui::Ui, term: &mut TerminalView| {
+                    let now = ui.input(|i| i.time);
+                    if ui
+                        .small_button("A+")
+                        .on_hover_text(tr("Letra más grande"))
+                        .clicked()
+                    {
+                        term.zoom_by(1.0, now);
+                    }
+                    if ui
+                        .small_button("A−")
+                        .on_hover_text(tr("Letra más pequeña"))
+                        .clicked()
+                    {
+                        term.zoom_by(-1.0, now);
+                    }
+                    // Con zoom, su porcentaje: pulsándolo se vuelve al
+                    // tamaño del tema.
+                    if term.font_delta != 0.0
+                        && ui
+                            .small_button(trf!("{pct} %", pct = term.zoom_percent()))
+                            .on_hover_text(tr(
+                                "Zoom de esta pestaña: pulsa para volver al 100 %. También \
                                      se cambia con Ctrl + rueda.",
-                                ))
-                                .clicked()
-                        {
-                            term.zoom_reset(now);
-                        }
-                        if ui
-                            .small_button("🔍")
-                            .on_hover_text(crate::keymap::current().with_shortcut(
-                                tr("Buscar en el terminal y su historial"),
-                                crate::keymap::Action::Search,
                             ))
                             .clicked()
-                        {
-                            term.open_search();
-                        }
-                        // Registro de la sesión en un fichero.
-                        let (label, hover) = match &term.log {
-                            Some(log) => (
-                                RichText::new(tr("⏺ Registrando"))
-                                    .color(ui.visuals().error_fg_color),
-                                trf!(
-                                    "Guardando lo que muestra este terminal en\n{ruta}\n\
+                    {
+                        term.zoom_reset(now);
+                    }
+                    if ui
+                        .small_button("🔍")
+                        .on_hover_text(crate::keymap::current().with_shortcut(
+                            tr("Buscar en el terminal y su historial"),
+                            crate::keymap::Action::Search,
+                        ))
+                        .clicked()
+                    {
+                        term.open_search();
+                    }
+                    // Registro de la sesión en un fichero.
+                    let (label, hover) = match &term.log {
+                        Some(log) => (
+                            RichText::new(tr("⏺ Registrando")).color(ui.visuals().error_fg_color),
+                            trf!(
+                                "Guardando lo que muestra este terminal en\n{ruta}\n\
                                      Pulsa para dejar de registrar.",
-                                    ruta = crate::mask::session_file(log.path())
-                                ),
+                                ruta = crate::mask::session_file(log.path())
                             ),
-                            None => (
-                                RichText::new(tr("⏺ Registrar")),
-                                tr("Guardar en un fichero de texto lo que muestre este terminal")
-                                    .to_string(),
-                            ),
-                        };
-                        if ui.small_button(label).on_hover_text(hover).clicked() {
-                            match term.log.take() {
-                                Some(log) => {
-                                    notice = Some((
-                                        trf!(
-                                            "Registro guardado en {ruta}",
-                                            ruta = crate::mask::session_file(log.path())
-                                        ),
-                                        false,
-                                    ));
-                                }
-                                None => {
-                                    let target = tab
-                                        .session
-                                        .as_ref()
-                                        .map(|s| s.target())
-                                        .unwrap_or_default();
-                                    match crate::session_log::SessionLog::start(
-                                        &self.settings.log.dir(),
-                                        &tab.title,
-                                        &target,
-                                        self.settings.log.timestamps,
-                                    ) {
-                                        Ok(log) => {
-                                            notice = Some((
-                                                trf!(
-                                                    "Registrando en {ruta}",
-                                                    ruta = crate::mask::session_file(log.path())
-                                                ),
-                                                false,
-                                            ));
-                                            term.log = Some(log);
-                                        }
-                                        Err(e) => notice = Some((format!("{e:#}"), true)),
+                        ),
+                        None => (
+                            RichText::new(tr("⏺ Registrar")),
+                            tr("Guardar en un fichero de texto lo que muestre este terminal")
+                                .to_string(),
+                        ),
+                    };
+                    if ui.small_button(label).on_hover_text(hover).clicked() {
+                        match term.log.take() {
+                            Some(log) => {
+                                notice = Some((
+                                    trf!(
+                                        "Registro guardado en {ruta}",
+                                        ruta = crate::mask::session_file(log.path())
+                                    ),
+                                    false,
+                                ));
+                            }
+                            None => {
+                                let target =
+                                    tab.session.as_ref().map(|s| s.target()).unwrap_or_default();
+                                match crate::session_log::SessionLog::start(
+                                    &self.settings.log.dir(),
+                                    &tab.title,
+                                    &target,
+                                    self.settings.log.timestamps,
+                                ) {
+                                    Ok(log) => {
+                                        notice = Some((
+                                            trf!(
+                                                "Registrando en {ruta}",
+                                                ruta = crate::mask::session_file(log.path())
+                                            ),
+                                            false,
+                                        ));
+                                        term.log = Some(log);
                                     }
+                                    Err(e) => notice = Some((format!("{e:#}"), true)),
                                 }
                             }
                         }
-                        if let Some(error) = term.log.as_mut().and_then(|l| l.error.take()) {
-                            // Disco lleno, carpeta borrada…: se deja de registrar.
-                            notice = Some((error, true));
-                            term.log = None;
-                        }
-                        // Grabación de la sesión (.cast) e historial de órdenes.
-                        term_tools::header_buttons(
-                            ui,
-                            term,
-                            &tab.title,
-                            &self.settings.log,
-                            &mut notice,
-                            &mut self.term_tools,
-                        );
-                        chrome::header_room(ui, header, start);
-                    });
-                });
+                    }
+                    if let Some(error) = term.log.as_mut().and_then(|l| l.error.take()) {
+                        // Disco lleno, carpeta borrada…: se deja de registrar.
+                        notice = Some((error, true));
+                        term.log = None;
+                    }
+                    // Grabación de la sesión (.cast) e historial de órdenes.
+                    term_tools::header_buttons(
+                        ui,
+                        term,
+                        &tab.title,
+                        &self.settings.log,
+                        &mut notice,
+                        &mut self.term_tools,
+                    );
+                };
+                // (Si no caben en una fila, las herramientas bajan a otra.)
+                chrome::two_sides(ui, header, &mut **term, state, tools);
                 // Lo que se esté subiendo a este equipo por haberlo soltado
                 // sobre la pestaña (véase `term_drop`).
                 self.uploads.bar(ui, tab_id);

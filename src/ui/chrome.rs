@@ -230,7 +230,7 @@ const LEAST_NAME: f32 = 60.0;
 /// El nombre de un equipo en la cabecera `id`, que tiene botones a los dos
 /// lados. Si en la fila no cabe todo, cede él su sitio: si no, los botones de
 /// la izquierda quedan debajo de los de la derecha. Lo pinta `add`, que lo
-/// corta si no le cabe, y lo que le cabe lo dice [`header_room`].
+/// corta si no le cabe, y lo que le cabe lo dice [`two_sides`].
 pub(super) fn header_name(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> Response) -> Response {
     let had = ui
         .data(|d| d.get_temp::<HeaderName>(id))
@@ -254,15 +254,9 @@ pub(super) fn header_name(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> Resp
     name.inner
 }
 
-/// Se llama detrás de los botones de la derecha, en su misma `ui`: apunta,
-/// para el fotograma siguiente, lo que dejan al nombre de [`header_name`].
-/// `start`: dónde acabaron los de la izquierda.
-pub(super) fn header_room(ui: &Ui, id: Id, start: f32) {
-    leave_room(ui, id, start, ui.min_rect().width());
-}
-
-/// Lo que deja al nombre de [`header_name`] lo que hay a la derecha, que
-/// ocupa `right`.
+/// Apunta, para el fotograma siguiente, lo que deja al nombre de
+/// [`header_name`] lo que hay a la derecha, que ocupa `right`. `start`: dónde
+/// acabó lo de la izquierda.
 fn leave_room(ui: &Ui, id: Id, start: f32, right: f32) {
     let Some(name) = painted_name(ui, id) else {
         return;
@@ -333,6 +327,48 @@ pub(super) fn two_sides<S: ?Sized>(
         });
         row.inner + gap + ui.horizontal(|ui| right(ui, state)).inner
     };
+    if (width - before).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, width));
+        if fits(width) != fits(before) {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Una fila de botones y, detrás, un campo (`field`, de derecha a izquierda)
+/// que se queda con lo que dejen. Si le dejan menos de `least`, va debajo, en su
+/// propia fila: si no, se quedaría en nada o encima de los botones.
+pub(super) fn buttons_and_field<S: ?Sized>(
+    ui: &mut Ui,
+    id: Id,
+    least: f32,
+    state: &mut S,
+    buttons: impl FnOnce(&mut Ui, &mut S),
+    field: impl FnOnce(&mut Ui, &mut S),
+) {
+    let available = ui.available_width();
+    // Lo que ocuparon los botones en el fotograma anterior.
+    let before = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+    let fits = |width: f32| width + least <= available;
+    let field = |ui: &mut Ui, state: &mut S| {
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.with_layout(layout, |ui| field(ui, state));
+    };
+    let width = ui
+        .horizontal(|ui| {
+            buttons(ui, state);
+            let width = ui.min_rect().width();
+            if fits(before) {
+                field(ui, state);
+                return (width, None);
+            }
+            (width, Some(field))
+        })
+        .inner;
+    let (width, below) = width;
+    if let Some(field) = below {
+        ui.horizontal(|ui| field(ui, state));
+    }
     if (width - before).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(id, width));
         if fits(width) != fits(before) {
@@ -533,25 +569,27 @@ mod tests {
         const NAME: &str = "administrador@servidor-de-la-tienda.example.org:2222";
         // (Si ha salido otro botón a la izquierda, y si los hay a la derecha.)
         let header = |width: f32| {
-            Screen::sized(vec2(width, 200.0), (false, true), |(more, right), ui| {
-                ui.horizontal(|ui| {
-                    let id = Id::unique("header");
-                    ui.label("Conectado");
-                    header_name(ui, id, |ui| ui.add(egui::Label::new(NAME).truncate()));
-                    let _ = ui.button("Izquierda");
-                    if *more {
-                        let _ = ui.button("Otro más");
-                    }
-                    if !*right {
-                        return;
-                    }
-                    let start = ui.next_widget_position().x;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let _ = ui.button("Último");
-                        let _ = ui.button("Derecha");
-                        header_room(ui, id, start);
-                    });
-                });
+            Screen::sized(vec2(width, 200.0), (false, true), |state, ui| {
+                let id = Id::unique("header");
+                two_sides(
+                    ui,
+                    id,
+                    state,
+                    |ui, (more, _)| {
+                        ui.label("Conectado");
+                        header_name(ui, id, |ui| ui.add(egui::Label::new(NAME).truncate()));
+                        let _ = ui.button("Izquierda");
+                        if *more {
+                            let _ = ui.button("Otro más");
+                        }
+                    },
+                    |ui, (_, right)| {
+                        if *right {
+                            let _ = ui.button("Último");
+                            let _ = ui.button("Derecha");
+                        }
+                    },
+                );
             })
         };
         let gap = |screen: &Screen<(bool, bool)>, last: &str| {
@@ -582,5 +620,46 @@ mod tests {
         assert_eq!(screen.rect_of(NAME).width(), whole);
         // Y si no cabe ni así, algo del nombre queda.
         assert!(header(200.0).rect_of(NAME).width() > 40.0);
+    }
+
+    /// El campo que va detrás de unos botones se queda con lo que dejen, y si
+    /// es poco baja a su propia fila.
+    #[test]
+    fn a_field_goes_below_the_buttons_when_it_does_not_fit() {
+        use crate::ui::host_combo::tests::Screen;
+
+        const LEAST: f32 = 150.0;
+        let bar = |width: f32| {
+            Screen::sized(vec2(width, 200.0), String::from("/srv"), |text, ui| {
+                buttons_and_field(
+                    ui,
+                    Id::unique("bar"),
+                    LEAST,
+                    text,
+                    |ui, _| {
+                        let _ = ui.button("Primero");
+                        let _ = ui.button("Segundo");
+                    },
+                    |ui, text| {
+                        let _ = ui.button("Marcadores");
+                        let left = ui.available_width();
+                        ui.add(egui::TextEdit::singleline(text).desired_width(left));
+                    },
+                );
+            })
+        };
+        let mut rows = vec![];
+        for width in (200..=600).rev().step_by(20) {
+            let screen = bar(width as f32);
+            let [last, path, marks] =
+                ["Segundo", "/srv", "Marcadores"].map(|text| screen.rect_of(text));
+            let below = path.top() >= last.bottom();
+            assert!(below || path.left() > last.right(), "{width}");
+            assert!(path.right() < marks.left() && marks.right() <= width as f32);
+            let left = width as f32 - last.right();
+            assert_eq!(below, left < LEAST + 10.0, "{width}: {left}");
+            rows.push(below);
+        }
+        assert!(!rows[0] && rows[rows.len() - 1] && rows.is_sorted());
     }
 }

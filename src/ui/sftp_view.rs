@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 
 use egui::RichText;
 
+use super::chrome;
 use super::util::{format_size, format_time, path_field};
 use crate::i18n::tr;
 use crate::mask;
@@ -125,6 +126,10 @@ impl TransferRow {
 /// Lotes que se le cuentan al panel de actividad, como mucho (véase
 /// [`SftpView::transfer_groups`]).
 const MAX_ACTIVITY_GROUPS: usize = 60;
+
+/// Con menos sitio, la ruta de una carpeta no se puede leer: va en su propia
+/// fila, debajo de los botones.
+const PATH_WIDTH: f32 = 200.0;
 
 /// El emoji de la dirección de una transferencia (el mismo de su cola).
 fn kind_icon(kind: TransferKind) -> &'static str {
@@ -1933,77 +1938,79 @@ impl SftpView {
             ui.scope_id().with("drop_zone"),
             egui::Sense::hover(),
         );
-        ui.horizontal(|ui| {
-            self.left_selector(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Las tres cosas son con el servidor.
-                if self.state != SftpState::Ready {
-                    ui.disable();
-                }
-                let names: Vec<String> = self.local_sel.names();
-                if ui
-                    .add_enabled(!names.is_empty(), egui::Button::new(tr("Subir ➡")))
-                    .on_hover_text(tr("Subir la selección a la carpeta remota"))
-                    .clicked()
-                {
-                    self.request_transfer(true, names);
-                }
-                if ui
-                    .button(tr("Sincronizar…"))
-                    .on_hover_text(tr(
-                        "Comparar esta carpeta con la del servidor y ver qué habría que \
+        let header = panes::header_id(ui, Place::Left);
+        let shown = |ui: &mut egui::Ui, view: &mut Self| view.left_selector(ui, header);
+        let actions = |ui: &mut egui::Ui, view: &mut Self| {
+            // Las tres cosas son con el servidor.
+            if view.state != SftpState::Ready {
+                ui.disable();
+            }
+            let names: Vec<String> = view.local_sel.names();
+            if ui
+                .add_enabled(!names.is_empty(), egui::Button::new(tr("Subir ➡")))
+                .on_hover_text(tr("Subir la selección a la carpeta remota"))
+                .clicked()
+            {
+                view.request_transfer(true, names);
+            }
+            if ui
+                .button(tr("Sincronizar…"))
+                .on_hover_text(tr(
+                    "Comparar esta carpeta con la del servidor y ver qué habría que \
                          copiar en cada sentido; no se toca nada hasta confirmarlo",
-                    ))
-                    .clicked()
-                {
-                    self.open_sync();
-                }
-                if ui
-                    .button(tr("Comparar…"))
-                    .on_hover_text(tr(
-                        "Solo comparar esta carpeta con la del servidor, con sus subcarpetas: \
+                ))
+                .clicked()
+            {
+                view.open_sync();
+            }
+            if ui
+                .button(tr("Comparar…"))
+                .on_hover_text(tr(
+                    "Solo comparar esta carpeta con la del servidor, con sus subcarpetas: \
                          qué está en un solo lado, qué es distinto y qué es igual",
-                    ))
-                    .clicked()
-                {
-                    self.open_compare();
-                }
-            });
-        });
-        ui.horizontal(|ui| {
+                ))
+                .clicked()
+            {
+                view.open_compare();
+            }
+        };
+        chrome::two_sides(ui, header, self, shown, actions);
+        let buttons = |ui: &mut egui::Ui, view: &mut Self| {
             if ui
                 .button("⬆")
                 .on_hover_text(tr("Carpeta superior"))
                 .clicked()
-                && let Some(parent) = self.local_path.parent()
+                && let Some(parent) = view.local_path.parent()
             {
-                self.go_local(parent.to_path_buf());
+                view.go_local(parent.to_path_buf());
             }
             if ui.button("⟳").on_hover_text(tr("Actualizar")).clicked() {
-                self.refresh_local();
+                view.refresh_local();
             }
             if ui
                 .button("➕📁")
                 .on_hover_text(tr("Nueva carpeta"))
                 .clicked()
             {
-                self.dialog = Some(Dialog::Mkdir {
+                view.dialog = Some(Dialog::Mkdir {
                     place: Place::Local,
                     name: String::new(),
                     focused: false,
                 });
             }
-            // La ruta ocupa lo que dejan la estrella y el menú de marcadores.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(path) = self.bookmark_buttons(ui, Place::Local) {
-                    self.go_local(crate::paths::expand_tilde(&path));
-                }
-                let resp = path_field(ui, &mut self.local_edit);
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.go_local(crate::paths::expand_tilde(&self.local_edit));
-                }
-            });
-        });
+        };
+        // La ruta ocupa lo que dejan la estrella y el menú de marcadores.
+        let folder = |ui: &mut egui::Ui, view: &mut Self| {
+            if let Some(path) = view.bookmark_buttons(ui, Place::Local) {
+                view.go_local(crate::paths::expand_tilde(&path));
+            }
+            let resp = path_field(ui, &mut view.local_edit);
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                view.go_local(crate::paths::expand_tilde(&view.local_edit));
+            }
+        };
+        let row = ui.make_persistent_id("local_bar");
+        chrome::buttons_and_field(ui, row, PATH_WIDTH, self, buttons, folder);
         ui.separator();
         if let Some(err) = &self.local_error {
             ui.colored_label(ui.visuals().error_fg_color, mask::message(err));
@@ -2125,67 +2132,66 @@ impl SftpView {
             .filter(|name| pane.entries.iter().any(|e| e.name == **name && !e.is_dir))
             .cloned();
 
-        ui.horizontal(|ui| {
-            let header = panes::header_id(ui, place);
+        let header = panes::header_id(ui, place);
+        let shown = |ui: &mut egui::Ui, view: &mut Self| {
             if right {
-                if self.host.is_empty() {
+                if view.host.is_empty() {
                     ui.strong(tr("Servidor remoto"));
                 } else {
                     // (El nombre del servidor y su destino, tapados con el
                     // modo presentación; los ficheros, no: véase
                     // `crate::mask`.)
-                    let host = RichText::new(format!("🖧 {}", mask::names(&self.host)));
+                    let host = RichText::new(format!("🖧 {}", mask::names(&view.host)));
                     let host = egui::Label::new(host.strong()).truncate();
-                    crate::ui::chrome::header_name(ui, header, |ui| ui.add(host))
-                        .on_hover_text(mask::target(&self.host_detail).into_owned());
-                    crate::ui::notes_view::tab_button(ui, self.right_session);
+                    chrome::header_name(ui, header, |ui| ui.add(host))
+                        .on_hover_text(mask::target(&view.host_detail).into_owned());
+                    crate::ui::notes_view::tab_button(ui, view.right_session);
                 }
             } else {
-                self.left_selector(ui);
+                view.left_selector(ui, header);
             }
             if loading {
                 ui.spinner();
             }
             sudo::badge(ui, sudo_state);
             super::old_algorithms_view::badge(ui, &algorithms);
-            let start = ui.next_widget_position().x;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if frozen {
-                    ui.disable();
-                }
-                if ui
-                    .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
-                    .on_hover_text(&transfer_hint)
-                    .clicked()
-                {
-                    self.transfer_from(place, names.clone());
-                }
-                if right {
-                    ui.checkbox(&mut self.show_hidden, tr("Ocultos"));
-                    if self.linked {
-                        ui.checkbox(&mut self.follow, tr("Seguir al terminal"))
-                            .on_hover_text(tr(
-                                "Al cambiar de carpeta en el terminal del que procede esta \
+        };
+        let actions = |ui: &mut egui::Ui, view: &mut Self| {
+            if frozen {
+                ui.disable();
+            }
+            if ui
+                .add_enabled(!names.is_empty(), egui::Button::new(&transfer))
+                .on_hover_text(&transfer_hint)
+                .clicked()
+            {
+                view.transfer_from(place, names.clone());
+            }
+            if right {
+                ui.checkbox(&mut view.show_hidden, tr("Ocultos"));
+                if view.linked {
+                    ui.checkbox(&mut view.follow, tr("Seguir al terminal"))
+                        .on_hover_text(tr(
+                            "Al cambiar de carpeta en el terminal del que procede esta \
                                  pestaña, el panel va a esa carpeta",
-                            ));
-                    }
-                } else {
-                    // Comparar y sincronizar son entre este equipo y el
-                    // servidor.
-                    let why = tr(
-                        "Comparar y sincronizar son entre este equipo y el servidor de la \
+                        ));
+                }
+            } else {
+                // Comparar y sincronizar son entre este equipo y el
+                // servidor.
+                let why = tr(
+                    "Comparar y sincronizar son entre este equipo y el servidor de la \
                          derecha: vuelve a «Este equipo» para usarlos. Entre dos servidores, \
                          copia con los botones, el menú o arrastrando.",
-                    );
-                    ui.add_enabled(false, egui::Button::new(tr("Sincronizar…")))
-                        .on_disabled_hover_text(why);
-                    ui.add_enabled(false, egui::Button::new(tr("Comparar…")))
-                        .on_disabled_hover_text(why);
-                }
-                crate::ui::chrome::header_room(ui, header, start);
-            });
-        });
-        ui.horizontal(|ui| {
+                );
+                ui.add_enabled(false, egui::Button::new(tr("Sincronizar…")))
+                    .on_disabled_hover_text(why);
+                ui.add_enabled(false, egui::Button::new(tr("Comparar…")))
+                    .on_disabled_hover_text(why);
+            }
+        };
+        chrome::two_sides(ui, header, self, shown, actions);
+        let buttons = |ui: &mut egui::Ui, view: &mut Self| {
             if frozen {
                 ui.disable();
             }
@@ -2193,19 +2199,19 @@ impl SftpView {
                 .button("⬆")
                 .on_hover_text(tr("Carpeta superior"))
                 .clicked()
-                && let Some(pane) = self.pane_mut(place)
+                && let Some(pane) = view.pane_mut(place)
             {
                 pane.list(parent_remote(&pane.path));
             }
             if ui.button("⟳").on_hover_text(tr("Actualizar")).clicked() {
-                self.refresh_place(place);
+                view.refresh_place(place);
             }
             if ui
                 .button("➕📁")
                 .on_hover_text(tr("Nueva carpeta"))
                 .clicked()
             {
-                self.dialog = Some(Dialog::Mkdir {
+                view.dialog = Some(Dialog::Mkdir {
                     place,
                     name: String::new(),
                     focused: false,
@@ -2217,7 +2223,7 @@ impl SftpView {
                 .clicked()
                 && let Some(old) = one.clone()
             {
-                self.dialog = Some(Dialog::Rename {
+                view.dialog = Some(Dialog::Rename {
                     place,
                     name: old.clone(),
                     old,
@@ -2234,7 +2240,7 @@ impl SftpView {
                     .clicked()
                 && let Some(name) = one_file.clone()
             {
-                self.edit_remote(&name);
+                view.edit_remote(&name);
             }
             let chmod = features.chmod;
             if ui
@@ -2248,30 +2254,35 @@ impl SftpView {
                 .clicked()
                 && let Some(name) = one.clone()
             {
-                self.open_permissions(place, &name);
+                view.open_permissions(place, &name);
             }
             if ui
                 .add_enabled(!names.is_empty(), egui::Button::new("🗑"))
                 .on_hover_text(tr("Eliminar"))
                 .clicked()
             {
-                self.confirm_delete(place);
+                view.confirm_delete(place);
             }
-            self.sudo_button(ui, place);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(path) = self.bookmark_buttons(ui, place)
-                    && let Some(pane) = self.pane_mut(place)
-                {
-                    pane.list(pane.expand_home(&path));
+            view.sudo_button(ui, place);
+        };
+        let folder = |ui: &mut egui::Ui, view: &mut Self| {
+            if frozen {
+                ui.disable();
+            }
+            if let Some(path) = view.bookmark_buttons(ui, place)
+                && let Some(pane) = view.pane_mut(place)
+            {
+                pane.list(pane.expand_home(&path));
+            }
+            if let Some(pane) = view.pane_mut(place) {
+                let resp = path_field(ui, &mut pane.edit);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    pane.list(pane.edit.trim().to_string());
                 }
-                if let Some(pane) = self.pane_mut(place) {
-                    let resp = path_field(ui, &mut pane.edit);
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        pane.list(pane.edit.trim().to_string());
-                    }
-                }
-            });
-        });
+            }
+        };
+        let row = ui.make_persistent_id(("bar", place as usize));
+        chrome::buttons_and_field(ui, row, PATH_WIDTH, self, buttons, folder);
         ui.separator();
         list_header(ui, &mut self.views[place as usize]);
         let view = self.views[place as usize].clone();
@@ -3264,6 +3275,7 @@ mod tests {
         events: Sender<SftpEvent>,
         /// Textos pintados en el último fotograma y dónde.
         texts: Vec<(String, egui::Rect)>,
+        size: egui::Vec2,
         time: f64,
         /// Hay otra ventana de la aplicación abierta encima de la vista.
         other_window: bool,
@@ -3296,6 +3308,7 @@ mod tests {
                 cmds,
                 events,
                 texts: vec![],
+                size: egui::vec2(1200.0, 800.0),
                 time: 0.0,
                 other_window: false,
             }
@@ -3327,10 +3340,7 @@ mod tests {
         fn frame_with(&mut self, edit: impl FnOnce(&mut egui::RawInput)) {
             self.time += 1.0 / 60.0;
             let mut input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1200.0, 800.0),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 time: Some(self.time),
                 ..Default::default()
             };
@@ -5470,6 +5480,7 @@ mod tests {
     }
 
     // Quedarse sin conexión y volver, y los ficheros en edición.
+    mod bars;
     mod edited;
     mod outage;
     // Lo que se abre como root.
