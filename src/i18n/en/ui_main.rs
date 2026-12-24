@@ -5,10 +5,6 @@
 pub(super) const T: super::Table = &[
     // --- Avisos generales ---
     (
-        "No se pudieron leer las sesiones: {error}",
-        "Could not read the sessions: {error}",
-    ),
-    (
         "No se pudieron guardar las sesiones: {error}",
         "Could not save the sessions: {error}",
     ),

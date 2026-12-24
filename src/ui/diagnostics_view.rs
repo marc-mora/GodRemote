@@ -426,6 +426,7 @@ impl App {
     fn diagnosis_plan(&self, window: &DiagnosticsWindow) -> Plan {
         let mut session = self.tree.resolve(&window.raw, window.parent);
         crate::credentials::fill_username(&mut session, self.vault.as_ref());
+        self.tree.note_if_saved(&mut session);
         // La credencial de la que sale el secreto: la contraseña (o la
         // passphrase) o, con una clave pegada, la de la clave.
         let credential = session

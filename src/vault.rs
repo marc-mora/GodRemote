@@ -64,8 +64,11 @@ fn derive_key(master: &str, salt: &[u8], params: (u32, u32, u32)) -> Result<Zero
 }
 
 impl Vault {
+    /// `true` si hay algo en su sitio, aunque no se entienda, no se pueda leer
+    /// o sea un enlace a un disco que no está: ante la duda, lo hay. (De esto
+    /// depende que se ofrezca crear uno nuevo.)
     pub fn exists(path: &Path) -> bool {
-        path.exists()
+        !std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     }
 
     /// Crea un baúl nuevo (vacío) protegido por `master`.
@@ -73,7 +76,8 @@ impl Vault {
         if master.is_empty() {
             bail!("{}", tr("La contraseña maestra no puede estar vacía"));
         }
-        if path.exists() {
+        // Nunca encima de otro: lo que guarda no se podría recuperar.
+        if Self::exists(path) {
             bail!(
                 "{}",
                 trf!("Ya existe un baúl en {path}", path = path.display())
@@ -423,6 +427,32 @@ mod tests {
         std::fs::write(&path, &other_raw).unwrap();
         assert!(mine.reload().is_err());
         assert_eq!(mine.get("a/password"), Some("uno"));
+    }
+
+    #[test]
+    fn a_new_vault_never_replaces_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.json");
+        assert!(!Vault::exists(&path));
+        // Uno dañado, uno a medias y uno de una versión que no se entiende.
+        let newer = r#"{"version": 9, "otra": "forma"}"#;
+        for content in ["", "{\"version\": 1, \"m_co", newer] {
+            std::fs::write(&path, content).unwrap();
+            assert!(Vault::exists(&path), "{content}");
+            assert!(Vault::unlock(&path, "maestra").is_err(), "{content}");
+            assert!(Vault::create(&path, "maestra").is_err(), "{content}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+        std::fs::remove_file(&path).unwrap();
+        // Un enlace a un disco que ahora no está.
+        #[cfg(unix)]
+        {
+            let away = dir.path().join("disco/vault.json");
+            std::os::unix::fs::symlink(&away, &path).unwrap();
+            assert!(Vault::exists(&path));
+            assert!(Vault::create(&path, "maestra").is_err());
+            assert_eq!(std::fs::read_link(&path).unwrap(), away);
+        }
     }
 
     #[test]

@@ -794,7 +794,7 @@ fn a_followed_file_asks_once_and_gives_up_later() {
                 break;
             }
             FollowEvent::Closed(error) => panic!("{error:?}"),
-            FollowEvent::Note(_) | FollowEvent::Restart(_) => {}
+            FollowEvent::Note(_) | FollowEvent::Restart(_) | FollowEvent::SaveSecrets(_) => {}
         }
     }
     assert_eq!(seen.changes().len(), 1);
@@ -807,6 +807,7 @@ fn a_followed_file_asks_once_and_gives_up_later() {
             FollowEvent::Closed(error) => break error.expect("dice por qué"),
             FollowEvent::Note(text) => notes.push(text),
             FollowEvent::Text(text) | FollowEvent::Restart(text) => panic!("{text}"),
+            FollowEvent::SaveSecrets(_) => panic!("no hay ninguna contraseña"),
         }
     };
     assert!(error.contains("no es la que tenías guardada"), "{error}");

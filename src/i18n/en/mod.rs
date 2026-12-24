@@ -34,6 +34,7 @@ mod private_keys;
 mod rdp;
 mod rdp_cursor;
 mod rdp_extra;
+mod reconectar;
 mod remote_editor;
 mod resaltado;
 mod root;
@@ -110,6 +111,7 @@ pub(super) fn tables() -> &'static [Table] {
         rdp::T,
         rdp_cursor::T,
         rdp_extra::T,
+        reconectar::T,
         remote_editor::T,
         search_boxes::T,
         resaltado::T,

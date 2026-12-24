@@ -98,7 +98,8 @@ pub(super) struct TermTools {
 
 impl TermTools {
     pub(super) fn new(settings: &crate::theme::Settings, tree: &Tree) -> Self {
-        let mut history = HistoryStore::load(&crate::cmd_history::history_file());
+        let mut history =
+            crate::damaged::open(&crate::cmd_history::history_file(), HistoryStore::read);
         // El historial de los equipos que ya no existen se olvida (salvo
         // que el árbol haya llegado vacío: quizá no se pudo leer).
         if !tree.nodes.is_empty() {
@@ -478,14 +479,8 @@ impl App {
     pub(super) fn term_tools_windows(&mut self, ctx: &egui::Context) {
         if let Some(window) = &mut self.term_tools.triggers_window {
             let (open, changed) = window.show(ctx, &mut self.settings.triggers, &self.tree);
-            if changed && let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-                self.notify(
-                    trf!(
-                        "No se pudieron guardar las preferencias: {error}",
-                        error = format!("{e:#}")
-                    ),
-                    true,
-                );
+            if changed {
+                self.settings_changed();
             }
             if !open {
                 self.term_tools.triggers_window = None;
@@ -563,15 +558,7 @@ impl App {
         );
         if changed {
             self.settings.history.sanitize();
-            if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-                self.notify(
-                    trf!(
-                        "No se pudieron guardar las preferencias: {error}",
-                        error = format!("{e:#}")
-                    ),
-                    true,
-                );
-            }
+            self.settings_changed();
         }
         // Enviada una orden, la ventana se quita de en medio: lo que sigue
         // pasa en el terminal.

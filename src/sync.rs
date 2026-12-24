@@ -458,6 +458,8 @@ const MAX_DEVICES: usize = 32;
 /// Copias previas a una sincronización que se conservan.
 const MAX_SAFETY_COPIES: usize = 10;
 const SAFETY_PREFIX: &str = "antes-de-sincronizar-";
+/// Los temas están en una carpeta aparte.
+const THEMES_PREFIX: &str = "themes/";
 
 /// Nombre del fichero de la carpeta de sincronización.
 pub const SYNC_FILE: &str = "godremote-sync.json";
@@ -675,8 +677,12 @@ fn local_error(what: &str, e: impl std::fmt::Display) -> SyncError {
 
 /// Carpetas de la raíz que no se sincronizan: las compartidas a las que
 /// está suscrito este equipo (son de quien las publica).
-fn excluded_roots(dir: &Path) -> BTreeSet<Uuid> {
-    crate::share::subscribed_roots(dir)
+fn excluded_roots(dir: &Path) -> Result<BTreeSet<Uuid>, SyncError> {
+    use crate::share::ShareStore;
+    let file = ShareStore::file(dir);
+    // Sin saber cuáles son, se tomarían por carpetas de este equipo.
+    let store = ShareStore::read(&file).map_err(|e| local_error("shares.json", e))?;
+    Ok(store.roots())
 }
 
 fn tree_items(tree: &Tree, excluded: &BTreeSet<Uuid>, items: &mut Items) -> Result<(), SyncError> {
@@ -739,7 +745,7 @@ fn read_local(dir: &Path) -> Result<LocalRead, SyncError> {
     let mut items = Items::new();
     let tree =
         Tree::load(&dir.join("sessions.json")).map_err(|e| local_error("sessions.json", e))?;
-    tree_items(&tree, &excluded_roots(dir), &mut items)?;
+    tree_items(&tree, &excluded_roots(dir)?, &mut items)?;
 
     let macros =
         MacroStore::load(&dir.join("macros.json")).map_err(|e| local_error("macros.json", e))?;
@@ -842,6 +848,83 @@ fn read_local(dir: &Path) -> Result<LocalRead, SyncError> {
         items,
         themes_incomplete: !themes.load_errors.is_empty(),
     })
+}
+
+/// Los ficheros de este equipo cuyo contenido se ha perdido desde la última
+/// sincronización: se han apartado por no entenderse (véase
+/// [`crate::damaged`]) o ya no están (GodRemote no borra ninguno).
+#[derive(Debug, Default)]
+struct Lost {
+    files: Vec<&'static str>,
+    themes: bool,
+}
+
+impl Lost {
+    /// `heeded` son las copias que ya se tuvieron en cuenta.
+    fn since(dir: &Path, copies: &BTreeSet<String>, heeded: &BTreeSet<String>) -> Self {
+        let fresh: BTreeSet<&str> = copies.difference(heeded).map(String::as_str).collect();
+        let files = [
+            "sessions.json",
+            "macros.json",
+            "tunnels.json",
+            "settings.json",
+            crate::views::FILE,
+            crate::workspaces::FILE,
+        ];
+        Self {
+            files: files
+                .into_iter()
+                .filter(|name| {
+                    !dir.join(name).exists()
+                        || fresh
+                            .iter()
+                            .any(|copy| crate::damaged::original_of(copy).as_deref() == Some(name))
+                })
+                .collect(),
+            themes: fresh.iter().any(|copy| copy.starts_with(THEMES_PREFIX)),
+        }
+    }
+
+    /// Los ficheros apartados que hay en la carpeta de datos.
+    fn copies(dir: &Path) -> BTreeSet<String> {
+        let own = crate::damaged::copies(dir);
+        let themes = crate::damaged::copies(&dir.join("themes"));
+        own.into_iter()
+            .chain(
+                themes
+                    .into_iter()
+                    .map(|copy| format!("{THEMES_PREFIX}{copy}")),
+            )
+            .collect()
+    }
+
+    fn holds(&self, key: &str) -> bool {
+        self.files.iter().any(|file| match *file {
+            "sessions.json" => is_tree_key(key),
+            "macros.json" => key_id(key, "m").is_some() || key == MACRO_ORDER,
+            "tunnels.json" => key_id(key, "t").is_some() || key == TUNNEL_ORDER,
+            crate::views::FILE => key_id(key, "v").is_some(),
+            crate::workspaces::FILE => key_id(key, "e").is_some() || key == WORKSPACE_ORDER,
+            _ => false,
+        })
+    }
+
+    /// Quita de lo acordado lo que se ha perdido aquí: lo que falta no se ha
+    /// borrado, y un ajuste que vuelve a ser el de fábrica no se ha cambiado.
+    /// Así vuelve de la carpeta, en lugar de borrarse también en ella.
+    fn forget(&self, base: &mut Items, local: &Items) {
+        // (El orden, aunque lo haya: el de aquí es el de lo poco que hay.)
+        base.retain(|key, _| {
+            !self.holds(key) || (local.contains_key(key) && !key.starts_with("orden/"))
+        });
+        if self.files.contains(&"settings.json") {
+            for (key, factory) in default_settings_items() {
+                if local.get(&key) == Some(&factory) {
+                    base.insert(key, factory);
+                }
+            }
+        }
+    }
 }
 
 /// Completa lo local con lo que esta versión no sabe representar, tomado
@@ -1149,7 +1232,7 @@ fn apply_local(
             crate::inventory::keep_contents(&mut tree, &current);
         }
         // Las carpetas compartidas no se sincronizan: siguen donde estaban.
-        let excluded = excluded_roots(dir);
+        let excluded = excluded_roots(dir)?;
         if !excluded.is_empty() {
             let current = Tree::load(&file).map_err(|e| local_error("sessions.json", e))?;
             tree.nodes.extend(
@@ -2040,13 +2123,21 @@ impl SyncConfig {
         dir.join("sync.json")
     }
 
+    /// Lo guardado; lo de fábrica (sin sincronizar) si no hay fichero o no se
+    /// entiende.
     pub fn load(dir: &Path) -> Self {
-        let mut config: Self = std::fs::read(Self::file(dir))
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
+        Self::read(&Self::file(dir)).unwrap_or_default()
+    }
+
+    /// Lee el fichero. Sin él vale lo de fábrica; si no se entiende es un error.
+    pub fn read(file: &Path) -> anyhow::Result<Self> {
+        let mut config: Self = match std::fs::read(file) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.into()),
+        };
         config.sanitize();
-        config
+        Ok(config)
     }
 
     pub fn sanitize(&mut self) {
@@ -2100,6 +2191,10 @@ pub struct SyncState {
     /// Conflictos pendientes tras la última sincronización.
     #[serde(rename = "conflictos")]
     pub conflicts: Vec<Conflict>,
+    /// Ficheros de este equipo que se apartaron por no entenderse y que ya se
+    /// han tenido en cuenta (véase [`Lost`]).
+    #[serde(rename = "apartados")]
+    heeded: BTreeSet<String>,
 }
 
 impl SyncState {
@@ -2377,7 +2472,13 @@ fn now() -> i64 {
 /// Guarda la configuración local antes de cambiarla, como hace la
 /// restauración de copias, y poda las copias antiguas.
 pub fn safety_copy(dir: &Path) -> Result<Option<PathBuf>, SyncError> {
-    let Ok(backup) = crate::backup::Backup::create(dir, false) else {
+    let not_saved = |e: anyhow::Error| {
+        SyncError::Local(trf!(
+            "no se pudo guardar la copia previa ({e}); no se ha cambiado nada",
+            e = format!("{e:#}")
+        ))
+    };
+    let Some(backup) = crate::backup::Backup::create_if_any(dir, false).map_err(not_saved)? else {
         // Todavía no hay nada que guardar.
         return Ok(None);
     };
@@ -2388,12 +2489,7 @@ pub fn safety_copy(dir: &Path) -> Result<Option<PathBuf>, SyncError> {
         chrono::Local::now().format("%Y%m%d-%H%M%S%.3f"),
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 10_000
     ));
-    backup.write(&path).map_err(|e| {
-        SyncError::Local(trf!(
-            "no se pudo guardar la copia previa ({e}); no se ha cambiado nada",
-            e = format!("{e:#}")
-        ))
-    })?;
+    backup.write(&path).map_err(not_saved)?;
     let mut copies: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|entries| {
             entries
@@ -2428,6 +2524,8 @@ pub fn merge_local(
     remote: &Remote,
 ) -> Result<Outcome, SyncError> {
     let read = read_local(dir)?;
+    let copies = Lost::copies(dir);
+    let lost = Lost::since(dir, &copies, &state.heeded);
     let mut before = state.clone();
     let mut outcome = Outcome::default();
     let mut local = read.items;
@@ -2437,11 +2535,12 @@ pub fn merge_local(
     let mut devices = state.devices.clone();
     match &remote.snapshot {
         Some(snapshot) => {
-            let base = state
+            let mut base = state
                 .base_for(snapshot)
                 .cloned()
                 .unwrap_or_else(default_settings_items);
-            overlay(&mut local, &base, read.themes_incomplete);
+            lost.forget(&mut base, &local);
+            overlay(&mut local, &base, read.themes_incomplete || lost.themes);
             let merged = merge(&base, &local, &snapshot.items, &state.decisions);
             if merged.local != local {
                 outcome.safety_copy = safety_copy(dir)?;
@@ -2511,6 +2610,7 @@ pub fn merge_local(
         });
     }
     state.devices = devices;
+    state.heeded = copies;
     state.decisions.clear();
     state.conflicts = outcome.conflicts.clone();
     // Si no ha cambiado nada no se reescribe el estado (puede ser grande):

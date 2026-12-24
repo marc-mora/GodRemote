@@ -322,10 +322,6 @@ pub(super) const T: super::Table = &[
         "the keyring is not available",
     ),
     (
-        "No se pudieron leer las sesiones: {e}",
-        "Could not read the sessions: {e}",
-    ),
-    (
         "El baúl ha cambiado en otro equipo: ábrelo con su contraseña maestra",
         "The vault has changed on another computer: unlock it with its master password",
     ),

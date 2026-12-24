@@ -178,7 +178,7 @@ fn state_label(run: Option<&TunnelRun>) -> (String, Option<Color32>) {
     let Some(run) = run else {
         return (tr("Detenido").into(), None);
     };
-    if run.retry.is_some() {
+    if run.retrying() {
         return (tr("Reconectando…").into(), Some(warn_color()));
     }
     match &run.running.state {
@@ -286,7 +286,7 @@ impl App {
         let running: Vec<Uuid> = self
             .tunnel_runs
             .iter()
-            .filter(|(_, run)| run.running.is_running() || run.retry.is_some())
+            .filter(|(_, run)| run.running.is_running() || run.retrying())
             .map(|(id, _)| *id)
             .collect();
         match pick(&self.tunnel_store, &running) {
@@ -324,7 +324,7 @@ impl App {
             return;
         };
         let run = self.tunnel_runs.get(&id);
-        let running = run.is_some_and(|run| run.running.is_running() || run.retry.is_some());
+        let running = run.is_some_and(|run| run.running.is_running() || run.retrying());
         let (state, color) = state_label(run);
         let name = crate::mask::names(&tunnel.display_name()).into_owned();
         let describe = crate::mask::names(&tunnel.tunnel.describe()).into_owned();

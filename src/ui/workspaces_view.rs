@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use super::palette_view::{Command, PaletteAction, PaletteItem};
 use super::{App, TabKind};
+use crate::damaged;
 use crate::i18n::tr;
 use crate::launch::{Request, Target};
 use crate::model::Node;
@@ -19,17 +20,12 @@ use crate::workspaces::{
 };
 use crate::{mark, trf};
 
-/// Lo que se guarda de un fichero dañado antes de escribir encima.
-const DAMAGED_COPY: &str = "espacios.danado.json";
-
 /// Los espacios de trabajo y lo que se está haciendo con ellos.
 pub(super) struct WorkspacesUi {
     store: WorkspaceStore,
-    /// El fichero no se ha podido leer entero: por qué.
+    /// El fichero no se ha podido leer entero: por qué. (Antes de escribir
+    /// encima se aparta: véase [`crate::damaged`].)
     problem: Option<String>,
-    /// Antes de escribir encima del fichero se aparta una copia (lo que no
-    /// se entendió no se pierde).
-    damaged: bool,
     window: Option<ManagerWindow>,
     save: Option<SaveDialog>,
     asking: Option<OpenQuestion>,
@@ -56,7 +52,6 @@ impl WorkspacesUi {
         let file = WorkspaceStore::file(&crate::paths::data_dir());
         let (store, problem) = read(&file);
         Self {
-            damaged: problem.is_some(),
             store,
             problem,
             window: None,
@@ -74,13 +69,19 @@ impl WorkspacesUi {
 /// Lee el fichero para la interfaz: lo que se entiende y, si algo no, por
 /// qué.
 fn read(file: &std::path::Path) -> (WorkspaceStore, Option<String>) {
-    match WorkspaceStore::load_lenient(file) {
-        Ok((store, 0)) => (store, None),
-        Ok((store, n)) => (
+    let mut left = 0;
+    let read = damaged::read_partly(file, |file| {
+        let loaded = WorkspaceStore::load_lenient(file)?;
+        left = loaded.1;
+        Ok(loaded)
+    });
+    match read {
+        Ok(store) if left == 0 => (store, None),
+        Ok(store) => (
             store,
             Some(trf!(
                 "{n} espacio(s) de trabajo no se han podido leer y se han dejado fuera",
-                n
+                n = left
             )),
         ),
         Err(e) => (
@@ -276,7 +277,6 @@ impl App {
     pub(super) fn workspaces_reload(&mut self) {
         let (store, problem) = read(&WorkspaceStore::file(&crate::paths::data_dir()));
         self.workspaces.store = store;
-        self.workspaces.damaged = problem.is_some();
         self.workspaces.problem = problem;
         if let Some(window) = &mut self.workspaces.window {
             window.renaming = None;
@@ -290,9 +290,6 @@ impl App {
     pub(super) fn workspaces_tick(&mut self) {
         if !self.workspaces.started {
             self.workspaces.started = true;
-            if let Some(problem) = self.workspaces.problem.clone() {
-                self.notify(problem, true);
-            }
             if self.workspaces.launched {
                 self.pending_restore = None;
             } else if self.update.came_back() {
@@ -439,28 +436,14 @@ impl App {
         }
     }
 
-    /// Escribe el fichero. Si el que había estaba dañado, antes se aparta
-    /// una copia. Devuelve `false` (y avisa) si no se ha podido.
+    /// Escribe el fichero. Devuelve `false` (y avisa) si no se ha podido.
     fn store_workspaces(&mut self) -> bool {
         let file = WorkspaceStore::file(&crate::paths::data_dir());
-        if self.workspaces.damaged {
-            let copy = file.with_file_name(DAMAGED_COPY);
-            if file.exists() && std::fs::rename(&file, &copy).is_err() {
-                self.notify(
-                    trf!(
-                        "No se ha escrito {fichero}: está dañado y no se ha podido apartar una \
-                         copia",
-                        fichero = file.display()
-                    ),
-                    true,
-                );
-                return false;
-            }
-            self.workspaces.damaged = false;
-            self.workspaces.problem = None;
-        }
         match self.workspaces.store.save(&file) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.workspaces.problem = None;
+                true
+            }
             Err(e) => {
                 self.notify(
                     trf!(

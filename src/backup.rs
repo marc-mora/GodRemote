@@ -138,6 +138,14 @@ fn read_limited(path: &Path) -> Result<Vec<u8>> {
 impl Backup {
     /// Reúne la configuración de la carpeta de datos.
     pub fn create(data_dir: &Path, include_keys: bool) -> Result<Backup> {
+        Self::create_if_any(data_dir, include_keys)?
+            .ok_or_else(|| anyhow!("{}", tr("Todavía no hay nada que guardar")))
+    }
+
+    /// Como [`Backup::create`], para la copia que se hace antes de cambiar la
+    /// configuración: que aún no haya nada que guardar no es un fallo, pero no
+    /// poder leer algo sí.
+    pub fn create_if_any(data_dir: &Path, include_keys: bool) -> Result<Option<Backup>> {
         let mut files = vec![];
         for name in FILES {
             let path = data_dir.join(name);
@@ -158,20 +166,18 @@ impl Backup {
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if name.starts_with('.') {
+                // (Ni los temas que se apartaron por no entenderse.)
+                if name.starts_with('.') || crate::damaged::is_copy(&path) {
                     continue;
                 }
                 files.push(Entry::new(format!("{folder}/{name}"), read_limited(&path)?));
             }
         }
-        if files.is_empty() {
-            bail!("{}", tr("Todavía no hay nada que guardar"));
-        }
-        Ok(Backup {
+        Ok((!files.is_empty()).then(|| Backup {
             version: VERSION,
             created: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             files,
-        })
+        }))
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
@@ -367,6 +373,12 @@ mod tests {
         // Una carpeta vacía no da una copia.
         let empty = tempfile::tempdir().unwrap();
         assert!(Backup::create(empty.path(), true).is_err());
+        assert_eq!(Backup::create_if_any(empty.path(), true).unwrap(), None);
+        // Que no se pueda leer algo no es lo mismo que no tener nada.
+        std::fs::File::create(empty.path().join("sessions.json"))
+            .and_then(|file| file.set_len(MAX_FILE + 1))
+            .unwrap();
+        assert!(Backup::create_if_any(empty.path(), true).is_err());
     }
 
     #[test]

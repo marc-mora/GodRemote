@@ -326,6 +326,11 @@ impl Registry {
             }
             match self.entries.get_mut(&source) {
                 Some(entry) => {
+                    if item.how.is_running() && entry.ended.is_some() {
+                        // Había terminado y vuelve a empezar: es otra vez, y
+                        // el tiempo se cuenta desde ahora.
+                        entry.since = now;
+                    }
                     entry.ended = match (&item.how, entry.ended) {
                         (How::Running, _) => None,
                         // La hora de terminar es la primera que se supo.
@@ -535,6 +540,28 @@ mod tests {
         assert_eq!(registry.rows().len(), 1);
         registry.update(vec![], later + KEEP_DONE);
         assert!(registry.is_empty());
+    }
+
+    /// Otra orden en varios equipos, o la difusión apagada y encendida, antes
+    /// de que la fila de la anterior se vaya de la lista.
+    #[test]
+    fn what_starts_again_counts_its_own_time() {
+        let mut registry = Registry::default();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let running = || vec![Item::new(tunnel(1), "Proxmox")];
+        registry.update(running(), at(0));
+        registry.update(vec![Item::new(tunnel(1), "Proxmox").done()], at(10));
+        assert_eq!(registry.rows()[0].elapsed(at(30)), Duration::from_secs(10));
+        registry.update(running(), at(40));
+        assert_eq!(registry.rows()[0].elapsed(at(45)), Duration::from_secs(5));
+
+        // Igual si terminó porque su fuente dejó de contarla.
+        registry.update(vec![], at(50));
+        registry.update(running(), at(55));
+        registry.update(running(), at(57));
+        assert_eq!(registry.rows().len(), 1);
+        assert_eq!(registry.rows()[0].elapsed(at(58)), Duration::from_secs(3));
     }
 
     #[test]

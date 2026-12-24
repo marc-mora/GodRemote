@@ -513,6 +513,11 @@ pub struct Session {
     /// [`crate::temporary`]). Nunca se escribe ni se lee de ningún fichero.
     #[serde(skip)]
     pub temporary: bool,
+    /// No está en el árbol (una conexión rápida, un enlace `ssh://`): lo que
+    /// se teclee no se puede guardar en el baúl, que es por equipo. Se calcula
+    /// al conectar (véase [`Tree::note_if_saved`]).
+    #[serde(skip)]
+    pub unsaved: bool,
     /// Carpeta con cuyos ajustes se abrió una conexión temporal. Como no
     /// está en el árbol, es la única forma de saber que los disparadores de
     /// esa carpeta también son para ella.
@@ -569,6 +574,7 @@ impl Default for Session {
             browser_url: String::new(),
             wol: None,
             temporary: false,
+            unsaved: false,
             temporary_folder: None,
             secrets: None,
             notes: String::new(),
@@ -623,10 +629,14 @@ impl Session {
 
     /// `true` si al conectar se le puede ofrecer guardar en el baúl lo que
     /// teclee. Una credencial guardada (o una clave pegada) se cambia en el
-    /// baúl, no al conectar; y la contraseña de una conexión temporal vive
-    /// solo mientras está abierta.
+    /// baúl, no al conectar; la contraseña de una conexión temporal vive solo
+    /// mientras está abierta; y la de una rápida no tiene equipo al que
+    /// ponérsela.
     pub fn can_save_secrets(&self) -> bool {
-        self.credential.is_none() && self.key_credential.is_none() && !self.temporary
+        self.credential.is_none()
+            && self.key_credential.is_none()
+            && !self.temporary
+            && !self.unsaved
     }
 
     /// Clave del baúl para el secreto TOTP del segundo factor. Es siempre
@@ -1265,6 +1275,13 @@ impl Tree {
             Node::Session(s) => Some(s),
             Node::Folder(_) => None,
         }
+    }
+
+    /// Apunta en `session`, que se va a conectar, si es de este árbol: de las
+    /// que no lo son no se ofrece guardar la contraseña, porque no habría de
+    /// quién guardarla.
+    pub fn note_if_saved(&self, session: &mut Session) {
+        session.unsaved = self.session(session.id).is_none();
     }
 
     /// Crea o actualiza una sesión (por id). Si es nueva, va dentro de `parent`.
@@ -1952,6 +1969,28 @@ mod tests {
         assert!(serde_json::to_value(&ssh).unwrap().get("ftp").is_none());
         assert_eq!(FtpSecurity::default(), FtpSecurity::Explicit);
         assert_eq!(FtpSecurity::Implicit.default_port(), 990);
+    }
+
+    /// La contraseña de una conexión rápida no tiene de quién guardarse: no se
+    /// ofrece. Cuando su equipo entra en el árbol, sí.
+    #[test]
+    fn only_hosts_of_the_tree_offer_to_save_their_password() {
+        let mut tree = Tree::default();
+        let mut quick = session("rápida");
+        tree.note_if_saved(&mut quick);
+        assert!(quick.unsaved && !quick.can_save_secrets());
+        // (Es de esta conexión: no se escribe.)
+        let json = serde_json::to_string(&quick).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), {
+            Session {
+                unsaved: false,
+                ..quick.clone()
+            }
+        });
+
+        tree.upsert_session(None, quick.clone());
+        tree.note_if_saved(&mut quick);
+        assert!(!quick.unsaved && quick.can_save_secrets());
     }
 
     #[test]

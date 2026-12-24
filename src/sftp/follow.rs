@@ -12,11 +12,16 @@
 //! terminal. El precio es preguntar cada [`POLL`] en vez de que el servidor
 //! avise.
 //!
-//! **Cortes y rotación.** Si falla la lectura se avisa en la propia ventana,
-//! se vuelve a conectar y se sigue desde el mismo desplazamiento (salvo que
-//! el servidor haya cambiado de clave: entonces se deja de seguir). Si el
-//! fichero se queda más corto que lo ya leído (lo han truncado) o desaparece
+//! **Cortes y rotación.** Si se pierde la conexión se avisa en la propia
+//! ventana, se vuelve a conectar y se sigue desde el mismo desplazamiento. Si
+//! el fichero se queda más corto que lo ya leído (lo han truncado) o desaparece
 //! y vuelve (lo han rotado), se dice y se empieza de nuevo por el principio.
+//!
+//! **Cuándo no se insiste.** Si volver a conectar no va a salir —la contraseña
+//! se rechaza o se cancela, el servidor ha cambiado de clave…— se deja de
+//! seguir y se dice: repetirlo podría bloquear la cuenta. Y si lo que falla es
+//! el fichero y no la conexión (no hay permiso para leerlo), se dice y se vuelve
+//! a mirar por la conexión que ya hay.
 //!
 //! Lo que llega es texto ajeno: se le quitan los caracteres de control, se
 //! acotan las líneas y solo se guardan las últimas (véase [`Buffer`]).
@@ -316,9 +321,18 @@ pub trait Source: Send + 'static {
     fn revive(&mut self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
+    /// Tras un fallo: la conexión sigue en pie, lo que falla es el fichero.
+    fn is_connected(&self) -> bool {
+        false
+    }
     /// Tras un fallo: no hay que volver a intentarlo, se deja de seguir.
     fn is_over(&self) -> bool {
         false
+    }
+    /// Los secretos que se haya pedido guardar en el baúl al conectar (cada uno
+    /// se entrega una vez).
+    fn take_secrets(&mut self) -> Vec<(String, String)> {
+        vec![]
     }
 }
 
@@ -351,6 +365,11 @@ impl Source for LocalSource {
         buf.truncate(read);
         Ok(buf)
     }
+
+    /// (Aquí no hay conexión que perder.)
+    fn is_connected(&self) -> bool {
+        true
+    }
 }
 
 /// Un fichero de un servidor, con su propia conexión SFTP: así se puede
@@ -361,6 +380,9 @@ pub struct RemoteSource {
     endpoint: Box<Endpoint>,
     prompter: Prompter,
     session: Option<SftpSession>,
+    /// No se ha podido conectar, y volver a intentarlo no lo arregla.
+    over: bool,
+    secrets: Vec<(String, String)>,
 }
 
 impl RemoteSource {
@@ -370,17 +392,9 @@ impl RemoteSource {
             endpoint,
             prompter,
             session: None,
+            over: false,
+            secrets: vec![],
         }
-    }
-
-    /// `true` si el servidor dice que el fichero no existe.
-    fn is_missing(error: &anyhow::Error) -> bool {
-        error.chain().any(|cause| {
-            matches!(
-                cause.downcast_ref::<SftpError>(),
-                Some(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile
-            )
-        })
     }
 
     async fn connect(&mut self) -> Result<&SftpSession> {
@@ -390,8 +404,10 @@ impl RemoteSource {
             // un corte, se hacen solas y ya no las espera nadie.
             let after = self.prompter.unattended();
             let prompter = std::mem::replace(&mut self.prompter, after);
-            let connected =
-                crate::ssh::connect_endpoint(&self.endpoint, &prompter, &status).await?;
+            let connected = crate::ssh::connect_endpoint(&self.endpoint, &prompter, &status)
+                .await
+                .inspect_err(|e| self.over = !crate::ssh::worth_retrying(&format!("{e:#}")))?;
+            self.secrets.extend(connected.to_save);
             let channel = connected.handle.channel_open_session().await?;
             channel
                 .request_subsystem(true, "sftp")
@@ -404,6 +420,36 @@ impl RemoteSource {
         }
         Ok(self.session.as_ref().expect("conectada"))
     }
+
+    /// Suelta la conexión si el fallo es de ella. Si es el servidor quien ha
+    /// contestado que no (falta permiso, por ejemplo), sigue valiendo.
+    fn check<T>(&mut self, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(|e| answer(e).is_none()) {
+            self.session = None;
+        }
+        result
+    }
+}
+
+/// Lo que ha contestado el servidor, si el fallo es una respuesta suya y no de
+/// la conexión.
+fn answer(error: &anyhow::Error) -> Option<StatusCode> {
+    let code = |error: &SftpError| match error {
+        SftpError::Status(status) => Some(status.status_code),
+        _ => None,
+    };
+    error.chain().find_map(|cause| {
+        if let Some(error) = cause.downcast_ref() {
+            return code(error);
+        }
+        // Al leer llega dentro de un error de entrada y salida: lo que falla en
+        // la conexión, con su error de SFTP; lo que contesta el servidor, solo
+        // con su texto.
+        let inside = cause.downcast_ref::<std::io::Error>()?.get_ref()?;
+        inside
+            .downcast_ref()
+            .map_or(Some(StatusCode::Failure), code)
+    })
 }
 
 /// Tamaño de un fichero de un servidor; `None` si no está.
@@ -412,7 +458,7 @@ async fn remote_size(session: &SftpSession, path: &str) -> Result<Option<u64>> {
         Ok(attrs) => Ok(Some(attrs.size.unwrap_or(0))),
         Err(e) => {
             let error = anyhow::Error::new(e);
-            if RemoteSource::is_missing(&error) {
+            if answer(&error) == Some(StatusCode::NoSuchFile) {
                 Ok(None)
             } else {
                 Err(error)
@@ -449,24 +495,30 @@ impl Source for RemoteSource {
     async fn size(&mut self) -> Result<Option<u64>> {
         let path = self.path.clone();
         let size = remote_size(self.connect().await?, &path).await;
-        if size.is_err() {
-            self.session = None;
-        }
-        size
+        self.check(size)
     }
 
     async fn read_at(&mut self, offset: u64, max: usize) -> Result<Vec<u8>> {
         let path = self.path.clone();
         let read = remote_read(self.connect().await?, &path, offset, max).await;
-        if read.is_err() {
-            self.session = None;
-        }
-        read
+        self.check(read)
     }
 
     async fn revive(&mut self) -> Result<()> {
         self.session = None;
         self.connect().await.map(|_| ())
+    }
+
+    fn is_connected(&self) -> bool {
+        self.session.is_some()
+    }
+
+    fn is_over(&self) -> bool {
+        self.over
+    }
+
+    fn take_secrets(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.secrets)
     }
 }
 
@@ -481,6 +533,7 @@ pub struct RootSource {
     prompter: Prompter,
     root: Option<Arc<RootSession>>,
     over: bool,
+    secrets: Vec<(String, String)>,
 }
 
 impl RootSource {
@@ -491,6 +544,7 @@ impl RootSource {
             prompter,
             root: None,
             over: false,
+            secrets: vec![],
         }
     }
 
@@ -505,7 +559,14 @@ impl RootSource {
             let why = why.unwrap_or_else(|| tr("Se ha perdido la conexión").into());
             return Err(anyhow!("{why}"));
         }
-        let opened = self.access.open(&self.prompter, &|_| {}, &|_| {}).await;
+        let secrets = std::sync::Mutex::new(vec![]);
+        let save = |new: Vec<(String, String)>| {
+            let mut secrets = secrets.lock().unwrap_or_else(|e| e.into_inner());
+            secrets.extend(new);
+        };
+        let opened = self.access.open(&self.prompter, &|_| {}, &save).await;
+        self.secrets
+            .extend(secrets.into_inner().unwrap_or_else(|e| e.into_inner()));
         self.over = opened.is_err();
         self.root = opened.as_ref().ok().cloned();
         opened
@@ -527,8 +588,16 @@ impl Source for RootSource {
         self.session().await.map(|_| ())
     }
 
+    fn is_connected(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.is_open())
+    }
+
     fn is_over(&self) -> bool {
         self.over
+    }
+
+    fn take_secrets(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.secrets)
     }
 }
 
@@ -543,6 +612,8 @@ pub enum FollowEvent {
     Note(String),
     /// El fichero se ha truncado o sustituido: lo de antes ya no vale.
     Restart(String),
+    /// Secretos que se ha pedido guardar en el baúl.
+    SaveSecrets(Vec<(String, String)>),
     /// La tarea ha terminado (con el motivo, si fue un fallo).
     Closed(Option<String>),
 }
@@ -606,17 +677,54 @@ fn decode(buffer: &mut Vec<u8>, bytes: &[u8]) -> String {
     }
 }
 
-/// Si el fallo es que el servidor ha cambiado de clave o que no hay algoritmos
-/// en común con él, lo cuenta y termina: no es un corte y reintentarlo no lo
-/// arregla.
-fn given_up(error: &anyhow::Error, emit: &impl Fn(FollowEvent) -> bool) -> bool {
-    if !crate::changed_key::is_changed_key(error) && crate::old_algorithms::refused(error).is_none()
-    {
+/// Si tras este fallo ya no hay que seguir, lo cuenta y termina.
+///
+/// Lo que se abrió como root no se vuelve a abrir solo, y una conexión que se
+/// rechaza no sale por repetirla (véase [`Source::is_over`]). Si es que el
+/// servidor ha cambiado de clave, o que no hay algoritmos en común con él, se
+/// cuenta además entre las líneas.
+fn given_up<S: Source>(
+    source: &S,
+    error: &anyhow::Error,
+    emit: &impl Fn(FollowEvent) -> bool,
+) -> bool {
+    let trust = crate::changed_key::is_changed_key(error)
+        || crate::old_algorithms::refused(error).is_some();
+    if !trust && !source.is_over() {
         return false;
     }
     let text = crate::sftp::shown_error(error);
-    let _ = emit(FollowEvent::Note(text.clone())) && emit(FollowEvent::Closed(Some(text)));
+    if !trust || emit(FollowEvent::Note(text.clone())) {
+        emit(FollowEvent::Closed(Some(text)));
+    }
     true
+}
+
+/// Pasa lo que se haya pedido guardar en el baúl. `false` si ya no hay nadie.
+fn hand_secrets<S: Source>(source: &mut S, emit: &impl Fn(FollowEvent) -> bool) -> bool {
+    let secrets = source.take_secrets();
+    secrets.is_empty() || emit(FollowEvent::SaveSecrets(secrets))
+}
+
+/// Los avisos de un fallo que se repite: cada uno se da una vez, hasta que
+/// cambie o se arregle.
+#[derive(Default)]
+struct Told(Option<String>);
+
+impl Told {
+    /// `false` si ya no hay nadie que lo oiga.
+    fn say(&mut self, text: String, emit: &impl Fn(FollowEvent) -> bool) -> bool {
+        if self.0.as_ref() == Some(&text) {
+            return true;
+        }
+        self.0 = Some(text.clone());
+        emit(FollowEvent::Note(text))
+    }
+
+    fn unreadable(&mut self, e: &anyhow::Error, emit: &impl Fn(FollowEvent) -> bool) -> bool {
+        let error = crate::sftp::shown_error(e);
+        self.say(trf!("No se pudo leer: {error}", error), emit)
+    }
 }
 
 /// Sigue el fichero hasta que se pide parar o no se puede avisar más.
@@ -633,17 +741,53 @@ pub async fn follow<S: Source>(
     let mut pending: Vec<u8> = vec![];
     let mut failures = 0u32;
     let mut missing = false;
-    let mut told: Option<String> = None;
+    let mut told = Told::default();
+    // La conexión se ha perdido: hay que abrir otra.
+    let mut lost: Option<anyhow::Error> = None;
     loop {
+        // Cada vuelta espera antes de un solo intento.
+        while let Some(e) = lost.take() {
+            let text = trf!(
+                "Se ha perdido la conexión: {error}",
+                error = crate::sftp::shown_error(&e)
+            );
+            if !told.say(text, emit) {
+                return;
+            }
+            tokio::time::sleep(timing.retry(failures)).await;
+            failures += 1;
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            match source.revive().await {
+                Ok(()) => {
+                    told = Told::default();
+                    let at = offset.unwrap_or(0);
+                    if !emit(FollowEvent::Note(trf!(
+                        "Conexión recuperada: se sigue desde el byte {at}.",
+                        at
+                    ))) {
+                        return;
+                    }
+                }
+                Err(e) if given_up(&source, &e, emit) => return,
+                Err(e) => lost = Some(e),
+            }
+        }
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let size = match source.size().await {
+        let size = source.size().await;
+        if !hand_secrets(&mut source, emit) {
+            return;
+        }
+        let size = match size {
             Ok(Some(size)) => size,
             Ok(None) => {
+                failures = 0;
                 if !missing {
                     missing = true;
-                    told = None;
+                    told = Told::default();
                     if !emit(FollowEvent::Note(
                         tr("El fichero ya no está: se espera a que vuelva.").into(),
                     )) {
@@ -653,50 +797,22 @@ pub async fn follow<S: Source>(
                 tokio::time::sleep(poll).await;
                 continue;
             }
-            Err(e) if source.is_over() => {
-                emit(FollowEvent::Closed(Some(crate::sftp::shown_error(&e))));
-                return;
-            }
-            Err(e) if given_up(&e, emit) => return,
-            Err(e) => {
-                let text = trf!(
-                    "Se ha perdido la conexión: {error}",
-                    error = crate::sftp::shown_error(&e)
-                );
-                if told.as_deref() != Some(text.as_str()) {
-                    told = Some(text.clone());
-                    if !emit(FollowEvent::Note(text)) {
-                        return;
-                    }
-                }
-                let wait = timing.retry(failures);
-                failures += 1;
-                tokio::time::sleep(wait).await;
-                if stop.load(Ordering::Relaxed) {
+            Err(e) if given_up(&source, &e, emit) => return,
+            Err(e) if source.is_connected() => {
+                if !told.unreadable(&e, emit) {
                     return;
                 }
-                match source.revive().await {
-                    Ok(()) => {
-                        failures = 0;
-                        told = None;
-                        let at = offset.unwrap_or(0);
-                        if !emit(FollowEvent::Note(trf!(
-                            "Conexión recuperada: se sigue desde el byte {at}.",
-                            at
-                        ))) {
-                            return;
-                        }
-                    }
-                    Err(e) if given_up(&e, emit) => return,
-                    Err(_) => {}
-                }
+                tokio::time::sleep(poll).await;
+                continue;
+            }
+            Err(e) => {
+                lost = Some(e);
                 continue;
             }
         };
-        failures = 0;
         if missing {
             missing = false;
-            told = None;
+            told = Told::default();
             pending.clear();
             offset = Some(0);
             if !emit(FollowEvent::Restart(
@@ -732,6 +848,7 @@ pub async fn follow<S: Source>(
         // La primera lectura puede empezar en mitad de una línea: se tira.
         let mut drop_first = offset.is_none() && at > 0;
         offset = Some(at);
+        let mut fine = true;
         while at < size {
             if stop.load(Ordering::Relaxed) {
                 return;
@@ -740,18 +857,16 @@ pub async fn follow<S: Source>(
             let bytes = match source.read_at(at, want).await {
                 Ok(bytes) if bytes.is_empty() => break,
                 Ok(bytes) => bytes,
-                // (Se dice al volver a mirar el tamaño.)
-                Err(_) if source.is_over() => break,
                 Err(e) => {
-                    let text = trf!(
-                        "No se pudo leer: {error}",
-                        error = crate::sftp::shown_error(&e)
-                    );
-                    if told.as_deref() != Some(text.as_str()) {
-                        told = Some(text.clone());
-                        if !emit(FollowEvent::Note(text)) {
+                    fine = false;
+                    if source.is_connected() {
+                        if !told.unreadable(&e, emit) {
                             return;
                         }
+                    } else if !source.is_over() {
+                        // (Si ya no hay que seguir, se dice al volver a mirar
+                        // el tamaño.)
+                        lost = Some(e);
                     }
                     break;
                 }
@@ -773,7 +888,13 @@ pub async fn follow<S: Source>(
                 return;
             }
         }
-        tokio::time::sleep(poll).await;
+        if fine {
+            failures = 0;
+            told = Told::default();
+        }
+        if lost.is_none() {
+            tokio::time::sleep(poll).await;
+        }
     }
 }
 

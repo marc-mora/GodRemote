@@ -190,7 +190,7 @@ fn run(
                 // Un corte o una rotación se cuentan y se sigue, como hace
                 // `tail -F`: no se borra lo que ya se había visto.
                 FollowEvent::Note(text) | FollowEvent::Restart(text) => buffer.note(text),
-                FollowEvent::Closed(_) => {}
+                FollowEvent::SaveSecrets(_) | FollowEvent::Closed(_) => {}
             }
             true
         }
@@ -377,6 +377,7 @@ fn a_source_that_is_over_is_not_opened_again() {
             FollowEvent::Text(text) => text,
             FollowEvent::Closed(why) => format!("fin: {}", why.unwrap_or_default()),
             FollowEvent::Note(text) | FollowEvent::Restart(text) => text,
+            FollowEvent::SaveSecrets(_) => unreachable!(),
         });
         true
     };
@@ -390,4 +391,230 @@ fn a_source_that_is_over_is_not_opened_again() {
         *seen.lock().unwrap(),
         ["hola\n", "fin: Se ha apagado el modo sudo"]
     );
+}
+
+/// Un servidor de mentira que cuenta las veces que se conecta con él.
+struct Server {
+    /// Lo que pasa en cada conexión nueva; cuando se acaban, salen bien.
+    refusals: VecDeque<&'static str>,
+    /// Lo que contesta a cada lectura; cuando se acaban, salen bien.
+    denials: VecDeque<Denial>,
+    /// Vueltas buenas que da antes de que la prueba acabe.
+    left: u32,
+    connections: u32,
+    connected: bool,
+    over: bool,
+    secrets: Vec<(String, String)>,
+}
+
+/// Lo que puede pasar al leer.
+#[derive(Clone, Copy)]
+enum Denial {
+    /// Contesta que no, y la conexión sigue.
+    Refused,
+    /// Se corta la conexión.
+    Cut,
+}
+
+impl Server {
+    fn connect(&mut self) -> Result<()> {
+        if !self.connected {
+            self.connections += 1;
+            if let Some(error) = self.refusals.pop_front() {
+                self.over = !crate::ssh::worth_retrying(error);
+                anyhow::bail!("{error}");
+            }
+            self.connected = true;
+            self.secrets = vec![("id/password".into(), "la clave".into())];
+        }
+        Ok(())
+    }
+}
+
+/// (Prestado, para poder mirar las cuentas al acabar.)
+struct ServerSource(Arc<Mutex<Server>>, Arc<AtomicBool>);
+
+impl Source for ServerSource {
+    async fn size(&mut self) -> Result<Option<u64>> {
+        let mut server = self.0.lock().unwrap();
+        server.connect()?;
+        match server.left.checked_sub(1) {
+            Some(left) => server.left = left,
+            None => self.1.store(true, Ordering::Relaxed),
+        }
+        Ok(Some(5))
+    }
+    async fn read_at(&mut self, offset: u64, _: usize) -> Result<Vec<u8>> {
+        let mut server = self.0.lock().unwrap();
+        server.connect()?;
+        match server.denials.pop_front() {
+            Some(Denial::Refused) => anyhow::bail!("Permission denied"),
+            Some(Denial::Cut) => {
+                server.connected = false;
+                anyhow::bail!("Connection reset by peer")
+            }
+            None => Ok(b"hola\n"[offset as usize..].to_vec()),
+        }
+    }
+    async fn revive(&mut self) -> Result<()> {
+        let mut server = self.0.lock().unwrap();
+        server.connected = false;
+        server.connect()
+    }
+    fn is_connected(&self) -> bool {
+        self.0.lock().unwrap().connected
+    }
+    fn is_over(&self) -> bool {
+        self.0.lock().unwrap().over
+    }
+    fn take_secrets(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.0.lock().unwrap().secrets)
+    }
+}
+
+/// Sigue un fichero de ese servidor: lo que se ha visto y las conexiones que
+/// ha hecho falta abrir.
+fn follow_server(refusals: &[&'static str], denials: &[Denial]) -> (Vec<String>, u32) {
+    let server = Arc::new(Mutex::new(Server {
+        refusals: refusals.iter().copied().collect(),
+        denials: denials.iter().copied().collect(),
+        left: denials.len() as u32 + 3,
+        connections: 0,
+        connected: false,
+        over: false,
+        secrets: vec![],
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Mutex::new(vec![]);
+    let emit = |ev: FollowEvent| {
+        seen.lock().unwrap().push(match ev {
+            FollowEvent::Text(text) => text.trim_end().to_string(),
+            FollowEvent::Note(text) | FollowEvent::Restart(text) => text,
+            FollowEvent::SaveSecrets(secrets) => format!("guardar {}", secrets.len()),
+            FollowEvent::Closed(why) => format!("fin: {}", why.unwrap_or_default()),
+        });
+        true
+    };
+    let timing = Timing {
+        poll: Duration::from_millis(1),
+        retries: vec![Duration::from_millis(1)],
+    };
+    let source = ServerSource(server.clone(), stop.clone());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let follower = follow(source, TAIL_BYTES, &timing, &stop, &emit);
+        let limit = Duration::from_secs(20);
+        tokio::time::timeout(limit, follower)
+            .await
+            .expect("sigue insistiendo");
+    });
+    let connections = server.lock().unwrap().connections;
+    (seen.into_inner().unwrap(), connections)
+}
+
+/// Una contraseña que se rechaza o se cancela no se vuelve a probar: varios
+/// intentos seguidos pueden bloquear la cuenta.
+#[test]
+fn a_refused_password_is_not_tried_again() {
+    for error in [
+        "La autenticación ha fallado: contraseña incorrecta",
+        "Conexión cancelada",
+        "Authentication failed: wrong password",
+    ] {
+        let (seen, connections) = follow_server(&[error; 5], &[]);
+        assert_eq!(seen, [format!("fin: {error}")]);
+        assert_eq!(connections, 1);
+        // Tampoco si es al volver de un corte.
+        let refusals = ["No hay red", error, error, error];
+        let (seen, connections) = follow_server(&refusals, &[]);
+        assert_eq!(
+            seen,
+            [
+                "Se ha perdido la conexión: No hay red".to_string(),
+                format!("fin: {error}")
+            ]
+        );
+        assert_eq!(connections, 2);
+    }
+}
+
+/// Mientras no hay red, cada espera acaba en un solo intento.
+#[test]
+fn every_wait_is_followed_by_a_single_attempt() {
+    let (seen, connections) = follow_server(&["No hay red"; 6], &[]);
+    // (Seis que fallan y el que sale.)
+    assert_eq!(connections, 7);
+    assert_eq!(
+        seen,
+        [
+            "Se ha perdido la conexión: No hay red",
+            "Conexión recuperada: se sigue desde el byte 0.",
+            "guardar 1",
+            "hola"
+        ]
+    );
+}
+
+/// Si el servidor no deja leer el fichero, la conexión vale: se dice una vez y
+/// se vuelve a mirar por ella, sin abrir otra cada vez.
+#[test]
+fn a_file_that_cannot_be_read_does_not_open_more_connections() {
+    let (seen, connections) = follow_server(&[], &[Denial::Refused; 5]);
+    assert_eq!(connections, 1);
+    assert_eq!(
+        seen,
+        ["guardar 1", "No se pudo leer: Permission denied", "hola"]
+    );
+    // Un corte a mitad sí pide otra, con su espera y su aviso.
+    let (seen, connections) = follow_server(&[], &[Denial::Cut; 2]);
+    assert_eq!(connections, 3);
+    let cut = "Se ha perdido la conexión: Connection reset by peer";
+    let back = "Conexión recuperada: se sigue desde el byte 0.";
+    assert_eq!(
+        seen,
+        [
+            "guardar 1",
+            cut,
+            back,
+            "guardar 1",
+            cut,
+            back,
+            "guardar 1",
+            "hola"
+        ]
+    );
+}
+
+/// Qué es una respuesta del servidor y qué un fallo de la conexión.
+#[test]
+fn answers_are_told_from_broken_connections() {
+    use russh_sftp::protocol::Status;
+    let status = |status_code| {
+        SftpError::Status(Status {
+            id: 1,
+            status_code,
+            error_message: "no".into(),
+            language_tag: String::new(),
+        })
+    };
+    let denied = StatusCode::PermissionDenied;
+    assert_eq!(answer(&status(denied).into()), Some(denied));
+    // Al leer llega envuelto en un error de entrada y salida.
+    let wrapped = std::io::Error::from(status(denied));
+    assert_eq!(answer(&wrapped.into()), Some(denied));
+    let context = anyhow::Error::new(status(denied)).context("al abrir");
+    assert_eq!(answer(&context), Some(denied));
+    let only_text = std::io::Error::other("Failure");
+    assert_eq!(answer(&only_text.into()), Some(StatusCode::Failure));
+    for broken in [
+        SftpError::Timeout.into(),
+        std::io::Error::from(SftpError::Timeout).into(),
+        std::io::Error::from(std::io::ErrorKind::BrokenPipe).into(),
+        anyhow!("otra cosa"),
+    ] {
+        assert_eq!(answer(&broken), None, "{broken:?}");
+    }
 }

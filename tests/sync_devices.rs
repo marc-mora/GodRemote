@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use godremote::damaged;
 use godremote::macros::MacroStore;
 use godremote::model::{Node, Session, Tree};
 use godremote::sync::{
@@ -736,6 +737,105 @@ fn rewriting_the_folder_and_forgetting_the_state_are_safe() {
     a.sync().unwrap();
     assert_converged(&a, &b);
     assert_eq!(a.names().len(), 4);
+}
+
+/// Un fichero que no se entiende no se sincroniza y, antes de escribir encima,
+/// se aparta. Lo que falta desde entonces no se ha borrado: ni se borra en los
+/// demás equipos ni se pierde en este.
+#[test]
+fn a_damaged_file_does_not_empty_the_other_devices() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = Device::new("a", folder.path());
+    let mut b = Device::new("b", folder.path());
+    let (web, loose) = (host("web-01"), host("suelto"));
+    a.edit(|tree| {
+        let prod = tree.add_folder(None, "Producción");
+        tree.upsert_session(Some(prod), web.clone());
+        tree.upsert_session(None, loose.clone());
+    });
+    let mut macros = MacroStore::default();
+    macros.add("uno", "ls".into());
+    macros.save(&a.file("macros.json")).unwrap();
+    let mut tunnels = TunnelStore::default();
+    tunnels.upsert(SavedTunnel {
+        name: "base de datos".into(),
+        session: Some(web.id),
+        ..Default::default()
+    });
+    tunnels.save(&a.file("tunnels.json")).unwrap();
+    a.set(|s| s.reconnect_attempts = 9);
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert_converged(&a, &b);
+    let before = b.contents();
+
+    let files = [
+        "sessions.json",
+        "macros.json",
+        "tunnels.json",
+        "settings.json",
+    ];
+    for name in files {
+        let whole = std::fs::read(a.file(name)).unwrap();
+        std::fs::write(a.file(name), &whole[..whole.len() / 2]).unwrap();
+        assert!(matches!(a.sync(), Err(SyncError::Local(_))), "{name}");
+    }
+    b.sync().unwrap();
+    assert_eq!(b.contents(), before);
+
+    // Se abre GodRemote, que empieza sin ellos, y se guarda algo.
+    let mut tree = damaged::open(&a.file("sessions.json"), Tree::load);
+    assert!(tree.nodes.is_empty());
+    tree.upsert_session(None, host("nuevo"));
+    tree.save(&a.file("sessions.json")).unwrap();
+    let macros = damaged::open(&a.file("macros.json"), MacroStore::load);
+    macros.save(&a.file("macros.json")).unwrap();
+    let tunnels = damaged::open(&a.file("tunnels.json"), TunnelStore::read);
+    tunnels.save(&a.file("tunnels.json")).unwrap();
+    let settings = damaged::read_partly(&a.file("settings.json"), Settings::read);
+    let mut settings = settings.unwrap_or_default();
+    settings.confirm_paste = false;
+    settings.save(&a.file("settings.json")).unwrap();
+    assert_eq!(damaged::copies(a.dir()).len(), files.len());
+
+    let out = a.sync().unwrap();
+    assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+    let mut names = a.names();
+    names.sort();
+    assert_eq!(names, ["Producción / web-01", "nuevo", "suelto"]);
+    assert_eq!(a.settings().reconnect_attempts, 9, "ha vuelto");
+    assert!(!a.settings().confirm_paste, "se cambió después");
+    b.sync().unwrap();
+    assert_converged(&a, &b);
+    let store = TunnelStore::load(&b.file("tunnels.json"));
+    assert_eq!(store.tunnels.len(), 1);
+    assert_eq!(b.settings().reconnect_attempts, 9);
+
+    // Las copias siguen ahí, pero ya se han tenido en cuenta: ahora borrar es
+    // borrar.
+    a.edit(|tree| {
+        tree.remove(loose.id);
+    });
+    a.set(|s| s.reconnect_attempts = Settings::default().reconnect_attempts);
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert!(b.tree().find(loose.id).is_none());
+    assert_eq!(
+        b.settings().reconnect_attempts,
+        Settings::default().reconnect_attempts
+    );
+
+    // Un fichero que ha desaparecido tampoco es un borrado.
+    std::fs::remove_file(b.file("sessions.json")).unwrap();
+    std::fs::remove_file(b.file("macros.json")).unwrap();
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert_converged(&a, &b);
+    assert_eq!(b.names().len(), 2);
+
+    // Sin saber qué carpetas son de otros no se sincroniza ninguna.
+    std::fs::write(b.file("shares.json"), "{").unwrap();
+    assert!(matches!(b.sync(), Err(SyncError::Local(_))));
 }
 
 #[test]

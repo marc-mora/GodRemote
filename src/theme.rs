@@ -1104,7 +1104,8 @@ impl ThemeStore {
             .unwrap_or_default();
         paths.sort();
         for path in paths {
-            if path.extension().is_none_or(|e| e != "json") {
+            // (Los que se apartaron por no entenderse ya no son temas.)
+            if path.extension().is_none_or(|e| e != "json") || crate::damaged::is_copy(&path) {
                 continue;
             }
             match read_theme_file(&path) {
@@ -1182,13 +1183,20 @@ impl ThemeStore {
                 trf!("Ya existe un tema llamado «{name}»", name = theme.name)
             );
         }
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.path_for(&theme.name), theme.to_json()).with_context(|| {
-            trf!(
-                "No se pudo guardar el tema en {path}",
-                path = self.dir.display()
-            )
-        })?;
+        let path = self.path_for(&theme.name);
+        let mut written = Ok(());
+        if path.exists() && !self.user.iter().any(|t| self.path_for(&t.name) == path) {
+            // Hay un fichero que no se pudo cargar: no se pisa.
+            written = crate::damaged::set_aside(&path);
+        }
+        written
+            .and_then(|()| crate::paths::write_private(&path, theme.to_json().as_bytes()))
+            .with_context(|| {
+                trf!(
+                    "No se pudo guardar el tema en {path}",
+                    path = self.dir.display()
+                )
+            })?;
         if let Some(previous) = previous_name {
             if renaming {
                 let _ = std::fs::remove_file(self.path_for(previous));
@@ -1539,11 +1547,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Los ajustes guardados, o los de fábrica si no los hay o no se entienden.
     pub fn load(path: &Path) -> Self {
-        let mut settings = std::fs::read(path)
-            .ok()
-            .and_then(|data| Self::from_json(&data))
-            .unwrap_or_default();
+        Self::read(path)
+            .map(|(settings, _)| settings)
+            .unwrap_or_default()
+    }
+
+    /// Lee los ajustes y dice cuántas de sus tareas y comprobaciones no se
+    /// entienden (se dejan fuera). Sin fichero son los de fábrica; si no se
+    /// entiende entero, es un error.
+    pub fn read(path: &Path) -> Result<(Self, usize)> {
+        let (mut settings, left) = match std::fs::read(path) {
+            Ok(data) => Self::from_json(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Self::default(), 0),
+            Err(e) => return Err(e.into()),
+        };
         settings.server_bar.sanitize();
         settings.dashboard.sanitize();
         settings.highlight.sanitize();
@@ -1559,7 +1578,7 @@ impl Settings {
         );
         crate::sftp::schedule::sanitize(&mut settings.copy_tasks);
         crate::net_profile::sanitize(&mut settings.net_profiles);
-        settings
+        Ok((settings, left))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -1567,17 +1586,24 @@ impl Settings {
         Ok(())
     }
 
-    fn from_json(data: &[u8]) -> Option<Self> {
-        let value: serde_json::Value = serde_json::from_slice(data).ok()?;
-        let asked_before = value.get("tema_automatico").is_some();
-        let mut settings: Settings = serde_json::from_value(value).ok()?;
+    fn from_json(data: &[u8]) -> Result<(Self, usize)> {
+        let fields: serde_json::Map<_, _> = serde_json::from_slice(data)?;
+        let asked_before = fields.contains_key("tema_automatico");
+        // Dos listas se leen aunque algún elemento no se entienda.
+        let tasks = crate::damaged::written(fields.get("copias_programadas"));
+        let panel = fields.get("panel_estado");
+        let checks = panel.and_then(|panel| panel.get("comprobaciones"));
+        let checks = crate::damaged::written(checks);
+        let mut settings: Settings = serde_json::from_value(fields.into())?;
+        let left = tasks.saturating_sub(settings.copy_tasks.len())
+            + checks.saturating_sub(settings.dashboard.checks.len());
         // Preferencias de antes de que existiera el modo automático: quien
         // había elegido un tema lo conserva; quien seguía con el de fábrica
         // pasa a seguir al sistema, que es el comportamiento de fábrica ahora.
         if !asked_before {
             settings.theme_auto = settings.theme == BASE_NAME;
         }
-        Some(settings)
+        Ok((settings, left))
     }
 
     /// Nombre del tema que toca ahora. `system_dark` es el modo del sistema
@@ -1798,8 +1824,24 @@ mod tests {
         // Un fichero roto en la carpeta no impide cargar los demás.
         std::fs::create_dir_all(&themes_dir).unwrap();
         std::fs::write(themes_dir.join("roto.json"), "{").unwrap();
-        let reloaded = ThemeStore::load(&themes_dir);
+        let mut reloaded = ThemeStore::load(&themes_dir);
         assert_eq!(reloaded.load_errors.len(), 1);
+        // Y guardar uno que se llame igual no lo pisa: antes se aparta (y
+        // apartado ya no cuenta como tema).
+        let theme = Theme {
+            name: "roto".into(),
+            ..Theme::base()
+        };
+        reloaded.save_user(theme.clone(), None).unwrap();
+        let copies = crate::damaged::copies(&themes_dir);
+        assert_eq!(copies.len(), 1);
+        let kept = std::fs::read_to_string(themes_dir.join(&copies[0])).unwrap();
+        assert_eq!(kept, "{");
+        let again = ThemeStore::load(&themes_dir);
+        assert!(again.exists("roto") && again.load_errors.is_empty());
+        // El que ya es suyo se guarda encima, como siempre.
+        reloaded.save_user(theme, Some("roto")).unwrap();
+        assert_eq!(std::fs::read_dir(&themes_dir).unwrap().count(), 2);
     }
 
     #[test]
@@ -2113,8 +2155,27 @@ mod tests {
             std::fs::write(&path, saved).unwrap();
             assert_eq!(Settings::load(&path).theme_auto, auto, "{saved}");
         }
-        // Un fichero ilegible no impide arrancar.
-        std::fs::write(&path, "{").unwrap();
-        assert_eq!(Settings::load(&path), Settings::default());
+        // Un fichero ilegible no impide arrancar, pero se sabe que lo es.
+        for bad in ["{", r#"{"reconectar": "quizá"}"#] {
+            std::fs::write(&path, bad).unwrap();
+            assert_eq!(Settings::load(&path), Settings::default());
+            assert!(Settings::read(&path).is_err(), "{bad}");
+        }
+        // Las tareas y las comprobaciones que no se entienden se dejan fuera,
+        // y se cuentan.
+        let task = serde_json::json!({
+            "equipo": uuid::Uuid::new_v4(),
+            "carpeta_servidor": "/srv",
+            "carpeta_local": "~/srv"
+        });
+        let partly = serde_json::json!({
+            "copias_programadas": [task, {"cada_minutos": "mucho"}, 7],
+            "panel_estado": {"comprobaciones": {"0": "ninguna"}}
+        });
+        std::fs::write(&path, partly.to_string()).unwrap();
+        let (settings, left) = Settings::read(&path).unwrap();
+        assert_eq!((settings.copy_tasks.len(), left), (1, 3));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Settings::read(&path).unwrap(), (Settings::default(), 0));
     }
 }

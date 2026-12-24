@@ -57,6 +57,7 @@ pub mod probe;
 mod refocus;
 mod root_files;
 pub mod server_bar;
+mod settings_save;
 pub mod settings_view;
 mod sftp_link;
 mod sftp_outage;
@@ -103,6 +104,7 @@ use egui::{Color32, RichText};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::damaged;
 use crate::desktop::DesktopBackend;
 use crate::i18n::tr;
 use crate::macros::MacroStore;
@@ -223,6 +225,16 @@ struct Reconnect {
 struct TunnelRun {
     running: RunningTunnel,
     retry: Option<Reconnect>,
+}
+
+impl TunnelRun {
+    /// Se está volviendo a conectar, o le toca dentro de un momento. (Con los
+    /// intentos gastados ya no: lo que queda es el fallo.)
+    fn retrying(&self) -> bool {
+        self.retry.as_ref().is_some_and(|retry| {
+            retry.next.is_some() || matches!(self.running.state, RunState::Connecting(_))
+        })
+    }
 }
 
 /// Espera antes de cada intento de reconexión, en segundos.
@@ -533,6 +545,8 @@ pub struct App {
     /// Túneles guardados del gestor y los que están en marcha.
     tunnel_store: TunnelStore,
     tunnel_runs: HashMap<Uuid, TunnelRun>,
+    /// Los ajustes que han cambiado y están por guardar.
+    settings_unsaved: settings_save::Unsaved,
     tunnels_window: Option<TunnelsWindow>,
     /// Faltan por iniciar los túneles marcados para arrancar solos.
     pending_autostart: bool,
@@ -737,6 +751,11 @@ struct RecordedMacro {
     focused: bool,
 }
 
+/// Los ajustes, para trabajar con ellos (véase [`crate::damaged`]).
+fn load_settings() -> Settings {
+    damaged::read_partly(&crate::paths::settings_file(), Settings::read).unwrap_or_default()
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: tokio::runtime::Runtime) -> Self {
         // Windows Hello tiene que atarse a la ventana de GodRemote.
@@ -752,7 +771,7 @@ impl App {
         // Lo primero: mira qué ficheros hay, antes de que se escriba ninguno.
         let whats_new = whats_new_view::WhatsNewUi::load();
         let themes = ThemeStore::load(&crate::paths::themes_dir());
-        let mut settings = Settings::load(&crate::paths::settings_file());
+        let mut settings = load_settings();
         settings.fix_themes(|name| themes.exists(name));
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
@@ -797,20 +816,7 @@ impl App {
         let (prompt_tx, prompt_rx) = std::sync::mpsc::channel();
         let (notice_tx, notice_rx) = std::sync::mpsc::channel();
 
-        let mut notices = status_bar::Notices::default();
-        let tree = match Tree::load(&crate::paths::sessions_file()) {
-            Ok(t) => t,
-            Err(e) => {
-                notices.push(
-                    trf!(
-                        "No se pudieron leer las sesiones: {error}",
-                        error = format!("{e:#}")
-                    ),
-                    true,
-                );
-                Tree::default()
-            }
-        };
+        let tree = damaged::open(&crate::paths::sessions_file(), Tree::load);
         let saved_tabs: SavedTabs = std::fs::read(crate::paths::state_file())
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
@@ -867,12 +873,12 @@ impl App {
             server_bar_window: None,
             settings_window: None,
             transfer_window: None,
-            macros: MacroStore::load(&crate::paths::macros_file()).unwrap_or_default(),
+            macros: damaged::open(&crate::paths::macros_file(), MacroStore::load),
             macros_window: None,
             recorded_macro: None,
             snippet_prompt: None,
             content_size: egui::vec2(1024.0, 700.0),
-            notices,
+            notices: Default::default(),
             quick_connect: String::new(),
             broadcast: Broadcast::default(),
             split: SplitView::default(),
@@ -881,8 +887,9 @@ impl App {
             // (Las de antes de actualizar, aunque el ajuste esté apagado.)
             pending_restore: tabs_before.or_else(|| restore_tabs.then(|| saved_tabs.clone())),
             saved_tabs,
-            tunnel_store: TunnelStore::load(&crate::paths::tunnels_file()),
+            tunnel_store: damaged::open(&crate::paths::tunnels_file(), TunnelStore::read),
             tunnel_runs: HashMap::new(),
+            settings_unsaved: Default::default(),
             tunnels_window: None,
             pending_autostart: true,
             palette: None,
@@ -890,7 +897,11 @@ impl App {
             dashboard_window: None,
             copy_tasks_window: None,
             copy_runs: HashMap::new(),
-            watched: crate::sftp::watch::Watchlist::load(&crate::paths::watched_file()),
+            watched: damaged::read_partly(
+                &crate::paths::watched_file(),
+                crate::sftp::watch::Watchlist::read,
+            )
+            .unwrap_or_default(),
             watch_window: None,
             watch_runs: HashMap::new(),
             vault_window: None,
@@ -1293,12 +1304,7 @@ impl App {
                 .collect();
             for id in ids {
                 if let Err(e) = self.by_itself(|app| app.start_tunnel(id)) {
-                    let name = self
-                        .tunnel_store
-                        .get(id)
-                        .map(|t| t.display_name())
-                        .unwrap_or_default();
-                    self.notify(trf!("Túnel «{name}»: {error}", name, error = e), true);
+                    self.notify_tunnel(id, e);
                 }
             }
         }
@@ -1334,22 +1340,24 @@ impl App {
             }
         }
         for (id, attempt) in due {
-            match self.by_itself(|app| app.start_tunnel(id)) {
-                Ok(()) => {
-                    if let Some(run) = self.tunnel_runs.get_mut(&id) {
-                        run.retry = Some(Reconnect {
-                            attempt,
-                            next: None,
-                        });
-                    }
-                }
-                Err(_) => {
-                    if let Some(run) = self.tunnel_runs.get_mut(&id) {
-                        run.retry = None;
-                    }
-                }
+            let started = self.by_itself(|app| app.start_tunnel(id));
+            if let Some(run) = self.tunnel_runs.get_mut(&id) {
+                run.retry = Some(Reconnect::after(attempt, &started));
+            }
+            if let Err(e) = started {
+                self.notify_tunnel(id, e);
             }
         }
+    }
+
+    /// Avisa de que un túnel no ha podido ni empezar.
+    fn notify_tunnel(&mut self, id: Uuid, error: String) {
+        let name = self
+            .tunnel_store
+            .get(id)
+            .map(|t| t.display_name())
+            .unwrap_or_default();
+        self.notify(trf!("Túnel «{name}»: {error}", name, error), true);
     }
 
     /// Estado de cada túnel del gestor, para su ventana.
@@ -1517,17 +1525,10 @@ impl App {
     fn reconnect_tab(&mut self, index: usize, attempt: u32) {
         let max = self.settings.reconnect_attempts;
         let message = trf!("[Reconectando… intento {attempt} de {max}]", attempt, max);
-        match self.by_itself(|app| app.restart_terminal(index, &message)) {
-            Ok(()) => {
-                self.tabs[index].reconnect = Some(Reconnect {
-                    attempt,
-                    next: None,
-                });
-            }
-            Err(e) => {
-                self.tabs[index].reconnect = None;
-                self.notify(e, true);
-            }
+        let started = self.by_itself(|app| app.restart_terminal(index, &message));
+        self.tabs[index].reconnect = Some(Reconnect::after(attempt, &started));
+        if let Err(e) = started {
+            self.notify(e, true);
         }
     }
 
@@ -1943,18 +1944,12 @@ impl App {
     /// Vuelve a leer la configuración del disco (tras restaurar una copia
     /// de seguridad). El baúl queda bloqueado: puede ser otro.
     fn reload_config(&mut self, ctx: &egui::Context) {
-        match Tree::load(&crate::paths::sessions_file()) {
-            Ok(tree) => self.tree = tree,
-            Err(e) => self.notify(
-                trf!(
-                    "No se pudieron leer las sesiones: {error}",
-                    error = format!("{e:#}")
-                ),
-                true,
-            ),
+        // (Si no se entiende, siguen los que había.)
+        if let Ok(tree) = damaged::read(&crate::paths::sessions_file(), Tree::load) {
+            self.tree = tree;
         }
         self.themes = ThemeStore::load(&crate::paths::themes_dir());
-        self.settings = Settings::load(&crate::paths::settings_file());
+        self.settings = load_settings();
         self.settings.fix_themes(|name| self.themes.exists(name));
         // Puede ser otro tema, o el mismo nombre con otros colores.
         self.applied_theme = None;
@@ -1968,10 +1963,10 @@ impl App {
             self.settings.x_server.embedded,
             self.settings.x_server.listen_local,
         );
-        self.macros = MacroStore::load(&crate::paths::macros_file()).unwrap_or_default();
+        self.macros = damaged::open(&crate::paths::macros_file(), MacroStore::load);
         // Los túneles en marcha eran de la configuración anterior.
         self.tunnel_runs.clear();
-        self.tunnel_store = TunnelStore::load(&crate::paths::tunnels_file());
+        self.tunnel_store = damaged::open(&crate::paths::tunnels_file(), TunnelStore::read);
         self.tunnels_window = None;
         self.dashboard_window = None;
         self.org.reload_views();
@@ -2013,6 +2008,7 @@ impl App {
         // Lo que el perfil de red pone por defecto, si su ficha y su
         // carpeta no lo dicen (véase `crate::net_profile`).
         crate::net_profile::fill(&mut session);
+        self.tree.note_if_saved(&mut session);
         self.note_recent(&session);
         match protocol.unwrap_or(session.protocol) {
             Protocol::Ssh | Protocol::Telnet | Protocol::Serial => self.open_terminal(session),
@@ -2353,8 +2349,21 @@ impl App {
                     tree_look_view::Dnd::new(self.filter.trim().is_empty(), &mut self.main_window);
                 if self.tree.nodes.is_empty() {
                     ui.add_space(12.0);
-                    ui.weak(tr("Aún no hay equipos."));
-                    ui.weak(tr("Crea una sesión con «➕ Sesión»."));
+                    if damaged::is_unread(&crate::paths::sessions_file()) {
+                        // Los hay, pero no se ven.
+                        ui.colored_label(
+                            warn_color(),
+                            tr("⚠ No se ha podido leer sessions.json, el fichero de tus equipos."),
+                        );
+                        ui.weak(tr(
+                            "No se ha tocado. Puedes restaurar una copia de seguridad (en los \
+                             ajustes, «Importar y copias de seguridad»); si guardas algo antes, \
+                             se aparta con otro nombre.",
+                        ));
+                    } else {
+                        ui.weak(tr("Aún no hay equipos."));
+                        ui.weak(tr("Crea una sesión con «➕ Sesión»."));
+                    }
                 } else if self.filter.trim().is_empty() {
                     tree_ui(
                         ui,
@@ -5760,6 +5769,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.flush_settings();
         self.update_leave();
     }
 
@@ -5840,6 +5850,12 @@ impl eframe::App for App {
                 },
             });
         }
+        // (Con el diálogo del baúl delante no se verían.)
+        if self.vault_dialog.is_none() {
+            for text in damaged::take_news(&crate::paths::data_dir()) {
+                self.notify(text, true);
+            }
+        }
         while let Ok((msg, is_error)) = self.notice_rx.try_recv() {
             self.notify(msg, is_error);
         }
@@ -5911,6 +5927,7 @@ impl eframe::App for App {
                 }
                 TabKind::Follow(f) => {
                     f.poll(self.settings.follow_lines);
+                    secrets.append(&mut f.secrets_to_save);
                 }
                 TabKind::Diff(d) => {
                     d.poll();
@@ -6158,14 +6175,8 @@ impl eframe::App for App {
                     self.active = index;
                 }
             }
-            if changed && let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-                self.notify(
-                    trf!(
-                        "No se pudieron guardar las preferencias: {error}",
-                        error = format!("{e:#}")
-                    ),
-                    true,
-                );
+            if changed {
+                self.settings_changed();
             }
             if request.open_server_bar {
                 self.server_bar_window = Some(ServerBarWindow::general());
@@ -6304,6 +6315,7 @@ impl eframe::App for App {
         self.refocus_after_bars(&ctx);
         // Las ventanas de las pestañas sueltas, dentro de este fotograma.
         self.detached_windows_ui(&ctx);
+        self.settings_tick(&ctx);
         // Por encima de todo lo demás.
         self.greeting_ui(&ctx);
     }

@@ -2109,15 +2109,7 @@ impl super::App {
             if self.settings.dashboard.checks != checks_before {
                 self.apply_checks(&mut window);
             }
-            if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-                self.notify(
-                    trf!(
-                        "No se pudieron guardar las preferencias: {error}",
-                        error = format!("{e:#}")
-                    ),
-                    true,
-                );
-            }
+            self.settings_changed();
         }
         match request {
             DashboardRequest::None => {}

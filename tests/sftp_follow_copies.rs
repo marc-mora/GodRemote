@@ -16,7 +16,7 @@ mod common;
 
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ struct Relay {
     live: Arc<Mutex<Vec<TcpStream>>>,
     blocked: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
+    /// Las conexiones que han entrado.
+    accepted: Arc<AtomicUsize>,
 }
 
 impl Relay {
@@ -52,11 +54,13 @@ impl Relay {
         let live: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
         let blocked = Arc::new(AtomicBool::new(false));
         let stopped = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(AtomicUsize::new(0));
         let relay = Self {
             port,
             live: live.clone(),
             blocked: blocked.clone(),
             stopped: stopped.clone(),
+            accepted: accepted.clone(),
         };
         std::thread::spawn(move || {
             for incoming in listener.incoming() {
@@ -64,6 +68,7 @@ impl Relay {
                     return;
                 }
                 let Ok(client) = incoming else { continue };
+                accepted.fetch_add(1, Ordering::Relaxed);
                 if blocked.load(Ordering::Relaxed) {
                     let _ = client.shutdown(Shutdown::Both);
                     continue;
@@ -229,7 +234,7 @@ fn following_a_file_survives_a_cut_and_carries_on_where_it_was() {
                 match event {
                     FollowEvent::Text(text) => buffer.push_text(&text),
                     FollowEvent::Note(text) | FollowEvent::Restart(text) => buffer.note(text),
-                    FollowEvent::Closed(_) => {}
+                    FollowEvent::SaveSecrets(_) | FollowEvent::Closed(_) => {}
                 }
                 true
             };
@@ -292,6 +297,89 @@ fn following_a_file_survives_a_cut_and_carries_on_where_it_was() {
     rt.block_on(async {
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     });
+}
+
+/// No se abren conexiones en vano: ni cuando no se puede entrar (repetirlo
+/// podría bloquear la cuenta), ni cuando lo que no se puede leer es el fichero.
+/// Y lo que se pide guardar al conectar llega a quien lo guarda.
+#[test]
+fn following_a_file_does_not_connect_again_in_vain() {
+    let Some(env) = Env::start() else {
+        return;
+    };
+    let key = keys::generate(
+        env.path(),
+        "con_frase",
+        KeyAlgorithm::Ed25519,
+        "",
+        Some("la frase"),
+    )
+    .unwrap();
+    let authorized = env.path().join("authorized_keys");
+    append(&authorized, &format!("{}\n", key.public_openssh));
+    let mut endpoint = env.endpoint.clone();
+    endpoint.session.key_path = key.path.display().to_string();
+    let log = env.path().join("servicio.log");
+    append(&log, "una línea\n");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // Lo que se cuenta al seguir `path` contestando `typed`, hasta un rato
+    // después de que salga `needle` (o de que se deje de seguir), y lo que se
+    // pide guardar.
+    let follow = |path: &Path, typed: &[&str], needle: &str| {
+        let told = Mutex::new(Vec::<String>::new());
+        let saved = Mutex::new(vec![]);
+        let source = follow::RemoteSource::new(
+            path.display().to_string(),
+            Box::new(endpoint.clone()),
+            prompter(answers(true, typed)),
+        );
+        let timing = Timing {
+            poll: Duration::from_millis(20),
+            retries: vec![Duration::from_millis(20)],
+        };
+        let stop = AtomicBool::new(false);
+        let emit = |event: FollowEvent| {
+            match event {
+                FollowEvent::Text(text)
+                | FollowEvent::Note(text)
+                | FollowEvent::Restart(text)
+                | FollowEvent::Closed(Some(text)) => told.lock().unwrap().push(text),
+                FollowEvent::SaveSecrets(secrets) => saved.lock().unwrap().extend(secrets),
+                FollowEvent::Closed(None) => {}
+            }
+            true
+        };
+        let enough = async {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !told.lock().unwrap().iter().any(|t| t.contains(needle)) {
+                assert!(Instant::now() < deadline, "falta «{needle}»: {told:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        rt.block_on(async {
+            tokio::select! {
+                () = follow::follow(source, follow::TAIL_BYTES, &timing, &stop, &emit) => {}
+                () = enough => {}
+            }
+        });
+        (told.into_inner().unwrap(), saved.into_inner().unwrap())
+    };
+    let connections = || env.relay.accepted.load(Ordering::Relaxed);
+
+    let (told, saved) = follow(&log, &[], "cancelad");
+    assert_eq!((told.len(), connections()), (1, 1), "{told:?}");
+    assert!(saved.is_empty());
+
+    let (told, saved) = follow(&log, &["la frase"], "una línea");
+    assert_eq!((told, connections()), (vec!["una línea\n".to_string()], 2));
+    let passphrase = format!("{}/passphrase", endpoint.session.id);
+    assert_eq!(saved, [(passphrase, "la frase".to_string())]);
+
+    // (Una carpeta se abre, pero no se puede leer.)
+    let (told, _) = follow(env.path(), &["la frase"], "No se pudo leer");
+    assert_eq!((told.len(), connections()), (1, 3), "{told:?}");
 }
 
 /// Ejecuta una pasada de la tarea como lo hace la aplicación: una conexión

@@ -533,7 +533,7 @@ impl App {
             };
             let item = Item::new(Source::Tunnel(*id), tunnel.display_name())
                 .host(self.host_name(tunnel.session));
-            items.push(if run.retry.is_some() {
+            items.push(if run.retrying() {
                 item.detail(tr("Reconectando…")).stoppable()
             } else {
                 match &run.running.state {

@@ -1041,11 +1041,18 @@ impl LocalState {
         dir.join(STATE_FILE)
     }
 
+    /// Lo guardado; nada si no hay fichero o no se entiende.
     pub fn load(dir: &Path) -> Self {
-        crate::sync::read_limited(&Self::file(dir), 16 * 1024 * 1024)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+        Self::read(&Self::file(dir)).unwrap_or_default()
+    }
+
+    /// Lee el fichero. Si no existe no hay nada; si no se entiende es un error.
+    pub fn read(file: &Path) -> anyhow::Result<Self> {
+        match crate::sync::read_limited(file, 16 * 1024 * 1024) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {

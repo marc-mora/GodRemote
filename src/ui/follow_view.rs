@@ -35,7 +35,9 @@ pub struct FollowView {
     detail: String,
     /// Se lee como root, y el panel del explorador del que le viene.
     root: Option<PaneLink>,
-    /// Se ha pedido volver a seguirlo como root: lo recoge la aplicación.
+    /// Es de un equipo: si se deja de seguir, se puede volver a conectar.
+    remote: bool,
+    /// Se ha pedido volver a seguirlo: lo recoge la aplicación.
     resume: bool,
     client: Option<FollowClient>,
     buffer: Buffer,
@@ -55,6 +57,8 @@ pub struct FollowView {
     news: bool,
     /// Lo que cuenta la conexión de sus algoritmos SSH (lo pone la app).
     pub algorithms: crate::old_algorithms::Notes,
+    /// Secretos que se ha pedido guardar en el baúl al conectar.
+    pub secrets_to_save: Vec<(String, String)>,
     /// Lo que pintan las reglas en las líneas a la vista.
     painted: LineColors,
 }
@@ -73,6 +77,7 @@ impl FollowView {
             path,
             detail,
             root: None,
+            remote: false,
             resume: false,
             client: None,
             buffer: Buffer::new(max),
@@ -84,6 +89,7 @@ impl FollowView {
             tail: true,
             news: false,
             algorithms: Default::default(),
+            secrets_to_save: vec![],
             painted: LineColors::default(),
         }
     }
@@ -215,7 +221,7 @@ impl FollowView {
         };
         let mut news = false;
         while let Ok(event) = client.events.try_recv() {
-            news = true;
+            news |= !matches!(event, FollowEvent::SaveSecrets(_));
             match event {
                 FollowEvent::Text(text) => self.buffer.push_text(&text),
                 // Un corte o una rotación se cuentan y se sigue, como hace
@@ -223,6 +229,7 @@ impl FollowView {
                 FollowEvent::Note(text) | FollowEvent::Restart(text) => {
                     self.buffer.note(text);
                 }
+                FollowEvent::SaveSecrets(secrets) => self.secrets_to_save.extend(secrets),
                 FollowEvent::Closed(error) => {
                     self.closed = Some(error.unwrap_or_default());
                     self.buffer.note(tr("Se ha dejado de seguir el fichero."));
@@ -252,6 +259,18 @@ impl FollowView {
                         .button(tr("▶ Seguir como root"))
                         .on_hover_text(tr(
                             "Vuelve a leer el fichero con sudo, que quizá pida la contraseña",
+                        ))
+                        .clicked()
+                    {
+                        self.resume = true;
+                        ui.ctx().request_repaint();
+                    }
+                } else if self.remote && !self.is_following() {
+                    if ui
+                        .button(tr("🔄 Reconectar"))
+                        .on_hover_text(tr(
+                            "Vuelve a conectar y a leer el fichero desde su final, sin perder lo \
+                             recibido",
                         ))
                         .clicked()
                     {
@@ -570,6 +589,7 @@ impl App {
         if let Some(pane) = root {
             view = view.as_root(pane);
         }
+        view.remote = session.is_some();
         view.algorithms = algorithms;
         self.push_tab(title, session, TabKind::Follow(Box::new(view)));
     }
@@ -676,7 +696,7 @@ impl App {
         for (tab, file) in asked {
             self.open_follow(tab, file);
         }
-        // Y los de root que se ha pedido volver a seguir.
+        // Y los que se ha pedido volver a seguir.
         for index in 0..self.tabs.len() {
             let tab = &mut self.tabs[index];
             let asked = match &mut tab.kind {
@@ -822,6 +842,40 @@ mod tests {
         // Con un fallo: en rojo.
         view.closed = Some("se perdió la conexión".into());
         assert_eq!(view.tab_color(&visuals), visuals.error_fg_color);
+    }
+
+    /// La contraseña que se pide guardar al conectar llega a quien la guarda
+    /// en el baúl, una vez, y no cuenta como algo nuevo del fichero.
+    #[test]
+    fn a_password_to_save_reaches_the_vault() {
+        struct Asking(Vec<(String, String)>);
+        impl follow::Source for Asking {
+            async fn size(&mut self) -> anyhow::Result<Option<u64>> {
+                Ok(Some(0))
+            }
+            async fn read_at(&mut self, _: u64, _: usize) -> anyhow::Result<Vec<u8>> {
+                Ok(vec![])
+            }
+            fn take_secrets(&mut self) -> Vec<(String, String)> {
+                std::mem::take(&mut self.0)
+            }
+        }
+        let secret = ("id/password".to_string(), "la clave".to_string());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = std::sync::Arc::new(move || {
+            let _ = tx.send(());
+        });
+        let source = Asking(vec![secret.clone()]);
+        let client = follow::spawn(rt.handle(), source, 0, waker);
+        let mut view = FollowView::without_task("/tmp/x.log", "web-01 · /tmp/x.log");
+        view.client = Some(client);
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(!view.poll(follow::DEFAULT_LINES));
+        assert_eq!(std::mem::take(&mut view.secrets_to_save), [secret]);
+        assert!(view.buffer.lines().is_empty(), "no se enseña");
+        view.poll(follow::DEFAULT_LINES);
+        assert!(view.secrets_to_save.is_empty());
     }
 
     /// Dejar de seguir corta la conexión, lo dice una sola vez y deja a la

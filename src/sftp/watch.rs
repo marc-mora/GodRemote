@@ -387,12 +387,25 @@ impl Watchlist {
     /// Lee la lista; una lista que no se entiende se queda vacía (nunca
     /// impide arrancar).
     pub fn load(path: &Path) -> Self {
-        let mut list: Self = match std::fs::read(path) {
-            Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
-            Err(_) => Self::default(),
+        Self::read(path).map(|(list, _)| list).unwrap_or_default()
+    }
+
+    /// Lee la lista y dice cuántos ficheros no se entienden (se dejan fuera).
+    /// Sin fichero está vacía; si no se entiende entero, es un error.
+    pub fn read(path: &Path) -> Result<(Self, usize)> {
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Self::default(), 0));
+            }
+            Err(e) => return Err(e.into()),
         };
+        let fields: serde_json::Map<_, _> = serde_json::from_slice(&data)?;
+        let written = crate::damaged::written(fields.get("ficheros"));
+        let mut list: Self = serde_json::from_value(fields.into())?;
+        let left = written.saturating_sub(list.files.len());
         sanitize(&mut list.files);
-        list
+        Ok((list, left))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{App, TabKind};
+use super::{App, Tab, TabKind};
 use crate::i18n::tr;
 use crate::keepalive::{Keepalive, MAX_INTERVAL, MAX_UNANSWERED};
 use crate::trf;
@@ -157,7 +157,8 @@ impl App {
         self.auto_reconnect(ctx);
         self.keep_explorers_awake(ctx);
         self.connect_all_tick(ctx);
-        if self.tabs.iter().any(|tab| tab.reconnect.is_some()) {
+        let waiting = |tab: &Tab| tab.reconnect.as_ref().is_some_and(|r| r.next.is_some());
+        if self.tabs.iter().any(waiting) {
             // Las esperas de la reconexión van por tiempo, no por eventos.
             ctx.request_repaint_after(Duration::from_secs(1));
         }

@@ -75,10 +75,6 @@ pub(super) const T: super::Table = &[
         "No se pudieron guardar las vistas: {error}",
         "Could not save the views: {error}",
     ),
-    (
-        "No se pudieron leer las vistas: {error}",
-        "Could not read the views: {error}",
-    ),
     ("Eliminar vista", "Delete view"),
     (
         "Se eliminará la vista «{name}». Sus equipos no se tocan: la vista solo los enseñaba.",

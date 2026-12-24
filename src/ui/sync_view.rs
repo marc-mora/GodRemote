@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use egui::RichText;
 
 use super::{App, VaultDialog};
+use crate::damaged;
 use crate::i18n::tr;
 use crate::macros::MacroStore;
 use crate::model::Tree;
@@ -22,7 +23,7 @@ use crate::sync::{
     self, Applied, Conflict, Expect, Keyring, Remote, SYNC_FILE, SealError, Side, Snapshot, Stamp,
     SyncConfig, SyncError, SyncState,
 };
-use crate::theme::{Settings, ThemeStore, error_color, ok_color, warn_color};
+use crate::theme::{ThemeStore, error_color, ok_color, warn_color};
 use crate::trf;
 use crate::tunnel_manager::TunnelStore;
 use crate::ui::number::Number;
@@ -114,7 +115,7 @@ impl SyncUi {
         let dir = crate::paths::data_dir();
         let now = Instant::now();
         Self {
-            config: SyncConfig::load(&dir),
+            config: damaged::open(&SyncConfig::file(&dir), SyncConfig::read),
             state: SyncState::load(&dir),
             keys: None,
             stored: false,
@@ -408,15 +409,8 @@ impl App {
     /// pestañas abiertas.
     fn sync_reload(&mut self, applied: Applied) {
         if applied.tree {
-            match Tree::load(&crate::paths::sessions_file()) {
-                Ok(tree) => self.tree = tree,
-                Err(e) => self.notify(
-                    trf!(
-                        "No se pudieron leer las sesiones: {e}",
-                        e = format!("{e:#}")
-                    ),
-                    true,
-                ),
+            if let Ok(tree) = damaged::read(&crate::paths::sessions_file(), Tree::load) {
+                self.tree = tree;
             }
             if self.selected.is_some_and(|id| self.tree.find(id).is_none()) {
                 self.selected = None;
@@ -426,7 +420,7 @@ impl App {
             self.themes = ThemeStore::load(&crate::paths::themes_dir());
         }
         if applied.settings {
-            self.settings = Settings::load(&crate::paths::settings_file());
+            self.settings = super::load_settings();
             crate::highlight::set(&self.settings.highlight);
             crate::terminal::set_link_click(self.settings.link_click);
             crate::terminal::set_paste_guard(self.settings.confirm_paste);
@@ -438,7 +432,7 @@ impl App {
             self.applied_theme = None;
         }
         if applied.macros {
-            self.macros = MacroStore::load(&crate::paths::macros_file()).unwrap_or_default();
+            self.macros = damaged::open(&crate::paths::macros_file(), MacroStore::load);
         }
         if applied.views {
             self.org.reload_views();
@@ -447,7 +441,7 @@ impl App {
             self.workspaces_reload();
         }
         if applied.tunnels {
-            self.tunnel_store = TunnelStore::load(&crate::paths::tunnels_file());
+            self.tunnel_store = damaged::open(&crate::paths::tunnels_file(), TunnelStore::read);
             // Los túneles en marcha que ya no existen se paran.
             let store = &self.tunnel_store;
             self.tunnel_runs.retain(|id, _| store.get(*id).is_some());
@@ -491,6 +485,8 @@ impl App {
             );
             return;
         }
+        // (Se fusiona lo que hay en los ficheros.)
+        self.flush_settings();
         let dir = crate::paths::data_dir();
         let rewrite = std::mem::take(&mut self.sync.rewrite);
         let source = if rewrite {

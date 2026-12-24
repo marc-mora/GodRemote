@@ -15,6 +15,7 @@ pub mod console;
 pub mod containers;
 pub mod crash;
 pub mod credentials;
+pub mod damaged;
 pub mod dashboard;
 pub mod desktop;
 pub mod diagnostics;

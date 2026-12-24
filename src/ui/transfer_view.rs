@@ -310,8 +310,9 @@ fn restore_with_safety_copy(backup: &Backup) -> anyhow::Result<(usize, PathBuf)>
         "antes-de-restaurar-{}.json",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     ));
-    // Si aún no hay nada que guardar, no hay copia previa que hacer.
-    if let Ok(current) = Backup::create(&data_dir, true) {
+    // Si aún no hay nada que guardar, no hay copia previa que hacer. Pero si
+    // no se puede hacer, tampoco se restaura encima.
+    if let Some(current) = Backup::create_if_any(&data_dir, true)? {
         current.write(&safety)?;
     }
     let written = backup.restore(&data_dir)?;

@@ -28,6 +28,8 @@ use crate::trf;
 use crate::tunnels::{self, RemoteForwards};
 use crate::x11::X11Forward;
 
+mod greeting_limit;
+
 /// Función que despierta la interfaz (pide un repintado).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -880,20 +882,32 @@ async fn greet(
         // A través del bastión: un canal TCP directo hace de transporte.
         Some(jump) => {
             status(trf!("Saltando hacia {host}…", host = describe(session)));
-            let channel = jump
-                .channel_open_direct_tcpip(host.clone(), session.port as u32, "127.0.0.1", 0)
-                .await
-                .map_err(|e| {
-                    anyhow!(
-                        "{}",
-                        trf!(
-                            "El salto no pudo abrir la conexión con {host}:{port}: {e}",
-                            host,
-                            port = session.port,
-                            e
-                        )
+            let channel = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                jump.channel_open_direct_tcpip(host.clone(), session.port as u32, "127.0.0.1", 0),
+            )
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "{}",
+                    trf!(
+                        "Tiempo de espera agotado saltando hacia {host}:{port}",
+                        host,
+                        port = session.port
                     )
-                })?;
+                )
+            })?
+            .map_err(|e| {
+                anyhow!(
+                    "{}",
+                    trf!(
+                        "El salto no pudo abrir la conexión con {host}:{port}: {e}",
+                        host,
+                        port = session.port,
+                        e
+                    )
+                )
+            })?;
             handshake(session, channel.into_stream(), prompter, None).await
         }
         None => {
@@ -911,8 +925,25 @@ async fn greet(
 /// un canal desde un salto): versiones, intercambio de claves y verificación
 /// de la clave del servidor contra `known_hosts`. `probe` solo lo da el
 /// diagnóstico de conexión, para anotar lo que se ve. Si no hay algoritmos en
-/// común, el error es un [`old_algorithms::Refused`].
+/// común, el error es un [`old_algorithms::Refused`]. A un servidor que no
+/// contesta no se le espera para siempre (véase [`greeting_limit`]).
 pub async fn handshake<S>(
+    session: &Session,
+    stream: S,
+    prompter: &Prompter,
+    probe: Option<Arc<crate::diagnostics::Probe>>,
+) -> Result<(client::Handle<ClientHandler>, Arc<ConnShared>)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    // (El diagnóstico tiene los suyos, más cortos: aquí solo se cierra lo que
+    // él deja a medias.)
+    let limit = greeting_limit::LIMIT * if probe.is_some() { 2 } else { 1 };
+    handshake_within(limit, session, stream, prompter, probe).await
+}
+
+async fn handshake_within<S>(
+    limit: Duration,
     session: &Session,
     stream: S,
     prompter: &Prompter,
@@ -940,8 +971,21 @@ where
         probe,
     };
     let greeting = old_algorithms::Greeting::default();
-    match client::connect_stream(config.clone(), greeting.listen(stream), handler).await {
-        Ok(handle) => Ok((handle, shared)),
+    let greeted = greeting_limit::Greeted::default();
+    let stream = greeting.listen(greeted.limit(stream, limit));
+    match client::connect_stream(config.clone(), stream, handler).await {
+        Ok(handle) => {
+            greeted.done();
+            Ok((handle, shared))
+        }
+        Err(_) if greeted.ran_out() => bail!(
+            "{}",
+            trf!(
+                "El servidor acepta la conexión, pero no contesta al saludo SSH (se ha esperado \
+                 {secs} s). Puede estar saturado, o no haber un servidor SSH en ese puerto",
+                secs = limit.as_secs()
+            )
+        ),
         Err(e) => Err(greeting.explain(e, session, &config.preferred)),
     }
 }
@@ -2340,6 +2384,10 @@ mod tests {
             "Se perdió la conexión con el servidor",
             "The connection to the server was lost",
             "No se pudo conectar a x:22: Connection refused (os error 111)",
+            "El servidor acepta la conexión, pero no contesta al saludo SSH (se ha esperado \
+             30 s). Puede estar saturado, o no haber un servidor SSH en ese puerto",
+            "The server accepts the connection but does not answer the SSH greeting (waited \
+             30 s). It may be overloaded, or there may be no SSH server on that port",
         ] {
             assert!(worth_retrying(error), "{error}");
         }
@@ -2360,6 +2408,100 @@ mod tests {
         ] {
             assert!(!worth_retrying(error), "{error}");
         }
+    }
+
+    /// A quién se saluda en las pruebas. (El nombre no se busca: el flujo ya
+    /// está abierto.)
+    fn quiet_host() -> Session {
+        Session {
+            host: "callado.invalid".into(),
+            ..Default::default()
+        }
+    }
+
+    /// Un `Prompter` y lo que pregunta.
+    fn prompter() -> (Prompter, std::sync::mpsc::Receiver<PromptRequest>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Prompter::new(tx, Arc::new(|| {})), rx)
+    }
+
+    /// Espera a que el otro lado cierre, y devuelve lo que ha mandado.
+    async fn until_closed(peer: &mut tokio::io::DuplexStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut received = vec![];
+        let read = peer.read_to_end(&mut received);
+        let read = tokio::time::timeout(Duration::from_secs(20), read).await;
+        read.expect("la conexión sigue abierta").unwrap();
+        received
+    }
+
+    /// Un servidor que se calla, antes o después de presentarse, no deja la
+    /// conexión esperando para siempre: se dice, se cierra y se podrá volver a
+    /// intentar.
+    #[tokio::test]
+    async fn a_silent_server_is_not_waited_for_ever() {
+        use tokio::io::AsyncWriteExt;
+        for says in [&b""[..], b"SSH-2.0-Callado\r\n"] {
+            let (ours, mut peer) = tokio::io::duplex(16 * 1024);
+            peer.write_all(says).await.unwrap();
+            let (prompter, _asked) = prompter();
+            let limit = Duration::from_millis(300);
+            let host = quiet_host();
+            let greeting = handshake_within(limit, &host, ours, &prompter, None);
+            let error = greeting.await.err().expect("no ha contestado");
+            let error = format!("{error:#}");
+            assert!(error.contains("no contesta al saludo SSH"), "{error}");
+            assert!(worth_retrying(&error), "{error}");
+            assert!(until_closed(&mut peer).await.starts_with(b"SSH-2.0-"));
+        }
+    }
+
+    /// Tampoco si ya no la espera nadie (se ha cerrado la pestaña).
+    #[tokio::test]
+    async fn an_abandoned_greeting_is_closed() {
+        use tokio::io::AsyncWriteExt;
+        let (ours, mut peer) = tokio::io::duplex(16 * 1024);
+        peer.write_all(b"SSH-2.0-Callado\r\n").await.unwrap();
+        let (prompter, _asked) = prompter();
+        let host = quiet_host();
+        let greeting = handshake_within(Duration::from_secs(1), &host, ours, &prompter, None);
+        let abandoned = tokio::time::timeout(Duration::from_millis(200), greeting).await;
+        assert!(abandoned.is_err());
+        until_closed(&mut peer).await;
+    }
+
+    /// Lo que tarda el usuario en mirar la huella no gasta el plazo del
+    /// servidor.
+    #[tokio::test]
+    async fn the_time_the_user_takes_does_not_count() {
+        struct Server;
+        impl russh::server::Handler for Server {
+            type Error = russh::Error;
+        }
+        let (ours, theirs) = tokio::io::duplex(16 * 1024);
+        let algorithm = russh::keys::Algorithm::Ed25519;
+        let key = russh::keys::PrivateKey::random(&mut rand::rng(), algorithm).unwrap();
+        let config = russh::server::Config {
+            keys: vec![key],
+            ..Default::default()
+        };
+        tokio::spawn(russh::server::run_stream(Arc::new(config), theirs, Server));
+
+        let (prompter, asked) = prompter();
+        let limit = Duration::from_secs(2);
+        let answered = std::thread::spawn(move || {
+            let asked = asked.recv_timeout(Duration::from_secs(30)).unwrap();
+            let PromptRequest::HostKey { reply, .. } = asked else {
+                panic!("no era la huella");
+            };
+            std::thread::sleep(limit + Duration::from_secs(1));
+            // (Que no: si no, se guardaría.)
+            reply.send(false)
+        });
+        let error = handshake_within(limit, &quiet_host(), ours, &prompter, None).await;
+        let error = format!("{:#}", error.err().expect("se ha dicho que no"));
+        assert!(error.contains("Clave de host rechazada"), "{error}");
+        answered.join().unwrap().unwrap();
     }
 
     #[test]

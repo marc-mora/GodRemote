@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::sync_view::clock;
 use super::{App, TreeAction};
+use crate::damaged;
 use crate::i18n::tr;
 use crate::model::{AuthMethod, Tree};
 use crate::share::{
@@ -100,7 +101,10 @@ impl ShareUi {
     pub(super) fn new() -> Self {
         let now = Instant::now();
         Self {
-            store: ShareStore::load(&crate::paths::data_dir()),
+            store: damaged::open(
+                &ShareStore::file(&crate::paths::data_dir()),
+                ShareStore::read,
+            ),
             keys: HashMap::new(),
             stored: BTreeSet::new(),
             window: None,

@@ -18,6 +18,7 @@ use egui::RichText;
 use uuid::Uuid;
 
 use super::{App, TreeAction};
+use crate::damaged;
 use crate::i18n::tr;
 use crate::inventory::{
     self, AddressChoice, Failure, FolderState, Harvest, Inventory, LocalState, SourceKind,
@@ -136,7 +137,10 @@ pub(super) struct InventoryUi {
 impl InventoryUi {
     pub(super) fn new() -> Self {
         Self {
-            state: LocalState::load(&crate::paths::data_dir()),
+            state: damaged::open(
+                &LocalState::file(&crate::paths::data_dir()),
+                LocalState::read,
+            ),
             window: None,
             jobs: HashMap::new(),
             held: vec![],
@@ -305,13 +309,16 @@ impl App {
         }
         let folders = inventory::folders(&self.tree);
         self.inventory.any = !folders.is_empty();
-        // Lo de las carpetas que ya no están se olvida.
+        // Lo de las carpetas que ya no están se olvida (salvo que el árbol
+        // haya llegado vacío: quizá no se pudo leer).
         let ids: HashSet<Uuid> = folders.iter().map(|(id, ..)| *id).collect();
         let before = self.inventory.state.folders.len();
-        self.inventory
-            .state
-            .folders
-            .retain(|id, _| ids.contains(id));
+        if !self.tree.nodes.is_empty() {
+            self.inventory
+                .state
+                .folders
+                .retain(|id, _| ids.contains(id));
+        }
         if self.inventory.state.folders.len() != before
             && let Some(e) = self.inventory.save_state()
         {

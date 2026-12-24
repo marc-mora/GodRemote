@@ -74,11 +74,18 @@ pub struct TunnelStore {
 }
 
 impl TunnelStore {
+    /// Los túneles guardados; ninguno si no hay fichero o no se entiende.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// Lee el fichero. Si no existe no hay túneles; si está dañado es un error.
+    pub fn read(path: &Path) -> Result<Self> {
+        match std::fs::read(path) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{App, TreeAction, tree_look_view};
+use crate::damaged;
 use crate::i18n::tr;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
@@ -386,8 +387,6 @@ pub(super) struct Organizer {
     local: Recents,
     editor: Option<ViewEditor>,
     confirm_delete: Option<Uuid>,
-    /// Aviso pendiente de enseñar (no se pudo leer `vistas.json`).
-    problem: Option<String>,
     /// Se están reabriendo las pestañas de la última vez: no cuenta como
     /// conectarse ahora.
     pub(super) restoring: bool,
@@ -396,22 +395,11 @@ pub(super) struct Organizer {
 impl Organizer {
     pub(super) fn load() -> Self {
         let dir = crate::paths::data_dir();
-        let (views, problem) = match ViewStore::load(&ViewStore::file(&dir)) {
-            Ok(views) => (views, None),
-            Err(e) => (
-                ViewStore::default(),
-                Some(trf!(
-                    "No se pudieron leer las vistas: {error}",
-                    error = format!("{e:#}")
-                )),
-            ),
-        };
         Self {
-            views,
+            views: damaged::open(&ViewStore::file(&dir), ViewStore::load),
             local: Recents::load(&Recents::file(&dir)),
             editor: None,
             confirm_delete: None,
-            problem,
             restoring: false,
         }
     }
@@ -419,7 +407,8 @@ impl Organizer {
     /// Vuelve a leer las vistas del disco (las ha cambiado la
     /// sincronización o se ha restaurado una copia de seguridad).
     pub(super) fn reload_views(&mut self) {
-        if let Ok(views) = ViewStore::load(&ViewStore::file(&crate::paths::data_dir())) {
+        let file = ViewStore::file(&crate::paths::data_dir());
+        if let Ok(views) = damaged::read(&file, ViewStore::load) {
             self.views = views;
         }
         self.confirm_delete = None;
@@ -661,9 +650,6 @@ impl App {
     /// El buscador del árbol (véase [`search_ui`]). También pinta los
     /// diálogos de las vistas.
     pub(super) fn organizer_top(&mut self, ui: &mut egui::Ui) {
-        if let Some(problem) = self.org.problem.take() {
-            self.notify(problem, true);
-        }
         publish_labels(ui.ctx(), &self.tree);
         let tree = &self.tree;
         if search_ui(ui, &mut self.filter, || tags::known(tree)) {
@@ -1049,7 +1035,6 @@ mod tests {
                 local,
                 editor: None,
                 confirm_delete: None,
-                problem: None,
                 restoring: false,
             };
             let screen = Screen::new((organizer, tree, vec![]), |state, ui| {

@@ -59,10 +59,6 @@ pub(super) const T: super::Table = &[
         "Could not save the workspaces: {error}",
     ),
     (
-        "No se ha escrito {fichero}: está dañado y no se ha podido apartar una copia",
-        "{fichero} was not written: it is damaged and a copy of it could not be set aside",
-    ),
-    (
         "no es un fichero de espacios de trabajo",
         "it is not a workspaces file",
     ),

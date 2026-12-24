@@ -127,25 +127,33 @@ pub fn known_hosts_file() -> PathBuf {
 }
 
 /// Escribe un fichero de forma atómica y, en Unix, solo legible por el usuario.
+///
+/// Uno que no se haya podido leer no se pisa: antes se aparta (véase
+/// [`crate::damaged`]).
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
     {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    std::fs::rename(&tmp, path)
+    let mut file = opts.open(&tmp)?;
+    let written = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    let written = written
+        .and_then(|()| crate::damaged::make_way(path))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        // Lleva dentro lo que se iba a guardar, y nadie más lo recogería.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Expande un `~/` inicial al directorio personal.
@@ -605,5 +613,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(open_with_system(&dir.path().join("no está")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El temporal lleva dentro lo que se iba a guardar (los equipos, el baúl
+    /// cifrado): si al final no se puede, no se queda por ahí.
+    #[test]
+    fn a_failed_write_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // El sitio lo ocupa una carpeta: no se le puede cambiar el nombre a un
+        // fichero para que caiga ahí.
+        let place = dir.path().join("equipos.json");
+        std::fs::create_dir(&place).unwrap();
+        assert!(write_private(&place, b"datos").is_err());
+        assert!(!dir.path().join("equipos.tmp").exists());
+        assert!(place.is_dir());
+        // Y cuando se puede, tampoco queda.
+        let file = dir.path().join("otro.json");
+        write_private(&file, b"datos").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"datos");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

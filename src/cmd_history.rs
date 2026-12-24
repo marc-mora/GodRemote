@@ -139,22 +139,20 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
-    /// Lee el historial. Si el fichero no existe o no se entiende, empieza
-    /// vacío: es un dato de conveniencia, no merece un error.
+    /// El historial guardado; vacío si no hay fichero o no se entiende.
     pub fn load(path: &Path) -> Self {
+        Self::read(path).unwrap_or_default()
+    }
+
+    /// Lee el historial. Sin fichero está vacío; si no se entiende es un error.
+    pub fn read(path: &Path) -> Result<Self> {
         let mut store = Self::default();
-        let Ok(meta) = std::fs::metadata(path) else {
-            return store;
+        let data = match crate::sync::read_limited(path, MAX_FILE_BYTES) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
+            Err(e) => return Err(e.into()),
         };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            return store;
-        }
-        let Some(stored) = std::fs::read(path)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<StoredHistory>(&data).ok())
-        else {
-            return store;
-        };
+        let stored: StoredHistory = serde_json::from_slice(&data)?;
         // Lo leído se acota como si viniera de fuera.
         for (key, mut host) in stored.hosts.into_iter().take(MAX_HOSTS) {
             if key.is_empty() || key.len() > 64 {
@@ -168,7 +166,7 @@ impl HistoryStore {
                 store.hosts.insert(key, host);
             }
         }
-        store
+        Ok(store)
     }
 
     /// Guarda el historial en un fichero legible solo por el usuario.

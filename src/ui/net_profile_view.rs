@@ -484,20 +484,7 @@ impl App {
             crate::net_profile::sanitize(&mut self.settings.net_profiles);
         }
         if changed || !open {
-            self.save_net_settings();
-        }
-    }
-
-    /// Guarda las preferencias (los perfiles viven en ellas).
-    fn save_net_settings(&mut self) {
-        if let Err(e) = self.settings.save(&crate::paths::settings_file()) {
-            self.notify(
-                trf!(
-                    "No se pudieron guardar las preferencias: {error}",
-                    error = format!("{e:#}")
-                ),
-                true,
-            );
+            self.settings_changed();
         }
     }
 
@@ -553,7 +540,7 @@ impl App {
         match chosen.filter(|_| detect) {
             Some(id) if self.settings.net_profile != Some(id) => {
                 self.settings.net_profile = Some(id);
-                self.save_net_settings();
+                self.settings_changed();
             }
             Some(_) => {}
             // (Solo se contesta a quien ha preguntado: así la detección de
@@ -708,7 +695,7 @@ impl App {
         response.on_hover_text(hover);
         if let Some(id) = chosen {
             self.settings.net_profile = id;
-            self.save_net_settings();
+            self.settings_changed();
         }
         if detect {
             self.net_detector.ask();

@@ -46,6 +46,20 @@ impl Reconnect {
             next: None,
         }
     }
+
+    /// Cómo queda la cuenta después de pedir el intento `attempt`. Si no ha
+    /// podido ni empezar (el equipo, o uno de sus saltos, ya no existe) no hay
+    /// más: los siguientes darían lo mismo, y sin conexión no hay fallo que los
+    /// vaya contando.
+    pub(super) fn after<T, E>(attempt: u32, started: &Result<T, E>) -> Self {
+        match started {
+            Ok(_) => Self {
+                attempt,
+                next: None,
+            },
+            Err(_) => Self::spent(),
+        }
+    }
 }
 
 /// Lleva la cuenta de los reintentos de una conexión (`reconnect`), con
@@ -473,6 +487,31 @@ mod tests {
         // Y al volver se olvida.
         assert_eq!(due(&mut r, Line::Up, true), None);
         assert!(r.is_none());
+    }
+
+    /// Un intento que no puede ni empezar (se ha borrado su salto) es el
+    /// último: la pestaña sigue como estaba, y a los dos segundos volvería a
+    /// tocar el primero.
+    #[test]
+    fn an_attempt_that_cannot_start_is_the_last_one() {
+        let ctx = egui::Context::default();
+        let mut r = Some(Reconnect {
+            attempt: 0,
+            next: Some(Instant::now()),
+        });
+        let due = |r: &mut _| next_attempt(r, lost(LOST, true), true, 6, &ctx);
+        assert_eq!(due(&mut r), Some(1));
+        let started: Result<(), &str> = Err("El salto ya no existe");
+        r = Some(Reconnect::after(1, &started));
+        for _ in 0..3 {
+            assert_eq!(due(&mut r), None);
+            assert!(r.as_ref().unwrap().next.is_none());
+        }
+        // El que sí empieza y luego falla cuenta como siempre.
+        let started: Result<(), &str> = Ok(());
+        r = Some(Reconnect::after(1, &started));
+        assert_eq!(due(&mut r), None);
+        assert!(r.as_ref().unwrap().next.is_some());
     }
 
     /// Lo que se guarda de cada pestaña lo entiende la versión anterior, y al

@@ -1114,16 +1114,25 @@ impl ShareStore {
         dir.join("shares.json")
     }
 
+    /// Lo guardado; nada si no hay fichero o no se entiende.
     pub fn load(dir: &Path) -> Self {
-        let mut store: Self = sync::read_limited(&Self::file(dir), 4 * MAX_FILE)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
+        Self::read(&Self::file(dir)).unwrap_or_default()
+    }
+
+    /// Lee el fichero. Si no existe no hay nada compartido; si no se entiende
+    /// es un error.
+    pub fn read(file: &Path) -> anyhow::Result<Self> {
+        let data = match sync::read_limited(file, 4 * MAX_FILE) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut store: Self = serde_json::from_slice(&data)?;
         // Los textos de los avisos no se guardan.
         for sub in &mut store.subscriptions {
             sub.warnings = sub.notices();
         }
-        store
+        Ok(store)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -1131,16 +1140,11 @@ impl ShareStore {
         crate::paths::write_private(&Self::file(dir), &data)
     }
 
-    /// Carpetas de la raíz del árbol que son suscripciones.
+    /// Carpetas de la raíz del árbol que son suscripciones de este equipo: no
+    /// son suyas, así que no se sincronizan con los demás equipos del usuario.
     pub fn roots(&self) -> BTreeSet<Uuid> {
         self.subscriptions.iter().map(|s| s.id).collect()
     }
-}
-
-/// Carpetas de la raíz del árbol que son suscripciones de este equipo: no
-/// son suyas, así que no se sincronizan con los demás equipos del usuario.
-pub fn subscribed_roots(dir: &Path) -> BTreeSet<Uuid> {
-    ShareStore::load(dir).roots()
 }
 
 /// Nombre con el que se guarda en el baúl la contraseña de una suscripción
@@ -1973,8 +1977,16 @@ mod tests {
         };
         store.save(dir.path()).unwrap();
         assert_eq!(ShareStore::load(dir.path()), store);
-        assert_eq!(subscribed_roots(dir.path()), BTreeSet::from([shared]));
-        assert!(subscribed_roots(&dir.path().join("nada")).is_empty());
+        assert_eq!(
+            ShareStore::load(dir.path()).roots(),
+            BTreeSet::from([shared])
+        );
+        // Sin fichero no hay nada; uno dañado no se confunde con eso.
+        let file = ShareStore::file(&dir.path().join("nada"));
+        assert_eq!(ShareStore::read(&file).unwrap(), ShareStore::default());
+        let file = ShareStore::file(dir.path());
+        std::fs::write(&file, "{\"suscripciones\": [").unwrap();
+        assert!(ShareStore::read(&file).is_err());
     }
 
     #[test]

@@ -410,7 +410,7 @@ fn every_kind_of_tab_says_it_and_connects_with_permission() {
         match client.events.recv_timeout(PATIENCE).expect("se calla") {
             FollowEvent::Closed(error) => break error.expect("dice por qué"),
             FollowEvent::Text(text) => panic!("{text}"),
-            FollowEvent::Note(_) | FollowEvent::Restart(_) => {}
+            FollowEvent::Note(_) | FollowEvent::Restart(_) | FollowEvent::SaveSecrets(_) => {}
         }
     };
     told(&error, &notes);
@@ -446,7 +446,7 @@ fn every_kind_of_tab_says_it_and_connects_with_permission() {
         match client.events.recv_timeout(PATIENCE).expect("se calla") {
             FollowEvent::Text(text) => break assert_eq!(text, "primera línea\n"),
             FollowEvent::Closed(error) => panic!("{error:?}"),
-            FollowEvent::Note(_) | FollowEvent::Restart(_) => {}
+            FollowEvent::Note(_) | FollowEvent::Restart(_) | FollowEvent::SaveSecrets(_) => {}
         }
     }
     in_use(&notes);
