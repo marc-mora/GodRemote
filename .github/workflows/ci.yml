@@ -42,9 +42,10 @@ env:
 jobs:
   # La clave privada con la que se firman las actualizaciones (el secreto
   # CLAVE_ACTUALIZACIONES) tiene que ser la pareja de la pública que va dentro
-  # del programa. Se mira en cada subida y no el día que se publica: entonces
-  # las copias ya instaladas rechazarían la versión nueva.
-  firma:
+  # del programa. Se mira en cada subida, firmando un fichero cualquiera, y no
+  # el día que se publica: entonces las copias ya instaladas rechazarían la
+  # versión nueva.
+  clave:
     name: Clave de las actualizaciones
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -52,27 +53,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: La clave privada y la pública son pareja
         env:
-          CLAVE: ${{ secrets.CLAVE_ACTUALIZACIONES }}
+          CLAVE_ACTUALIZACIONES: ${{ secrets.CLAVE_ACTUALIZACIONES }}
         run: |
-          if [ -z "$CLAVE" ]; then
-            echo "::warning::No hay secreto CLAVE_ACTUALIZACIONES: las versiones se publicarán sin firmar y GodRemote solo avisará de ellas."
-            exit 0
-          fi
-          umask 077
-          d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-          # Pegada desde Windows puede traer retornos de carro, o venir sin el
-          # salto de línea final, y OpenSSH no la entiende así.
-          printf '%s\n' "$CLAVE" | tr -d '\r' > "$d/clave"
-          echo "prueba" > "$d/prueba"
-          if ! ssh-keygen -q -Y sign -f "$d/clave" -n godremote-actualizacion "$d/prueba" < /dev/null; then
-            echo "::error::El secreto CLAVE_ACTUALIZACIONES no es una clave privada que se pueda usar: tiene que ser el fichero entero, de BEGIN a END, y sin contraseña."
-            exit 1
-          fi
-          sed -n 's/^ssh-/godremote ssh-/p' empaquetado/claves-actualizacion.pub > "$d/permitidas"
-          if ! ssh-keygen -Y verify -f "$d/permitidas" -I godremote -n godremote-actualizacion -s "$d/prueba.sig" < "$d/prueba"; then
-            echo "::error::La clave del secreto CLAVE_ACTUALIZACIONES no es la pareja de ninguna de empaquetado/claves-actualizacion.pub."
-            exit 1
-          fi
+          ensayo=$(mktemp -d)
+          echo '{"ensayo": true}' > "$ensayo/actualizacion.json"
+          bash empaquetado/actualizacion.sh firmar "$ensayo"
 
   # Linux: formato, avisos y todas las pruebas, incluidas las que necesitan
   # servidores reales (sshd, telnetd, x11vnc, FreeRDP…) y permisos de root.
@@ -123,9 +108,10 @@ jobs:
           # sin él, su prueba se omite sola.
           sudo apt-get install -y --no-install-recommends freerdp3-shadow-x11 || true
           # Aplicaciones GTK, Qt, Tk, Motif y Java con las que se prueba el
-          # servidor X propio. Igual: la que falte solo omite su prueba.
+          # servidor X propio, y un gestor de ventanas para maximizar la de
+          # GodRemote. Igual: la que falte solo omite su prueba.
           sudo apt-get install -y --no-install-recommends \
-            xdotool wmctrl x11-xserver-utils yad gtk-3-examples adwaita-icon-theme \
+            openbox xdotool wmctrl x11-xserver-utils yad gtk-3-examples adwaita-icon-theme \
             fonts-dejavu-core tk nedit python3-pyqt5 openjdk-21-jdk \
             gtk-4-examples zenity || true
           # La demo de GTK 4 lleva un reproductor de vídeo: sin los
