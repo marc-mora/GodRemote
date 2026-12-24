@@ -320,9 +320,14 @@ impl Known {
                     || around.is_named()
                     || around.is_apart()
                     || (written.chars().any(char::is_uppercase) && self.written.contains(written))
+            } else if is_long {
+                // («acme-web» o «Acme Web» no son una palabra, estén
+                // escritos como estén.)
+                !written.chars().all(char::is_alphabetic)
+                    || self.written.contains(written)
+                    || around.is_between_colons()
             } else {
-                (looks_like_an_address(written) && (is_long || around.is_named()))
-                    || (is_long && self.written.contains(written))
+                looks_like_an_address(written) && around.is_named()
             }
         })
     }
@@ -392,6 +397,12 @@ impl Around<'_> {
             || self.before.ends_with(": ")
             || self.after.is_empty()
             || self.after.starts_with(':')
+    }
+
+    /// En un error, lo que va tras dos puntos o antes de ellos es de lo que
+    /// se habla: «ssh: acme: nombre desconocido».
+    fn is_between_colons(&self) -> bool {
+        self.before.ends_with(": ") || self.after.starts_with(':')
     }
 
     /// Va solo entre separadores, como en «b · ficheros», «HP / Correo» o
@@ -635,7 +646,8 @@ impl Screen {
         self.names.marker(kind, value)
     }
 
-    /// Un destino (`ana@srv.lan`) o el principio de una dirección web
+    /// Un destino (`ana@srv.lan`, `srv:/ruta`), una carpeta de red
+    /// (`//srv/copias`) o el principio de una dirección web
     /// (`https://ana@srv.lan:8080`) que empieza aquí: lo que ocupa y cómo se
     /// enseña. Lo de detrás (`/ruta`) se sigue mirando aparte.
     fn address_at(&mut self, rest: &str, before: Option<char>) -> Option<(usize, String)> {
@@ -667,6 +679,23 @@ impl Screen {
             })
             .unwrap_or(rest.len());
         let word = &rest[..end];
+        // Las formas en las que solo una barra dice que hay un equipo valen al
+        // principio de una palabra: «/usr/bin:/bin» no nombra a ninguno.
+        let is_apart = before.is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '«' | '“' | '(' | '=')
+        });
+        for slashes in ["//", r"\\"] {
+            let Some(place) = word.strip_prefix(slashes).filter(|_| is_apart) else {
+                continue;
+            };
+            let end = place
+                .find(|c: char| !is_word_char(c) && c != '.')
+                .unwrap_or(place.len());
+            if end > 0 && place[end..].starts_with(['/', '\\']) {
+                let shown = self.passing(Kind::Host, &place[..end]);
+                return Some((slashes.len() + end, format!("{slashes}{shown}")));
+            }
+        }
         let (scheme, place) = match word.split_once("://") {
             Some((scheme, place)) if !scheme.is_empty() && scheme.chars().all(is_word_char) => (
                 Some(scheme),
@@ -678,7 +707,17 @@ impl Screen {
         let (user, host) = match place.split_once('@') {
             Some((user, host)) => (Some(user), host),
             None if scheme.is_some() => (None, place),
-            None => return None,
+            // (Con una letra sola es un disco de Windows: «C:/copias».)
+            None => match place.split_once(":/") {
+                Some((host, _))
+                    if is_apart
+                        && host.chars().nth(1).is_some()
+                        && host.chars().all(|c| is_word_char(c) || c == '.') =>
+                {
+                    (None, host)
+                }
+                _ => return None,
+            },
         };
         // El equipo acaba donde acaba el nombre: «srv:22», «srv:/ruta».
         let bracket = host.starts_with('[').then(|| host.find(']')).flatten();
@@ -825,10 +864,17 @@ pub fn folder(value: &str) -> Cow<'_, str> {
 /// saldrían tapadas en cualquier frase. (Las que usa un equipo, sí: véase
 /// [`learn_session`].)
 pub fn entry(value: &str) -> Cow<'_, str> {
+    told(Kind::Entry, value)
+}
+
+/// Un nombre que cuenta un servidor (los usuarios que tiene conectados, los de
+/// sus procesos), tapado. Tampoco se apunta: muchos son palabras corrientes
+/// («mail», «backup»).
+pub fn told(kind: Kind, value: &str) -> Cow<'_, str> {
     if !on() || value.trim().is_empty() {
         return Cow::Borrowed(value);
     }
-    Cow::Owned(screen().passing(Kind::Entry, value.trim()))
+    Cow::Owned(screen().passing(kind, value.trim()))
 }
 
 /// El nombre de una credencial del baúl, tapado.

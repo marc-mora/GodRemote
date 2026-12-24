@@ -12,6 +12,7 @@ use super::{Baseline, DesktopState, DesktopView, trace};
 use crate::desktop::DesktopInput;
 use crate::desktop::files::{FileEvent, FileOrder, Progress, RemoteFiles};
 use crate::i18n::tr;
+use crate::mask;
 use crate::trf;
 use crate::ui::util::format_size;
 
@@ -105,12 +106,13 @@ impl FileTransfers {
     }
 }
 
-/// Lista corta de rutas, para un texto de ayuda o una pregunta.
+/// Lista corta de rutas, para un texto de ayuda o una pregunta. (Con el modo
+/// presentación, sin los nombres que se conocen: véase `crate::mask`.)
 fn short_list<'a>(paths: impl ExactSizeIterator<Item = &'a std::path::Path>) -> String {
     let total = paths.len();
     let mut lines: Vec<String> = paths
         .take(SHOWN_NAMES)
-        .map(|path| format!("• {}", path.display()))
+        .map(|path| format!("• {}", mask::names(&path.display().to_string())))
         .collect();
     if total > SHOWN_NAMES {
         lines.push(trf!("…y {n} más", n = total - SHOWN_NAMES));
@@ -155,7 +157,7 @@ impl DesktopView {
                 "Fichero {n} de {count}: {name}",
                 n = (progress.files_done + 1).min(progress.files.max(1)),
                 count = progress.files,
-                name = progress.current
+                name = mask::names(&progress.current)
             ));
             if ui
                 .button(tr("⏹ Cancelar"))
@@ -275,15 +277,17 @@ impl DesktopView {
         }
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(NOTICE_SECONDS - (now - since)));
+        let notice_text = mask::foreign(&notice.text).into_owned();
+        let text = RichText::new(&notice_text);
         let text = if notice.error {
-            RichText::new(&notice.text).color(ui.visuals().error_fg_color)
+            text.color(ui.visuals().error_fg_color)
         } else {
-            RichText::new(&notice.text).weak()
+            text.weak()
         };
         let font = egui::TextStyle::Body.resolve(ui.style());
         let whole = ui
             .painter()
-            .layout_no_wrap(notice.text.clone(), font, egui::Color32::WHITE);
+            .layout_no_wrap(notice_text, font, egui::Color32::WHITE);
         // (Si no cabe, egui enseña el texto entero al pasar el ratón.)
         let shown = ui.add(egui::Label::new(text).truncate());
         self.header.missing = (whole.size().x - shown.rect.width()).max(0.0);
@@ -331,14 +335,16 @@ impl DesktopView {
                 .iter()
                 .map(|path| path.strip_prefix(&confirm.folder).unwrap_or(path))
                 .collect();
+            let folder = confirm.folder.display().to_string();
+            let folder = mask::names(&folder);
             ui.label(match shown.len() {
                 1 => trf!(
                     "En {folder} ya hay un fichero con el mismo nombre que uno de los copiados:",
-                    folder = confirm.folder.display()
+                    folder
                 ),
                 n => trf!(
                     "En {folder} ya hay {n} ficheros con el mismo nombre que los copiados:",
-                    folder = confirm.folder.display(),
+                    folder,
                     n
                 ),
             });

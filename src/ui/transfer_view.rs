@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use crate::backup::{self, Backup};
 use crate::i18n::tr;
 use crate::import::{self, Source};
+use crate::mask;
 use crate::model::Folder;
 use crate::theme;
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Lo que la ventana pide a la aplicación.
 pub enum TransferRequest {
@@ -115,11 +117,9 @@ impl TransferWindow {
                         Source::OpenSsh => tr("vacío = ~/.ssh/config"),
                         _ => tr("ruta del fichero (vacío = elegirlo)"),
                     };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.import_path)
-                            .hint_text(hint)
-                            .desired_width(330.0),
-                    );
+                    masked_field(ui, &mut self.import_path, mask::names, |field| {
+                        field.hint_text(hint).desired_width(330.0)
+                    });
                     if ui.button(tr("Importar")).clicked()
                         && let Some(path) = self.pick_import()
                     {
@@ -167,11 +167,11 @@ impl TransferWindow {
                 .on_hover_text(tr(
                     "Las que generaste o importaste desde «Claves». Las de ~/.ssh no se copian",
                 ));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.backup_path)
+                masked_field(ui, &mut self.backup_path, mask::names, |field| {
+                    field
                         .hint_text(tr("ruta del fichero (vacío = elegirlo)"))
-                        .desired_width(f32::INFINITY),
-                );
+                        .desired_width(f32::INFINITY)
+                });
                 ui.horizontal(|ui| {
                     if ui.button(tr("⬇ Guardar copia…")).clicked() {
                         self.save_backup();
@@ -188,7 +188,7 @@ impl TransferWindow {
                     } else {
                         theme::ok_color()
                     };
-                    ui.colored_label(color, message);
+                    ui.colored_label(color, mask::foreign(message));
                 }
                 if !self.warnings.is_empty() {
                     egui::ScrollArea::vertical()
@@ -196,6 +196,7 @@ impl TransferWindow {
                         .max_height(120.0)
                         .show(ui, |ui| {
                             for warning in &self.warnings {
+                                let warning = mask::foreign(warning);
                                 ui.colored_label(theme::warn_color(), format!("• {warning}"));
                             }
                         });
@@ -217,7 +218,7 @@ impl TransferWindow {
                 if backup.has_keys() {
                     ui.weak(tr("La copia incluye claves privadas."));
                 }
-                ui.weak(path.display().to_string());
+                ui.weak(mask::names(&path.display().to_string()));
                 ui.horizontal(|ui| {
                     if ui.button(tr("Restaurar")).clicked() {
                         restore = true;

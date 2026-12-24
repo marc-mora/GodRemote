@@ -25,10 +25,12 @@ use super::refused::{Mark, REFUSED};
 use super::sftp_view::FileRef;
 use super::{App, TabKind, util};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::Tree;
 use crate::sftp::watch::{self, Alert, Look, Watched};
 use crate::ssh::{PromptRequest, Prompter};
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Preguntas de la conexión que se han contestado que no.
 #[derive(Default)]
@@ -197,7 +199,7 @@ impl WatchWindow {
             {
                 action = Some(Action::Toggle(file.id, enabled));
             }
-            ui.strong(file.name());
+            ui.strong(mask::names(file.name()));
             ui.weak(file.every_label());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("🗑").on_hover_text(tr("Eliminar")).clicked() {
@@ -229,7 +231,7 @@ impl WatchWindow {
         ui.weak(trf!(
             "{equipo}:{ruta} · {aviso}",
             equipo = host,
-            ruta = file.path.clone(),
+            ruta = mask::names(&file.path),
             aviso = tr(file.alert.label())
         ));
         self.state_ui(ui, file);
@@ -241,7 +243,10 @@ impl WatchWindow {
         if let Some(trouble) = &file.trouble {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                trf!("No se pudo mirar: {motivo}", motivo = trouble.clone()),
+                trf!(
+                    "No se pudo mirar: {motivo}",
+                    motivo = mask::foreign(trouble)
+                ),
             );
             return;
         }
@@ -311,11 +316,11 @@ impl WatchWindow {
                 ui.end_row();
 
                 ui.label(tr("Fichero del servidor"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut file.path)
+                masked_field(ui, &mut file.path, mask::names, |field| {
+                    field
                         .desired_width(300.0)
-                        .hint_text("/etc/nginx/nginx.conf"),
-                );
+                        .hint_text("/etc/nginx/nginx.conf")
+                });
                 ui.end_row();
 
                 ui.label(tr("Mirarlo cada"));
@@ -589,7 +594,7 @@ impl App {
             .and_then(|host| self.tree.resolved_session(host))
             // (Tapado con el modo presentación: el aviso sale en la barra
             // de estado y en el escritorio; véase `crate::mask`.)
-            .map(|session| crate::mask::names(&session.display_name()).into_owned())
+            .map(|session| mask::names(&session.display_name()).into_owned())
             .unwrap_or_else(|| tr("un equipo desconocido").to_string());
         let Some(file) = self.watched.get_mut(id) else {
             return;

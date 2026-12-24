@@ -2749,6 +2749,31 @@ mod tests {
         items
     }
 
+    /// Con el modo presentación, un conflicto no enseña ni su nombre ni sus
+    /// valores, que pueden ser los de un equipo que aún no está aquí.
+    #[test]
+    fn a_conflict_hides_its_name_and_its_values() {
+        let clash = |field: &str| Clash {
+            field: field.into(),
+            values: Some((Value::from("zzuno.example"), Value::from("zzdos.example"))),
+        };
+        let conflict = |key: &str, difference| Conflict {
+            name: "zzconflicto".into(),
+            difference,
+            ..Conflict::new(key, None, None, &[])
+        };
+        let values = Difference::Values(Value::from("zzuno.example"), Value::from("zzdos.example"));
+        for conflict in [
+            conflict("s/1", Difference::Fields(vec![clash("host")])),
+            conflict("c/1", Difference::Fields(vec![clash("name")])),
+            conflict("a/log", values),
+        ] {
+            let shown = mask::presenting(|| conflict.shown());
+            assert!(!format!("{shown:?}").contains("zz"), "{shown:?}");
+            assert_eq!(mask::plain_mode(|| conflict.shown()), conflict.texts());
+        }
+    }
+
     fn none() -> BTreeMap<String, Decision> {
         BTreeMap::new()
     }

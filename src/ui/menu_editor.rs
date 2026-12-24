@@ -13,11 +13,13 @@ use egui::{
 
 use super::menu_bar::{self, ActionInfo};
 use crate::i18n::tr;
+use crate::mask;
 use crate::menu_layout::{
     self, Builtin, Entry, Item, MAX_DEPTH, MAX_ENTRIES, MAX_NAME, MenuLayout, Refusal,
 };
 use crate::theme::{ok_color, warn_color};
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Iconos que se ofrecen para los grupos. Solo salen los que tiene la letra
 /// en uso.
@@ -211,7 +213,7 @@ impl MenuEditor {
         self.search_ui(ui, layout);
         if let Some((text, error)) = &self.message {
             let color = if *error { warn_color() } else { ok_color() };
-            ui.colored_label(color, text);
+            ui.colored_label(color, mask::message(text));
         }
         if layout.settings_moved_to_end() {
             ui.colored_label(
@@ -255,12 +257,12 @@ impl MenuEditor {
             });
             ui.horizontal(|ui| {
                 icon_picker(ui, &mut form.icon);
-                let edit = ui.add(
-                    TextEdit::singleline(&mut form.name)
+                let edit = masked_field(ui, &mut form.name, mask::names, |field| {
+                    field
                         .char_limit(MAX_NAME)
                         .desired_width(200.0)
-                        .hint_text(tr("Nombre, p. ej. «Configuraciones»")),
-                );
+                        .hint_text(tr("Nombre, p. ej. «Configuraciones»"))
+                });
                 if std::mem::take(&mut form.focus) {
                     edit.request_focus();
                 }

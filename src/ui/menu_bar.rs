@@ -342,14 +342,14 @@ pub(super) fn action(id: &str) -> Option<ActionInfo> {
 }
 
 /// El texto de un grupo en la barra (su nombre es del usuario: no se
-/// traduce).
+/// traduce, y con el modo presentación se tapa lo que se conozca).
 pub(super) fn group_title(group: &Group) -> String {
     if group.name.is_empty() {
         format!("{} {}", group.icon, tr("Grupo sin nombre"))
             .trim()
             .to_string()
     } else {
-        group.title()
+        crate::mask::names(&group.title()).into_owned()
     }
 }
 
@@ -385,7 +385,7 @@ fn shell_entries(
     for shell in crate::shells::detect() {
         if ui
             .button(&shell.name)
-            .on_hover_text(&shell.command)
+            .on_hover_text(crate::mask::names(&shell.command))
             .clicked()
         {
             *chosen = Some(shell);

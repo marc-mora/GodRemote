@@ -13,6 +13,7 @@ use super::sftp_view::{Place, SftpView, Unsent};
 use super::watch_view::{Declined, quiet_prompter};
 use super::{App, Reconnect, Tab, TabKind, reconnect_delay, worth_retrying};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Protocol, Session};
 use crate::sftp::{SftpClient, SftpSource};
 use crate::ssh::SshHandle;
@@ -414,7 +415,7 @@ pub(super) fn unsent_ui(ui: &mut egui::Ui, unsent: &[Unsent]) {
         .show(ui, |ui| {
             for Unsent { name, copy } in unsent {
                 ui.horizontal(|ui| {
-                    ui.label(format!("📝 {name}"));
+                    ui.label(format!("📝 {}", mask::names(name)));
                     if ui
                         .small_button(tr("📂 Abrir la carpeta"))
                         .on_hover_text(tr("Abre la carpeta en la que está la copia"))
@@ -424,7 +425,8 @@ pub(super) fn unsent_ui(ui: &mut egui::Ui, unsent: &[Unsent]) {
                         let _ = crate::paths::open_with_system(folder);
                     }
                 });
-                let path = RichText::new(copy.display().to_string()).monospace().weak();
+                let path = copy.display().to_string();
+                let path = RichText::new(mask::names(&path)).monospace().weak();
                 ui.add(egui::Label::new(path).wrap());
             }
         });

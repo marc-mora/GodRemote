@@ -309,12 +309,12 @@ impl TerminalView {
     fn link_tip(&self, target: &Target) -> Option<String> {
         let mut lines = vec![];
         if target.explicit.is_some() {
-            lines.push(crate::mask::names(&target.url).into_owned());
+            lines.push(crate::mask::foreign(&target.url).into_owned());
         }
         if let Some(shown) = target.pretends() {
             lines.push(trf!(
                 "⚠ El texto dice «{shown}», pero el enlace lleva a otro sitio",
-                shown = crate::mask::names(shown)
+                shown = crate::mask::foreign(shown)
             ));
         }
         if let Some((url, note)) = &self.clicks.note
@@ -402,7 +402,7 @@ impl TerminalView {
                     ui.label(match target.pretends() {
                         Some(shown) => trf!(
                             "Su texto dice «{shown}», pero lleva a:",
-                            shown = crate::mask::names(shown)
+                            shown = crate::mask::foreign(shown)
                         ),
                         None => tr(
                             "Lo que hay delante de la arroba es un nombre de usuario, no el \
@@ -411,7 +411,7 @@ impl TerminalView {
                         .to_string(),
                     });
                     ui.label(
-                        egui::RichText::new(crate::mask::names(&real))
+                        egui::RichText::new(crate::mask::foreign(&real))
                             .monospace()
                             .strong(),
                     );
@@ -423,7 +423,7 @@ impl TerminalView {
                                 .max_height(90.0)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    let url = crate::mask::names(&target.url);
+                                    let url = crate::mask::foreign(&target.url);
                                     ui.add(
                                         egui::Label::new(egui::RichText::new(url).monospace())
                                             .wrap_mode(egui::TextWrapMode::Wrap),

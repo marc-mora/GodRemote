@@ -4,6 +4,7 @@
 use uuid::Uuid;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::Tree;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
@@ -13,6 +14,7 @@ use crate::triggers::{
 };
 use crate::ui::host_combo::{self, Choice, HostCombo};
 use crate::ui::number::Number;
+use crate::ui::util::{masked_field, masked_text};
 
 pub struct TriggersWindow {
     /// Regla guardada que se está editando; `None` es una nueva.
@@ -31,10 +33,10 @@ fn scope_label(scope: &Scope, tree: &Tree) -> String {
     match scope {
         Scope::All => tr("Todos los terminales").to_string(),
         Scope::Folder(id) => path(*id).map_or(tr("(carpeta eliminada)").to_string(), |path| {
-            format!("📁 {}", crate::mask::names(&path))
+            format!("📁 {}", mask::names(&path))
         }),
         Scope::Session(id) => path(*id).map_or(tr("(equipo eliminado)").to_string(), |path| {
-            crate::mask::names(&path).into_owned()
+            mask::names(&path).into_owned()
         }),
     }
 }
@@ -162,7 +164,7 @@ impl TriggersWindow {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut rule.enabled, "")
                             .on_hover_text(tr("Regla activa"));
-                        let mut name = egui::RichText::new(rule.display_name());
+                        let mut name = egui::RichText::new(mask::names(&rule.display_name()));
                         if !rule.enabled {
                             name = name.weak();
                         }
@@ -173,7 +175,7 @@ impl TriggersWindow {
                             )
                             .on_hover_text(trf!(
                                 "Cuando aparezca «{texto}»",
-                                texto = rule.pattern.trim()
+                                texto = mask::foreign(rule.pattern.trim())
                             ));
                         if label.clicked() {
                             pick = Some(rule.clone());
@@ -190,7 +192,7 @@ impl TriggersWindow {
                             )
                             .on_hover_text(trf!(
                                 "Escribe en el terminal sin preguntar:\n{texto}",
-                                texto = rule.send.as_deref().unwrap_or_default()
+                                texto = mask::foreign(rule.send.as_deref().unwrap_or_default())
                             ));
                         }
                         let mut what = vec![];
@@ -230,21 +232,19 @@ impl TriggersWindow {
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.name)
-                        .desired_width(380.0)
-                        .hint_text(tr("opcional")),
-                );
+                masked_field(ui, &mut draft.name, mask::names, |field| {
+                    field.desired_width(380.0).hint_text(tr("opcional"))
+                });
                 ui.end_row();
 
                 ui.label(tr("Cuando aparezca"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.pattern)
+                masked_field(ui, &mut draft.pattern, mask::foreign, |field| {
+                    field
                         .font(egui::TextStyle::Monospace)
                         .char_limit(MAX_PATTERN_CHARS)
                         .desired_width(380.0)
-                        .hint_text(tr("texto que dispara la regla")),
-                );
+                        .hint_text(tr("texto que dispara la regla"))
+                });
                 ui.end_row();
 
                 ui.label("");
@@ -325,14 +325,14 @@ impl TriggersWindow {
             });
         }
         if let Some(text) = &mut draft.send {
-            ui.add(
-                egui::TextEdit::multiline(text)
+            masked_text(ui, text, mask::foreign, |field| {
+                field
                     .font(egui::TextStyle::Monospace)
                     .char_limit(MAX_SEND_CHARS)
                     .desired_rows(2)
                     .desired_width(f32::INFINITY)
-                    .hint_text(tr("Respuesta; cada salto de línea es Intro")),
-            );
+                    .hint_text(tr("Respuesta; cada salto de línea es Intro"))
+            });
             ui.weak(tr(
                 "Como en los snippets: un salto de línea es Intro; \\e, \\t y \\x03 son teclas \
                  especiales. Solo se envía si el texto está en la línea donde espera el cursor \
@@ -357,12 +357,12 @@ impl TriggersWindow {
         });
         ui.horizontal(|ui| {
             ui.label(tr("Probar con"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.sample)
+            masked_field(ui, &mut self.sample, mask::foreign, |field| {
+                field
                     .font(egui::TextStyle::Monospace)
                     .desired_width(280.0)
-                    .hint_text(tr("una línea de ejemplo")),
-            );
+                    .hint_text(tr("una línea de ejemplo"))
+            });
             if !self.sample.is_empty() {
                 match Pattern::new(&draft.pattern, draft.wildcards, draft.case_sensitive) {
                     Some(pattern) if pattern.is_match(&Line::new(&self.sample)) => {
@@ -385,7 +385,7 @@ impl TriggersWindow {
                 .clicked();
             if let Some((message, is_error)) = &self.message {
                 let color = if *is_error { error_color() } else { ok_color() };
-                ui.colored_label(color, message);
+                ui.colored_label(color, mask::foreign(message));
             }
         });
         if save {

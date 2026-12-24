@@ -17,6 +17,7 @@ use crate::mask;
 use crate::model::{Node, Session, Tree};
 use crate::recents::{QuickHost, Recent, Recents};
 use crate::tags::{self, Query};
+use crate::ui::util::{masked_edit, masked_field};
 use crate::views::{View, ViewStore};
 use crate::{mark, trf};
 
@@ -69,12 +70,20 @@ impl TagsField {
         ui.vertical(|ui| {
             ui.set_max_width(width);
             let id = ui.make_persistent_id((salt, "tags_field"));
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.text)
-                    .id(id)
-                    .hint_text(tr("producción, bbdd… (con comas o espacios)"))
-                    .desired_width(width),
-            );
+            // Con el modo presentación, las que ya tiene no se enseñan hasta que
+            // se pulsa el campo para cambiarlas: una etiqueta puede llevar el
+            // nombre de un cliente, y no hay con qué taparla.
+            let hidden =
+                mask::on() && !self.text.trim().is_empty() && !ui.memory(|m| m.has_focus(id));
+            let hint = if hidden {
+                tr("Con el modo presentación no se enseñan.")
+            } else {
+                tr("producción, bbdd… (con comas o espacios)")
+            };
+            let edit = masked_edit(ui, id, &mut self.text, nothing, |ui, text| {
+                let field = egui::TextEdit::singleline(text).id(id);
+                ui.add(field.hint_text(hint).desired_width(width))
+            });
             if edit.changed() {
                 *current = tags::parse(&self.text);
                 self.shown = Some(current.clone());
@@ -83,10 +92,8 @@ impl TagsField {
                 // Queda escrito como se guarda.
                 self.text = tags::rewrite(&self.text, current);
             }
-            // Con el modo presentación, ni las de los demás equipos ni las
-            // que le llegan de sus carpetas: una etiqueta puede llevar el
-            // nombre de un cliente, y no hay con qué taparla. (Las suyas
-            // están en el campo, que es para editarlas.)
+            // (Tampoco las de los demás equipos ni las que le llegan de sus
+            // carpetas.)
             if mask::on() {
                 return;
             }
@@ -165,6 +172,11 @@ pub fn session_rows(
     ui.end_row();
 }
 
+/// Lo que enseña el campo con las etiquetas tapadas.
+fn nothing(_: &str) -> std::borrow::Cow<'_, str> {
+    "".into()
+}
+
 /// Lleva el cursor de un campo de texto al final y le da el foco.
 fn caret_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
     ctx.memory_mut(|memory| memory.request_focus(id));
@@ -236,12 +248,16 @@ fn search_ui(ui: &mut egui::Ui, text: &mut String, known: impl FnOnce() -> Vec<S
                     ))
                     .clicked();
             // (Sin leyenda al pasar el ratón: taparía lo encontrado.)
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .id(id)
-                    .hint_text(tr("🔍 Equipo o #etiqueta…"))
-                    .desired_width(f32::INFINITY),
-            );
+            // (Con el modo presentación, lo buscado se tapa al salir
+            // del campo: suele ser el nombre de un cliente.)
+            masked_edit(ui, id, text, mask::names, |ui, text| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .hint_text(tr("🔍 Equipo o #etiqueta…"))
+                        .desired_width(f32::INFINITY),
+                )
+            });
         });
     });
     completions_ui(ui, id, text, known);
@@ -822,22 +838,25 @@ impl App {
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
                     ui.label(tr("Nombre"));
-                    let name = ui.add(
-                        egui::TextEdit::singleline(&mut editor.name)
+                    let name = masked_field(ui, &mut editor.name, mask::view, |field| {
+                        field
                             .hint_text(tr("p. ej. Todo producción"))
-                            .desired_width(340.0),
-                    );
+                            .desired_width(340.0)
+                    });
                     if !editor.focused {
-                        name.request_focus();
+                        // (El nombre de una que ya existe no se destapa solo.)
+                        if editor.id.is_none() || !mask::on() {
+                            name.request_focus();
+                        }
                         editor.focused = true;
                     }
                     ui.end_row();
                     ui.label(tr("Búsqueda"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut editor.query)
+                    masked_field(ui, &mut editor.query, mask::names, |field| {
+                        field
                             .hint_text(tr("p. ej. #producción web"))
-                            .desired_width(340.0),
-                    );
+                            .desired_width(340.0)
+                    });
                     ui.end_row();
                 });
             ui.add_space(4.0);

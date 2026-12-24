@@ -14,6 +14,7 @@ use egui::{Color32, FontId, Id, RichText, Sense};
 use super::panels::Panel;
 use super::{Anchor, Anchors};
 use crate::i18n::tr;
+use crate::mask;
 use crate::monitor::ServerBar;
 use crate::monitor::alerts::{Alert, fitting};
 use crate::theme;
@@ -69,7 +70,7 @@ pub(super) fn show(
     // Lo que ocupa cada aviso con la separación que lo precede.
     let widths: Vec<f32> = alerts
         .iter()
-        .map(|a| measure(&a.short_text(MAX_LABEL)) + gap)
+        .map(|a| measure(&mask::names(&a.short_text(MAX_LABEL))) + gap)
         .collect();
     let icon_width = measure(icon);
     let more_width = measure(&format!("+{}", alerts.len())) + gap;
@@ -93,7 +94,7 @@ pub(super) fn show(
 
     let all: Vec<String> = alerts
         .iter()
-        .map(|a| format!("• {}", a.describe()))
+        .map(|a| format!("• {}", mask::names(&a.describe())))
         .collect();
     let thresholds = trf!(
         "Umbrales: aviso desde {aviso}, error desde {error}",
@@ -125,11 +126,11 @@ pub(super) fn show(
             for alert in &alerts[..shown] {
                 let key = Anchor::Alert(alert.key());
                 let panel = Panel::of(alert.kind.item());
-                let text = RichText::new(alert.short_text(MAX_LABEL))
+                let text = RichText::new(mask::names(&alert.short_text(MAX_LABEL)))
                     .font(font.clone())
                     .color(color(alert));
                 let response = entry(ui, text, anchors.is_active(&key, panel))
-                    .on_hover_text(format!("{}\n\n{hint}", alert.describe()));
+                    .on_hover_text(format!("{}\n\n{hint}", mask::names(&alert.describe())));
                 anchors.note(key, panel, &response);
             }
             if let Some(rest) = alerts.get(shown..).filter(|h| !h.is_empty()) {
@@ -138,8 +139,10 @@ pub(super) fn show(
                 let text = RichText::new(format!("+{}", rest.len()))
                     .font(font.clone())
                     .weak();
-                let lines: Vec<String> =
-                    rest.iter().map(|a| format!("• {}", a.describe())).collect();
+                let lines: Vec<String> = rest
+                    .iter()
+                    .map(|a| format!("• {}", mask::names(&a.describe())))
+                    .collect();
                 let response = entry(ui, text, anchors.is_active(&key, panel))
                     .on_hover_text(format!("{}\n\n{hint}", lines.join("\n")));
                 anchors.note(key, panel, &response);

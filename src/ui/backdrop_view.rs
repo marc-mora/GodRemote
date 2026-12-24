@@ -5,8 +5,10 @@ use std::path::PathBuf;
 
 use crate::backdrop::{self, Anchor, Backdrop, BackdropKind, Fit, MAX_TEXT_CHARS};
 use crate::i18n::tr;
+use crate::mask;
 use crate::theme::{self, Rgb};
 use crate::trf;
+use crate::ui::util::{masked_edit, masked_field};
 
 /// Un dibujo de muestra para empezar con el arte ASCII.
 const SAMPLE_ASCII: &str = r"        .--.
@@ -137,25 +139,36 @@ impl BackdropEditor {
                 );
                 ui.fonts_mut(|f| f.layout_job(job))
             };
-            let edit = egui::TextEdit::multiline(&mut b.text)
-                .id_salt((salt, "backdrop_text"))
-                .char_limit(MAX_TEXT_CHARS)
-                .desired_width(width)
-                .desired_rows(if ascii { 6 } else { 2 })
-                .hint_text(if ascii {
-                    tr("Pega aquí tu dibujo ASCII")
-                } else {
-                    tr("Por ejemplo: PRODUCCIÓN")
-                });
-            let (edit, scroll) = if ascii {
-                (edit.layouter(&mut no_wrap), egui::ScrollArea::both())
+            let id = ui.make_persistent_id((salt, "backdrop_text"));
+            let scroll = if ascii {
+                egui::ScrollArea::both()
             } else {
-                (edit, egui::ScrollArea::vertical())
+                egui::ScrollArea::vertical()
             };
             scroll
                 .id_salt((salt, "backdrop_text_scroll"))
                 .max_height(140.0)
-                .show(ui, |ui| changed |= ui.add(edit).changed());
+                .show(ui, |ui| {
+                    // (Puede llevar el nombre de un cliente.)
+                    let edit = masked_edit(ui, id, &mut b.text, mask::names, |ui, text| {
+                        let edit = egui::TextEdit::multiline(text)
+                            .id(id)
+                            .char_limit(MAX_TEXT_CHARS)
+                            .desired_width(width)
+                            .desired_rows(if ascii { 6 } else { 2 })
+                            .hint_text(if ascii {
+                                tr("Pega aquí tu dibujo ASCII")
+                            } else {
+                                tr("Por ejemplo: PRODUCCIÓN")
+                            });
+                        ui.add(if ascii {
+                            edit.layouter(&mut no_wrap)
+                        } else {
+                            edit
+                        })
+                    });
+                    changed |= edit.changed();
+                });
         } else if b.image.is_empty() {
             ui.weak(tr(
                 "Aún no hay imagen: elige un fichero PNG, JPEG, GIF, BMP o WebP.",
@@ -217,12 +230,11 @@ impl BackdropEditor {
                 }
             }
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.path)
-                .id_salt((salt, "backdrop_path"))
+        masked_field(ui, &mut self.path, mask::names, |field| {
+            field
                 .hint_text(tr("Ruta del fichero (opcional)"))
-                .desired_width(f32::INFINITY),
-        )
+                .desired_width(f32::INFINITY)
+        })
         .on_hover_text(tr(
             "Déjalo vacío para elegir con el explorador de archivos; \
              si escribes una ruta se carga esa",
@@ -233,7 +245,7 @@ impl BackdropEditor {
             } else {
                 theme::ok_color()
             };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::names(message));
         }
 
         egui::Grid::new((salt, "backdrop_grid"))

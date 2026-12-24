@@ -251,9 +251,10 @@ impl App {
             } else {
                 ok_color()
             };
-            // Los avisos llevan nombres de equipos, usuarios y direcciones:
-            // con el modo presentación se tapan todos (`crate::mask`).
-            let text = crate::mask::names(&notice.text).into_owned();
+            // Los avisos llevan nombres de equipos, usuarios y direcciones, y
+            // lo que contestan los servidores: con el modo presentación se
+            // tapan todos (`crate::mask`).
+            let text = crate::mask::foreign(&notice.text).into_owned();
             ui.add(egui::Label::new(RichText::new(&text).color(color)).truncate())
                 .on_hover_text(&text);
             return;

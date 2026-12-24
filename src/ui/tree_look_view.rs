@@ -521,6 +521,7 @@ impl<'a> Dnd<'a> {
                 .interactable(false)
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        let label = crate::mask::names(&label);
                         ui.add(egui::Label::new(label).extend());
                     });
                 });

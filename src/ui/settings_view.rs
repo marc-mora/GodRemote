@@ -520,11 +520,10 @@ impl SettingsWindow {
                 ui.strong("SFTP");
                 ui.horizontal(|ui| {
                     ui.label(tr("Editor de los ficheros remotos"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut settings.editor)
-                            .desired_width(250.0)
-                            .hint_text(tr("el del sistema")),
-                    )
+                    let editor = &mut settings.editor;
+                    crate::ui::util::masked_field(ui, editor, crate::mask::names, |field| {
+                        field.desired_width(250.0).hint_text(tr("el del sistema"))
+                    })
                     .on_hover_text(tr(
                         "Programa con el que se abren los ficheros remotos al pulsar «Editar» en \
                          SFTP: por ejemplo «notepad», «code -w» o la ruta de un programa. Vacío, \

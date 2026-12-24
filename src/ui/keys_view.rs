@@ -7,8 +7,10 @@ use egui::RichText;
 use crate::agent::AgentListing;
 use crate::i18n::tr;
 use crate::keys::{self, CertInfo, KeyAlgorithm, KeyInfo};
+use crate::mask;
 use crate::theme::warn_color;
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Lo que se sabe de las claves del agente SSH.
 enum AgentState {
@@ -103,8 +105,11 @@ impl KeysWindow {
             AgentState::Unknown | AgentState::Asking(_) => {}
             AgentState::Missing(why) => {
                 ui.add(
-                    egui::Label::new(RichText::new(trf!("No disponible: {why}", why)).weak())
-                        .wrap(),
+                    egui::Label::new(
+                        RichText::new(trf!("No disponible: {why}", why = mask::foreign(why)))
+                            .weak(),
+                    )
+                    .wrap(),
                 );
             }
             AgentState::Listed(listing) if listing.keys.is_empty() => {
@@ -127,7 +132,8 @@ impl KeysWindow {
                                         } else {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(&key.comment).strong(),
+                                                    RichText::new(mask::foreign(&key.comment))
+                                                        .strong(),
                                                 )
                                                 .truncate(),
                                             );
@@ -199,6 +205,8 @@ impl KeysWindow {
 
     fn contents(&mut self, ui: &mut egui::Ui) {
         let own_dir = crate::paths::keys_dir();
+        let own_dir_text = own_dir.display().to_string();
+        let own_dir_text = mask::names(&own_dir_text);
         ui.horizontal(|ui| {
             if ui.button(tr("⟳ Actualizar")).clicked() {
                 self.refresh();
@@ -207,13 +215,13 @@ impl KeysWindow {
                 egui::Label::new(
                     RichText::new(trf!(
                         "Se buscan claves en ~/.ssh y en {dir}",
-                        dir = own_dir.display()
+                        dir = own_dir_text
                     ))
                     .weak(),
                 )
                 .truncate(),
             )
-            .on_hover_text(own_dir.display().to_string());
+            .on_hover_text(&*own_dir_text);
         });
         ui.separator();
 
@@ -232,12 +240,8 @@ impl KeysWindow {
                             // Sitio para los botones de la derecha.
                             ui.set_max_width((ui.available_width() - 150.0).max(120.0));
                             ui.horizontal(|ui| {
-                                ui.strong(
-                                    key.path
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
-                                );
+                                let name = key.path.file_name().unwrap_or_default();
+                                ui.strong(mask::names(&name.to_string_lossy()));
                                 super::auth_extras::algorithm_label(
                                     ui,
                                     &key.algorithm,
@@ -247,7 +251,7 @@ impl KeysWindow {
                                     ui.label(RichText::new(tr("🔒 con passphrase")).weak());
                                 }
                                 if !key.comment.is_empty() {
-                                    ui.weak(&key.comment);
+                                    ui.weak(mask::foreign(&key.comment));
                                 }
                             });
                             ui.add(
@@ -255,7 +259,7 @@ impl KeysWindow {
                                     RichText::new(format!(
                                         "{}   {}",
                                         key.fingerprint,
-                                        key.path.display()
+                                        mask::names(&key.path.display().to_string())
                                     ))
                                     .monospace()
                                     .size(11.0)
@@ -310,7 +314,9 @@ impl KeysWindow {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre de fichero"));
-                ui.add(egui::TextEdit::singleline(&mut self.gen_name).desired_width(260.0));
+                masked_field(ui, &mut self.gen_name, mask::names, |field| {
+                    field.desired_width(260.0)
+                });
                 ui.end_row();
                 ui.label(tr("Algoritmo"));
                 egui::ComboBox::from_id_salt("gen_algorithm")
@@ -323,11 +329,11 @@ impl KeysWindow {
                     });
                 ui.end_row();
                 ui.label(tr("Comentario"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.gen_comment)
+                masked_field(ui, &mut self.gen_comment, mask::foreign, |field| {
+                    field
                         .hint_text(tr("usuario@equipo (opcional)"))
-                        .desired_width(260.0),
-                );
+                        .desired_width(260.0)
+                });
                 ui.end_row();
                 ui.label(tr("Passphrase"));
                 ui.horizontal(|ui| {
@@ -373,11 +379,11 @@ impl KeysWindow {
         ui.add_space(6.0);
         ui.strong(tr("Importar una clave existente"));
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.import_path)
+            masked_field(ui, &mut self.import_path, mask::names, |field| {
+                field
                     .hint_text(tr("ruta a la clave privada (OpenSSH, PEM o .ppk)"))
-                    .desired_width(380.0),
-            );
+                    .desired_width(380.0)
+            });
             if ui.button(tr("Importar")).clicked() {
                 let source = crate::paths::expand_tilde(&self.import_path);
                 match keys::import(&source, &own_dir) {
@@ -399,7 +405,7 @@ impl KeysWindow {
             } else {
                 crate::theme::ok_color()
             };
-            ui.colored_label(color, msg);
+            ui.colored_label(color, mask::foreign(msg));
         }
 
         if let Some(path) = self.confirm_delete.clone() {
@@ -410,7 +416,7 @@ impl KeysWindow {
                 ui.label(trf!(
                     "Se borrará definitivamente {path}, con su .pub y su certificado si lo tiene. \
                      No podrás volver a entrar en los servidores que solo acepten esta clave.",
-                    path = path.display()
+                    path = mask::names(&path.display().to_string())
                 ));
                 ui.horizontal(|ui| {
                     if ui
@@ -445,7 +451,8 @@ fn certificate_line(ui: &mut egui::Ui, key_fingerprint: &str, cert: &CertInfo) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let small = |text: String| RichText::new(text).size(11.5);
-        ui.label(small(trf!("📜 Certificado «{id}»", id = cert.key_id)));
+        let id = mask::foreign(&cert.key_id);
+        ui.label(small(trf!("📜 Certificado «{id}»", id)));
         if mismatch {
             ui.label(small(tr("⚠ no es de esta clave").into()).color(warn_color()));
         } else if cert.host {
@@ -456,7 +463,7 @@ fn certificate_line(ui: &mut egui::Ui, key_fingerprint: &str, cert: &CertInfo) {
             egui::Label::new(
                 small(trf!(
                     "para {principals} · CA {ca}",
-                    principals = cert.principals_text(),
+                    principals = super::auth_extras::principals(cert),
                     ca = cert.ca_fingerprint
                 ))
                 .weak(),

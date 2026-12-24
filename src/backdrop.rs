@@ -437,7 +437,10 @@ impl Backdrop {
                     .map(Rgb::color32)
                     .unwrap_or(text_color)
                     .gamma_multiply(opacity);
-                let galley = painter.layout_no_wrap(self.text.clone(), font, color);
+                // (El texto puede ser el nombre de un cliente: con el modo
+                // presentación se tapa lo que se conozca.)
+                let text = crate::mask::names(&self.text).into_owned();
+                let galley = painter.layout_no_wrap(text, font, color);
                 let size = galley.size();
                 if size.x < 1.0 || size.y < 1.0 {
                     return;

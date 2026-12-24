@@ -948,7 +948,7 @@ impl DesktopView {
                 ui.centered_and_justified(|ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(msg);
+                        ui.label(crate::mask::foreign(msg));
                     });
                 });
                 return;
@@ -959,7 +959,7 @@ impl DesktopView {
                     Some(e) => {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
-                            trf!("Sesión cerrada: {error}", error = e),
+                            trf!("Sesión cerrada: {error}", error = crate::mask::foreign(e)),
                         );
                     }
                     None => {

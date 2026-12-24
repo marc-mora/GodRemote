@@ -9,6 +9,7 @@ use super::App;
 use super::settings_view::SettingsRequest;
 use crate::crash;
 use crate::i18n::tr;
+use crate::mask;
 use crate::theme::warn_color;
 use crate::trf;
 
@@ -216,7 +217,7 @@ impl Window {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
-                    egui::Label::new(RichText::new(&self.text).monospace())
+                    egui::Label::new(RichText::new(mask::foreign(&self.text)).monospace())
                         .wrap()
                         .selectable(true),
                 );
@@ -241,7 +242,8 @@ impl Window {
 /// La carpeta donde están, con un botón que la abre.
 fn folder_line(ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.weak(trf!("Se guardan en {ruta}", ruta = crash::dir().display()));
+        let dir = crash::dir().display().to_string();
+        ui.weak(trf!("Se guardan en {ruta}", ruta = mask::names(&dir)));
         if ui.small_button(tr("📂 Abrir la carpeta")).clicked() {
             let dir = crash::dir();
             let _ = std::fs::create_dir_all(&dir);

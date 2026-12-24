@@ -39,9 +39,8 @@ pub fn clipboard_question(ui: &mut egui::Ui, rect: Rect, text: &str) -> Option<b
                     .chars()
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
-                ui.add(
-                    egui::Label::new(egui::RichText::new(preview).monospace().weak()).truncate(),
-                );
+                let preview = egui::RichText::new(crate::mask::foreign(&preview));
+                ui.add(egui::Label::new(preview.monospace().weak()).truncate());
                 ui.horizontal(|ui| {
                     if ui.button(tr("Permitir")).clicked() {
                         answer = Some(true);

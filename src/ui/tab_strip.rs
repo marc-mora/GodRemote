@@ -57,6 +57,11 @@ impl Closed {
         self.0.pop()
     }
 
+    /// Los nombres que les puso el usuario a las que se pueden reabrir.
+    pub(super) fn own_titles(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|tab| tab.saved.title.as_deref())
+    }
+
     /// Nombre de la última que se cerró.
     fn last_title(&self) -> Option<&str> {
         self.0.last().map(|c| c.title.as_str())

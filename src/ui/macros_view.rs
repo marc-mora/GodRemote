@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use crate::i18n::tr;
 use crate::macros::{Macro, MacroStore, Shortcut, is_modifier_key};
+use crate::mask;
 use crate::trf;
+use crate::ui::util::{masked_field, masked_text};
 
 pub struct MacrosWindow {
     selected: Option<Uuid>,
@@ -204,7 +206,7 @@ impl MacrosWindow {
                                     for m in &store.macros {
                                         let mut button = egui::Button::selectable(
                                             self.selected == Some(m.id),
-                                            m.name.as_str(),
+                                            mask::names(&m.name),
                                         );
                                         if let Some(shortcut) = &m.shortcut {
                                             button = button.shortcut_text(shortcut.to_string());
@@ -227,17 +229,17 @@ impl MacrosWindow {
                             ui.set_width(440.0);
                             ui.horizontal(|ui| {
                                 ui.label(tr("Nombre"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.name).desired_width(350.0),
-                                );
+                                masked_field(ui, &mut self.name, mask::names, |field| {
+                                    field.desired_width(350.0)
+                                });
                             });
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.text)
+                            masked_text(ui, &mut self.text, mask::foreign, |field| {
+                                field
                                     .font(egui::TextStyle::Monospace)
                                     .desired_rows(9)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text(tr("Texto u órdenes a enviar, una por línea")),
-                            );
+                                    .hint_text(tr("Texto u órdenes a enviar, una por línea"))
+                            });
                             ui.weak(tr(
                                 "Cada salto de línea es Intro: sin salto al final, el texto se \
                                  escribe y queda a la espera. Teclas especiales: \\e (Escape), \
@@ -298,7 +300,7 @@ impl MacrosWindow {
                                 } else {
                                     crate::theme::ok_color()
                                 };
-                                ui.colored_label(color, msg);
+                                ui.colored_label(color, mask::foreign(msg));
                             }
                         });
                     },

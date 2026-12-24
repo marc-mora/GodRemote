@@ -191,13 +191,13 @@ fn chips(item: BarItem, session: &Session, stats: Option<&Stats>) -> Vec<Chip> {
             .iter()
             .map(|d| {
                 Chip::new(
-                    &trf!("Disco {disco}", disco = d.mount),
+                    &trf!("Disco {disco}", disco = crate::mask::names(&d.mount)),
                     trf!("{espacio} libres", espacio = format_kb(d.available)),
                 )
                 .percent(d.used_percent())
                 .hover(trf!(
                     "{sistema}\nTotal: {total}\nUsado: {usado} ({uso})",
-                    sistema = d.filesystem,
+                    sistema = crate::mask::foreign(&d.filesystem),
                     total = format_kb(d.total),
                     usado = format_kb(d.used),
                     uso = util::percent(d.used_percent())
@@ -383,15 +383,18 @@ pub fn show(
                                 }
                                 let note = match monitor {
                                     Some(m) if m.stats.is_none() => match &m.error {
-                                        Some(error) => {
-                                            Some(trf!("Sin datos del servidor: {error}", error))
-                                        }
+                                        Some(error) => Some(trf!(
+                                            "Sin datos del servidor: {error}",
+                                            error = crate::mask::foreign(error)
+                                        )),
                                         None => Some(tr("Consultando el servidor…").to_string()),
                                     },
-                                    Some(m) => m
-                                        .error
-                                        .as_ref()
-                                        .map(|error| trf!("Datos sin actualizar: {error}", error)),
+                                    Some(m) => m.error.as_ref().map(|error| {
+                                        trf!(
+                                            "Datos sin actualizar: {error}",
+                                            error = crate::mask::foreign(error)
+                                        )
+                                    }),
                                     // Conectando o desconectado: ya lo dice la
                                     // cabecera de la pestaña.
                                     None => None,
@@ -494,7 +497,7 @@ fn gear(
         }
         Source::Folder { name, .. } => trf!(
             "Esta barra usa la configuración de la carpeta «{carpeta}»",
-            carpeta = name
+            carpeta = crate::mask::folder(name)
         ),
     };
     let response = response.on_hover_text(format!(
@@ -514,9 +517,10 @@ fn gear(
         if *source == Source::Host {
             // Si su carpeta tiene una, vuelve a la de su carpeta.
             let label = match tree.inherited(tree.parent_of(session.id)).server_bar {
-                Some((folder, _)) => {
-                    trf!("Volver a la de la carpeta «{carpeta}»", carpeta = folder)
-                }
+                Some((folder, _)) => trf!(
+                    "Volver a la de la carpeta «{carpeta}»",
+                    carpeta = crate::mask::folder(&folder)
+                ),
                 None => tr("Volver a la general").to_string(),
             };
             if ui.button(label).clicked() {

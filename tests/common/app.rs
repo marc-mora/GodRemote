@@ -3,6 +3,7 @@
 //! repetidor local que corta las conexiones cuando se le dice.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -187,6 +188,7 @@ pub struct Screen {
     /// ventana principal (y solo ella).
     pub clipboard: Option<String>,
     paste_asked: bool,
+    pub size: egui::Vec2,
     state: PathBuf,
     edit: PathBuf,
 }
@@ -202,15 +204,21 @@ impl Screen {
     }
 
     pub fn start(dir: &Path) -> Self {
+        Self::start_as(dir, "personal", godremote::i18n::Lang::Es)
+    }
+
+    /// Con esa carpeta personal (dentro del perfil) y en ese idioma, que
+    /// tiene que ser el de los ajustes.
+    pub fn start_as(dir: &Path, person: &str, lang: godremote::i18n::Lang) -> Self {
         let home = dir.join("perfil");
         // SAFETY: las pruebas que la usan van de una en una.
         unsafe {
             std::env::set_var("GODREMOTE_HOME", &home);
             std::env::set_var("GODREMOTE_KNOWN_HOSTS", dir.join("known_hosts"));
-            std::env::set_var("HOME", home.join("personal"));
+            std::env::set_var("HOME", home.join(person));
             std::env::remove_var("SSH_AUTH_SOCK");
         }
-        godremote::i18n::set(godremote::i18n::Lang::Es);
+        godremote::i18n::set(lang);
         let ctx = egui::Context::default();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -227,17 +235,21 @@ impl Screen {
             texts: vec![],
             clipboard: None,
             paste_asked: false,
+            size: egui::vec2(1400.0, 860.0),
             state: home.join("state.json"),
             edit: home.join("edit"),
         }
     }
 
     pub fn frame_with(&mut self, edit: impl FnOnce(&mut egui::RawInput)) {
+        self.quick_frame(edit);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    /// Un fotograma, sin dejar tiempo a lo que se hace por detrás.
+    fn quick_frame(&mut self, edit: impl FnOnce(&mut egui::RawInput)) {
         let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1400.0, 860.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             time: Some(self.started.elapsed().as_secs_f64() + self.ahead),
             focused: true,
             ..Default::default()
@@ -259,7 +271,34 @@ impl Screen {
             .commands
             .contains(&egui::ViewportCommand::RequestPaste);
         self.texts = painted_texts(&output);
-        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    /// Pasa el ratón por encima de todo lo que se ve (menos de lo que ya se
+    /// miró en el mismo sitio), y devuelve los textos que han salido: los de la
+    /// pantalla y los que aparecen al pasar por encima.
+    pub fn sweep(&mut self, done: &mut HashSet<(String, [i32; 2])>) -> Vec<String> {
+        self.ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        self.settle();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.size);
+        let spots = self.texts.clone();
+        let mut seen: HashSet<String> = spots.iter().map(|(text, _)| text.clone()).collect();
+        for (text, rect) in spots {
+            let pos = rect.center();
+            let place = [pos.x as i32, pos.y as i32];
+            if !screen.contains(pos) || !done.insert((text, place)) {
+                continue;
+            }
+            for _ in 0..2 {
+                self.quick_frame(|i| i.events.push(egui::Event::PointerMoved(pos)));
+            }
+            seen.extend(self.texts.iter().map(|(text, _)| text.clone()));
+        }
+        self.frame_with(|i| i.events.push(egui::Event::PointerGone));
+        self.settle();
+        seen.into_iter().collect()
     }
 
     pub fn settle(&mut self) {
@@ -354,6 +393,12 @@ impl Screen {
                 });
             });
         }
+        self.settle();
+    }
+
+    /// Escribe en el campo que tiene el foco.
+    pub fn write(&mut self, text: &str) {
+        self.frame_with(|i| i.events.push(egui::Event::Text(text.to_string())));
         self.settle();
     }
 

@@ -139,7 +139,8 @@ impl NativeWindow {
         let title = if w.title.is_empty() {
             tr("Aplicación X").to_string()
         } else {
-            w.title.clone()
+            // (Un xterm lleva en el título «usuario@equipo».)
+            crate::mask::foreign(&w.title).into_owned()
         };
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)

@@ -4,8 +4,10 @@
 use super::{ProxyVault, SettingsRequest};
 use crate::highlight::Highlight;
 use crate::i18n::tr;
+use crate::mask;
 use crate::theme::Settings;
 use crate::ui::number::Number;
+use crate::ui::util::masked_field;
 use crate::{mark, trf};
 
 /// Los campos de un proxy de salida: tipo, servidor, puerto, usuario,
@@ -31,24 +33,20 @@ pub(in crate::ui) fn proxy_fields(
                 }
             });
         ui.add_enabled_ui(proxy.kind != ProxyKind::None, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.host)
-                    .id_salt((salt, "proxy_host"))
+            masked_field(ui, &mut proxy.host, mask::host, |field| {
+                field
                     .desired_width(200.0)
-                    .hint_text(tr("servidor del proxy")),
-            );
+                    .hint_text(tr("servidor del proxy"))
+            });
             ui.add(Number::new(&mut proxy.port).range(1..=65535));
         });
     });
     if proxy.kind != ProxyKind::None {
         ui.horizontal(|ui| {
             ui.label(tr("Usuario"));
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.username)
-                    .id_salt((salt, "proxy_user"))
-                    .desired_width(120.0)
-                    .hint_text(tr("opcional")),
-            );
+            masked_field(ui, &mut proxy.username, mask::user, |field| {
+                field.desired_width(120.0).hint_text(tr("opcional"))
+            });
             ui.label(tr("Contraseña"));
             ui.add_enabled(
                 vault.open,
@@ -78,12 +76,11 @@ pub(in crate::ui) fn proxy_fields(
         });
         ui.horizontal(|ui| {
             ui.label(tr("Sin proxy para"));
-            ui.add(
-                egui::TextEdit::singleline(&mut proxy.exceptions)
-                    .id_salt((salt, "proxy_exceptions"))
+            masked_field(ui, &mut proxy.exceptions, mask::names, |field| {
+                field
                     .desired_width(330.0)
-                    .hint_text(tr("por ejemplo: .interno, 10., 192.168.")),
-            )
+                    .hint_text(tr("por ejemplo: .interno, 10., 192.168."))
+            })
             .on_hover_text(tr(
                 "Separados por comas: un nombre exacto, un final de dominio (.interno) o un \
                  comienzo de dirección (10.)",
@@ -115,7 +112,7 @@ pub(super) fn proxy_section(
             trf!(
                 "Ahora manda el proxy del perfil de red «{perfil}»: esto es el proxy de cuando \
                  no hay ningún perfil activo.",
-                perfil = profile.title()
+                perfil = mask::names(&profile.title())
             ),
         );
     }
@@ -180,11 +177,11 @@ pub(super) fn local_shell_section(ui: &mut egui::Ui, settings: &mut Settings) {
     ui.strong(tr("Terminal local"));
     ui.horizontal(|ui| {
         ui.label(tr("Shell"));
-        ui.add(
-            egui::TextEdit::singleline(&mut settings.local_shell)
+        masked_field(ui, &mut settings.local_shell, mask::names, |field| {
+            field
                 .desired_width(280.0)
-                .hint_text(tr("la habitual del sistema")),
-        )
+                .hint_text(tr("la habitual del sistema"))
+        })
         .on_hover_text(tr(
             "Programa y argumentos, por ejemplo «pwsh.exe -NoLogo» o «wsl.exe -d Ubuntu». \
              Una ruta con espacios va entre comillas",
@@ -197,7 +194,7 @@ pub(super) fn local_shell_section(ui: &mut egui::Ui, settings: &mut Settings) {
             for shell in crate::shells::detect() {
                 if ui
                     .button(&shell.name)
-                    .on_hover_text(&shell.command)
+                    .on_hover_text(mask::names(&shell.command))
                     .clicked()
                 {
                     settings.local_shell = shell.command;
@@ -335,11 +332,10 @@ pub(super) fn log_section(
     ));
     ui.horizontal(|ui| {
         ui.label(tr("Carpeta"));
-        ui.add(
-            egui::TextEdit::singleline(&mut settings.log.folder)
-                .desired_width(300.0)
-                .hint_text(crate::paths::logs_dir().display().to_string()),
-        );
+        let usual = crate::paths::logs_dir().display().to_string();
+        masked_field(ui, &mut settings.log.folder, mask::names, |field| {
+            field.desired_width(300.0).hint_text(mask::names(&usual))
+        });
         if ui
             .button("📂")
             .on_hover_text(tr("Elegir carpeta"))

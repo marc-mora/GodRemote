@@ -13,6 +13,7 @@ use crate::trf;
 use crate::ui::auth_extras::TotpUse;
 use crate::ui::host_combo::{self, HostCombo, has_ssh};
 use crate::ui::number::Number;
+use crate::ui::util::{masked_field, masked_text};
 use crate::vault::Vault;
 
 pub struct SessionEditor {
@@ -156,7 +157,8 @@ pub(super) fn jump_list_ui(
 
 /// Una clave en el desplegable para elegirla: su ruta y de qué tipo es.
 pub(super) fn key_label(key: &KeyInfo) -> String {
-    let (path, algorithm) = (key.path.display(), &key.algorithm);
+    let path = key.path.display().to_string();
+    let (path, algorithm) = (mask::names(&path), &key.algorithm);
     if key.encrypted {
         trf!("{path}  ({algorithm}, cifrada)", path, algorithm)
     } else {
@@ -272,7 +274,7 @@ impl SessionEditor {
                     .show(ui, |ui| self.body(ui, tree, vault));
                 ui.add_space(6.0);
                 if let Some(err) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+                    ui.colored_label(ui.visuals().error_fg_color, mask::message(err));
                 }
                 ui.separator();
                 // (En dos filas si no caben en una.)
@@ -383,7 +385,11 @@ impl SessionEditor {
         let auth_from_folder =
             self.session.protocol.is_ssh() && self.session.inherit_auth && inherited.auth.is_some();
         let user_hint = match &inherited.username {
-            Some((folder, user)) => trf!("{user} (de la carpeta «{folder}»)", user, folder),
+            Some((folder, user)) => trf!(
+                "{user} (de la carpeta «{folder}»)",
+                user = mask::user(user),
+                folder = mask::folder(folder)
+            ),
             None => String::new(),
         };
         let s = &mut self.session;
@@ -392,11 +398,11 @@ impl SessionEditor {
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.name)
+                masked_field(ui, &mut s.name, mask::host, |field| {
+                    field
                         .hint_text(tr("p. ej. web-01 (opcional)"))
-                        .desired_width(FIELD_WIDTH),
-                );
+                        .desired_width(FIELD_WIDTH)
+                });
                 ui.end_row();
 
                 ui.label(tr("Protocolo"));
@@ -420,11 +426,11 @@ impl SessionEditor {
                 if s.protocol.uses_network() {
                     ui.label(tr("Host"));
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.host)
+                        masked_field(ui, &mut s.host, mask::host, |field| {
+                            field
                                 .hint_text(tr("nombre o IP"))
-                                .desired_width(FIELD_WIDTH - 110.0),
-                        );
+                                .desired_width(FIELD_WIDTH - 110.0)
+                        });
                         ui.label(tr("Puerto"));
                         ui.add(Number::new(&mut s.port).range(1..=65535).speed(1));
                     });
@@ -434,23 +440,27 @@ impl SessionEditor {
                 match s.protocol {
                     Protocol::Ssh | Protocol::Sftp => {
                         ui.label(tr("Usuario"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.username)
+                        masked_field(ui, &mut s.username, mask::user, |field| {
+                            field
                                 .hint_text(user_hint.as_str())
-                                .desired_width(FIELD_WIDTH),
-                        );
+                                .desired_width(FIELD_WIDTH)
+                        });
                         ui.end_row();
                         ui.label(tr("Autenticación"));
                         ui.vertical(|ui| {
                             if let Some((folder, method, key)) = &inherited.auth {
                                 let detail = if *method == AuthMethod::Key && !key.is_empty() {
-                                    format!("{} {key}", tr(method.label()))
+                                    format!("{} {}", tr(method.label()), mask::names(key))
                                 } else {
                                     tr(method.label()).to_string()
                                 };
                                 ui.checkbox(
                                     &mut s.inherit_auth,
-                                    trf!("La de la carpeta «{folder}» ({detail})", folder, detail),
+                                    trf!(
+                                        "La de la carpeta «{folder}» ({detail})",
+                                        folder = mask::folder(folder),
+                                        detail
+                                    ),
                                 );
                             } else if s.inherit_auth {
                                 ui.weak(tr(
@@ -469,18 +479,16 @@ impl SessionEditor {
                     }
                     Protocol::Rdp => {
                         ui.label(tr("Usuario"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.username)
+                        masked_field(ui, &mut s.username, mask::user, |field| {
+                            field
                                 .hint_text(user_hint.as_str())
-                                .desired_width(FIELD_WIDTH),
-                        );
+                                .desired_width(FIELD_WIDTH)
+                        });
                         ui.end_row();
                         ui.label(tr("Dominio"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut s.rdp.domain)
-                                .hint_text(tr("opcional"))
-                                .desired_width(FIELD_WIDTH),
-                        );
+                        masked_field(ui, &mut s.rdp.domain, mask::user, |field| {
+                            field.hint_text(tr("opcional")).desired_width(FIELD_WIDTH)
+                        });
                         ui.end_row();
                     }
                     Protocol::Telnet => {
@@ -571,11 +579,11 @@ impl SessionEditor {
                             return;
                         }
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut s.key_path)
+                            masked_field(ui, &mut s.key_path, mask::names, |field| {
+                                field
                                     .hint_text("~/.ssh/id_ed25519")
-                                    .desired_width(FIELD_WIDTH - 86.0),
-                            );
+                                    .desired_width(FIELD_WIDTH - 86.0)
+                            });
                             egui::ComboBox::from_id_salt("key_picker")
                                 .selected_text("…")
                                 .width(24.0)
@@ -856,7 +864,7 @@ impl SessionEditor {
                     let current = self
                         .parent
                         .and_then(|id| folders.iter().find(|(fid, _)| *fid == id))
-                        .map(|(_, path)| path.clone())
+                        .map(|(_, path)| mask::names(path).into_owned())
                         .unwrap_or_else(|| tr("(raíz)").into());
                     egui::ComboBox::from_id_salt("folder_picker")
                         .selected_text(current)
@@ -864,6 +872,7 @@ impl SessionEditor {
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.parent, None, tr("(raíz)"));
                             for (id, path) in &folders {
+                                let path = mask::names(path);
                                 ui.selectable_value(&mut self.parent, Some(*id), path);
                             }
                         });
@@ -938,8 +947,8 @@ impl SessionEditor {
                 if let Some(profile) = crate::net_profile::fill(&mut resolved) {
                     ui.weak(trf!(
                         "Ni el equipo ni su carpeta indican saltos: usa los del perfil de red \
-                         «{perfil}». Lo que pongas aquí manda sobre el perfil.",
-                        perfil = profile
+                        «{perfil}». Lo que pongas aquí manda sobre el perfil.",
+                        perfil = mask::names(&profile)
                     ));
                 }
                 if !resolved.jumps.is_empty() {
@@ -984,13 +993,13 @@ impl SessionEditor {
             .default_open(configured)
             .show(ui, |ui| {
                 ui.label(tr("Órdenes al conectar"));
-                ui.add(
-                    egui::TextEdit::multiline(&mut s.on_connect)
+                masked_text(ui, &mut s.on_connect, mask::foreign, |field| {
+                    field
                         .font(egui::TextStyle::Monospace)
                         .desired_rows(2)
                         .desired_width(430.0)
-                        .hint_text(tr("una por línea; por ejemplo: cd /var/log")),
-                )
+                        .hint_text(tr("una por línea; por ejemplo: cd /var/log"))
+                })
                 .on_hover_text(tr(
                     "Se escriben solas en el terminal cuando la shell termina de saludar, \
                      también al reconectar (con tmux, solo al crear la sesión). Admiten las \
@@ -1014,7 +1023,7 @@ impl SessionEditor {
                     Some(active) => trf!(
                         "Ahora el proxy lo pone el perfil de red «{perfil}»; esta casilla lo \
                          salta para este equipo",
-                        perfil = active.name.clone()
+                        perfil = mask::names(&active.name)
                     ),
                     None => tr("Vale para el proxy de ⚙ Ajustes ➡ Conexiones").to_string(),
                 });
@@ -1051,11 +1060,9 @@ impl SessionEditor {
                                     ui.selectable_value(&mut t.kind, kind, tr(kind.label()));
                                 }
                             });
-                        ui.add(
-                            egui::TextEdit::singleline(&mut t.listen_host)
-                                .desired_width(90.0)
-                                .hint_text(tr("escucha")),
-                        )
+                        masked_field(ui, &mut t.listen_host, mask::host, |field| {
+                            field.desired_width(90.0).hint_text(tr("escucha"))
+                        })
                         .on_hover_text(match t.kind {
                             TunnelKind::Remote => tr("Dirección de escucha en el servidor"),
                             _ => tr("Dirección de escucha en este equipo"),
@@ -1063,11 +1070,9 @@ impl SessionEditor {
                         ui.add(Number::new(&mut t.listen_port).range(1..=65535));
                         if t.kind != TunnelKind::Dynamic {
                             ui.label(tr("hacia"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut t.target_host)
-                                    .desired_width(110.0)
-                                    .hint_text(tr("destino")),
-                            );
+                            masked_field(ui, &mut t.target_host, mask::host, |field| {
+                                field.desired_width(110.0).hint_text(tr("destino"))
+                            });
                             ui.add(Number::new(&mut t.target_port).range(1..=65535));
                         }
                         if ui
@@ -1102,7 +1107,7 @@ impl SessionEditor {
             .show(ui, |ui| {
                 note = super::browser_view::host_section(ui, id, &mut self.session.browser_url);
                 if let Some(message) = &self.browser_note {
-                    ui.weak(message);
+                    ui.weak(mask::foreign(message));
                 }
             });
         if let Some(note) = note {
@@ -1126,7 +1131,7 @@ impl SessionEditor {
                 {
                     ui.weak(trf!(
                         "Sin color propio se usa el de la carpeta «{folder}».",
-                        folder
+                        folder = mask::folder(folder)
                     ));
                 }
                 if s.protocol == Protocol::Ssh {
@@ -1145,7 +1150,7 @@ impl SessionEditor {
                 {
                     ui.weak(trf!(
                         "La carpeta «{folder}» desactiva la barra en sus equipos.",
-                        folder
+                        folder = mask::folder(folder)
                     ));
                 }
                 if s.protocol == Protocol::Ssh {
@@ -1156,7 +1161,7 @@ impl SessionEditor {
                 {
                     ui.weak(trf!(
                         "Sin fondo propio se usa el de la carpeta «{folder}».",
-                        folder
+                        folder = mask::folder(folder)
                     ));
                 }
                 let mut own = s.backdrop.is_some();

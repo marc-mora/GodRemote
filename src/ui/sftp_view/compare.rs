@@ -477,7 +477,7 @@ impl CompareView {
                 ui.spinner();
                 ui.label(tr("Comparando las dos carpetas…"));
             });
-            ui.add(egui::Label::new(RichText::new(&self.current).weak()).truncate());
+            ui.add(egui::Label::new(RichText::new(mask::names(&self.current)).weak()).truncate());
             if ui.button(tr("Cancelar")).clicked() {
                 action = Some(Action::Close);
             }
@@ -618,7 +618,10 @@ impl CompareView {
                 if ui.small_button(tr("Cancelar")).clicked() {
                     *action = Some(Action::CancelHash);
                 }
-                ui.add(egui::Label::new(RichText::new(&self.hash_current).weak()).truncate());
+                ui.add(
+                    egui::Label::new(RichText::new(mask::names(&self.hash_current)).weak())
+                        .truncate(),
+                );
             }
         });
         if let Some((note, warn)) = &self.hash_note {
@@ -724,7 +727,7 @@ impl CompareView {
                     ui.painter().with_clip_rect(name_rect).text(
                         egui::pos2(x, rect.center().y),
                         egui::Align2::LEFT_CENTER,
-                        format!("{icon} {}{slash}", row.name),
+                        format!("{icon} {}{slash}", mask::names(&row.name)),
                         font,
                         ui.visuals().text_color(),
                     );
@@ -760,7 +763,7 @@ impl CompareView {
         item: Option<usize>,
     ) -> Option<Action> {
         let item = item.map(|i| &self.items[i]);
-        ui.add(egui::Label::new(RichText::new(path).monospace().strong()).truncate());
+        ui.add(egui::Label::new(RichText::new(mask::names(path)).monospace().strong()).truncate());
         let side = |file: Option<SyncFile>, here: bool| match (file, here) {
             (Some(f), _) => format!(
                 "{}   {}",

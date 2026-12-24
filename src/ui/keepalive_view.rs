@@ -97,7 +97,7 @@ pub fn host_section(
                     ui.weak(match inherited {
                         Some((folder, k)) => trf!(
                             "El de su carpeta «{folder}»: {what}",
-                            folder,
+                            folder = crate::mask::folder(folder),
                             what = describe(*k)
                         ),
                         None => trf!(

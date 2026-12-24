@@ -16,6 +16,7 @@ use crate::launch::{Request, Target};
 use crate::mask;
 use crate::model::Node;
 use crate::theme::{Settings, warn_color};
+use crate::ui::util::masked_field;
 use crate::workspaces::{
     MAX_NAME, MAX_WORKSPACES, Mosaic, Panel, Workspace, WorkspaceStore, WorkspaceTab,
 };
@@ -63,6 +64,14 @@ impl WorkspacesUi {
             launched: false,
             startup: None,
             report: None,
+        }
+    }
+
+    /// Con el modo presentación, apunta los nombres de los espacios: salen en
+    /// los avisos y en la paleta (véase [`crate::mask`]).
+    pub(super) fn learn_names(&self) {
+        for workspace in &self.store.workspaces {
+            mask::learn_name(mask::Kind::Workspace, &workspace.name);
         }
     }
 }
@@ -1359,13 +1368,16 @@ impl ManagerWindow {
                 }
                 match &mut self.renaming {
                     Some(renaming) if renaming.id == row.id => {
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut renaming.name)
-                                .char_limit(MAX_NAME)
-                                .desired_width(220.0),
-                        );
+                        let field =
+                            masked_field(ui, &mut renaming.name, mask::workspace, |field| {
+                                field.char_limit(MAX_NAME).desired_width(220.0)
+                            });
+                        // (Con el modo presentación no se destapa solo: hay que
+                        // pulsarlo.)
                         if !renaming.focused {
-                            field.request_focus();
+                            if !mask::on() {
+                                field.request_focus();
+                            }
                             renaming.focused = true;
                         }
                         let enter =

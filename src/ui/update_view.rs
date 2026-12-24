@@ -243,6 +243,26 @@ mod tests {
             .collect()
     }
 
+    /// El detalle de un fallo puede llevar la dirección del proxy de salida.
+    #[test]
+    fn the_detail_of_a_failure_does_not_name_the_proxy() {
+        let detail = "error sending request: http://zzuser@zzproxy.example.net:3128/";
+        let failed = Status {
+            available: true,
+            failure: Some(FailureInfo {
+                at: NOW - 120,
+                reason: Reason::UnknownIssuer,
+                detail: Some(detail.into()),
+                count: 1,
+            }),
+            ..Status::default()
+        };
+        let shown = crate::mask::presenting(|| texts(&failed, "0.10.1"));
+        assert!(!format!("{shown:?}").contains("zz"), "{shown:?}");
+        let shown = crate::mask::plain_mode(|| texts(&failed, "0.10.1"));
+        assert!(shown.iter().any(|t| t.contains(detail)));
+    }
+
     #[test]
     fn the_status_says_what_happened() {
         // Nunca se ha comprobado.

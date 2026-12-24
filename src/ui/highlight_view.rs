@@ -18,7 +18,9 @@ use crate::highlight::{
     self, Clock, Compiled, Expression, Highlight, HlColor, Ips, Kind, MAX_RULES, Rule,
 };
 use crate::i18n::tr;
+use crate::mask;
 use crate::theme::{Rgb, TermPalette};
+use crate::ui::util::masked_edit;
 use crate::{mark, trf};
 
 /// Ancho del botón del color: cabe el nombre más largo, y los campos de
@@ -319,12 +321,16 @@ impl HighlightPart {
         let focus = self.focus.take_if(|row| *row == index).is_some();
         match rule.kind() {
             Kind::Words(_) => {
-                let field = ui.add(
-                    TextEdit::singleline(&mut rule.words)
-                        .id_salt(("words", self.round))
-                        .hint_text(tr("palabras o frases separadas por comas"))
-                        .desired_width(ui.available_width()),
-                );
+                // (Puede haber nombres de equipos.)
+                let id = ui.make_persistent_id(("words", self.round));
+                let field = masked_edit(ui, id, &mut rule.words, mask::foreign, |ui, words| {
+                    ui.add(
+                        TextEdit::singleline(words)
+                            .id(id)
+                            .hint_text(tr("palabras o frases separadas por comas"))
+                            .desired_width(ui.available_width()),
+                    )
+                });
                 if focus {
                     field.request_focus();
                 }
@@ -367,13 +373,16 @@ impl HighlightPart {
                         }
                     }
                 });
-                let field = ui.add(
-                    TextEdit::singleline(&mut source)
-                        .id_salt(("expression", self.round))
-                        .font(TextStyle::Monospace)
-                        .hint_text(tr("expresión regular"))
-                        .desired_width(ui.available_width()),
-                );
+                let id = ui.make_persistent_id(("expression", self.round));
+                let field = masked_edit(ui, id, &mut source, mask::foreign, |ui, source| {
+                    ui.add(
+                        TextEdit::singleline(source)
+                            .id(id)
+                            .font(TextStyle::Monospace)
+                            .hint_text(tr("expresión regular"))
+                            .desired_width(ui.available_width()),
+                    )
+                });
                 if focus {
                     field.request_focus();
                 }
@@ -464,18 +473,21 @@ impl HighlightPart {
             let visuals = ui.visuals_mut();
             visuals.selection.bg_fill = palette.selection_bg;
             visuals.text_cursor.stroke.color = palette.cursor;
-            ui.add(
-                TextEdit::singleline(&mut self.sample)
-                    .id_salt("highlight_sample")
-                    .hint_text(tr("escribe o pega una línea del terminal"))
-                    .background_color(palette.background)
-                    .desired_width(ui.available_width())
-                    .layouter(&mut layouter),
-            )
+            let id = ui.make_persistent_id("highlight_sample");
+            masked_edit(ui, id, &mut self.sample, mask::foreign, |ui, sample| {
+                ui.add(
+                    TextEdit::singleline(sample)
+                        .id(id)
+                        .hint_text(tr("escribe o pega una línea del terminal"))
+                        .background_color(palette.background)
+                        .desired_width(ui.available_width())
+                        .layouter(&mut layouter),
+                )
+            })
             .labelled_by(label.id);
         });
         let addresses = |rule: &Rule| matches!(rule.kind(), Kind::Ips(_) | Kind::Macs);
-        if crate::mask::on() && prepared.settings.rules.iter().any(addresses) {
+        if mask::on() && prepared.settings.rules.iter().any(addresses) {
             ui.weak(tr(
                 "Con el modo presentación puesto, las direcciones IP y MAC no se pintan.",
             ));

@@ -5,10 +5,12 @@
 use egui::{Key, Pos2, Rect, RichText};
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::ssh::Waker;
 use crate::terminal::TerminalView;
 use crate::tmux::{Choice, Listed, MAX_NAME, Mode, Row, TabState};
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Explicación de la opción, para la ficha.
 const HELP: &str = crate::mark!(
@@ -135,7 +137,7 @@ pub fn picker(ui: &mut egui::Ui, rect: Rect, state: &mut TabState, has_focus: bo
                             // El nombre resalta; lo demás, más apagado.
                             let mut text = egui::text::LayoutJob::default();
                             let usable = session.name.is_some();
-                            let name = RichText::new(format!("{}   ", session.shown));
+                            let name = RichText::new(format!("{}   ", mask::names(&session.shown)));
                             let name = if usable { name.strong() } else { name.weak() };
                             for part in [name, RichText::new(about).weak()] {
                                 part.append_to(
@@ -191,7 +193,7 @@ pub fn picker(ui: &mut egui::Ui, rect: Rect, state: &mut TabState, has_focus: bo
                     }
                 });
                 if let Some(error) = &picker.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, mask::foreign(error));
                 }
                 if !picker.switching
                     && ui
@@ -236,7 +238,7 @@ pub fn header(
     let Some(name) = term.tmux.session.clone() else {
         return false;
     };
-    let label = RichText::new(format!("tmux: {name}")).strong();
+    let label = RichText::new(format!("tmux: {}", mask::names(&name))).strong();
     let hover = tr(
         "Esta pestaña está en esa sesión de tmux del servidor: al reconectar vuelve a ella, con \
          lo que tuviera en marcha",
@@ -333,12 +335,12 @@ fn mode_ui(ui: &mut egui::Ui, salt: &str, mode: &mut Option<Mode>, none: Option<
             }
         });
     if let Some(Mode::Always(name)) = mode {
-        ui.add(
-            egui::TextEdit::singleline(name)
+        masked_field(ui, name, mask::names, |field| {
+            field
                 .char_limit(MAX_NAME)
                 .hint_text(tr("nombre"))
-                .desired_width(120.0),
-        );
+                .desired_width(120.0)
+        });
     }
 }
 
@@ -350,8 +352,8 @@ pub fn session_ui(ui: &mut egui::Ui, mode: &mut Option<Mode>, inherited: Option<
         let none = inherited.map(|(folder, m)| {
             trf!(
                 "Como su carpeta «{folder}»: {mode}",
-                folder,
-                mode = m.label()
+                folder = mask::folder(folder),
+                mode = mask::names(&m.label())
             )
         });
         mode_ui(ui, "session_tmux", mode, none);

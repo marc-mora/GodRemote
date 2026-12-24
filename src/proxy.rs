@@ -74,6 +74,15 @@ impl Default for ProxySettings {
 }
 
 impl ProxySettings {
+    /// De las excepciones, los nombres (`.interno`, `intranet.lan`): un
+    /// comienzo de dirección (`10.`) no lo es.
+    pub fn exception_names(&self) -> impl Iterator<Item = &str> {
+        self.exceptions
+            .split([',', ';', ' ', '\n'])
+            .map(|piece| piece.trim_matches('.'))
+            .filter(|piece| piece.contains(char::is_alphabetic))
+    }
+
     /// Hay un proxy configurado de verdad.
     pub fn is_active(&self) -> bool {
         self.kind != ProxyKind::None && !self.host.trim().is_empty() && self.port != 0

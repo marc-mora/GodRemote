@@ -308,7 +308,7 @@ impl FollowView {
             } else {
                 ui.visuals().weak_text_color()
             };
-            ui.colored_label(color, text);
+            ui.colored_label(color, crate::mask::message(text));
         }
     }
 }
@@ -463,7 +463,13 @@ fn lines_ui(ui: &mut egui::Ui, file: &mut FollowView, palette: &TermPalette) {
         .show_rows(ui, row_height, visible.len(), |ui, range| {
             for line in &visible[range] {
                 let job = match line.kind {
-                    LineKind::Notice => plain(&line.text, notice_color, font.clone()),
+                    // (Las líneas son el contenido del fichero; los avisos, de
+                    // GodRemote, y pueden llevar un error con el equipo.)
+                    LineKind::Notice => plain(
+                        &crate::mask::message(&line.text),
+                        notice_color,
+                        font.clone(),
+                    ),
                     LineKind::Data => {
                         let spans = painted.spans(&line.text, &rules, &mut clock);
                         colored(&line.text, spans, text_color, font.clone(), palette)

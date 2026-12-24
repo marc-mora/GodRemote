@@ -377,7 +377,7 @@ impl SftpView {
         let mut decide = None;
         for (i, edited) in self.edited.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(format!("📝 {}", edited.name))
+                ui.label(format!("📝 {}", crate::mask::names(&edited.name)))
                     .on_hover_text(crate::mask::names(&edited.remote));
                 let color = if edited.failed {
                     ui.visuals().error_fg_color
@@ -449,7 +449,7 @@ impl SftpView {
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("sftp_edit_clash")).show(ctx, |ui| {
             ui.set_width(500.0);
-            let name = &edited.name;
+            let name = crate::mask::names(&edited.name);
             if clash.there.is_some() {
                 ui.heading(trf!("«{name}» ha cambiado en el servidor", name));
                 ui.label(tr(

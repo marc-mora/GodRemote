@@ -782,7 +782,7 @@ fn file_list(
                 ui.painter().with_clip_rect(name_rect).text(
                     egui::pos2(name_rect.min.x, rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    format!("{icon} {}", row.name),
+                    format!("{icon} {}", mask::names(row.name)),
                     font.clone(),
                     text_color,
                 );
@@ -1894,7 +1894,7 @@ impl SftpView {
             return;
         };
         let text = match &drag.names[..] {
-            [one] => one.clone(),
+            [one] => mask::names(one).into_owned(),
             many => trf!("{n} elementos", n = many.len()),
         };
         let text = match &self.drop_dest {
@@ -2610,10 +2610,14 @@ impl SftpView {
                     focused,
                 } => {
                     ui.heading(tr("Renombrar"));
-                    ui.label(trf!("Nuevo nombre para «{old}»:", old));
-                    let resp = ui.text_edit_singleline(name);
+                    ui.label(trf!("Nuevo nombre para «{old}»:", old = mask::names(old)));
+                    let resp = super::util::masked_field(ui, name, mask::names, |field| field);
                     if !*focused {
-                        resp.request_focus();
+                        // (Tapado, espera a que se pulse: así no enseña el
+                        // nombre de verdad nada más abrirse.)
+                        if !mask::on() {
+                            resp.request_focus();
+                        }
                         *focused = true;
                     }
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -2661,6 +2665,7 @@ impl SftpView {
                         .max_height(140.0)
                         .show(ui, |ui| {
                             for (name, is_dir) in names.iter() {
+                                let name = mask::names(name);
                                 ui.label(if *is_dir {
                                     trf!("📁 {name}  (con todo su contenido)", name)
                                 } else {
@@ -2694,7 +2699,7 @@ impl SftpView {
                     recursive,
                 } => {
                     ui.heading(tr("Permisos"));
-                    ui.label(trf!("«{name}»", name));
+                    ui.label(trf!("«{name}»", name = mask::names(name)));
                     if !*known {
                         ui.label(
                             RichText::new(tr(
@@ -5150,6 +5155,32 @@ mod tests {
             h.typed("#web web-02");
             h.key(egui::Key::Enter, egui::Modifiers::NONE);
             assert_eq!(h.view.requests.open_left, Some(uuid::Uuid::from_u128(1)));
+        });
+    }
+
+    /// En la lista, un fichero o una carpeta con el nombre de un equipo o de un
+    /// usuario salen tapados; lo que se hace con ellos va con el de verdad.
+    #[test]
+    fn a_file_named_after_a_host_is_hidden_while_presenting() {
+        mask::presenting(|| {
+            mask::learn(&[(crate::mask::Kind::Host, "zzfichero".into())]);
+            let mut h = Harness::new();
+            h.event(SftpEvent::Listing {
+                path: "/srv/datos".into(),
+                entries: vec![entry("zzfichero.conf", false, false, 0o100644)],
+            });
+            h.settle();
+            let shown = format!("{}.conf", mask::host("zzfichero"));
+            assert!(h.sees(&shown) && !h.sees("zzfichero"));
+            h.click(&shown);
+            h.click("🗑");
+            assert!(h.sees("Eliminar del servidor") && !h.sees("zzfichero"));
+            h.sent();
+            h.click("Eliminar");
+            assert!(matches!(
+                &h.sent()[..],
+                [SftpCmd::Remove { path, .. }] if path == "/srv/datos/zzfichero.conf"
+            ));
         });
     }
 

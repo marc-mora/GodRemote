@@ -24,11 +24,13 @@ use super::refused::{Mark, REFUSED};
 use super::sftp_link::pane_protocol;
 use super::{App, util};
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Session, Tree};
 use crate::sftp::schedule::{self, CopyTask, Direction, Outcome};
 use crate::sftp::{SftpClient, SftpCmd, SftpEvent, SftpSource, SyncItem, SyncSummary, plan_sync};
 use crate::ssh::{PromptRequest, Prompter};
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Fallos de ficheros sueltos que se guardan de una pasada.
 const MAX_FAILURES: usize = 20;
@@ -212,7 +214,7 @@ impl CopyTasksWindow {
             {
                 action = Some(Action::Toggle(task.id, enabled));
             }
-            ui.strong(&task.name);
+            ui.strong(mask::names(&task.name));
             ui.weak(task.every_label());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("🗑").on_hover_text(tr("Eliminar")).clicked() {
@@ -236,8 +238,8 @@ impl CopyTasksWindow {
         ui.weak(trf!(
             "{host}:{remote} · {local} · {sentido}",
             host,
-            remote = task.remote.clone(),
-            local = task.local.clone(),
+            remote = mask::names(&task.remote),
+            local = mask::names(&task.local),
             sentido = tr(task.direction.label())
         ));
         if task.delete {
@@ -247,7 +249,7 @@ impl CopyTasksWindow {
             Some(run) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(run.what());
+                    ui.label(mask::foreign(&run.what()));
                     if run.total > 0 {
                         let frac = run.done as f32 / run.total as f32;
                         ui.add(
@@ -261,7 +263,8 @@ impl CopyTasksWindow {
                         );
                     }
                 });
-                ui.add(egui::Label::new(RichText::new(&run.current).weak()).truncate());
+                let current = RichText::new(mask::names(&run.current)).weak();
+                ui.add(egui::Label::new(current).truncate());
             }
             None => match (&task.last, &task.last_result) {
                 (Some(when), Some(result)) => {
@@ -275,7 +278,7 @@ impl CopyTasksWindow {
                         trf!(
                             "Última: {cuando} · {detalle}",
                             cuando = util::format_time(*when),
-                            detalle = result.detail.clone()
+                            detalle = mask::foreign(&result.detail)
                         ),
                     );
                 }
@@ -307,11 +310,11 @@ impl CopyTasksWindow {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut task.name)
+                masked_field(ui, &mut task.name, mask::names, |field| {
+                    field
                         .desired_width(280.0)
-                        .hint_text(tr("el de la carpeta del servidor")),
-                );
+                        .hint_text(tr("el de la carpeta del servidor"))
+                });
                 ui.end_row();
 
                 ui.label(tr("Equipo"));
@@ -324,20 +327,16 @@ impl CopyTasksWindow {
                 ui.end_row();
 
                 ui.label(tr("Carpeta del servidor"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut task.remote)
-                        .desired_width(280.0)
-                        .hint_text("/var/datos"),
-                );
+                masked_field(ui, &mut task.remote, mask::names, |field| {
+                    field.desired_width(280.0).hint_text("/var/datos")
+                });
                 ui.end_row();
 
                 ui.label(tr("Carpeta de este equipo"));
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut task.local)
-                            .desired_width(240.0)
-                            .hint_text("~/copias"),
-                    );
+                    masked_field(ui, &mut task.local, mask::names, |field| {
+                        field.desired_width(240.0).hint_text("~/copias")
+                    });
                     if ui.button("📂").on_hover_text(tr("Elegir…")).clicked()
                         && let Some(folder) = rfd::FileDialog::new().pick_folder()
                     {

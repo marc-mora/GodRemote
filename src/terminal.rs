@@ -1310,9 +1310,16 @@ impl TerminalView {
         self.want_focus
     }
 
+    /// Una línea de GodRemote en el terminal («Conectando a…», un error). Con
+    /// el modo presentación se ve sin los nombres; a la grabación va entera,
+    /// como lo demás que se guarda en un fichero.
     fn note(&mut self, color: u8, text: &str) {
-        let line = format!("\r\x1b[{color}m{text}\x1b[0m\r\n");
-        self.local_output(line.as_bytes());
+        let line = |text: &str| format!("\r\x1b[{color}m{text}\x1b[0m\r\n");
+        let shown = line(&crate::mask::foreign(text));
+        self.parser.process(shown.as_bytes());
+        if let Some(cast) = &mut self.cast {
+            cast.output(line(text).as_bytes());
+        }
         self.generation += 1;
     }
 
@@ -2461,7 +2468,7 @@ impl TerminalView {
                 // Sobre una imagen: copiarla o guardarla.
                 self.images_menu(ui);
                 if let Some(link) = &menu_link {
-                    let shown = crate::mask::names(&link.url);
+                    let shown = crate::mask::foreign(&link.url);
                     if ui
                         .button(tr("🔗 Abrir enlace"))
                         .on_hover_text(&*shown)
@@ -3114,6 +3121,29 @@ mod tests {
         remote.send(TermEvent::Connected(None)).unwrap();
         view.poll();
         (view, sent, remote)
+    }
+
+    /// Lo que escribe GodRemote en el terminal se ve tapado; a la grabación va
+    /// lo de verdad, y lo que escribe el servidor no se toca.
+    #[test]
+    fn its_own_lines_hide_the_names_but_the_recording_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut view, _sent, remote) = fake_terminal();
+        let cast = view.start_cast(dir.path(), "prueba").unwrap();
+        crate::mask::presenting(|| {
+            crate::mask::learn(&[(crate::mask::Kind::Host, "zzterminal.example.net".into())]);
+            let line = "Conectando a zzterminal.example.net:22…";
+            remote.send(TermEvent::Status(line.into())).unwrap();
+            let prompt = b"root@zzterminal.example.net:~# ".to_vec();
+            remote.send(TermEvent::Data(prompt)).unwrap();
+            view.poll();
+        });
+        let shown = view.parser.screen().contents();
+        assert!(!shown.contains("a zzterminal"), "{shown}");
+        assert!(shown.contains("Conectando a ") && shown.contains("root@zzterminal"));
+        view.stop_cast();
+        let recorded = std::fs::read_to_string(cast).unwrap();
+        assert!(recorded.contains("a zzterminal.example.net:22"));
     }
 
     fn sent_bytes(sent: &mut mpsc::UnboundedReceiver<TermCmd>) -> Vec<Vec<u8>> {

@@ -214,7 +214,7 @@ fn host_ui(ui: &mut egui::Ui, host: &HostTarget, draft: &mut ServerBar) -> Optio
             && ui
                 .button(trf!(
                     "Guardar para la carpeta «{carpeta}»",
-                    carpeta = folder
+                    carpeta = crate::mask::folder(folder)
                 ))
                 .on_hover_text(tr(
                     "La usan los equipos de la carpeta y de sus subcarpetas que no tengan la \
@@ -228,13 +228,13 @@ fn host_ui(ui: &mut egui::Ui, host: &HostTarget, draft: &mut ServerBar) -> Optio
             (Source::Folder { name, .. }, _) => trf!(
                 "Lo guarda como configuración general (⚙ Ajustes), la que usan los equipos \
                  sin la suya propia. Este equipo seguirá usando la de la carpeta «{carpeta}».",
-                carpeta = name
+                carpeta = crate::mask::folder(name)
             ),
             (Source::Host, Some(folder)) if !host.read_only => trf!(
                 "Lo guarda como configuración general (⚙ Ajustes), la que usan los equipos \
                  sin la suya propia. Este equipo deja la suya y pasa a usar la de la carpeta \
                  «{carpeta}».",
-                carpeta = folder
+                carpeta = crate::mask::folder(folder)
             ),
             _ => tr(
                 "Lo guarda como configuración general (⚙ Ajustes), la que usan los equipos \
@@ -253,7 +253,10 @@ fn host_ui(ui: &mut egui::Ui, host: &HostTarget, draft: &mut ServerBar) -> Optio
     ui.horizontal(|ui| {
         if host.source == Source::Host && !host.read_only {
             let label = match &host.inherited {
-                Some(folder) => trf!("Volver a la de la carpeta «{carpeta}»", carpeta = folder),
+                Some(folder) => trf!(
+                    "Volver a la de la carpeta «{carpeta}»",
+                    carpeta = crate::mask::folder(folder)
+                ),
                 None => tr("Volver a la general").to_string(),
             };
             if ui
@@ -463,7 +466,7 @@ fn items_ui(ui: &mut egui::Ui, id: Id, config: &mut ServerBar) {
 fn describe(config: &ServerBar) -> String {
     trf!(
         "Discos: {discos} · cada {n} s · aviso desde {aviso}, error desde {error}",
-        discos = config.disks.join(", "),
+        discos = crate::mask::names(&config.disks.join(", ")),
         n = config.interval,
         aviso = util::percent(config.warn),
         error = util::percent(config.critical)
@@ -483,7 +486,10 @@ pub fn host_section(
         .default_open(own.is_some())
         .show(ui, |ui| {
             let inherited_label = match inherited {
-                Some((folder, _)) => trf!("Usar la de la carpeta «{carpeta}»", carpeta = folder),
+                Some((folder, _)) => trf!(
+                    "Usar la de la carpeta «{carpeta}»",
+                    carpeta = crate::mask::folder(folder)
+                ),
                 None => tr("Usar la general").to_string(),
             };
             let mut custom = own.is_some();

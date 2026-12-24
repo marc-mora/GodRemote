@@ -67,14 +67,46 @@ pub fn masked_field(
     look: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
 ) -> egui::Response {
     let id = ui.next_auto_id();
-    let mut hidden;
-    let text = if crate::mask::on() && !ui.memory(|m| m.has_focus(id)) {
-        hidden = hide(text).into_owned();
-        &mut hidden
-    } else {
-        text
-    };
-    ui.add(look(egui::TextEdit::singleline(text)).id(id))
+    masked_edit(ui, id, text, hide, |ui, text| {
+        ui.add(look(egui::TextEdit::singleline(text)).id(id))
+    })
+}
+
+/// Lo mismo, para un campo de varias líneas (una orden…).
+pub fn masked_text(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hide: impl FnOnce(&str) -> std::borrow::Cow<'_, str>,
+    look: impl FnOnce(egui::TextEdit<'_>) -> egui::TextEdit<'_>,
+) -> egui::Response {
+    let id = ui.next_auto_id();
+    masked_edit(ui, id, text, hide, |ui, text| {
+        ui.add(look(egui::TextEdit::multiline(text)).id(id))
+    })
+}
+
+/// Lo que hacen los dos: `show` pinta el campo `id` con el texto que se le da.
+pub fn masked_edit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    hide: impl FnOnce(&str) -> std::borrow::Cow<'_, str>,
+    show: impl FnOnce(&mut egui::Ui, &mut String) -> egui::Response,
+) -> egui::Response {
+    if !crate::mask::on() || ui.memory(|m| m.has_focus(id)) {
+        return show(ui, text);
+    }
+    let mut hidden = hide(text).into_owned();
+    let response = show(ui, &mut hidden);
+    // Al pulsarlo, egui ya se ha guardado lo que enseñaba, para deshacer: si
+    // no se olvida, Ctrl+Z acabaría poniendo el tapado en lugar del nombre.
+    if ui.memory(|m| m.has_focus(id))
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+    {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
+    }
+    response
 }
 
 /// El campo con la ruta de una carpeta, que ocupa todo el ancho (una ruta
@@ -875,6 +907,40 @@ pub fn ssh_command(session: &Session, tree: &crate::model::Tree) -> Result<SshCo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un campo tapado enseña el nombre de verdad al pulsarlo y lo que se edita
+    /// es ese: ni pulsarlo, ni dejarlo, ni deshacer meten el tapado en el dato.
+    #[test]
+    fn a_hidden_field_edits_the_real_text() {
+        use crate::ui::host_combo::tests::Screen;
+        const NAME: &str = "zzcampo.example.net";
+        crate::mask::presenting(|| {
+            let mut screen = Screen::new(NAME.to_string(), |text, ui| {
+                masked_field(ui, text, crate::mask::host, |field| field);
+                ui.label("fuera");
+            });
+            let hidden = crate::mask::host(NAME).into_owned();
+            assert_ne!(hidden, NAME);
+            assert_eq!(screen.texts(), [hidden.as_str(), "fuera"]);
+            screen.click(&hidden);
+            assert_eq!(screen.texts(), [NAME, "fuera"]);
+            screen.frame(vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            screen.settle();
+            assert_eq!(screen.state, NAME);
+            screen.key(egui::Key::End);
+            screen.write(".x");
+            assert_eq!(screen.state, format!("{NAME}.x"));
+            screen.click("fuera");
+            assert!(!screen.sees("zzcampo"));
+            assert_eq!(screen.state, format!("{NAME}.x"));
+        });
+    }
 
     #[test]
     fn a_legend_waits_until_nobody_is_typing() {

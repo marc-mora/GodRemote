@@ -4,6 +4,7 @@
 //! más gastan, el uso de cada núcleo, el tráfico de cada interfaz… Se
 //! actualiza con cada muestra y se cierra al pulsar fuera o con Escape.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +15,7 @@ use egui::{
 
 use super::level_color;
 use crate::i18n::{decimal, tr};
+use crate::mask::{self, Kind};
 use crate::model::Session;
 use crate::monitor::{
     BarItem, Detail, DetailKind, Disk, HISTORY, MAX_LOGINS, Monitor, Point, ServerBar, Stats,
@@ -286,13 +288,19 @@ fn detail<'a>(ui: &mut Ui, view: &View<'a>, kind: DetailKind) -> Option<&'a Deta
         (Some(error), Some(_)) => {
             ui.colored_label(
                 theme::warn_color(),
-                trf!("Datos sin actualizar: {error}", error),
+                trf!(
+                    "Datos sin actualizar: {error}",
+                    error = mask::foreign(error)
+                ),
             );
         }
         (Some(error), None) => {
             ui.colored_label(
                 theme::error_color(),
-                trf!("Sin datos del servidor: {error}", error),
+                trf!(
+                    "Sin datos del servidor: {error}",
+                    error = mask::foreign(error)
+                ),
             );
         }
         (None, None) => waiting(ui),
@@ -314,7 +322,7 @@ fn facts(ui: &mut Ui, id: Id, rows: &[(&str, String)]) -> String {
         .show(ui, |ui| {
             for (label, value) in rows {
                 ui.weak(*label);
-                let shown = crate::mask::names(value).into_owned();
+                let shown = mask::names(value).into_owned();
                 ui.add(egui::Label::new(shown).selectable(true).truncate());
                 ui.end_row();
             }
@@ -384,6 +392,9 @@ impl Key {
 
 struct Cell {
     text: String,
+    /// Con el modo presentación, lo que se pinta en su lugar (se copia el
+    /// texto de verdad, como en [`facts`]).
+    hidden: Option<String>,
     color: Option<Color32>,
     key: Key,
     /// Marca de color delante (los discos que vigila la barra).
@@ -396,14 +407,30 @@ impl Cell {
         Self {
             key: Key::Text(text.to_lowercase()),
             text,
+            hidden: None,
             color: None,
             mark: false,
         }
     }
 
+    /// Un texto que hay que tapar con el modo presentación, como diga `hide`.
+    fn masked(text: &str, hide: impl FnOnce(&str) -> Cow<'_, str>) -> Self {
+        let mut cell = Self::text(text);
+        if mask::on() {
+            cell.hidden = Some(hide(text).into_owned());
+        }
+        cell
+    }
+
+    /// Lo que se pinta.
+    fn shown(&self) -> &str {
+        self.hidden.as_deref().unwrap_or(&self.text)
+    }
+
     fn number(text: impl Into<String>, value: f64) -> Self {
         Self {
             text: text.into(),
+            hidden: None,
             color: None,
             key: Key::Number(value),
             mark: false,
@@ -472,7 +499,7 @@ fn table(
                 let mut width = measure(&column.title) + 18.0;
                 for row in rows.iter().take(300) {
                     let mark = if row[c].mark { mark_width } else { 0.0 };
-                    width = width.max(measure(&row[c].text) + mark);
+                    width = width.max(measure(row[c].shown()) + mark);
                 }
                 (width + 2.0 * pad).min(column.max)
             })
@@ -564,13 +591,13 @@ fn table(
                         if paint_cell(
                             ui.painter(),
                             text_rect,
-                            &cell.text,
+                            cell.shown(),
                             color,
                             columns[c].numeric,
                             &font,
                             pad,
                         ) {
-                            cut.push(format!("{}: {}", columns[c].title, cell.text));
+                            cut.push(format!("{}: {}", columns[c].title, cell.shown()));
                         }
                     }
                     ui.painter().hline(
@@ -781,6 +808,8 @@ fn system(ui: &mut Ui, view: &View) -> Option<String> {
         (tr("Conexión"), view.session.target()),
     ];
     if let Some(s) = view.stats {
+        // (Puede no ser el que tiene en el árbol.)
+        mask::learn_name(Kind::Host, &s.host);
         rows.push((tr("Nombre del servidor"), s.host.clone()));
         rows.push((tr("Sistema operativo"), s.os.clone()));
         let kernel = if s.arch.is_empty() {
@@ -836,8 +865,8 @@ fn system(ui: &mut Ui, view: &View) -> Option<String> {
             .iter()
             .map(|a| {
                 vec![
-                    Cell::text(&a.interface),
-                    Cell::text(&a.address),
+                    Cell::masked(&a.interface, mask::names),
+                    Cell::masked(&a.address, mask::names),
                     Cell::text(if a.ipv6 { "IPv6" } else { "IPv4" }),
                     Cell::text(&a.scope),
                 ]
@@ -1161,13 +1190,14 @@ fn disks(ui: &mut Ui, view: &View) -> Option<String> {
                 d.kind.clone()
             };
             vec![
-                Cell::text(&d.mount).mark(watched.contains(&d.mount.as_str())),
+                Cell::masked(&d.mount, mask::names).mark(watched.contains(&d.mount.as_str())),
                 Cell::number(util::percent(percent), f64::from(percent))
                     .color(level(view, percent)),
                 Cell::number(format_kb(d.used), d.used as f64),
                 Cell::number(format_kb(d.available), d.available as f64),
                 Cell::number(format_kb(d.total), d.total as f64),
-                Cell::text(&d.filesystem),
+                // (El de una carpeta de red nombra a su servidor.)
+                Cell::masked(&d.filesystem, mask::foreign),
                 Cell::text(kind),
             ]
         })
@@ -1239,7 +1269,7 @@ fn network(ui: &mut Ui, view: &View) -> Option<String> {
         .iter()
         .map(|i| {
             vec![
-                Cell::text(&i.name).color((!i.counted).then_some(weak)),
+                Cell::masked(&i.name, mask::names).color((!i.counted).then_some(weak)),
                 rate(i.rates.map(|r| r.0)),
                 rate(i.rates.map(|r| r.1)),
                 Cell::number(format_kb(i.received / 1024), i.received as f64),
@@ -1300,10 +1330,10 @@ fn users(ui: &mut Ui, view: &View) -> Option<String> {
         .iter()
         .map(|l| {
             vec![
-                Cell::text(&l.user),
+                Cell::masked(&l.user, |user| mask::told(Kind::User, user)),
                 Cell::text(&l.line),
                 Cell::text(&l.since),
-                Cell::text(&l.from),
+                Cell::masked(&l.from, origin),
             ]
         })
         .collect();
@@ -1318,6 +1348,17 @@ fn users(ui: &mut Ui, view: &View) -> Option<String> {
         ui.weak(trf!("Solo se muestran las {n} primeras", n = MAX_LOGINS));
     }
     Some(text)
+}
+
+/// De dónde viene una sesión, tapado: un equipo o una dirección; lo demás
+/// que pone `who` («:0», «tmux(1234).%0») no dice quién es nadie.
+fn origin(from: &str) -> Cow<'_, str> {
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if !from.starts_with('.') && from.chars().all(is_name) {
+        mask::told(Kind::Host, from)
+    } else {
+        mask::names(from)
+    }
 }
 
 fn processes(ui: &mut Ui, view: &View) -> Option<String> {
@@ -1354,11 +1395,11 @@ fn processes(ui: &mut Ui, view: &View) -> Option<String> {
         .map(|p| {
             vec![
                 Cell::number(p.pid.to_string(), f64::from(p.pid)),
-                Cell::text(&p.user),
+                Cell::masked(&p.user, |user| mask::told(Kind::User, user)),
                 Cell::number(percent1(p.cpu), f64::from(p.cpu)),
                 Cell::number(percent1(p.memory), f64::from(p.memory)),
                 Cell::number(format_kb(p.rss), p.rss as f64),
-                Cell::text(&p.command),
+                Cell::masked(&p.command, mask::foreign),
             ]
         })
         .collect();

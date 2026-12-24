@@ -17,12 +17,14 @@
 //! secretos sí pasan al baúl).
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Session, Tree};
 use crate::theme::warn_color;
 use crate::trf;
 use crate::vault::Vault;
 
 use super::editor::SessionEditor;
+use super::util::masked_field;
 
 /// Lo que la ventana pide hacer.
 pub(super) enum TempResult {
@@ -118,7 +120,7 @@ impl TempConnect {
                     .show(ui, |ui| self.editor.body(ui, tree, vault));
                 ui.add_space(6.0);
                 if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, mask::message(error));
                 }
                 ui.separator();
                 if self.saving {
@@ -182,11 +184,11 @@ impl TempConnect {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.editor.session.name)
+                masked_field(ui, &mut self.editor.session.name, mask::host, |field| {
+                    field
                         .hint_text(tr("p. ej. web-01 (opcional)"))
-                        .desired_width(260.0),
-                );
+                        .desired_width(260.0)
+                });
                 ui.end_row();
                 ui.label(tr("Carpeta"));
                 let folders = tree.folder_paths();
@@ -194,7 +196,7 @@ impl TempConnect {
                     .editor
                     .parent
                     .and_then(|id| folders.iter().find(|(fid, _)| *fid == id))
-                    .map(|(_, path)| path.clone())
+                    .map(|(_, path)| mask::names(path).into_owned())
                     .unwrap_or_else(|| tr("(raíz)").into());
                 egui::ComboBox::from_id_salt("temp_connect_folder")
                     .selected_text(current)
@@ -202,6 +204,7 @@ impl TempConnect {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.editor.parent, None, tr("(raíz)"));
                         for (id, path) in &folders {
+                            let path = mask::names(path);
                             ui.selectable_value(&mut self.editor.parent, Some(*id), path);
                         }
                     });

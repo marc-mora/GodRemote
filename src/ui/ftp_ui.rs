@@ -10,6 +10,7 @@ use super::{App, TabKind};
 use crate::i18n::tr;
 use crate::model::{FtpSecurity, Node, Session};
 use crate::sftp::SftpClient;
+use crate::ui::util::masked_field;
 
 /// Filas propias de FTP en la rejilla de la ficha: usuario (o anónimo) y
 /// cifrado.
@@ -30,12 +31,11 @@ pub(super) fn session_rows(ui: &mut egui::Ui, s: &mut Session, user_hint: &str, 
     }
     ui.label(tr("Usuario"));
     ui.horizontal(|ui| {
-        ui.add_enabled(
-            !s.ftp.anonymous,
-            egui::TextEdit::singleline(&mut s.username)
-                .hint_text(user_hint)
-                .desired_width(width - 110.0),
-        );
+        ui.add_enabled_ui(!s.ftp.anonymous, |ui| {
+            masked_field(ui, &mut s.username, crate::mask::user, |field| {
+                field.hint_text(user_hint).desired_width(width - 110.0)
+            });
+        });
         ui.checkbox(&mut s.ftp.anonymous, tr("Anónimo"))
             .on_hover_text(tr(
                 "Entrar como «anonymous», sin contraseña (servidores de descargas públicas)",

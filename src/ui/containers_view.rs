@@ -15,6 +15,7 @@ use crate::containers::{
     Query, RunState, Source,
 };
 use crate::i18n::tr;
+use crate::mask::{self, Kind};
 use crate::model::{Node, Session};
 use crate::old_algorithms::Notes;
 use crate::ssh::SshHandle;
@@ -217,7 +218,11 @@ impl ContainersWindow {
         if std::mem::take(&mut self.raise) {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
         }
-        egui::Window::new(trf!("🐳 Contenedores · {equipo}", equipo = self.host_name))
+        let title = trf!(
+            "🐳 Contenedores · {equipo}",
+            equipo = mask::names(&self.host_name)
+        );
+        egui::Window::new(title)
             .id(id)
             .open(&mut open)
             .default_size([1000.0, 560.0])
@@ -262,19 +267,18 @@ impl ContainersWindow {
             );
             if self.loading {
                 ui.spinner();
-                ui.weak(
-                    self.progress
-                        .as_deref()
-                        .unwrap_or(tr("Preguntando al equipo…")),
-                );
+                let progress = self.progress.as_deref();
+                ui.weak(mask::foreign(
+                    progress.unwrap_or(tr("Preguntando al equipo…")),
+                ));
             }
         });
         match &self.message {
             Some((text, true)) => {
-                ui.colored_label(ui.visuals().error_fg_color, text);
+                ui.colored_label(ui.visuals().error_fg_color, mask::foreign(text));
             }
             Some((text, false)) => {
-                ui.colored_label(ok_color(), text);
+                ui.colored_label(ok_color(), mask::foreign(text));
             }
             None => {
                 if let Some(at) = self.updated {
@@ -298,7 +302,7 @@ impl ContainersWindow {
                 if inventory.is_empty() {
                     ui.label(trf!(
                         "No se ha encontrado Docker, Podman ni kubectl en {equipo}.",
-                        equipo = self.host_name
+                        equipo = mask::names(&self.host_name)
                     ));
                     if self.session.is_some() {
                         ui.weak(tr(
@@ -367,8 +371,8 @@ impl ContainersWindow {
         let mut decided = None;
         egui::Modal::new(egui::Id::unique(("containers_confirm", self.serial))).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new(&question).strong());
-            ui.weak(trf!("en {equipo}", equipo = self.host_name));
+            ui.label(RichText::new(mask::foreign(&question)).strong());
+            ui.weak(trf!("en {equipo}", equipo = mask::names(&self.host_name)));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let label = format!("{} {}", pending.action.icon(), tr(pending.action.label()));
@@ -454,8 +458,10 @@ fn pod_matches(pod: &Pod, filter: &str) -> bool {
 }
 
 /// Un texto del servidor en una celda: recortado si es largo (entero al
-/// pasar el ratón).
+/// pasar el ratón). (Un contenedor o una imagen pueden llevar el nombre de un
+/// equipo o de una carpeta del árbol: véase `crate::mask`.)
 fn cell(ui: &mut egui::Ui, text: &str, max: usize, strong: bool) -> egui::Response {
+    let text = &*mask::names(text);
     let shown = containers::shown(text, max);
     let label = if strong {
         RichText::new(&shown).strong()
@@ -479,17 +485,18 @@ fn ports_cell(ui: &mut egui::Ui, container: &Container, chosen: &mut Option<Chos
         for port in container.ports.split(", ") {
             let width = port.chars().count();
             if width > room {
-                ui.label("…").on_hover_text(&container.ports);
+                ui.label("…").on_hover_text(mask::names(&container.ports));
                 break;
             }
             room -= width;
             let url = crate::links::published(port).filter(|_| container.state.is_running());
+            let port = mask::names(port);
             let Some(url) = url else {
-                ui.add(egui::Label::new(port).extend());
+                ui.add(egui::Label::new(&*port).extend());
                 continue;
             };
-            let link = ui.add(egui::Link::new(port));
-            if link.on_hover_text(&*crate::mask::names(&url)).clicked() {
+            let link = ui.add(egui::Link::new(&*port));
+            if link.on_hover_text(mask::names(&url)).clicked() {
                 *chosen = Some(Chosen::Link(url));
             }
         }
@@ -562,7 +569,7 @@ fn engine_section(
         .default_open(true)
         .show(ui, |ui| {
             if let Some(error) = &list.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.colored_label(ui.visuals().error_fg_color, mask::foreign(error));
                 return;
             }
             if list.containers.is_empty() {
@@ -681,36 +688,40 @@ fn kube_section(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Contexto:"));
-                ui.strong(kube.context.as_deref().unwrap_or(tr("(ninguno)")));
+                // (Es el nombre del clúster, y a menudo el del cliente.)
+                let context = kube.context.as_deref();
+                ui.strong(match context {
+                    Some(context) => mask::told(Kind::Host, context),
+                    None => tr("(ninguno)").into(),
+                });
                 ui.separator();
                 ui.label(tr("Espacio de nombres:"));
                 let selected = match &kube.scope {
                     KubeScope::Context => {
                         trf!(
                             "{nombre} (el del contexto)",
-                            nombre = kube.context_namespace
+                            nombre = mask::names(&kube.context_namespace)
                         )
                     }
                     KubeScope::All => tr("(todos)").to_string(),
-                    KubeScope::Namespace(name) => name.clone(),
+                    KubeScope::Namespace(name) => mask::names(name).into_owned(),
                 };
                 egui::ComboBox::from_id_salt("containers_namespace")
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         let context = trf!(
                             "{nombre} (el del contexto)",
-                            nombre = kube.context_namespace
+                            nombre = mask::names(&kube.context_namespace)
                         );
                         let options = [
                             (KubeScope::Context, context),
                             (KubeScope::All, tr("(todos)").to_string()),
                         ]
                         .into_iter()
-                        .chain(
-                            kube.namespaces
-                                .iter()
-                                .map(|name| (KubeScope::Namespace(name.clone()), name.clone())),
-                        );
+                        .chain(kube.namespaces.iter().map(|name| {
+                            let label = mask::names(name).into_owned();
+                            (KubeScope::Namespace(name.clone()), label)
+                        }));
                         for (scope, label) in options {
                             if ui.selectable_label(kube.scope == scope, label).clicked() {
                                 *chosen = Some(Chosen::Scope(scope));
@@ -720,12 +731,12 @@ fn kube_section(
                 if let Some(error) = &kube.namespaces_error {
                     ui.weak("⚠").on_hover_text(trf!(
                         "No se pudieron listar los espacios de nombres: {error}",
-                        error
+                        error = mask::foreign(error)
                     ));
                 }
             });
             if let Some(error) = &kube.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.colored_label(ui.visuals().error_fg_color, mask::foreign(error));
                 return;
             }
             if kube.pods.is_empty() {
@@ -831,7 +842,7 @@ fn pod_rows(
         };
     cell(ui, &pod.name, 56, true);
     if all {
-        ui.label(&pod.namespace);
+        ui.label(mask::names(&pod.namespace));
     }
     ui.colored_label(color, &pod.status);
     ui.label(format!("{}/{}", pod.ready, pod.containers.len()));
@@ -852,7 +863,7 @@ fn pod_rows(
     for container in &pod.containers {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
-            ui.label(&container.name);
+            ui.label(mask::names(&container.name));
         });
         if all {
             ui.label("");

@@ -477,3 +477,62 @@ fn a_windows_user_is_hidden_with_its_domain() {
         assert!(hidden.ends_with(":3389"), "{hidden}");
     });
 }
+
+/// Un nombre que cuenta un servidor o el de una entrada de un gestor de
+/// contraseñas se tapa donde sale, pero no se apunta: muchos son palabras
+/// corrientes, que saldrían tapadas en cualquier frase.
+#[test]
+fn a_name_told_by_a_server_is_not_remembered() {
+    presenting(|| {
+        for hidden in [entry("zzbancopropio"), told(Kind::User, "zzcorreopropio")] {
+            assert!(!hidden.contains("propio"), "{hidden}");
+        }
+        for text in ["Se abre zzbancopropio", "Se abre zzcorreopropio"] {
+            assert_eq!(message(text), text);
+        }
+        assert!(told(Kind::User, " ").trim().is_empty());
+    });
+    plain_mode(|| assert_eq!(told(Kind::User, "zzcorreopropio"), "zzcorreopropio"));
+}
+
+/// Un nombre unido a otra cosa con un guion, y los que solo se conocen por el
+/// destino de un túnel o por el dominio de Windows.
+#[test]
+fn a_name_joined_to_something_else_is_hidden_too() {
+    presenting(|| {
+        let mut session = host("zzguion", "zzguion.example.net", "zzana");
+        session.rdp.domain = "ZZDOMINIO".into();
+        session.tunnels = vec![crate::model::Tunnel {
+            kind: crate::model::TunnelKind::Local,
+            listen_host: "127.0.0.1".into(),
+            listen_port: 8080,
+            target_host: "zzdestino.example.net".into(),
+            target_port: 80,
+        }];
+        learn_session(&session);
+        for text in [
+            "copia-zzguion-2026.tar",
+            "ZZDOMINIO\\zzana",
+            "zzdestino.example.net:80",
+        ] {
+            let hidden = names(text).to_lowercase();
+            assert!(!hidden.contains("zz"), "{hidden}");
+        }
+    });
+}
+
+/// Los recursos de red se reconocen por su forma, aunque no se conozca el
+/// equipo.
+#[test]
+fn a_network_share_does_not_name_its_server() {
+    presenting(|| {
+        for text in ["//zznas/copias", "zznas:/copias", "\\\\zznas\\copias"] {
+            let hidden = foreign(text);
+            assert!(
+                !hidden.contains("zznas") && hidden.contains("copias"),
+                "{hidden}"
+            );
+        }
+        assert_eq!(foreign("PATH=a=b:/c"), "PATH=a=b:/c");
+    });
+}

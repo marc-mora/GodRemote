@@ -6,12 +6,14 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::{Tree, TunnelKind};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::trf;
 use crate::tunnel_manager::{RunState, SavedTunnel, TunnelStore};
 use crate::ui::host_combo::{self, HostCombo, has_ssh};
 use crate::ui::number::Number;
+use crate::ui::util::masked_field;
 
 /// Estado de un túnel, tal como lo ve la ventana.
 #[derive(Clone)]
@@ -242,11 +244,11 @@ impl TunnelsWindow {
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.name)
+                masked_field(ui, &mut draft.name, mask::names, |field| {
+                    field
                         .desired_width(280.0)
-                        .hint_text(tr("opcional; por ejemplo «BD de producción»")),
-                );
+                        .hint_text(tr("opcional; por ejemplo «BD de producción»"))
+                });
                 ui.end_row();
 
                 ui.label(tr("Equipo SSH"));
@@ -280,11 +282,9 @@ impl TunnelsWindow {
                     _ => tr("Escucha en este equipo"),
                 });
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.tunnel.listen_host)
-                            .desired_width(180.0)
-                            .hint_text("127.0.0.1"),
-                    )
+                    masked_field(ui, &mut draft.tunnel.listen_host, mask::host, |field| {
+                        field.desired_width(180.0).hint_text("127.0.0.1")
+                    })
                     .on_hover_text(tr(
                         "127.0.0.1 solo deja entrar desde el propio equipo; 0.0.0.0 lo abre a \
                          toda su red",
@@ -299,11 +299,9 @@ impl TunnelsWindow {
                         _ => tr("Destino, visto desde el servidor"),
                     });
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.tunnel.target_host)
-                                .desired_width(180.0)
-                                .hint_text("host"),
-                        );
+                        masked_field(ui, &mut draft.tunnel.target_host, mask::host, |field| {
+                            field.desired_width(180.0).hint_text("host")
+                        });
                         ui.add(Number::new(&mut draft.tunnel.target_port).range(1..=65535));
                     });
                     ui.end_row();
@@ -395,17 +393,21 @@ impl TunnelsWindow {
             match view {
                 Some(TunnelView {
                     retry: Some(retry), ..
-                }) => ui.colored_label(warn_color(), retry),
+                }) => ui.colored_label(warn_color(), mask::foreign(retry)),
                 Some(TunnelView { state, .. }) => match state {
-                    RunState::Active => ui.colored_label(
-                        ok_color(),
-                        trf!(
-                            "En marcha: {tunel}",
-                            tunel = self.draft_saved(store).tunnel.describe()
-                        ),
-                    ),
-                    RunState::Connecting(text) => ui.colored_label(warn_color(), text),
-                    RunState::Failed(error) => ui.colored_label(error_color(), error),
+                    RunState::Active => {
+                        let running = self.draft_saved(store).tunnel.describe();
+                        ui.colored_label(
+                            ok_color(),
+                            trf!("En marcha: {tunel}", tunel = mask::foreign(&running)),
+                        )
+                    }
+                    RunState::Connecting(text) => {
+                        ui.colored_label(warn_color(), mask::foreign(text))
+                    }
+                    RunState::Failed(error) => {
+                        ui.colored_label(error_color(), mask::foreign(error))
+                    }
                     RunState::Stopped => ui.weak(tr("Detenido")),
                 },
                 None => ui.weak(tr("Detenido")),
@@ -413,7 +415,7 @@ impl TunnelsWindow {
         });
         if let Some((message, is_error)) = &self.message {
             let color = if *is_error { error_color() } else { ok_color() };
-            ui.colored_label(color, message);
+            ui.colored_label(color, mask::foreign(message));
         }
     }
 

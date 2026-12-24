@@ -7,6 +7,7 @@ use egui::RichText;
 use super::backdrop_view::BackdropEditor;
 use crate::i18n::tr;
 use crate::theme::{self, Rgb, Settings, Theme, ThemeStore};
+use crate::ui::util::masked_field;
 use crate::{mark, trf};
 
 /// Tema en edición (copia de trabajo hasta que se guarda).
@@ -357,7 +358,7 @@ impl ThemesWindow {
                     } else {
                         theme::ok_color()
                     };
-                    ui.colored_label(color, msg);
+                    ui.colored_label(color, crate::mask::foreign(msg));
                 }
             });
 
@@ -571,17 +572,17 @@ impl ThemesWindow {
         {
             self.import(ctx, store, settings, path);
         }
-        ui.add(
-            egui::TextEdit::singleline(&mut self.path)
+        masked_field(ui, &mut self.path, crate::mask::names, |field| {
+            field
                 .hint_text(tr("Ruta del fichero (opcional)"))
-                .desired_width(f32::INFINITY),
-        )
+                .desired_width(f32::INFINITY)
+        })
         .on_hover_text(tr(
             "Déjalo vacío para elegir con el explorador de archivos; \
              si escribes una ruta se usa esa al importar o exportar",
         ));
         for error in &store.load_errors {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, crate::mask::foreign(error));
         }
     }
 

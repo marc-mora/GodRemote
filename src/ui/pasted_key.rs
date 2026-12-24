@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 use crate::credentials;
 use crate::i18n::tr;
 use crate::keys::PastedKey;
+use crate::mask;
 use crate::model::Session;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::vault::Vault;
@@ -111,7 +112,7 @@ impl PastedKeyField {
             let (name, what) = (pending.name.clone(), pending.info.describe());
             let mut remove = false;
             ui.horizontal(|ui| {
-                ui.colored_label(ok_color(), format!("🔑 {name}"));
+                ui.colored_label(ok_color(), format!("🔑 {}", mask::credential(&name)));
                 ui.weak(what);
                 remove = ui
                     .small_button(tr("Quitar"))
@@ -143,7 +144,7 @@ impl PastedKeyField {
         let chosen = session.key_credential.filter(|id| !id.is_nil());
         let selected = match chosen {
             Some(id) => match list.iter().find(|c| c.id == id) {
-                Some(c) => c.name.clone(),
+                Some(c) => mask::credential(&c.name).into_owned(),
                 None => tr("(clave borrada: elige otra)").to_string(),
             },
             None => tr("(sin elegir)").to_string(),
@@ -156,11 +157,12 @@ impl PastedKeyField {
                     ui.weak(tr("No hay ninguna clave pegada en el baúl todavía"));
                 }
                 for credential in &list {
+                    let name = mask::credential(&credential.name);
                     let label = match credentials::private_key(vault, credential.id)
                         .and_then(|text| crate::keys::inspect_text(text).ok())
                     {
-                        Some(info) => format!("🔑 {}  ({})", credential.name, info.describe()),
-                        None => format!("🔑 {}", credential.name),
+                        Some(info) => format!("🔑 {name}  ({})", info.describe()),
+                        None => format!("🔑 {name}"),
                     };
                     if ui
                         .selectable_label(chosen == Some(credential.id), label)

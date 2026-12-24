@@ -369,6 +369,10 @@ path = "../tests/watch_file.rs"
 name = "publicacion"
 path = "../tests/publicacion.rs"
 
+[[test]]
+name = "presentation"
+path = "../tests/presentation.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

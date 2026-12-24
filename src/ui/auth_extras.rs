@@ -7,9 +7,11 @@ use egui::RichText;
 
 use crate::i18n::tr;
 use crate::keys::{self, CertInfo, CertValidity};
+use crate::mask;
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::totp::Totp;
 use crate::trf;
+use crate::ui::util::masked_field;
 use crate::vault::Vault;
 
 /// Texto y color con los que se resume la validez de un certificado.
@@ -38,21 +40,41 @@ fn validity_sentence(info: &CertInfo) -> (String, egui::Color32) {
     }
 }
 
+/// A quién deja entrar un certificado: nombres de usuario (o de equipo, los
+/// de host).
+pub fn principals(info: &CertInfo) -> String {
+    if !mask::on() || info.principals.is_empty() {
+        return info.principals_text();
+    }
+    let shown: Vec<_> = info
+        .principals
+        .iter()
+        .map(|name| {
+            if info.host {
+                mask::host(name)
+            } else {
+                mask::user(name)
+            }
+        })
+        .collect();
+    shown.join(", ")
+}
+
 /// Todos los datos de un certificado, uno por línea (para el texto de ayuda).
 pub fn cert_details(info: &CertInfo) -> String {
     trf!(
         "Fichero: {file}\nIdentidad: {identity}\nNúmero de serie: {serial}\nTipo: {kind}\n\
          Principales: {principals}\nValidez: {validity}\n\
          Autoridad (CA): {ca_algorithm} {ca_fingerprint}\nClave certificada: {key}",
-        file = info.path.display(),
-        identity = info.key_id,
+        file = mask::names(&info.path.display().to_string()),
+        identity = mask::foreign(&info.key_id),
         serial = info.serial,
         kind = if info.host {
             tr("de host")
         } else {
             tr("de usuario")
         },
-        principals = info.principals_text(),
+        principals = principals(info),
         validity = info.validity_text(),
         ca_algorithm = info.ca_algorithm,
         ca_fingerprint = info.ca_fingerprint,
@@ -153,11 +175,11 @@ impl CertField {
     /// formulario.
     pub fn ui(&mut self, ui: &mut egui::Ui, key_path: &str, cert_path: &mut String, width: f32) {
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(cert_path)
+            masked_field(ui, cert_path, mask::names, |field| {
+                field
                     .hint_text(tr("certificado: <clave>-cert.pub si lo hay"))
-                    .desired_width(width - 44.0),
-            )
+                    .desired_width(width - 44.0)
+            })
             .on_hover_text(tr(
                 "Certificado OpenSSH de la clave, firmado por una autoridad en la que confía \
                  el servidor. Vacío, se usa el fichero «<clave>-cert.pub» si existe",
@@ -186,7 +208,7 @@ impl CertField {
         match &self.state {
             CertState::None => {}
             CertState::Problem(problem) => {
-                ui.colored_label(warn_color(), format!("⚠ {problem}"));
+                ui.colored_label(warn_color(), format!("⚠ {}", mask::foreign(problem)));
             }
             CertState::Found(info) => {
                 let (validity, color) = validity_sentence(info);
@@ -196,8 +218,8 @@ impl CertField {
                         egui::Label::new(
                             RichText::new(trf!(
                                 "📜 Certificado «{id}» para {principals}",
-                                id = info.key_id,
-                                principals = info.principals_text()
+                                id = mask::foreign(&info.key_id),
+                                principals = principals(info)
                             ))
                             .weak(),
                         )
@@ -497,15 +519,13 @@ fn agent_examples() -> &'static [(&'static str, &'static str)] {
 pub fn agent_path_ui(ui: &mut egui::Ui, path: &mut String) {
     ui.horizontal(|ui| {
         ui.label(tr("Ruta del agente SSH"));
-        ui.add(
-            egui::TextEdit::singleline(path)
-                .desired_width(250.0)
-                .hint_text(if cfg!(windows) {
-                    tr("la tubería de OpenSSH")
-                } else {
-                    tr("la de SSH_AUTH_SOCK")
-                }),
-        )
+        masked_field(ui, path, mask::names, |field| {
+            field.desired_width(250.0).hint_text(if cfg!(windows) {
+                tr("la tubería de OpenSSH")
+            } else {
+                tr("la de SSH_AUTH_SOCK")
+            })
+        })
         .on_hover_text(tr(
             "Para usar el agente SSH de un gestor de contraseñas en lugar del habitual: el \
              socket (en Windows, la tubería) donde escucha. Vale para los equipos con «Agente \

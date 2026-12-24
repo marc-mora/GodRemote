@@ -2173,7 +2173,7 @@ impl App {
                 ui.weak(tr("Aún no hay snippets"));
             }
             for m in &self.macros.macros {
-                let mut button = egui::Button::new(format!("▶ {}", m.name));
+                let mut button = egui::Button::new(format!("▶ {}", crate::mask::names(&m.name)));
                 if let Some(shortcut) = &m.shortcut {
                     button = button.shortcut_text(shortcut.to_string());
                 }
@@ -2572,6 +2572,7 @@ impl App {
                                 && *id == tab.id
                             {
                                 let mut field = egui::TextEdit::singleline(text)
+                                    .hint_text(crate::mask::names(&tab.title).into_owned())
                                     .desired_width(150.0)
                                     .show(ui);
                                 if !*focused {
@@ -2855,7 +2856,13 @@ impl App {
         match action {
             TabAction::Rename(i) => {
                 if let Some(tab) = self.tabs.get(i) {
-                    self.tab_rename = Some((tab.id, tab.title.clone(), false));
+                    // (Con el modo presentación empieza vacío, con el
+                    // tapado de fondo: sin escribir nada se queda igual.)
+                    let text = match crate::mask::on() {
+                        true => String::new(),
+                        false => tab.title.clone(),
+                    };
+                    self.tab_rename = Some((tab.id, text, false));
                 }
             }
             TabAction::Duplicate(i) => {
@@ -3355,6 +3362,34 @@ impl App {
         for tab in self.tabs.iter().filter(|tab| tab.renamed) {
             mask::learn_name(Kind::Tab, &tab.title);
         }
+        for title in self.closed.own_titles() {
+            mask::learn_name(Kind::Tab, title);
+        }
+        // La red en la que se está, que suele ser la del cliente: el proxy, los
+        // perfiles y lo que se ha reconocido de ella.
+        let profiles = &self.settings.net_profiles;
+        let proxies = profiles.iter().map(|profile| &profile.proxy);
+        for proxy in proxies.chain([&self.settings.proxy]) {
+            mask::learn_name(Kind::Host, &proxy.host);
+            mask::learn_name(Kind::User, &proxy.username);
+            for name in proxy.exception_names() {
+                mask::learn_name(Kind::Host, name);
+            }
+        }
+        for profile in profiles {
+            for name in profile.detect.names() {
+                mask::learn_name(Kind::Host, &name);
+            }
+        }
+        for name in self.net_signals.iter().flat_map(|seen| seen.names()) {
+            mask::learn_name(Kind::Host, name);
+        }
+        // Quien está delante de la pantalla: su nombre va en la ruta de su
+        // carpeta personal.
+        if let Some(name) = crate::paths::home_dir().file_name() {
+            mask::learn_name(Kind::User, &name.to_string_lossy());
+        }
+        self.workspaces.learn_names();
         if let Some(prompt) = &self.rdp_prompt {
             mask::learn_session(&prompt.session);
         }
@@ -4165,16 +4200,26 @@ impl App {
         let mut cancel = false;
         egui::Modal::new(egui::Id::unique("snippet_prompt")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.heading(trf!("Lanzar «{name}»", name = prompt.name));
+            ui.heading(trf!(
+                "Lanzar «{name}»",
+                name = crate::mask::names(&prompt.name)
+            ));
             egui::Grid::new("snippet_prompt_grid")
                 .num_columns(2)
                 .show(ui, |ui| {
                     for (i, (label, value)) in prompt.answers.iter_mut().enumerate() {
-                        ui.label(label.as_str());
+                        ui.label(crate::mask::names(label));
+                        // (Con el modo presentación, un valor que ya viene
+                        // puesto no se destapa solo: hay que pulsarlo.)
+                        let covered = crate::mask::on() && !value.is_empty();
                         let response =
-                            ui.add(egui::TextEdit::singleline(value).desired_width(280.0));
+                            util::masked_field(ui, value, crate::mask::foreign, |field| {
+                                field.desired_width(280.0)
+                            });
                         if i == 0 && !prompt.focused {
-                            response.request_focus();
+                            if !covered {
+                                response.request_focus();
+                            }
                             prompt.focused = true;
                         }
                         ui.end_row();

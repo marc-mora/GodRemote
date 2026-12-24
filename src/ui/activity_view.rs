@@ -232,7 +232,9 @@ fn row_ui(ui: &mut egui::Ui, entry: &Entry, now: Instant, actions: &mut Vec<Acti
     });
     // De qué es y desde cuándo.
     let mut about = vec![tr(source.kind()).to_string()];
-    if !item.host.is_empty() {
+    if item.host == tr("este equipo") {
+        about.push(item.host.clone());
+    } else if !item.host.is_empty() {
         about.push(crate::mask::host(&item.host).into_owned());
     }
     about.push(activity::elapsed_label(entry.elapsed(now)));

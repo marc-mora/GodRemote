@@ -17,6 +17,7 @@ use crate::model::Session;
 use crate::ssh::SshHandle;
 use crate::theme::{Settings, error_color, ok_color, warn_color};
 use crate::trf;
+use crate::ui::util::masked_field;
 
 /// Un navegador tunelizado abierto por GodRemote.
 pub(super) struct BrowserRun {
@@ -748,11 +749,11 @@ pub fn host_section(ui: &mut Ui, session: Uuid, url: &mut String) -> Option<Stri
     let mut message = None;
     ui.horizontal(|ui| {
         ui.label(tr("Navegador: página de inicio"));
-        ui.add(
-            egui::TextEdit::singleline(url)
+        masked_field(ui, url, crate::mask::foreign, |field| {
+            field
                 .desired_width(300.0)
-                .hint_text(tr("vacío: la página en blanco del navegador")),
-        )
+                .hint_text(tr("vacío: la página en blanco del navegador"))
+        })
         .on_hover_text(tr(
             "Dirección que abre «🌐 Navegador» en este equipo, por ejemplo \
              https://localhost:8006. Solo http:// y https://. Vacía, se abre la ventana en \

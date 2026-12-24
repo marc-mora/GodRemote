@@ -7,9 +7,11 @@ use uuid::Uuid;
 
 use super::App;
 use crate::i18n::tr;
+use crate::mask;
 use crate::net_profile::{self, Detect, NetProfile, Signals};
 use crate::theme::Settings;
 use crate::trf;
+use crate::ui::util::masked_field;
 use crate::views::ViewStore;
 
 /// Lo que la ventana necesita saber del baúl para las contraseñas de los
@@ -32,12 +34,19 @@ pub(super) enum Action {
     Detect,
 }
 
+/// El nombre de un perfil, como se enseña. Con el modo presentación se queda
+/// (es el sitio desde el que se conecta, y se quiere saber cuál es), sin los
+/// nombres conocidos que lleve dentro.
+fn title(profile: &NetProfile) -> String {
+    mask::names(&profile.title()).into_owned()
+}
+
 /// El desplegable del perfil activo. Lo usan la ventana y ⚙ Ajustes →
 /// Conexiones.
 pub(in crate::ui) fn chooser_ui(ui: &mut egui::Ui, settings: &mut Settings, salt: &str) {
     let none = tr("Ninguno (los ajustes generales)");
     let current = net_profile::active_of(settings)
-        .map(NetProfile::title)
+        .map(title)
         .unwrap_or_else(|| none.to_string());
     ui.horizontal(|ui| {
         ui.label(tr("Perfil activo"));
@@ -51,7 +60,7 @@ pub(in crate::ui) fn chooser_ui(ui: &mut egui::Ui, settings: &mut Settings, salt
                 let profiles: Vec<(Uuid, String)> = settings
                     .net_profiles
                     .iter()
-                    .map(|profile| (profile.id, profile.title()))
+                    .map(|profile| (profile.id, title(profile)))
                     .collect();
                 for (id, title) in profiles {
                     ui.selectable_value(&mut settings.net_profile, Some(id), title);
@@ -156,7 +165,7 @@ impl ProfilesWindow {
         } else if let Some(signals) = signals {
             ui.weak(trf!(
                 "De esta red se ve: {senales}",
-                senales = signals.describe()
+                senales = mask::names(&signals.describe())
             ));
         }
     }
@@ -177,9 +186,9 @@ impl ProfilesWindow {
             let id = profile.id;
             let is_active = active == Some(id);
             let title = if is_active {
-                trf!("{nombre}  (activo)", nombre = profile.title())
+                trf!("{nombre}  (activo)", nombre = title(profile))
             } else {
-                profile.title()
+                title(profile)
             };
             egui::CollapsingHeader::new(RichText::new(title).strong())
                 .id_salt(("net_profile", id))
@@ -187,12 +196,11 @@ impl ProfilesWindow {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(tr("Nombre"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut profile.name)
-                                .id_salt(("net_profile_name", id))
+                        masked_field(ui, &mut profile.name, mask::names, |field| {
+                            field
                                 .desired_width(220.0)
-                                .hint_text(tr("por ejemplo: Oficina")),
-                        );
+                                .hint_text(tr("por ejemplo: Oficina"))
+                        });
                         if ui
                             .add_enabled(!is_active, egui::Button::new(tr("✔ Activar")))
                             .clicked()
@@ -322,16 +330,13 @@ fn profile_ui(
         }
         ui.horizontal(|ui| {
             ui.label(tr("Ruta del agente SSH"));
-            ui.add(
-                egui::TextEdit::singleline(&mut agent.path)
-                    .id_salt((salt.as_str(), "agent_path"))
-                    .desired_width(250.0)
-                    .hint_text(if cfg!(windows) {
-                        tr("la tubería de OpenSSH")
-                    } else {
-                        tr("la de SSH_AUTH_SOCK")
-                    }),
-            )
+            masked_field(ui, &mut agent.path, mask::names, |field| {
+                field.desired_width(250.0).hint_text(if cfg!(windows) {
+                    tr("la tubería de OpenSSH")
+                } else {
+                    tr("la de SSH_AUTH_SOCK")
+                })
+            })
             .on_hover_text(tr(
                 "El socket (en Windows, la tubería) del agente SSH que se usa en esta red. Si \
                  el perfil viaja a otro equipo tuyo, la ruta tiene que valer también allí",
@@ -345,7 +350,7 @@ fn profile_ui(
         let chosen = profile
             .view
             .and_then(|id| views.iter().find(|(vid, _)| *vid == id))
-            .map(|(_, name)| name.clone());
+            .map(|(_, name)| mask::view(name).into_owned());
         let none = tr("Todos los equipos");
         egui::ComboBox::from_id_salt((salt.as_str(), "view"))
             .selected_text(chosen.unwrap_or_else(|| none.to_string()))
@@ -353,7 +358,7 @@ fn profile_ui(
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut profile.view, None, none);
                 for (vid, name) in views {
-                    ui.selectable_value(&mut profile.view, Some(*vid), name);
+                    ui.selectable_value(&mut profile.view, Some(*vid), mask::view(name));
                 }
             });
     })
@@ -379,23 +384,17 @@ fn profile_ui(
         wifi,
         resolves,
     } = &mut profile.detect;
-    // (`key` no se traduce: es el identificador del campo para egui.)
-    let row =
-        |ui: &mut egui::Ui, key: &str, label: &str, value: &mut String, hint: &str, hover: &str| {
-            ui.horizontal(|ui| {
-                ui.label(label);
-                ui.add(
-                    egui::TextEdit::singleline(value)
-                        .id_salt((salt.as_str(), key))
-                        .desired_width(300.0)
-                        .hint_text(hint),
-                )
-                .on_hover_text(hover);
-            });
-        };
+    let row = |ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, hover: &str| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            masked_field(ui, value, mask::names, |field| {
+                field.desired_width(300.0).hint_text(hint)
+            })
+            .on_hover_text(hover);
+        });
+    };
     row(
         ui,
-        "dominios",
         tr("Sufijos DNS"),
         domains,
         tr("por ejemplo: corp.empresa.com"),
@@ -403,7 +402,6 @@ fn profile_ui(
     );
     row(
         ui,
-        "wifi",
         tr("Redes inalámbricas"),
         wifi,
         tr("por ejemplo: Empresa-WiFi"),
@@ -411,7 +409,6 @@ fn profile_ui(
     );
     row(
         ui,
-        "resuelve",
         tr("Nombres que resuelven"),
         resolves,
         tr("por ejemplo: intranet.empresa.com"),
@@ -640,10 +637,10 @@ impl App {
             Some(profile) => (
                 // En la barra hay poco sitio: un nombre largo se recorta
                 // (entero sale al pasar el ratón).
-                format!("🌐 {}", short(&profile.title())),
+                format!("🌐 {}", short(&title(profile))),
                 trf!(
                     "Perfil de red «{nombre}». Pulsa para cambiar de perfil",
-                    nombre = profile.title()
+                    nombre = title(profile)
                 ),
             ),
             None => (
@@ -671,7 +668,7 @@ impl App {
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             let current = self.settings.net_profile;
             for profile in &self.settings.net_profiles {
-                let label = tick(current == Some(profile.id), &profile.title());
+                let label = tick(current == Some(profile.id), &title(profile));
                 if ui.button(label).clicked() {
                     chosen = Some(Some(profile.id));
                     ui.close();

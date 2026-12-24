@@ -65,6 +65,10 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// Los nombres que se han visto de la red.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.domains.iter().chain(&self.wifi).chain(&self.resolved)
+    }
     /// Como se le enseñan al usuario, para que sepa qué poner en las reglas.
     pub fn describe(&self) -> String {
         let mut parts = vec![];
@@ -118,6 +122,14 @@ fn pieces(list: &str) -> Vec<String> {
 impl Detect {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Los nombres de red que lleva escritos (dominios, redes inalámbricas y
+    /// equipos): dicen de quién es la red.
+    pub fn names(&self) -> impl Iterator<Item = String> {
+        [&self.domains, &self.wifi, &self.resolves]
+            .into_iter()
+            .flat_map(|list| pieces(list))
     }
 
     /// Nombres que hay que preguntarle al sistema para decidir.

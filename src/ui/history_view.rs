@@ -9,6 +9,7 @@ use crate::cmd_history::{
     HistorySettings, HistoryStore, LOCAL_KEY, MAX_PER_HOST, MIN_PER_HOST, ago,
 };
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::Tree;
 use crate::theme::warn_color;
 use crate::trf;
@@ -62,7 +63,7 @@ impl Hosts<'_> {
                 .and_then(|id| host_combo::path(self.tree, id))
                 .unwrap_or_else(|| deleted(stored.unwrap_or_default()))
         };
-        crate::mask::names(&name).into_owned()
+        mask::names(&name).into_owned()
     }
 
     /// Los que se ofrecen: los terminales locales, los del árbol en su orden
@@ -295,11 +296,12 @@ impl HistoryWindow {
                                         .add(
                                             egui::Button::selectable(
                                                 row == self.selected,
-                                                egui::RichText::new(command).monospace(),
+                                                egui::RichText::new(mask::foreign(command))
+                                                    .monospace(),
                                             )
                                             .truncate(),
                                         )
-                                        .on_hover_text(command);
+                                        .on_hover_text(mask::foreign(command));
                                     if label.double_clicked() {
                                         request = HistoryRequest::Type(command.clone());
                                     }
@@ -348,7 +350,7 @@ impl HistoryWindow {
                 ui.ctx().copy_text(command.clone());
             }
             match target {
-                Some(title) => ui.weak(trf!("se envía a «{title}»", title)),
+                Some(title) => ui.weak(trf!("se envía a «{title}»", title = mask::names(title))),
                 None => ui.weak(tr("no hay un terminal conectado a la vista")),
             };
         });

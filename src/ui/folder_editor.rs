@@ -7,8 +7,10 @@ use super::backdrop_view::BackdropEditor;
 use crate::backdrop::Backdrop;
 use crate::i18n::tr;
 use crate::keys::KeyInfo;
+use crate::mask;
 use crate::model::{AuthMethod, Folder, FolderDefaults, Node, Tree};
 use crate::trf;
+use crate::ui::util::masked_field;
 use crate::vault::Vault;
 
 const FIELD_WIDTH: f32 = 320.0;
@@ -202,7 +204,7 @@ impl FolderEditor {
                     });
                 ui.add_space(6.0);
                 if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    ui.colored_label(ui.visuals().error_fg_color, mask::message(error));
                 }
                 ui.separator();
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -230,12 +232,15 @@ impl FolderEditor {
             .num_columns(2)
             .show(ui, |ui| {
                 ui.label(tr("Nombre"));
-                let name =
-                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(FIELD_WIDTH));
-                if !self.focused {
+                let name = masked_field(ui, &mut self.name, mask::folder, |field| {
+                    field.desired_width(FIELD_WIDTH)
+                });
+                // (Con el modo presentación, la de una que ya existe espera
+                // a que se pulse: al escribir en él sale el de verdad.)
+                if !self.focused && (self.id.is_none() || !mask::on()) {
                     name.request_focus();
-                    self.focused = true;
                 }
+                self.focused = true;
                 ui.end_row();
             });
         ui.add_space(4.0);
@@ -255,11 +260,11 @@ impl FolderEditor {
                     .num_columns(2)
                     .show(ui, |ui| {
                         ui.label(tr("Usuario"));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.username)
+                        masked_field(ui, &mut self.username, mask::user, |field| {
+                            field
                                 .hint_text(tr("sin definir"))
-                                .desired_width(FIELD_WIDTH),
-                        );
+                                .desired_width(FIELD_WIDTH)
+                        });
                         ui.end_row();
                         ui.label(tr("Etiquetas")).on_hover_text(tr(
                             "Las llevan todos los equipos de la carpeta y de sus subcarpetas, \
@@ -373,11 +378,11 @@ impl FolderEditor {
                 }
                 AuthMethod::Key => {
                     ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.key_path)
+                        masked_field(ui, &mut self.key_path, mask::names, |field| {
+                            field
                                 .hint_text("~/.ssh/id_ed25519")
-                                .desired_width(FIELD_WIDTH - 86.0),
-                        );
+                                .desired_width(FIELD_WIDTH - 86.0)
+                        });
                         egui::ComboBox::from_id_salt("folder_key_picker")
                             .selected_text("…")
                             .width(24.0)

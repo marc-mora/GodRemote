@@ -21,11 +21,13 @@ use crate::dashboard::{
     is_real_disk, load_per_core, memory_percent, summarize,
 };
 use crate::i18n::tr;
+use crate::mask;
 use crate::model::Tree;
 use crate::monitor::{format_kb, format_uptime};
 use crate::tags::{self, Found, Query};
 use crate::theme::{error_color, ok_color, warn_color};
 use crate::ui::number::Number;
+use crate::ui::util::{masked_field, masked_text};
 use crate::{mark, trf};
 
 /// Lo que la ventana pide a la aplicación.
@@ -175,12 +177,12 @@ impl DashboardWindow {
         let mut clear_history = false;
         let folders = tree.folder_paths();
         let folder_name = match (&self.saved_view, self.folder) {
-            (Some(saved), _) => trf!("la vista «{name}»", name = saved.title()),
+            (Some(saved), _) => trf!("la vista «{name}»", name = mask::view(saved.title())),
             (None, None) => tr("todas las carpetas").to_string(),
             (None, Some(id)) => folders
                 .iter()
                 .find(|(fid, _)| *fid == id)
-                .map(|(_, path)| path.clone())
+                .map(|(_, path)| mask::names(path).into_owned())
                 .unwrap_or_else(|| tr("(carpeta eliminada)").into()),
         };
         // El estado se coge una vez por fotograma y se suelta al acabar de
@@ -211,14 +213,14 @@ impl DashboardWindow {
                 ui.horizontal(|ui| {
                     ui.label(tr("Equipos de"));
                     egui::ComboBox::from_id_salt("dashboard_folder")
-                        .selected_text(crate::mask::names(&folder_name).into_owned())
+                        .selected_text(folder_name)
                         .width(180.0)
                         .show_ui(ui, |ui| {
                             // Elegir una carpeta deja la vista.
                             let mut picked = saved_view.is_none().then_some(*folder);
                             ui.selectable_value(&mut picked, Some(None), tr("todas las carpetas"));
                             for (id, path) in &folders {
-                                let path = crate::mask::names(path).into_owned();
+                                let path = mask::names(path).into_owned();
                                 ui.selectable_value(&mut picked, Some(Some(*id)), path);
                             }
                             if let Some(chosen) = picked
@@ -553,14 +555,14 @@ const BACKGROUND_HELP: &str = mark!(
      estado lo recuerda y vuelve a abrir la ventana. Con GodRemote cerrado no se vigila nada"
 );
 
-/// Nombre de la carpeta de una comprobación.
+/// Nombre de la carpeta de una comprobación, como se enseña.
 fn folder_label(folders: &[(Uuid, String)], folder: Option<Uuid>) -> String {
     match folder {
         None => tr("todas las carpetas").to_string(),
         Some(id) => folders
             .iter()
             .find(|(fid, _)| *fid == id)
-            .map(|(_, path)| path.clone())
+            .map(|(_, path)| mask::names(path).into_owned())
             .unwrap_or_else(|| tr("(carpeta eliminada)").into()),
     }
 }
@@ -642,14 +644,15 @@ fn checks_list(
             for check in &settings.checks {
                 let selected = chosen == Some(check.id);
                 let folder = folder_label(folders, check.folder);
-                let name = if check.enabled {
-                    RichText::new(&check.name)
-                } else {
-                    RichText::new(&check.name).weak()
-                };
+                let name = RichText::new(mask::names(&check.name));
+                let name = if check.enabled { name } else { name.weak() };
                 let label = ui
                     .add(egui::Button::selectable(selected, name).truncate())
-                    .on_hover_text(format!("{}\n{}", check.command, check.condition_label()));
+                    .on_hover_text(format!(
+                        "{}\n{}",
+                        mask::foreign(&check.command),
+                        mask::names(&check.condition_label())
+                    ));
                 if label.clicked() && !selected {
                     choose = Some(check.clone());
                 }
@@ -668,8 +671,8 @@ fn checks_list(
                 && !settings.checks.iter().any(|check| check.id == draft.id)
             {
                 let name = match draft.name.trim() {
-                    "" => tr("(nueva)"),
-                    name => name,
+                    "" => tr("(nueva)").into(),
+                    name => mask::names(name),
                 };
                 let _ = ui.add(
                     egui::Button::selectable(true, trf!("{nombre} · sin guardar", nombre = name))
@@ -731,12 +734,12 @@ fn check_form(
         .spacing([10.0, 6.0])
         .show(ui, |ui| {
             ui.label(tr("Nombre"));
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.name)
+            masked_field(ui, &mut draft.name, mask::names, |field| {
+                field
                     .desired_width(260.0)
                     .char_limit(checks::MAX_NAME)
-                    .hint_text(tr("el título de su columna")),
-            );
+                    .hint_text(tr("el título de su columna"))
+            });
             ui.end_row();
             ui.label(tr("Equipos de"));
             egui::ComboBox::from_id_salt("dashboard_check_folder")
@@ -745,18 +748,18 @@ fn check_form(
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut draft.folder, None, tr("todas las carpetas"));
                     for (id, path) in folders {
-                        ui.selectable_value(&mut draft.folder, Some(*id), path);
+                        ui.selectable_value(&mut draft.folder, Some(*id), mask::names(path));
                     }
                 });
             ui.end_row();
             ui.label(tr("Orden"));
-            ui.add(
-                egui::TextEdit::multiline(&mut draft.command)
+            masked_text(ui, &mut draft.command, mask::foreign, |field| {
+                field
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(3)
                     .desired_width(410.0)
-                    .hint_text("systemctl is-active nginx"),
-            );
+                    .hint_text("systemctl is-active nginx")
+            });
             ui.end_row();
             ui.label(tr("Cada"));
             ui.horizontal(|ui| {
@@ -942,10 +945,11 @@ struct Placed {
 /// Lo menos que mide la columna del nombre.
 const NAME_MIN: f32 = 130.0;
 
-/// Ancho de la columna de una comprobación: lo que pida su nombre, sin
-/// pasarse (un nombre largo se corta con «…»; entero, al pasar el ratón).
+/// Ancho de la columna de una comprobación: lo que pida su nombre, como se
+/// enseña, sin pasarse (uno largo se corta con «…»; entero, al pasar el
+/// ratón).
 fn check_width(name: &str) -> f32 {
-    (name.chars().count() as f32 * 7.0 + 22.0).clamp(44.0, 96.0)
+    (mask::names(name).chars().count() as f32 * 7.0 + 22.0).clamp(44.0, 96.0)
 }
 
 /// Lo que necesita la tabla, a lo ancho, con comprobaciones de esos nombres.
@@ -980,7 +984,7 @@ fn layout(left: f32, width: f32, checks: &[CheckSpec]) -> Vec<Placed> {
             for (index, check) in checks.iter().enumerate() {
                 place(
                     Cell::Check(index),
-                    check.name.clone(),
+                    mask::names(&check.name).into_owned(),
                     check_width(&check.name),
                 );
             }
@@ -1012,7 +1016,7 @@ fn cell_text(host: &HostRow, cell: Cell) -> String {
     let stats = host.stats.as_ref();
     match cell {
         // (Con el modo presentación, tapado: véase `crate::mask`.)
-        Cell::Name => crate::mask::names(&host.name).into_owned(),
+        Cell::Name => mask::names(&host.name).into_owned(),
         Cell::State => tr(host.state_label()).to_string(),
         Cell::Latency => latency_text(host.latency),
         Cell::Cpu => percent_text(stats.and_then(|s| s.cpu)),
@@ -1023,7 +1027,10 @@ fn cell_text(host: &HostRow, cell: Cell) -> String {
         Cell::Memory => percent_text(stats.and_then(memory_percent)),
         Cell::Disk => stats
             .and_then(fullest_disk)
-            .map(|d| format!("{} {}", percent(d.used_percent()), brief(&d.mount, 60)))
+            .map(|d| {
+                let mount = brief(&d.mount, 60);
+                format!("{} {}", percent(d.used_percent()), mask::names(&mount))
+            })
             .unwrap_or_default(),
         Cell::Uptime => stats
             .and_then(|s| s.uptime_secs)
@@ -1050,7 +1057,8 @@ fn state_color(host: &HostRow, weak: Color32) -> Color32 {
     }
 }
 
-/// Todo lo que se sabe del equipo, para cuando se deja el ratón encima.
+/// Todo lo que se sabe del equipo, para cuando se deja el ratón encima (o
+/// para copiarlo: sin tapar, véase `crate::mask`).
 fn details(host: &HostRow) -> String {
     let mut lines = vec![host.target.clone()];
     match &host.link {
@@ -1170,12 +1178,12 @@ fn check_state(host: &HostRow, row: &CheckRow) -> String {
 fn check_summary(spec: &CheckSpec) -> String {
     format!(
         "{}\n{}",
-        brief(&spec.command, 300),
+        mask::foreign(&brief(&spec.command, 300)),
         trf!(
             "Cada {cada} · tiempo máximo {maximo} s · buena si {condicion}",
             cada = checks::every_label(spec.every.as_secs()),
             maximo = spec.timeout.as_secs().max(1),
-            condicion = spec.condition.label()
+            condicion = mask::names(&spec.condition.label())
         )
     )
 }
@@ -1193,12 +1201,13 @@ fn output_excerpt(output: &str) -> String {
 /// Todo lo que se sabe de una comprobación en un equipo.
 fn check_tooltip(ui: &mut egui::Ui, host: &HostRow, row: &CheckRow) {
     ui.set_max_width(460.0);
-    ui.label(RichText::new(format!("{}: {}", row.spec.name, check_state(host, row))).strong());
+    let state = format!("{}: {}", row.spec.name, check_state(host, row));
+    ui.label(RichText::new(mask::foreign(&state)).strong());
     if let Some(ran) = row.ran {
         ui.label(trf!(
             "Última ejecución: {hora} · {detalle}",
             hora = ran.format("%H:%M:%S"),
-            detalle = row.detail
+            detalle = mask::foreign(&row.detail)
         ));
     }
     // (Texto que escribió el servidor: se enseña tal cual, sin más.)
@@ -1794,7 +1803,7 @@ fn table_body(
                     Some(row) => check_tooltip(ui, host, row),
                     None => {
                         ui.set_max_width(460.0);
-                        ui.label(details(host));
+                        ui.label(mask::foreign(&details(host)));
                     }
                 });
             }
@@ -1853,12 +1862,9 @@ fn history(ui: &mut egui::Ui, state: &State, shown: &mut bool) -> bool {
                         (ok_color(), tr("resuelto"))
                     };
                     super::status_dot(ui, color);
-                    ui.label(RichText::new(crate::mask::names(&event.name).into_owned()).strong());
+                    ui.label(RichText::new(mask::names(&event.name)).strong());
                     ui.colored_label(color, verb);
-                    ui.add(
-                        egui::Label::new(crate::mask::message(&event.detail).into_owned())
-                            .truncate(),
-                    );
+                    ui.add(egui::Label::new(mask::message(&event.detail).into_owned()).truncate());
                 });
             }
         });

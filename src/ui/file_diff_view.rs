@@ -393,7 +393,7 @@ impl DiffView {
                     &self.right.status
                 };
                 ui.label(tr("Leyendo los dos ficheros…"));
-                ui.weak(status.as_str());
+                ui.weak(crate::mask::message(status));
             });
             return None;
         }
