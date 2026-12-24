@@ -13,7 +13,9 @@
 //! - Intro y Escape son solo para la de encima ([`pressed`]);
 //! - la que sale sola tampoco corta una palabra a medias: si se está escribiendo
 //!   en otro sitio (la contraseña de la ficha de un equipo, la maestra de
-//!   KeePass, un `sudo` en el terminal), espera a que se pare ([`watch_typing`]).
+//!   KeePass, un `sudo` en el terminal), espera a que se pare ([`watch`]).
+//!   Y al contestarla se sigue escribiendo allí, no en el terminal de detrás
+//!   ([`give_back`]).
 //!
 //! Nadie espera a una pregunta que no esté en pantalla: dos no pueden esperarse
 //! la una a la otra. Por lo mismo, lo que se queda en pantalla trabajando y
@@ -24,7 +26,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use egui::{Context, Event, Id, Key, LayerId, Order, Ui};
+use egui::{Context, Event, Id, ImeEvent, Key, LayerId, Order, Ui};
 
 /// Cada cuánto se mira si se ha ido la de delante.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
@@ -37,6 +39,14 @@ const PAUSE: f64 = 1.0;
 struct Shown {
     layer: LayerId,
     pass: u64,
+}
+
+/// Quién tenía el teclado al salir sola una pregunta.
+#[derive(Clone, Copy)]
+struct Behind {
+    widget: Id,
+    /// Se ha contestado: hay que devolvérselo.
+    due: bool,
 }
 
 fn layer(id: Id) -> LayerId {
@@ -59,36 +69,92 @@ pub(super) fn turn(ctx: &Context, id: Id) -> bool {
     let other = last_shown(ctx).is_some_and(|last| last.layer != mine && last.pass + 1 >= pass);
     if other {
         ctx.request_repaint_after(LOOK_EVERY);
+        return false;
     }
-    !other
+    let behind = ctx.memory(|m| m.focused());
+    let behind = behind.map(|widget| Behind { widget, due: false });
+    let key = behind_key(ctx);
+    ctx.data_mut(|d| d.insert_temp::<Option<Behind>>(key, behind));
+    true
 }
 
-/// Al crear la aplicación: se apunta cuándo se teclea en cada ventana. (Intro,
-/// Escape, el tabulador o una pulsación dan por acabado lo que se escribía.)
-pub(super) fn watch_typing(ctx: &Context) {
-    let note = |ui: &mut Ui| {
-        let ctx = ui.ctx();
-        let mut last = None;
-        ctx.input(|i| {
-            for event in &i.events {
-                match event {
-                    Event::Text(_) | Event::Ime(_) => last = Some(Some(i.time)),
-                    Event::Key {
-                        key: Key::Enter | Key::Escape | Key::Tab,
-                        pressed: true,
-                        ..
-                    }
-                    | Event::PointerButton { pressed: true, .. } => last = Some(None),
-                    _ => {}
-                }
-            }
-        });
-        if let Some(last) = last {
-            let key = typed_key(ctx);
-            ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, last));
-        }
+/// Se ha contestado la pregunta que salió sola: en cuanto se vaya, el teclado
+/// vuelve a quien lo tenía. `false` si no lo tenía nadie, o si ya no está: a
+/// quién dárselo es entonces cosa de quien la quita. (Si se va sin contestar no
+/// se devuelve: se podía estar escribiendo en ella.)
+pub(super) fn give_back(ctx: &Context) -> bool {
+    let key = behind_key(ctx);
+    let behind = ctx.data(|d| d.get_temp::<Option<Behind>>(key)).flatten();
+    let Some(behind) = behind.filter(|behind| ctx.read_response(behind.widget).is_some()) else {
+        return false;
     };
-    ctx.on_begin_pass("godremote_typing", Arc::new(note));
+    let due = Some(Behind {
+        due: true,
+        ..behind
+    });
+    ctx.data_mut(|d| d.insert_temp(key, due));
+    ctx.request_repaint();
+    true
+}
+
+/// Al acabar de pintar una ventana: si la pregunta que salió sola ya no está,
+/// hace lo que haya dejado dicho [`give_back`]. (Mientras hay una encima, egui
+/// le quita el teclado a lo de detrás.)
+fn settle(ui: &mut Ui) {
+    let ctx = ui.ctx();
+    let key = behind_key(ctx);
+    let Some(behind) = ctx.data(|d| d.get_temp::<Option<Behind>>(key)).flatten() else {
+        return;
+    };
+    let last = last_shown(ctx);
+    if last.is_some_and(|last| last.pass >= ctx.cumulative_pass_nr()) {
+        return;
+    }
+    ctx.data_mut(|d| d.remove_temp::<Option<Behind>>(key));
+    let painted = |id| ctx.viewport(|v| v.this_pass.widgets.contains(id));
+    // (Un terminal que acaba de abrirse, por ejemplo, ya lo habrá pedido.)
+    let taken = ctx.memory(|m| m.focused()).is_some_and(painted);
+    if behind.due && !taken && painted(behind.widget) {
+        ctx.memory_mut(|m| m.request_focus(behind.widget));
+        ctx.request_repaint();
+    }
+}
+
+/// Al crear la aplicación: lo que hace falta para [`turn`] y [`give_back`].
+pub(super) fn watch(ctx: &Context) {
+    ctx.on_begin_pass("godremote_typing", Arc::new(note_typing));
+    ctx.on_end_pass("godremote_give_back", Arc::new(settle));
+}
+
+/// Apunta cuándo se teclea en cada ventana. (Intro, Escape, el tabulador o una
+/// pulsación dan por acabado lo que se escribía.)
+fn note_typing(ui: &mut Ui) {
+    let ctx = ui.ctx();
+    let mut last = None;
+    ctx.input(|i| {
+        for event in &i.events {
+            match event {
+                // (Hay métodos de entrada que mandan avisos vacíos sin parar.)
+                Event::Text(text)
+                | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text))
+                    if !text.is_empty() =>
+                {
+                    last = Some(Some(i.time));
+                }
+                Event::Key {
+                    key: Key::Enter | Key::Escape | Key::Tab,
+                    pressed: true,
+                    ..
+                }
+                | Event::PointerButton { pressed: true, .. } => last = Some(None),
+                _ => {}
+            }
+        }
+    });
+    if let Some(last) = last {
+        let key = typed_key(ctx);
+        ctx.data_mut(|d| d.insert_temp::<Option<f64>>(key, last));
+    }
 }
 
 /// Se está escribiendo en esta ventana: lo que falta para darlo por acabado.
@@ -188,6 +254,10 @@ fn last_shown(ctx: &Context) -> Option<Shown> {
 
 fn shown_key(ctx: &Context) -> Id {
     Id::unique("modal_shown").with(ctx.viewport_id())
+}
+
+fn behind_key(ctx: &Context) -> Id {
+    Id::unique("modal_behind").with(ctx.viewport_id())
 }
 
 #[cfg(test)]

@@ -39,21 +39,49 @@ struct Window {
     answers: Vec<(&'static str, Option<String>)>,
     /// Lo de detrás (un terminal) pide el teclado en cuanto se pinta.
     terminal_asks: bool,
+    /// Se está escribiendo en la ficha de un equipo, que es una ventana.
+    form: Option<String>,
     viewport: ViewportId,
 }
 
 impl Window {
     fn new(asks: Vec<Ask>) -> Self {
+        let ctx = Context::default();
+        watch(&ctx);
         let mut window = Self {
-            ctx: Context::default(),
+            ctx,
             asks,
             seen: vec![],
             answers: vec![],
             terminal_asks: false,
+            form: None,
             viewport: ViewportId::ROOT,
         };
         window.settle();
         window
+    }
+
+    /// Con la ficha de un equipo abierta y el teclado en ella.
+    fn with_form(text: &str) -> Self {
+        let mut window = Self::new(vec![]);
+        window.form = Some(String::new());
+        window.settle();
+        let form = Id::unique("form");
+        window.ctx.memory_mut(|m| m.request_focus(form));
+        window.write(text);
+        assert_eq!(window.form.as_deref(), Some(text));
+        window
+    }
+
+    /// Pasa un segundo largo sin que se toque nada.
+    fn rest(&mut self) {
+        for _ in 0..70 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn terminal_has_keyboard(&self) -> bool {
+        self.ctx.memory(|m| m.has_focus(Id::unique("terminal")))
     }
 
     fn frame(&mut self, events: Vec<Event>) {
@@ -68,14 +96,20 @@ impl Window {
             ..Default::default()
         };
         let (asks, seen, answers) = (&mut self.asks, &mut self.seen, &mut self.answers);
-        let terminal_asks = std::mem::take(&mut self.terminal_asks);
+        let (form, terminal_asks) = (&mut self.form, &mut self.terminal_asks);
         let mut output = self.ctx.run_ui(input, |ui| {
             seen.clear();
-            let terminal = ui.button("terminal");
-            if terminal_asks {
+            let ctx = ui.ctx().clone();
+            let place = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 20.0));
+            let terminal = ui.interact(place, Id::unique("terminal"), egui::Sense::click());
+            if std::mem::take(terminal_asks) {
                 terminal.request_focus();
             }
-            let ctx = ui.ctx().clone();
+            if let Some(text) = form {
+                egui::Window::new("ficha").show(&ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(text).id(Id::unique("form")));
+                });
+            }
             asks.retain_mut(|ask| {
                 let id = Id::unique(ask.name);
                 if ask.alone && !turn(&ctx, id) {
@@ -100,6 +134,9 @@ impl Window {
                 });
                 let answer = modal.inner;
                 answers.extend(answer.clone().map(|answer| (ask.name, answer)));
+                if answer.is_some() && ask.alone && !give_back(&ctx) {
+                    *terminal_asks = true;
+                }
                 answer.is_none()
             });
         });
@@ -169,7 +206,6 @@ fn a_question_that_comes_up_alone_waits_for_the_one_in_sight() {
 fn a_question_does_not_cut_what_is_being_typed() {
     let writing = |alone: bool| {
         let mut w = Window::new(vec![]);
-        watch_typing(&w.ctx);
         w.write("cla");
         w.asks.push(match alone {
             true => Ask::alone("huella"),
@@ -181,9 +217,7 @@ fn a_question_does_not_cut_what_is_being_typed() {
     let mut w = writing(true);
     assert!(w.seen.is_empty());
     // Al parar un segundo, sale, y ya no se va aunque se siga tecleando.
-    for _ in 0..70 {
-        w.frame(vec![]);
-    }
+    w.rest();
     assert_eq!(w.seen, ["huella"]);
     w.write("más");
     assert_eq!((&w.seen[..], w.value("huella")), (&["huella"][..], "más"));
@@ -194,6 +228,65 @@ fn a_question_does_not_cut_what_is_being_typed() {
     assert!(w.answers.is_empty(), "ese Intro no era para ella");
     // La que se acaba de pedir no espera.
     assert_eq!(writing(false).seen, ["salir"]);
+}
+
+/// Un método de entrada que no para de mandar avisos vacíos no es alguien
+/// escribiendo.
+#[test]
+fn empty_input_method_events_are_not_typing() {
+    let empty = || {
+        Event::Ime(ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        })
+    };
+    let mut w = Window::new(vec![]);
+    w.write("a");
+    w.asks.push(Ask::alone("huella"));
+    for _ in 0..70 {
+        w.frame(vec![empty()]);
+    }
+    assert_eq!(w.seen, ["huella"]);
+}
+
+/// Se contesta una pregunta que ha salido con la ficha de un equipo a medias: lo
+/// que falta es para la ficha, y no para el terminal de detrás.
+#[test]
+fn after_answering_one_goes_on_writing_where_one_was() {
+    let mut w = Window::with_form("media cla");
+    w.asks = vec![Ask::alone("una"), Ask::alone("otra")];
+    w.rest();
+    for name in ["una", "otra"] {
+        assert_eq!(w.seen, [name]);
+        w.write("suya");
+        w.key(Key::Enter);
+        assert_eq!(w.answers.last(), Some(&(name, Some("suya".into()))));
+    }
+    w.write("ve");
+    assert_eq!(w.form.as_deref(), Some("media clave"));
+    // Sin ficha (o si se ha cerrado mientras tanto), al terminal.
+    w.asks.push(Ask::alone("clave"));
+    w.rest();
+    w.form = None;
+    w.settle();
+    w.key(Key::Enter);
+    assert!(w.terminal_has_keyboard());
+}
+
+/// La pregunta en la que se escribía se quita sola (se ha agotado el plazo): lo
+/// que falta de la contraseña no es para la siguiente, ni para lo de detrás.
+#[test]
+fn one_that_goes_by_itself_takes_the_rest_of_the_password_with_it() {
+    let mut w = Window::with_form("ficha");
+    w.asks = vec![Ask::alone("una"), Ask::alone("otra")];
+    w.rest();
+    w.write("cla");
+    w.asks.remove(0);
+    w.write("ve");
+    assert!(w.seen.is_empty());
+    w.rest();
+    assert_eq!((&w.seen[..], w.value("otra")), (&["otra"][..], ""));
+    assert_eq!(w.form.as_deref(), Some("ficha"));
 }
 
 /// Dos que salen en el mismo fotograma: una, y luego la otra.

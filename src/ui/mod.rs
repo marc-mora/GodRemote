@@ -411,6 +411,39 @@ impl ActivePrompt {
     }
 }
 
+/// Las preguntas de las conexiones, en el orden en que han llegado.
+#[derive(Default)]
+struct Prompts {
+    waiting: VecDeque<ActivePrompt>,
+    /// Cuántas se han ido ya.
+    gone: u64,
+}
+
+impl Prompts {
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    /// La ventana de la que va delante. Cada una tiene la suya: si una se quita
+    /// sola con una contraseña a medio escribir, la siguiente espera su turno
+    /// (véase `modal::turn`) en vez de quedarse con el resto.
+    fn window(&self) -> egui::Id {
+        egui::Id::unique(("ssh_prompt", self.gone))
+    }
+
+    fn next(&mut self) -> Option<ActivePrompt> {
+        self.gone += 1;
+        self.waiting.pop_front()
+    }
+
+    /// Quita las de delante que ya no espera nadie.
+    fn skip_abandoned(&mut self) {
+        while self.waiting.front().is_some_and(ActivePrompt::abandoned) {
+            self.next();
+        }
+    }
+}
+
 enum TreeAction {
     Select(Uuid),
     Connect(Uuid),
@@ -491,7 +524,7 @@ pub struct App {
     /// Se está abriendo algo que no ha pedido nadie (véase `by_itself`).
     on_its_own: bool,
     prompt_rx: Receiver<PromptRequest>,
-    prompts: VecDeque<ActivePrompt>,
+    prompts: Prompts,
     notice_tx: Sender<(String, bool)>,
     notice_rx: Receiver<(String, bool)>,
     selected: Option<Uuid>,
@@ -803,7 +836,7 @@ impl App {
             .options_mut(|o| o.input_options.max_double_click_delay = 0.5);
         // «Pegar» en las pestañas sueltas y en las aplicaciones X.
         cc.egui_ctx.add_plugin(paste_relay::PasteRelay::default());
-        modal::watch_typing(&cc.egui_ctx);
+        modal::watch(&cc.egui_ctx);
         // Con la prueba de arranque no se consulta nada fuera.
         let updates = crate::update_check::UpdateCheck::start(
             rt.handle(),
@@ -855,7 +888,7 @@ impl App {
             active: 0,
             next_tab_id: 1,
             prompt_rx,
-            prompts: VecDeque::new(),
+            prompts: Prompts::default(),
             notice_tx,
             notice_rx,
             selected: None,
@@ -4103,6 +4136,15 @@ impl App {
         }
     }
 
+    /// Se ha contestado una pregunta que salió sola: el teclado, a quien lo
+    /// tenía (se podía estar escribiendo en la ficha de un equipo) o, si no lo
+    /// tenía nadie, a la pestaña activa.
+    fn refocus_after_question(&mut self, ctx: &egui::Context) {
+        if !modal::give_back(ctx) {
+            self.focus_active_terminal();
+        }
+    }
+
     /// El teclado, a la pestaña `id` (o a la activa, si ya se ha cerrado).
     fn focus_tab(&mut self, id: u64) {
         let index = self.tab_index(id).unwrap_or(self.active);
@@ -5218,20 +5260,19 @@ impl App {
     }
 
     fn prompt_ui(&mut self, ctx: &egui::Context) {
-        while self.prompts.front().is_some_and(ActivePrompt::abandoned) {
-            self.prompts.pop_front();
-        }
-        if let Some(ActivePrompt::ChangedKey(question)) = self.prompts.front_mut() {
+        self.prompts.skip_abandoned();
+        let id = self.prompts.window();
+        if let Some(ActivePrompt::ChangedKey(question)) = self.prompts.waiting.front_mut() {
             let mut stop = false;
-            if let Some(accepted) = question.show(ctx, |ui| stop = self.connect_all.prompt_row(ui))
-            {
-                self.prompts.pop_front();
+            let below = |ui: &mut egui::Ui| stop = self.connect_all.prompt_row(ui);
+            if let Some(accepted) = question.show(ctx, id, below) {
+                self.prompts.next();
                 if let Some(change) = accepted {
-                    for prompt in &mut self.prompts {
+                    for prompt in &mut self.prompts.waiting {
                         prompt.answer_changed_key(&change);
                     }
                 }
-                self.focus_active_terminal();
+                self.refocus_after_question(ctx);
             }
             if stop {
                 self.stop_connect_all();
@@ -5239,10 +5280,9 @@ impl App {
             return;
         }
         let vault_open = self.vault.is_some();
-        let Some(prompt) = self.prompts.front_mut() else {
+        let Some(prompt) = self.prompts.waiting.front_mut() else {
             return;
         };
-        let id = egui::Id::unique("ssh_prompt");
         if !modal::turn(ctx, id) {
             return;
         }
@@ -5369,13 +5409,13 @@ impl App {
             stop = self.connect_all.prompt_row(ui);
         });
         if done {
-            let answered = self.prompts.pop_front();
+            let answered = self.prompts.next();
             if let (Some(answered), Some(trusted)) = (answered, trusted) {
-                for prompt in &mut self.prompts {
+                for prompt in &mut self.prompts.waiting {
                     prompt.answer_alike(&answered, trusted);
                 }
             }
-            self.focus_active_terminal();
+            self.refocus_after_question(ctx);
         }
         if stop {
             self.stop_connect_all();
@@ -5935,7 +5975,7 @@ impl eframe::App for App {
 
         // --- Eventos de fondo ---------------------------------------------
         while let Ok(req) = self.prompt_rx.try_recv() {
-            self.prompts.push_back(match req {
+            self.prompts.waiting.push_back(match req {
                 PromptRequest::HostKey {
                     host,
                     port,
@@ -6576,8 +6616,8 @@ fn wants_server_bar(config: &crate::monitor::ServerBar, session: &Session) -> bo
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivePrompt, App, Protocol, RdpPrompt, Session, Uuid, Vault, oneshot, rdp_error_summary,
-        reconnect_delay, split_grid, worth_retrying,
+        ActivePrompt, App, Prompts, Protocol, RdpPrompt, Session, Uuid, Vault, oneshot,
+        rdp_error_summary, reconnect_delay, split_grid, worth_retrying,
     };
     use crate::temporary::Secrets;
     use crate::totp::Totp;
@@ -6698,6 +6738,39 @@ mod tests {
                 assert_eq!(prompt.abandoned(), same, "{case}");
             }
         }
+    }
+
+    /// Una pregunta que se quita sola mientras se escribe en ella no deja su
+    /// ventana (ni el teclado con ella) a la que viene detrás.
+    #[test]
+    fn every_question_has_a_window_of_its_own() {
+        let mut prompts = Prompts::default();
+        let mut ask = |title: &str| {
+            let (reply, answer) = oneshot::channel();
+            prompts.waiting.push_back(ActivePrompt::Secret {
+                title: title.into(),
+                message: String::new(),
+                echo: false,
+                allow_save: false,
+                value: String::new(),
+                save: false,
+                focused: false,
+                reply: Some(reply),
+            });
+            answer
+        };
+        let (first, _second) = (ask("una"), ask("otra"));
+        let window = prompts.window();
+        prompts.skip_abandoned();
+        assert_eq!(prompts.window(), window);
+        drop(first);
+        prompts.skip_abandoned();
+        assert_ne!(prompts.window(), window);
+        assert!(matches!(
+            prompts.next(),
+            Some(ActivePrompt::Secret { title, .. }) if title == "otra"
+        ));
+        assert!(prompts.is_empty());
     }
 
     #[test]

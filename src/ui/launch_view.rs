@@ -373,15 +373,15 @@ impl App {
         let Some(connect) = decision else {
             return;
         };
-        if let Some(confirm) = self.launch.asking.take()
-            && connect
-        {
-            let mut address = confirm.address;
-            if let Some(user) = confirm.user {
-                address.user = user.trim().to_string();
-            }
-            self.open_address(&address, confirm.saved.map(|(id, _)| id));
+        let confirm = self.launch.asking.take().filter(|_| connect);
+        let Some(confirm) = confirm else {
+            return self.refocus_after_question(ctx);
+        };
+        let mut address = confirm.address;
+        if let Some(user) = confirm.user {
+            address.user = user.trim().to_string();
         }
+        self.open_address(&address, confirm.saved.map(|(id, _)| id));
         self.focus_active_terminal();
     }
 }

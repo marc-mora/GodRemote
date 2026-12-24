@@ -77,17 +77,18 @@ impl Question {
         }
     }
 
-    /// Enseña la pregunta, con lo que se quiera poner debajo de los botones.
-    /// Cuando se ha contestado, dice qué; y si se ha aceptado, el cambio.
+    /// Enseña la pregunta en la ventana `id`, con lo que se quiera poner debajo
+    /// de los botones. Cuando se ha contestado, dice qué; y si se ha aceptado,
+    /// el cambio.
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
+        id: egui::Id,
         below: impl FnOnce(&mut egui::Ui),
     ) -> Option<Option<Change>> {
         // En una ventana suelta pequeña lo de encima de los botones se
         // desplaza: ellos están siempre a la vista.
         let room = ctx.content_rect().size() - egui::vec2(40.0, 80.0);
-        let id = egui::Id::unique("changed_key");
         if !modal::turn(ctx, id) {
             return None;
         }

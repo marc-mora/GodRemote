@@ -84,7 +84,8 @@ impl Harness {
         let (question, done) = (&mut self.question, &mut self.done);
         let mut output = self.ctx.run_ui(input, |ui| {
             // (egui puede repetir el fotograma: contestada, no se vuelve.)
-            *done = *done || question.show(ui.ctx(), |_| ()).is_some();
+            let id = egui::Id::unique("changed_key");
+            *done = *done || question.show(ui.ctx(), id, |_| ()).is_some();
         });
         output.textures_delta.clear();
         fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
