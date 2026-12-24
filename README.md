@@ -29,7 +29,8 @@ enlaces `ssh://` y línea de órdenes para abrirlo desde fuera.
 [última versión publicada](https://github.com/marc-mora/GodRemote/releases/latest)
 hay, para cada una de las dos ediciones, instalador y `.zip` portátil para
 Windows, aplicación universal (`.dmg`, Intel y Apple Silicon) para macOS y
-paquete `.deb` y `.tar.gz` para Linux, con sus sumas en `SHA256SUMS.txt`. Los
+paquete `.deb` y `.tar.gz` para Linux (Ubuntu 22.04, Debian 12, Fedora 36 o una
+más nueva: hace falta glibc 2.35), con sus sumas en `SHA256SUMS.txt`. Los
 ejecutables no llevan la firma de un certificado de desarrollador: Windows y
 macOS avisan la primera vez (véase [cómo abrirlos](#ejecutables-sin-firmar)).
 Desde la 0.16, la edición completa [se actualiza sola](#actualizarse-solo).

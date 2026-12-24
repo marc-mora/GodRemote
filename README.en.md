@@ -28,7 +28,8 @@ hosts, and which can also read them from KeePass or Bitwarden), and
 [latest published release](https://github.com/marc-mora/GodRemote/releases/latest)
 has, for each of the two editions, an installer and a portable `.zip` for
 Windows, a universal application (`.dmg`, Intel and Apple Silicon) for macOS
-and a `.deb` package and a `.tar.gz` for Linux, with their checksums in
+and a `.deb` package and a `.tar.gz` for Linux (Ubuntu 22.04, Debian 12,
+Fedora 36 or newer: it needs glibc 2.35), with their checksums in
 `SHA256SUMS.txt`. The executables do not carry a developer certificate's
 signature: Windows and macOS warn you the first time (see
 [how to open them](#unsigned-executables)). Since 0.16, the full edition
