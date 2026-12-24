@@ -2443,7 +2443,7 @@ impl TerminalView {
                         ui.close();
                     }
                     // (Lo que es del propio servidor ya se abre por él.)
-                    if self.ssh.is_some()
+                    if self.carrier().is_some()
                         && crate::links::is_web(&link.url)
                         && !crate::links::is_own(&link.url)
                         && ui

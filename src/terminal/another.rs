@@ -10,9 +10,12 @@ use crate::i18n::tr;
 use crate::keymap::Action;
 use crate::ssh::{SshConnection, SshHandle};
 
-/// La shell de un contenedor: otra consola es otra shell en el mismo.
+/// Una pestaña de un contenedor.
 #[derive(Default)]
 pub(super) struct Container {
+    /// Es una shell: otra consola es otra shell en el mismo. (Si no, es su
+    /// registro.)
+    shell: bool,
     /// Por dónde va. (No está en `TerminalView::ssh` porque es del equipo: la
     /// barra de información y SFTP se abrirían sobre él y no sobre el
     /// contenedor.) La pestaña no la mantiene abierta.
@@ -26,9 +29,12 @@ impl TerminalView {
         self.placed = true;
     }
 
-    /// La pestaña es una shell dentro de un contenedor.
-    pub fn set_container_shell(&mut self) {
-        self.container = Some(Container::default());
+    /// La pestaña es de un contenedor: una shell o, si no, su registro.
+    pub fn set_container(&mut self, shell: bool) {
+        self.container = Some(Container {
+            shell,
+            ..Default::default()
+        });
     }
 
     pub(super) fn set_carrier(&mut self, connection: Weak<SshConnection>) {
@@ -37,24 +43,27 @@ impl TerminalView {
         }
     }
 
-    /// Se puede abrir otra consola desde aquí: está conectado por SSH.
-    pub fn offers_console(&self) -> bool {
-        self.state == ConnState::Connected
-            && match &self.container {
-                Some(container) => container.carrier.strong_count() > 0,
-                None => self.ssh.is_some(),
-            }
-    }
-
-    /// La conexión por la que iría.
-    pub fn console_link(&self) -> Option<SshHandle> {
-        if !self.offers_console() {
+    /// La conexión SSH por la que va, mientras esté conectado. Vale también
+    /// la del equipo de un contenedor: el `localhost` que escribe lo que
+    /// corre dentro no es el de esta máquina, y si se llega a él es por ahí.
+    pub fn carrier(&self) -> Option<SshHandle> {
+        if self.state != ConnState::Connected {
             return None;
         }
         match &self.container {
             Some(container) => container.carrier.upgrade(),
             None => self.ssh.clone(),
         }
+    }
+
+    /// Se puede abrir otra consola desde aquí: está conectado por SSH.
+    pub fn offers_console(&self) -> bool {
+        self.container.as_ref().is_none_or(|c| c.shell) && self.carrier().is_some()
+    }
+
+    /// La conexión por la que iría.
+    pub fn console_link(&self) -> Option<SshHandle> {
+        self.carrier().filter(|_| self.offers_console())
     }
 
     /// Dónde empezaría: en la carpeta de esta, si se sabe. `user` es el
@@ -224,7 +233,7 @@ mod tests {
         fake.events.send(TermEvent::Connected(None)).unwrap();
         fake.view.poll();
         assert!(!fake.view.offers_console() && fake.view.console_link().is_none());
-        fake.view.set_container_shell();
+        fake.view.set_container(true);
         fake.view.request_console(9.0);
         assert!(!fake.view.take_console_request());
         assert!(fake.typed().is_empty());

@@ -1348,7 +1348,7 @@ impl TextEditorView {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let id = ui.id().with("status_bar");
+        let id = ui.make_persistent_id("status_bar");
         chrome::two_sides(ui, id, self, Self::about_text, Self::text_options);
     }
 

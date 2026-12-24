@@ -434,8 +434,9 @@ mod tests {
                         format!("SALUDO\n{}\n", folder.display()),
                         "{shell}: {place:?}"
                     );
-                    // (dash no cuenta los niveles.)
-                    assert!(["1\n", "\n"].contains(&level), "{shell}: {level:?}");
+                    // (dash no cuenta los niveles: no dice nada o, si la `sh`
+                    // que la abre es bash, como en macOS, el 0 que deja ella.)
+                    assert!(["1\n", "\n", "0\n"].contains(&level), "{shell}: {level:?}");
                 }
             }
             // Una que no existe: lo dice y se queda en la de inicio, que es

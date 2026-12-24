@@ -1087,9 +1087,7 @@ impl App {
                 if let Some(host) = &spec.host {
                     view.set_backdrop(host.backdrop.as_ref());
                 }
-                if !spec.logs {
-                    view.set_container_shell();
-                }
+                view.set_container(!spec.logs);
                 let target = spec.host.as_ref().map(Session::target).unwrap_or_default();
                 view.log = self.automatic_log(&spec.title, &target);
                 self.push_tab(

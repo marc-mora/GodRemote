@@ -20,7 +20,7 @@ use godremote::containers::{
 use godremote::keys::{self, KeyAlgorithm};
 use godremote::model::{AuthMethod, Session};
 use godremote::ssh::{Credentials, Endpoint};
-use godremote::terminal::{TermBackend, TermCmd, TermEvent};
+use godremote::terminal::{TermBackend, TermCmd, TermEvent, TerminalView};
 
 /// Las salidas grabadas.
 fn fixtures() -> PathBuf {
@@ -444,6 +444,23 @@ fn containers_are_listed_entered_and_followed_over_ssh() {
     logs.cmd.send(TermCmd::Close).unwrap();
     assert_eq!(wait_closed(&logs, &mut text), Seen::Closed(None));
     assert!(take_log(&log).contains(&format!("docker[logs][-f][--tail][200][{id}]")));
+    // Su pestaña sabe por qué conexión va, y por ella salen los enlaces que
+    // escriba; pero otra consola no tiene sentido desde un registro, como
+    // SFTP o la barra de información.
+    for shell in [false, true] {
+        let argv = containers::logs_argv("docker", id).unwrap();
+        let mut view = TerminalView::new(open(argv, false));
+        view.set_container(shell);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while view.carrier().is_none() {
+            assert!(Instant::now() < deadline, "no conecta");
+            view.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(view.ssh.is_none());
+        assert_eq!(view.offers_console(), shell);
+        assert_eq!(view.console_link().is_some(), shell);
+    }
 
     // --- 7. Kubernetes: shell y registro de un contenedor de un pod --------
     let pod_shell = open(

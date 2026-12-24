@@ -50,14 +50,12 @@ fn collect(tabs: &mut [Tab]) -> Vec<Asked> {
     tabs.iter_mut().filter_map(ask).collect()
 }
 
-/// La pestaña es un terminal con una conexión SSH viva (los locales, los de
-/// puerto serie y los de Telnet no la tienen).
+/// La pestaña es un terminal que va por una conexión SSH viva (los locales,
+/// los de puerto serie y los de Telnet no la tienen).
 fn has_ssh(tab: &Tab) -> bool {
     match &tab.kind {
         TabKind::Terminal(term) => {
-            term.is_connected()
-                && term.ssh.is_some()
-                && tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh())
+            term.carrier().is_some() && tab.session.as_ref().is_some_and(|s| s.protocol.is_ssh())
         }
         _ => false,
     }
@@ -143,7 +141,7 @@ impl App {
         };
         match (route, &tab.kind, &tab.session) {
             (Route::Server(url), TabKind::Terminal(term), Some(session)) => {
-                let handle = term.ssh.clone().filter(|_| term.is_connected());
+                let handle = term.carrier();
                 let (session, id) = (session.clone(), tab.id);
                 self.start_browser(session, handle, Some(id), Some(url));
             }

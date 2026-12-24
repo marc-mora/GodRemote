@@ -23,7 +23,8 @@ pub(super) struct BrowserRun {
     pub running: RunningBrowser,
     /// Nombre del equipo, para los avisos y las listas.
     pub name: String,
-    /// Pestaña de la que salió, si salió de una: al cerrarla se cierra él.
+    /// Pestaña de la que salió, si salió de una: al cerrarla se cierra él, o
+    /// pasa a ser de otra de ese equipo.
     pub tab: Option<u64>,
 }
 
@@ -63,6 +64,16 @@ pub(super) fn header_button(ui: &mut Ui, run: Option<&BrowserRun>) -> Option<Bro
             .clicked()
             .then_some(BrowserRequest::Open),
     }
+}
+
+/// Un terminal de ese equipo que siga conectado: su conexión y su pestaña.
+fn live_terminal(tabs: &[Tab], session: Uuid) -> Option<(SshHandle, u64)> {
+    tabs.iter().find_map(|tab| match &tab.kind {
+        TabKind::Terminal(term) if tab.session.as_ref().is_some_and(|s| s.id == session) => {
+            term.carrier().map(|handle| (handle, tab.id))
+        }
+        _ => None,
+    })
 }
 
 /// Lo que se dice al pulsar un enlace que se abre en ese navegador: puede
@@ -106,7 +117,7 @@ impl App {
             return;
         };
         let handle = match &tab.kind {
-            TabKind::Terminal(term) => term.ssh.clone().filter(|_| term.is_connected()),
+            TabKind::Terminal(term) => term.carrier(),
             _ => None,
         };
         let tab = tab.id;
@@ -119,15 +130,7 @@ impl App {
         let Some(session) = self.tree.resolved_session(id) else {
             return;
         };
-        let live = self.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::Terminal(term)
-                if tab.session.as_ref().is_some_and(|s| s.id == id) && term.is_connected() =>
-            {
-                term.ssh.clone().map(|handle| (handle, tab.id))
-            }
-            _ => None,
-        });
-        match live {
+        match live_terminal(&self.tabs, id) {
             Some((handle, tab)) => self.start_browser(session, Some(handle), Some(tab), None),
             None => self.start_browser(session, None, None, None),
         }
@@ -234,9 +237,18 @@ impl App {
         self.browsers.remove(&session);
     }
 
-    /// Los navegadores que salieron de una pestaña se van con ella.
-    pub(super) fn close_browsers_of_tab(&mut self, tab: u64) {
-        self.browsers.retain(|_, run| run.tab != Some(tab));
+    /// El navegador que salió de una pestaña se va con ella. Pero un equipo
+    /// tiene uno solo, y ahí salen también los enlaces de sus otros
+    /// terminales: si queda alguno conectado, pasa a ser de ese.
+    pub(super) fn close_browsers_of_tab(&mut self, closed: u64) {
+        let tabs = &self.tabs;
+        self.browsers.retain(|session, run| {
+            if run.tab == Some(closed) {
+                run.tab = live_terminal(tabs, *session).map(|(_, tab)| tab);
+                return run.tab.is_some();
+            }
+            true
+        });
     }
 
     /// Al cerrar la última pestaña de una conexión temporal se borra el
