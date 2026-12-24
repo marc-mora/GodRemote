@@ -1029,6 +1029,78 @@ fn overlay(local: &mut Items, base: &Items, themes_incomplete: bool) {
     }
 }
 
+/// Lo que una versión no conoce de unos elementos: los campos de cada uno o,
+/// si no conoce el elemento, ninguno.
+type Unknown = BTreeMap<String, BTreeSet<String>>;
+
+/// Lo que esta versión no conoce de `items`. En los ficheros de este equipo no
+/// lo guarda: solo queda en lo acordado.
+fn unknown_here(items: &Items) -> Unknown {
+    let mut unknown = Unknown::new();
+    for (key, value) in items {
+        let fields = match (roundtrip(key, value), value) {
+            (None, _) => BTreeSet::new(),
+            (Some(Value::Object(known)), Value::Object(all)) => {
+                let fields: BTreeSet<String> = all
+                    .keys()
+                    .filter(|field| !known.contains_key(*field) && *field != PARENT)
+                    .cloned()
+                    .collect();
+                if fields.is_empty() {
+                    continue;
+                }
+                fields
+            }
+            _ => continue,
+        };
+        unknown.insert(key.clone(), fields);
+    }
+    unknown
+}
+
+/// Lo que no conocía la 0.15, que no lo apuntaba: lo que estrena la 0.16.
+fn unknown_to_0_15(items: &Items) -> Unknown {
+    const FIELDS: [&str; 3] = ["algoritmos_antiguos", "carpetas_y_notas", TAB_DETAILS_KEY];
+    const SETTING: &str = "a/enlaces_con_un_clic";
+    let mut unknown = Unknown::new();
+    for (key, value) in items {
+        let fields: BTreeSet<String> = FIELDS
+            .iter()
+            .filter(|field| value.get(**field).is_some())
+            .map(|field| field.to_string())
+            .collect();
+        if !fields.is_empty() || key == SETTING {
+            unknown.insert(key.clone(), fields);
+        }
+    }
+    unknown
+}
+
+/// Quita de lo acordado lo que no conocía la versión que lo apuntó y aquí
+/// falta: no es que se haya quitado, es que ella no lo guardó en los ficheros
+/// de este equipo. Así, al actualizar, vuelve de la carpeta en lugar de
+/// borrarse también en ella.
+fn forget_unknown(base: &mut Items, local: &Items, unknown: &Unknown) {
+    let factory = default_settings_items();
+    for (key, fields) in unknown {
+        match (base.get_mut(key), local.get(key)) {
+            (Some(_), None) if fields.is_empty() => {
+                base.remove(key);
+            }
+            // (Un ajuste no falta nunca: está el de fábrica.)
+            (Some(agreed), Some(mine)) if fields.is_empty() => {
+                if factory.get(key) == Some(mine) {
+                    *agreed = mine.clone();
+                }
+            }
+            (Some(Value::Object(agreed)), Some(Value::Object(mine))) => {
+                agreed.retain(|field, _| !fields.contains(field) || mine.contains_key(field));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Deja el árbol de `items` en un estado que se puede reconstruir: sin
 /// padres que no existen, sin ciclos, sin más profundidad de la cuenta y
 /// con el orden de los hijos al día. Devuelve cuántos nodos ha tenido que
@@ -2269,6 +2341,14 @@ struct BaseEntry {
     id: Uuid,
     #[serde(rename = "elementos")]
     items: Items,
+    /// Lo que no conocía de ahí la versión que lo apuntó. Si no lo dice, es la
+    /// 0.15 o una anterior.
+    #[serde(
+        default,
+        rename = "desconocidos",
+        skip_serializing_if = "Option::is_none"
+    )]
+    unknown: Option<Unknown>,
 }
 
 /// Lo que este equipo recuerda entre sincronizaciones (`sync-estado.json`).
@@ -2285,8 +2365,11 @@ pub struct SyncState {
     /// Respuestas del usuario a conflictos, a la espera de aplicarse.
     #[serde(rename = "decisiones")]
     pub decisions: BTreeMap<String, Decision>,
-    /// Última sincronización completada (segundos Unix; solo se enseña).
-    #[serde(rename = "ultima")]
+    /// Última sincronización completada (segundos Unix; solo se enseña). La
+    /// 0.15 la busca en «ultima» y, si no está, guarda el estado en cuanto
+    /// sincroniza, aunque no haya cambiado nada: así se sabe que ha pasado por
+    /// aquí, y que lo que falta en los ficheros puede ser cosa suya.
+    #[serde(rename = "ultima_vez", alias = "ultima")]
     pub last_sync: Option<i64>,
     #[serde(rename = "revision")]
     pub revision: u64,
@@ -2330,16 +2413,16 @@ impl SyncState {
 
     /// Lo acordado con la instantánea más reciente de la que desciende
     /// `remote`, si se recuerda alguna.
-    fn base_for(&self, remote: &Snapshot) -> Option<&Items> {
+    fn base_for(&self, remote: &Snapshot) -> Option<&BaseEntry> {
         self.history
             .iter()
             .find(|entry| entry.id == remote.id || remote.ancestors.contains(&entry.id))
-            .map(|entry| &entry.items)
     }
 
     fn remember(&mut self, id: Uuid, items: Items) {
+        let unknown = Some(unknown_here(&items));
         self.history.retain(|entry| entry.id != id);
-        self.history.insert(0, BaseEntry { id, items });
+        self.history.insert(0, BaseEntry { id, items, unknown });
         self.history.truncate(MAX_HISTORY);
         self.lineage.retain(|known| *known != id);
         self.lineage.insert(0, id);
@@ -2639,12 +2722,17 @@ pub fn merge_local(
     let mut devices = state.devices.clone();
     match &remote.snapshot {
         Some(snapshot) => {
-            let mut base = state
-                .base_for(snapshot)
-                .cloned()
-                .unwrap_or_else(default_settings_items);
+            let (mut base, unknown) = match state.base_for(snapshot).cloned() {
+                Some(entry) => {
+                    let unknown = entry.unknown;
+                    let unknown = unknown.unwrap_or_else(|| unknown_to_0_15(&entry.items));
+                    (entry.items, unknown)
+                }
+                None => (default_settings_items(), Unknown::new()),
+            };
             lost.forget(&mut base, &local);
             overlay(&mut local, &base, read.themes_incomplete || lost.themes);
+            forget_unknown(&mut base, &local, &unknown);
             let merged = merge(&base, &local, &snapshot.items, &state.decisions);
             if merged.local != local {
                 outcome.safety_copy = safety_copy(dir)?;
@@ -3782,6 +3870,256 @@ mod tests {
         assert_eq!(switch["algoritmos_antiguos"], Value::from(false));
         // Y al volver está donde estaba.
         assert_eq!(build_tree(&flat), tree);
+    }
+
+    /// Un equipo que se sincroniza, con su carpeta de datos.
+    struct Device {
+        dir: tempfile::TempDir,
+        config: SyncConfig,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+                config: SyncConfig::default(),
+            }
+        }
+
+        fn sync(&self, folder: &mut Snapshot) {
+            let mut state = SyncState::load(self.dir.path());
+            let remote = Remote {
+                snapshot: Some(folder.clone()).filter(|there| there.revision > 0),
+                ..Default::default()
+            };
+            let out = merge_local(self.dir.path(), &self.config, &mut state, &remote).unwrap();
+            assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
+            if let Some(snapshot) = out.write {
+                *folder = snapshot;
+            }
+        }
+
+        fn items(&self) -> Items {
+            read_local(self.dir.path()).unwrap().items
+        }
+
+        fn edit(&self, name: &str, change: impl FnOnce(&mut Value)) {
+            let file = self.dir.path().join(name);
+            let mut value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            change(&mut value);
+            std::fs::write(&file, value.to_string()).unwrap();
+        }
+
+        /// Lo deja todo como lo guarda la 0.15: de lo que hay en los ficheros
+        /// y en el estado, solo lo que ella conoce. (Lo acordado es de los
+        /// demás: lo conserva entero.)
+        fn saved_by_0_15(&self) {
+            const NEW: [&str; 6] = [
+                "algoritmos_antiguos",
+                "carpetas_y_notas",
+                "enlaces_con_un_clic",
+                "carpeta_local",
+                "carpeta_izquierda",
+                "como_root",
+            ];
+            fn strip(value: &mut Value) {
+                match value {
+                    Value::Object(object) => {
+                        object.retain(|field, _| !NEW.contains(&field.as_str()));
+                        object.values_mut().for_each(strip);
+                    }
+                    Value::Array(list) => list.iter_mut().for_each(strip),
+                    _ => {}
+                }
+            }
+            for name in [
+                "sessions.json",
+                "settings.json",
+                crate::views::FILE,
+                crate::workspaces::FILE,
+            ] {
+                self.edit(name, strip);
+            }
+            self.edit("sync-estado.json", |state| {
+                let state = state.as_object_mut().unwrap();
+                state.remove("apartados");
+                state.remove("ultima_vez");
+                state.insert("ultima".into(), 1_700_000_000.into());
+                for entry in state["bases"].as_array_mut().unwrap() {
+                    entry
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|field, _| ["id", "elementos"].contains(&field.as_str()));
+                }
+            });
+        }
+    }
+
+    /// Lo que un equipo puso con la 0.16 sigue en la carpeta, y llega a los
+    /// demás, cuando otro que se sincronizaba con la 0.15 se actualiza (o
+    /// vuelve a ella un tiempo); y quitarlo con la 0.16 lo quita en todos.
+    #[test]
+    fn what_0_15_does_not_know_is_not_deleted_by_updating_from_it() {
+        use crate::views::{View, ViewStore};
+        use crate::workspaces::WorkspaceStore;
+        let (a, b) = (Device::new(), Device::new());
+        let mut folder: Snapshot = serde_json::from_value(serde_json::json!({
+            "formato": FORMAT, "id": Uuid::new_v4(), "revision": 0, "dispositivo": Uuid::new_v4(),
+        }))
+        .unwrap();
+        // Los dos, al día y con la 0.15…
+        let mut tree = Tree::default();
+        let switches = tree.add_folder(None, "Switches");
+        let switch = host("sw-1");
+        tree.upsert_session(Some(switches), switch.clone());
+        let path = |name: &str| a.dir.path().join(name);
+        tree.save(&path("sessions.json")).unwrap();
+        for dir in [a.dir.path(), b.dir.path()] {
+            Settings::default()
+                .save(&dir.join("settings.json"))
+                .unwrap();
+            ViewStore::default().save(&ViewStore::file(dir)).unwrap();
+        }
+        let mut guardia = Workspace::new("Guardia");
+        guardia.tabs = serde_json::from_value(serde_json::json!([
+            { "sesion": switch.id, "tipo": "sftp", "ruta": "/srv" },
+        ]))
+        .unwrap();
+        let workspaces = |guardia: &Workspace| WorkspaceStore {
+            workspaces: vec![guardia.clone()],
+        };
+        workspaces(&guardia)
+            .save(&path(crate::workspaces::FILE))
+            .unwrap();
+        a.sync(&mut folder);
+        b.sync(&mut folder);
+        a.saved_by_0_15();
+        b.saved_by_0_15();
+
+        // …hasta que uno se actualiza y pone algo que ella no conoce.
+        let allow = |tree: &mut Tree, value: Option<bool>| {
+            edit(tree, switch.id, |s| s.old_algorithms = value);
+            let Some(Node::Folder(f)) = tree.find_mut(switches) else {
+                panic!("no está la carpeta");
+            };
+            f.defaults.old_algorithms = value;
+        };
+        allow(&mut tree, Some(true));
+        tree.save(&path("sessions.json")).unwrap();
+        let clicks = |link_click| Settings {
+            link_click,
+            ..Default::default()
+        };
+        clicks(false).save(&path("settings.json")).unwrap();
+        let wide = View::new("De los switches", "switches");
+        ViewStore {
+            views: vec![wide.clone()],
+        }
+        .save(&path(crate::views::FILE))
+        .unwrap();
+        let mut detailed = guardia.clone();
+        detailed.tabs = serde_json::from_value(serde_json::json!([
+            { "sesion": switch.id, "tipo": "sftp", "ruta": "/srv", "carpeta_local": "~/red" },
+        ]))
+        .unwrap();
+        workspaces(&detailed)
+            .save(&path(crate::workspaces::FILE))
+            .unwrap();
+        a.sync(&mut folder);
+        let news = [
+            (format!("s/{}", switch.id), "algoritmos_antiguos"),
+            (format!("c/{switches}"), "algoritmos_antiguos"),
+            (format!("v/{}", wide.id), "carpetas_y_notas"),
+            (format!("e/{}", guardia.id), TAB_DETAILS_KEY),
+        ];
+        const CLICKS: &str = "a/enlaces_con_un_clic";
+        let all = folder.items.clone();
+        for (key, field) in &news {
+            assert!(all[key].get(field).is_some(), "{key}: {field}");
+        }
+        assert_eq!(all[CLICKS], Value::from(false));
+
+        // El otro lo recibe con la 0.15 y luego se actualiza. La segunda vez,
+        // después de haber vuelto a ella.
+        b.sync(&mut folder);
+        for _ in 0..2 {
+            b.saved_by_0_15();
+            assert_ne!(b.items(), all);
+            b.sync(&mut folder);
+            assert_eq!(folder.items, all, "se ha borrado de la carpeta");
+            assert_eq!(b.items(), all, "no ha vuelto");
+            a.sync(&mut folder);
+            assert_eq!(a.items(), all);
+            // (Sin la hora donde la busca la 0.15, ella guarda el estado.)
+            b.edit("sync-estado.json", |state| {
+                assert_eq!(state.get("ultima"), None)
+            });
+        }
+
+        // Quitarlo con las dos en la 0.16 sí llega al otro.
+        allow(&mut tree, None);
+        let path = |name: &str| b.dir.path().join(name);
+        tree.save(&path("sessions.json")).unwrap();
+        clicks(true).save(&path("settings.json")).unwrap();
+        let narrow = View {
+            wide: false,
+            ..wide
+        };
+        ViewStore {
+            views: vec![narrow],
+        }
+        .save(&path(crate::views::FILE))
+        .unwrap();
+        workspaces(&guardia)
+            .save(&path(crate::workspaces::FILE))
+            .unwrap();
+        b.sync(&mut folder);
+        a.sync(&mut folder);
+        let left = a.items();
+        assert_eq!(left, b.items());
+        for (key, field) in &news {
+            assert_eq!(left[key].get(field), None, "{key}: {field}");
+        }
+        assert_eq!(left[CLICKS], Value::from(true));
+    }
+
+    /// Lo acordado dice qué no conocía esta versión, para que la siguiente no
+    /// lo tome por borrado aquí.
+    #[test]
+    fn what_this_version_does_not_know_is_noted_for_the_next_one() {
+        let mut tree = Tree::default();
+        let a = host("a");
+        tree.upsert_session(None, a.clone());
+        let known = items(&tree);
+        let key = format!("s/{}", a.id);
+        let mut theirs = known.clone();
+        theirs.get_mut(&key).unwrap()["campo_futuro"] = Value::from(7);
+        theirs.insert("x/cosa".into(), serde_json::json!({"dato": 1}));
+        let mut state = SyncState::default();
+        state.remember(Uuid::new_v4(), theirs.clone());
+        let noted = state.history[0].unknown.clone().unwrap();
+        let fields = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        assert_eq!(
+            noted,
+            Unknown::from([
+                (key.clone(), fields(&["campo_futuro"])),
+                ("x/cosa".into(), fields(&[])),
+            ])
+        );
+
+        // La siguiente ya los conoce, y no están en sus ficheros: vuelven.
+        let mut base = theirs.clone();
+        forget_unknown(&mut base, &known, &noted);
+        assert_eq!(merge(&base, &known, &theirs, &none()).local, theirs);
+        // Uno que ella sí tenía y se ha quitado, se quita.
+        let mut base = theirs.clone();
+        forget_unknown(&mut base, &known, &Unknown::new());
+        assert_eq!(merge(&base, &known, &theirs, &none()).remote, known);
+        // Y si se ha borrado el equipo entero, también.
+        let mut base = theirs.clone();
+        forget_unknown(&mut base, &Items::new(), &noted);
+        let merged = merge(&base, &Items::new(), &theirs, &none());
+        assert!(!merged.remote.contains_key(&key), "{merged:?}");
     }
 
     #[test]
