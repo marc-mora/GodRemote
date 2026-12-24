@@ -255,17 +255,23 @@ pub fn launch_line(server: &str, ask: bool) -> Option<String> {
 /// Con `asked`, se le ha dado una contraseña.
 fn why(out: &Output, asked: bool) -> String {
     let errors = String::from_utf8_lossy(&out.stderr);
-    // La contraseña puede ser buena y no tener derecho a esto. Lo dice en la
-    // misma línea en la que la ha pedido.
-    let forbidden = errors.lines().find(|line| {
-        ["sudoers", "not allowed", "no está autorizado"]
-            .iter()
-            .any(|words| line.contains(words))
-    });
-    if asked && let Some(line) = forbidden {
+    // La contraseña puede ser buena y no tener derecho a esto, o no poder
+    // arrancarse. Lo dice en la misma línea en la que la ha pedido.
+    let line_with = |words: &[&str]| {
+        let line = errors
+            .lines()
+            .find(|line| words.iter().any(|words| line.contains(words)))?;
         let detail = line.rsplit(": ").next().unwrap_or(line);
-        let detail = crate::containers::shown(detail, 200);
-        return trf!("sudo no lo permite: {detalle}", detalle = detail);
+        Some(crate::containers::shown(detail, 200))
+    };
+    if asked {
+        if let Some(detail) = line_with(&["sudoers", "not allowed", "no está autorizado"]) {
+            return trf!("sudo no lo permite: {detalle}", detalle = detail);
+        }
+        // (De la contraseña se queja sin nombrar lo que iba a lanzar.)
+        if let Some(detail) = line_with(SERVERS) {
+            return format!("{}: {detail}", tr("sudo no dejó abrir el sftp-server"));
+        }
     }
     let mut said = errors
         .lines()
@@ -605,6 +611,10 @@ mod tests {
             let expected = format!("sudo no lo permite: {said_by_sudo}");
             assert_eq!(why(&out(&prompted), true), expected);
         }
+        // Ni que no pueda arrancarlo.
+        let prompted = "[sudo] password for ana: sudo: /usr/lib/sftp-server: command not found";
+        let expected = "sudo no dejó abrir el sftp-server: command not found";
+        assert_eq!(why(&out(prompted), true), expected);
 
         // Caracteres de control, de los que invierten la escritura, y de
         // más: nada de eso llega tal cual.
