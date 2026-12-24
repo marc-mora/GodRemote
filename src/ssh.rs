@@ -15,6 +15,7 @@ use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::console::{self, Guest, Started};
 use crate::i18n::tr;
 use crate::keys::{CertInfo, CertValidity};
 use crate::model::{AuthMethod, Session};
@@ -38,6 +39,12 @@ pub struct ConnShared {
     /// servidor aceptó el reenvío: sin él no se atienden los canales de
     /// agente que abra.
     pub agent_forward: Mutex<Option<crate::agent::AgentKind>>,
+    /// Los túneles del equipo, que abre la primera consola y comparten las
+    /// demás.
+    pub tunnels: tunnels::Carried,
+    /// Turno para pedir esos dos reenvíos: con dos consolas que lleguen a la
+    /// vez, la segunda se encuentra ya puestos los de la primera.
+    forwarding: tokio::sync::Mutex<()>,
 }
 
 /// Conexión SSH autenticada. Mantiene vivo el salto (bastión) por el que
@@ -596,12 +603,36 @@ impl client::Handler for ClientHandler {
     }
 }
 
+/// Espera a que el servidor conteste a lo último que se ha pedido en el
+/// canal: si lo acepta.
+async fn accepted(channel: &mut russh::Channel<client::Msg>) -> bool {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => break true,
+                Some(ChannelMsg::Failure) | Some(ChannelMsg::Close) | None => break false,
+                Some(_) => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// Pide el reenvío del agente en el canal y espera la respuesta.
 async fn request_agent(
     channel: &mut russh::Channel<client::Msg>,
     handle: &SshHandle,
     emit: &Emit,
 ) -> Result<()> {
+    // Ya lo lleva la conexión (por otra consola): es uno y vale para todas.
+    // Se pide también en este canal por los servidores que lo dan a cada
+    // sesión; los que no (OpenSSH) lo niegan, y no pasa nada.
+    if handle.shared.agent_forward.lock().unwrap().is_some() {
+        channel.agent_forward(true).await?;
+        accepted(channel).await;
+        return Ok(());
+    }
     // El mismo agente con el que se autenticaría: el de OpenSSH o Pageant.
     let kind = match crate::agent::pick().await {
         Ok(kind) => kind,
@@ -614,18 +645,7 @@ async fn request_agent(
         }
     };
     channel.agent_forward(true).await?;
-    let accepted = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Success) => break true,
-                Some(ChannelMsg::Failure) | Some(ChannelMsg::Close) | None => break false,
-                Some(_) => {}
-            }
-        }
-    })
-    .await
-    .unwrap_or(false);
-    if accepted {
+    if accepted(channel).await {
         *handle.shared.agent_forward.lock().unwrap() = Some(kind);
         emit(TermEvent::Status(
             match kind {
@@ -1767,6 +1787,31 @@ pub fn spawn_shell(
     cols: u16,
     rows: u16,
 ) -> TermBackend {
+    spawn(rt, None, endpoint, prompter, cols, rows)
+}
+
+/// Abre otra consola por una conexión que ya está abierta (véase
+/// [`crate::console`]). `endpoint` es para conectar de nuevo si el servidor
+/// no la admite ahí.
+pub fn spawn_console(
+    rt: &tokio::runtime::Handle,
+    guest: Guest,
+    endpoint: Endpoint,
+    prompter: Prompter,
+    cols: u16,
+    rows: u16,
+) -> TermBackend {
+    spawn(rt, Some(guest), endpoint, prompter, cols, rows)
+}
+
+fn spawn(
+    rt: &tokio::runtime::Handle,
+    guest: Option<Guest>,
+    endpoint: Endpoint,
+    prompter: Prompter,
+    cols: u16,
+    rows: u16,
+) -> TermBackend {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel();
     let waker = prompter.waker.clone();
@@ -1775,7 +1820,16 @@ pub fn spawn_shell(
             let _ = ev_tx.send(ev);
             waker();
         });
-        let result = run_shell(&endpoint, &prompter, cmd_rx, cols, rows, emit.clone()).await;
+        let result = run_shell(
+            &endpoint,
+            guest,
+            &prompter,
+            cmd_rx,
+            cols,
+            rows,
+            emit.clone(),
+        )
+        .await;
         emit(TermEvent::Closed(result.err().map(|e| format!("{e:#}"))));
     });
     TermBackend {
@@ -1786,12 +1840,36 @@ pub fn spawn_shell(
 
 type Emit = Arc<dyn Fn(TermEvent) + Send + Sync>;
 
+/// Pide en el canal que las aplicaciones gráficas lleguen a `forward`.
+/// Devuelve si el servidor lo acepta.
+async fn ask_x11(channel: &mut russh::Channel<client::Msg>, forward: &X11Forward) -> Result<bool> {
+    channel
+        .request_x11(
+            true,
+            false,
+            crate::x11::COOKIE_PROTOCOL,
+            forward.fake_cookie_hex(),
+            forward.screen(),
+        )
+        .await?;
+    Ok(accepted(channel).await)
+}
+
 /// Pide el reenvío X11 en el canal y espera la respuesta del servidor.
 async fn request_x11(
     channel: &mut russh::Channel<client::Msg>,
     handle: &SshHandle,
     emit: &Emit,
 ) -> Result<()> {
+    // El servidor da a cada consola su propia pantalla, pero todas llegan
+    // aquí por la misma conexión sin decir de cuál son: van al mismo sitio y
+    // con la misma cookie. Una nueva dejaría sin entrar a las aplicaciones
+    // de las consolas de antes.
+    let shared = handle.shared.x11.lock().unwrap().clone();
+    if let Some(forward) = shared {
+        ask_x11(channel, &forward).await?;
+        return Ok(());
+    }
     let forward = match X11Forward::prepare() {
         Ok(f) => f,
         Err(e) => {
@@ -1802,27 +1880,7 @@ async fn request_x11(
             return Ok(());
         }
     };
-    channel
-        .request_x11(
-            true,
-            false,
-            crate::x11::COOKIE_PROTOCOL,
-            forward.fake_cookie_hex(),
-            forward.screen(),
-        )
-        .await?;
-    let accepted = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Success) => break true,
-                Some(ChannelMsg::Failure) | Some(ChannelMsg::Close) | None => break false,
-                Some(_) => {}
-            }
-        }
-    })
-    .await
-    .unwrap_or(false);
-    if accepted {
+    if ask_x11(channel, &forward).await? {
         let message = if forward.is_embedded() {
             tr(
                 "Reenvío X11 activo: las aplicaciones gráficas se abrirán en la pestaña \
@@ -1841,58 +1899,30 @@ async fn request_x11(
     Ok(())
 }
 
-async fn run_shell(
-    endpoint: &Endpoint,
-    prompter: &Prompter,
-    mut cmd_rx: mpsc::UnboundedReceiver<TermCmd>,
-    cols: u16,
-    rows: u16,
-    emit: Emit,
+/// Pide en el canal lo que lleva una consola además de la shell: el agente y
+/// las aplicaciones gráficas.
+async fn request_forwards(
+    channel: &mut russh::Channel<client::Msg>,
+    handle: &SshHandle,
+    session: &Session,
+    emit: &Emit,
 ) -> Result<()> {
-    let session = &endpoint.session;
-    let status = {
-        let emit = emit.clone();
-        move |s: String| emit(TermEvent::Status(s))
-    };
-    let connected = connect_endpoint(endpoint, prompter, &status).await?;
-    if !connected.to_save.is_empty() {
-        emit(TermEvent::SaveSecrets(connected.to_save));
-    }
-    let handle = connected.handle;
-
-    // Túneles: viven mientras dure esta shell.
-    let tunnel_set = {
-        let emit = emit.clone();
-        let report: tunnels::Report =
-            Arc::new(move |index, status| emit(TermEvent::Tunnel { index, status }));
-        tunnels::start(&handle, &session.tunnels, report).await
-    };
-
-    // tmux: antes de la shell, si se entra en una sesión de tmux y en cuál
-    // (puede que preguntando al usuario).
-    let mut size = (cols, rows);
-    let Some(plan) = crate::tmux::prepare(&handle, session, &mut cmd_rx, &mut size, &*emit).await
-    else {
-        return Ok(());
-    };
-    let mut channel = handle.channel_open_session().await?;
+    let _turn = handle.shared.forwarding.lock().await;
     if session.agent_forwarding {
-        request_agent(&mut channel, &handle, &emit).await?;
+        request_agent(channel, handle, emit).await?;
     }
     if session.x11_forwarding {
-        request_x11(&mut channel, &handle, &emit).await?;
+        request_x11(channel, handle, emit).await?;
     }
-    // El tamaño puede haber cambiado mientras se conectaba.
-    let (mut cols, mut rows) = size;
-    while let Ok(cmd) = cmd_rx.try_recv() {
-        match cmd {
-            TermCmd::Resize { cols: c, rows: r } => (cols, rows) = (c, r),
-            TermCmd::Close => return Ok(()),
-            TermCmd::Input(_) => {}
-        }
-    }
-    // Con el tamaño en píxeles, para los programas que muestran imágenes
-    // (chafa, tmux…).
+    Ok(())
+}
+
+/// Pide el terminal del canal. Con el tamaño en píxeles, para los programas
+/// que muestran imágenes (chafa, tmux…).
+async fn request_terminal(
+    channel: &russh::Channel<client::Msg>,
+    (cols, rows): (u16, u16),
+) -> Result<()> {
     let (width, height) = crate::terminal::pixel_size(cols, rows);
     channel
         .request_pty(
@@ -1905,11 +1935,131 @@ async fn run_shell(
             &[],
         )
         .await?;
-    match plan.command(cols, rows) {
-        Some(command) => channel.exec(true, command).await?,
-        None => channel.request_shell(true).await?,
+    Ok(())
+}
+
+async fn run_shell(
+    endpoint: &Endpoint,
+    guest: Option<Guest>,
+    prompter: &Prompter,
+    mut cmd_rx: mpsc::UnboundedReceiver<TermCmd>,
+    cols: u16,
+    rows: u16,
+    emit: Emit,
+) -> Result<()> {
+    let session = &endpoint.session;
+    let status = {
+        let emit = emit.clone();
+        move |s: String| emit(TermEvent::Status(s))
+    };
+    // Otra consola: por la conexión que ya hay, si el servidor la admite.
+    let (link, place, chosen) = match guest {
+        Some(guest) => (Some(guest.link), guest.place, guest.chosen),
+        None => (None, None, false),
+    };
+    let mut joined = None;
+    if let Some(link) = link {
+        match console::join(link).await {
+            Ok(opened) => joined = Some(opened),
+            Err(reason) => status(tr(reason).into()),
+        }
+    }
+    let (handle, opened) = match joined {
+        Some((handle, channel)) => (handle, Some(channel)),
+        None => {
+            let connected = connect_endpoint(endpoint, prompter, &status).await?;
+            if !connected.to_save.is_empty() {
+                emit(TermEvent::SaveSecrets(connected.to_save));
+            }
+            (connected.handle, None)
+        }
+    };
+
+    // Túneles: son de la conexión, y viven mientras dure esta shell u otra
+    // de las que van por ella.
+    let tunnel_set = {
+        let emit = emit.clone();
+        let report: tunnels::Report =
+            Arc::new(move |index, status| emit(TermEvent::Tunnel { index, status }));
+        let carried = &handle.shared.tunnels;
+        carried.keep(&handle, &session.tunnels, report).await
+    };
+    if let Some(running) = tunnel_set.running.clone().filter(|r| !r.is_empty()) {
+        emit(TermEvent::Tunnels(running));
+    }
+
+    // tmux: antes de la shell, si se entra en una sesión de tmux y en cuál
+    // (puede que preguntando al usuario).
+    let mut size = (cols, rows);
+    let Some(plan) = crate::tmux::prepare(&handle, session, &mut cmd_rx, &mut size, &*emit).await
+    else {
+        return Ok(());
+    };
+    let mut channel = match opened {
+        Some(channel) => channel,
+        None => handle.channel_open_session().await?,
+    };
+    request_forwards(&mut channel, &handle, session, &emit).await?;
+    // El tamaño puede haber cambiado mientras se conectaba.
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        match cmd {
+            TermCmd::Resize { cols, rows } => size = (cols, rows),
+            TermCmd::Close => {
+                // (La conexión puede seguir, con otras consolas.)
+                let _ = channel.close().await;
+                return Ok(());
+            }
+            TermCmd::Input(_) => {}
+        }
+    }
+    request_terminal(&channel, size).await?;
+    // Lo que la shell ya ha escrito cuando se da por abierta.
+    let mut greeting = vec![];
+    match (plan.command(size.0, size.1), &place) {
+        (Some(command), _) => channel.exec(true, command).await?,
+        (None, None) => channel.request_shell(true).await?,
+        // En una carpeta. Si no se puede, la shell de siempre.
+        (None, Some(place)) => {
+            let started = console::start(&mut channel, place, &mut cmd_rx, &mut size).await?;
+            let entered = match started {
+                Some(Started::Shell { output, entered }) => {
+                    greeting = output;
+                    entered
+                }
+                Some(Started::Closed) => {
+                    let _ = channel.close().await;
+                    return Ok(());
+                }
+                Some(Started::Useless) if handle.is_closed() => {
+                    bail!("{}", tr("Se perdió la conexión con el servidor"))
+                }
+                Some(Started::Useless) => {
+                    channel = handle.channel_open_session().await?;
+                    request_forwards(&mut channel, &handle, session, &emit).await?;
+                    request_terminal(&channel, size).await?;
+                    channel.request_shell(true).await?;
+                    Some(false)
+                }
+                None => {
+                    channel.request_shell(true).await?;
+                    Some(false)
+                }
+            };
+            if chosen && entered == Some(false) {
+                status(
+                    tr(
+                        "No se ha podido entrar en esa carpeta: la consola empieza en la de \
+                         inicio.",
+                    )
+                    .into(),
+                );
+            }
+        }
     }
     emit(TermEvent::Connected(Some(handle.clone())));
+    if !greeting.is_empty() {
+        emit(TermEvent::Data(greeting));
+    }
 
     let mut exit_status = None;
     // La pestaña se cerró desde aquí (no es una caída de la conexión).

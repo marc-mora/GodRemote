@@ -149,6 +149,10 @@ fn read_until(backend: &TermBackend, text: &mut String, want: &str, limit: Durat
                 }
             }
             Ok(TermEvent::Closed(error)) => return Seen::Closed(error),
+            // La conexión por la que va, para «Otra consola aquí».
+            Ok(TermEvent::Carrier(carrier)) if carrier.upgrade().is_some() => {
+                text.push_str("[conexión]");
+            }
             Ok(_) | Err(_) => {}
         }
     }
@@ -387,6 +391,7 @@ fn containers_are_listed_entered_and_followed_over_ssh() {
         Duration::from_secs(20),
     );
     assert_eq!(seen, Seen::Found, "{text}");
+    assert!(text.contains("[conexión]"), "{text}");
     // Con un tamaño propio.
     shell
         .cmd

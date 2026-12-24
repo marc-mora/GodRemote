@@ -855,7 +855,9 @@ async fn run(
     serve(fs, Some(ssh), cmd_rx, emit).await;
 
     let _ = sftp.close().await;
-    if owned {
+    // Con una consola abierta desde aquí la conexión sigue: la cortará ella
+    // cuando se cierre.
+    if owned && !handle.shared.tunnels.in_use().await {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "es").await;
     }
     Ok(())

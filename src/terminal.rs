@@ -49,6 +49,8 @@ mod notice;
 // «⬆ Elevar a root»: abrir una shell de root en la sesión que ya está
 // abierta (sin conectarse otra vez).
 pub mod root;
+// «Otra consola aquí»: por la conexión de este terminal y en su carpeta.
+pub mod another;
 
 pub use images::{ImageInfo, Protocol, pixel_size, set_images};
 pub use integration::{Integration, result_text, set_integration};
@@ -73,6 +75,12 @@ pub enum TermEvent {
         index: usize,
         status: crate::tunnels::TunnelStatus,
     },
+    /// La consola se ha sumado a una conexión que ya llevaba estos túneles
+    /// (véase `crate::console`).
+    Tunnels(Vec<crate::tunnels::TunnelStatus>),
+    /// Por dónde va la shell de un contenedor. (La conexión no llega con
+    /// [`TermEvent::Connected`]: es del equipo, no del contenedor.)
+    Carrier(std::sync::Weak<crate::ssh::SshConnection>),
     /// Lo que pasa con tmux al conectar (véase `crate::tmux`).
     Tmux(crate::tmux::Event),
     /// Fin de la sesión, con el error si lo hubo.
@@ -851,6 +859,9 @@ pub struct TerminalView {
     sftp_requested: bool,
     /// Se ha pedido «🌐 Navegador» en el menú (lo recoge la aplicación).
     browser_requested: bool,
+    /// Se ha pedido «Otra consola aquí», en el menú o con su atajo (lo recoge
+    /// la aplicación).
+    console_requested: bool,
     /// Ajuste del tamaño de letra respecto al del tema (botones A+ / A−,
     /// Ctrl + rueda): el zoom de esta pestaña.
     pub font_delta: f32,
@@ -945,6 +956,12 @@ pub struct TerminalView {
     /// «⬆ Elevar a root»: en qué anda la shell de root de esta pestaña
     /// (véase `root`).
     root: root::Elevation,
+    /// Se ha abierto en la carpeta de otra o en una del explorador (véase
+    /// `another`): las órdenes al conectar podrían sacarla de ella, así que
+    /// no se envían hasta que vuelva a conectar.
+    placed: bool,
+    /// Es la shell de un contenedor, y por dónde va (véase `another`).
+    container: Option<another::Container>,
 }
 
 /// Límites del zoom de una pestaña (puntos sobre el tamaño del tema) y
@@ -986,6 +1003,7 @@ impl TerminalView {
             picking: Default::default(),
             sftp_requested: false,
             browser_requested: false,
+            console_requested: false,
             font_delta: 0.0,
             scroll_accum: 0.0,
             zoom_accum: 0.0,
@@ -1026,6 +1044,8 @@ impl TerminalView {
             tmux: Default::default(),
             extras: Default::default(),
             root: Default::default(),
+            placed: false,
+            container: None,
         }
     }
 
@@ -1154,6 +1174,7 @@ impl TerminalView {
         self.tmux.restarted();
         // La shell de root de la conexión anterior ya no existe.
         self.root_reset();
+        self.placed = false;
         // Lo que la conexión anterior dejara a medias no sigue en la nueva.
         self.extras.splitter.reset();
         self.extras.links.close();
@@ -1202,6 +1223,11 @@ impl TerminalView {
         self.want_focus = true;
     }
 
+    /// Ha pedido el teclado y aún no se ha pintado para tomarlo.
+    pub fn awaits_focus(&self) -> bool {
+        self.want_focus
+    }
+
     fn note(&mut self, color: u8, text: &str) {
         let line = format!("\r\x1b[{color}m{text}\x1b[0m\r\n");
         self.local_output(line.as_bytes());
@@ -1245,7 +1271,7 @@ impl TerminalView {
                     self.was_connected = true;
                     // Con tmux, solo si la sesión es nueva: lo dirá la orden
                     // de enganche.
-                    if !self.on_connect.is_empty() && !self.tmux.awaiting() {
+                    if !self.on_connect.is_empty() && !self.tmux.awaiting() && !self.placed {
                         self.login_wait = Some((std::time::Instant::now(), None));
                     }
                 }
@@ -1317,6 +1343,11 @@ impl TerminalView {
                     }
                     self.tunnels[index] = Some(status);
                 }
+                // (De los que no se pudieron abrir ya avisó la primera.)
+                TermEvent::Tunnels(statuses) => {
+                    self.tunnels = statuses.into_iter().map(Some).collect();
+                }
+                TermEvent::Carrier(connection) => self.set_carrier(connection),
                 TermEvent::Tmux(event) => {
                     if let Some(note) = self.tmux.event(event) {
                         self.note(33, &note);
@@ -2397,8 +2428,11 @@ impl TerminalView {
                     ui.close();
                 }
                 // Sobre la conexión SSH de este terminal, mientras siga viva.
-                if self.ssh.is_some() {
+                if self.offers_console() {
                     ui.separator();
+                    self.console_requested |= another::menu_entry(ui);
+                }
+                if self.ssh.is_some() {
                     if ui
                         .button(tr("📂 Abrir SFTP"))
                         .on_hover_text(tr("Explorar ficheros sobre esta misma conexión"))
@@ -2433,6 +2467,10 @@ impl TerminalView {
         self.note_open_menus(ui.ctx());
         if let Some((link, by_server)) = open_link {
             self.open_link(ui.ctx(), link, by_server);
+        }
+        if self.console_requested {
+            // (La abre la ventana principal, aunque este vaya en otra.)
+            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
         self.save_image_dialog();
         if paste_request {

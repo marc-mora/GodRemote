@@ -1,7 +1,7 @@
 //! Túneles SSH: reenvío local (`-L`), remoto (`-R`) y dinámico SOCKS5 (`-D`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,6 +28,8 @@ pub type Report = Arc<dyn Fn(usize, TunnelStatus) + Send + Sync>;
 #[derive(Default)]
 pub struct TunnelSet {
     tasks: Vec<JoinHandle<()>>,
+    /// Cómo ha quedado cada uno, en su orden.
+    statuses: Vec<TunnelStatus>,
 }
 
 impl Drop for TunnelSet {
@@ -38,36 +40,88 @@ impl Drop for TunnelSet {
     }
 }
 
+/// Los túneles del equipo que lleva una conexión. Son de la conexión, no de
+/// una consola: los abre la primera y siguen mientras quede alguna de las
+/// que van por ella (véase `crate::console`).
+#[derive(Default)]
+pub struct Carried(tokio::sync::Mutex<Weak<TunnelSet>>);
+
+/// Los túneles con los que se queda una consola.
+pub(crate) struct Kept {
+    /// Mientras se conserve, siguen en marcha.
+    _set: Arc<TunnelSet>,
+    /// Ya los llevaba la conexión: cómo están.
+    pub running: Option<Vec<TunnelStatus>>,
+}
+
+impl Carried {
+    /// Se queda con los que ya lleva la conexión o, si no lleva ninguno, los
+    /// pone en marcha (y entonces cuenta cómo ha ido con `report`). Dos
+    /// consolas que lleguen a la vez no los abren dos veces: la segunda
+    /// espera.
+    pub(crate) async fn keep(
+        &self,
+        handle: &SshHandle,
+        tunnels: &[Tunnel],
+        report: Report,
+    ) -> Kept {
+        let mut current = self.0.lock().await;
+        if let Some(set) = current.upgrade() {
+            let running = Some(set.statuses.clone());
+            return Kept { _set: set, running };
+        }
+        let set = Arc::new(start(handle, tunnels, report).await);
+        *current = Arc::downgrade(&set);
+        Kept {
+            _set: set,
+            running: None,
+        }
+    }
+
+    /// Queda alguna consola en la conexión (con túneles o sin ellos).
+    pub(crate) async fn in_use(&self) -> bool {
+        self.0.lock().await.strong_count() > 0
+    }
+}
+
 /// Pone en marcha los túneles de una sesión sobre una conexión ya abierta.
 pub async fn start(handle: &SshHandle, tunnels: &[Tunnel], report: Report) -> TunnelSet {
     let mut set = TunnelSet::default();
+    // Los remotos que ya se pidieron en esta conexión: el servidor sigue
+    // escuchando hasta que se corta, aunque se cerrara la consola que los
+    // abrió, y no los admite dos veces.
+    let asked: Vec<u32> = {
+        let forwards = handle.shared.remote_forwards.lock().unwrap();
+        forwards.keys().copied().collect()
+    };
     for (index, tunnel) in tunnels.iter().enumerate() {
         let result = match tunnel.kind {
             TunnelKind::Local | TunnelKind::Dynamic => listen(handle.clone(), tunnel.clone()).await,
-            TunnelKind::Remote => remote(handle, tunnel).await.map(|()| None),
+            TunnelKind::Remote => {
+                let standing = asked.contains(&(tunnel.listen_port as u32));
+                remote(handle, tunnel, standing).await.map(|()| None)
+            }
         };
-        match result {
+        let status = match result {
             Ok(task) => {
                 set.tasks.extend(task);
-                report(index, TunnelStatus::Active);
+                TunnelStatus::Active
             }
-            Err(e) => report(index, TunnelStatus::Failed(format!("{e:#}"))),
-        }
+            Err(e) => TunnelStatus::Failed(format!("{e:#}")),
+        };
+        set.statuses.push(status.clone());
+        report(index, status);
     }
     set
 }
 
-async fn remote(handle: &SshHandle, tunnel: &Tunnel) -> Result<()> {
+/// Pide al servidor que escuche. `standing`: ya lo hace desde antes para
+/// esta conexión, así que su negativa no es un fallo.
+async fn remote(handle: &SshHandle, tunnel: &Tunnel, standing: bool) -> Result<()> {
     let host = tunnel.listen_host.trim();
-    match handle.tcpip_forward(host, tunnel.listen_port as u32).await {
-        Ok(_) => {
-            handle.shared.remote_forwards.lock().unwrap().insert(
-                tunnel.listen_port as u32,
-                (tunnel.target_host.trim().to_string(), tunnel.target_port),
-            );
-            Ok(())
-        }
-        Err(_) => bail!(
+    let answer = handle.tcpip_forward(host, tunnel.listen_port as u32).await;
+    if answer.is_err() && !standing {
+        bail!(
             "{}",
             trf!(
                 "el servidor rechazó escuchar en {host}:{port} (¿AllowTcpForwarding / \
@@ -75,8 +129,13 @@ async fn remote(handle: &SshHandle, tunnel: &Tunnel) -> Result<()> {
                 host,
                 port = tunnel.listen_port
             )
-        ),
+        );
     }
+    handle.shared.remote_forwards.lock().unwrap().insert(
+        tunnel.listen_port as u32,
+        (tunnel.target_host.trim().to_string(), tunnel.target_port),
+    );
+    Ok(())
 }
 
 async fn listen(handle: SshHandle, tunnel: Tunnel) -> Result<Option<JoinHandle<()>>> {

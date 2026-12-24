@@ -158,12 +158,14 @@ impl TerminalView {
         changed
     }
 
-    /// En las pruebas, como si se hubieran elegido «Abrir SFTP» y
-    /// «Navegador» en el menú, que solo los ofrece con una conexión SSH.
+    /// En las pruebas, como si se hubieran elegido «Abrir SFTP», «Navegador»
+    /// y «Otra consola aquí» en el menú, que solo los ofrece con una conexión
+    /// SSH.
     #[cfg(test)]
     pub(crate) fn ask_from_menu(&mut self) {
         self.sftp_requested = true;
         self.browser_requested = true;
+        self.console_requested = true;
     }
 
     fn one_click(&self) -> bool {

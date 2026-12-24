@@ -6,8 +6,9 @@
 //! - las de la aplicación (paleta, pestañas): valen con el foco en cualquier
 //!   parte y su pulsación se retira de los eventos antes de que nadie más la
 //!   vea (tampoco llega a los escritorios remotos ni a los campos de texto);
-//! - las del terminal (buscar, indicadores, copiar y pegar): solo con el
-//!   foco en un terminal, y las atiende él mismo (`terminal/keys.rs`).
+//! - las del terminal (buscar, indicadores, copiar y pegar, otra consola):
+//!   solo con el foco en un terminal, y las atiende él mismo
+//!   (`terminal/keys.rs`).
 //!
 //! Copiar y pegar llegan a veces ya convertidos: egui-winit cambia Ctrl+C,
 //! Ctrl+V y Ctrl+X (Comando en macOS; en Windows también Ctrl+Insert,
@@ -57,12 +58,15 @@ pub enum Action {
     Presentation,
     /// Abrir el panel de actividad (véase `crate::activity`).
     Activity,
+    /// Abrir otra consola por la conexión del terminal (véase
+    /// `crate::console`).
+    Console,
 }
 
 impl Action {
     /// En el orden en que se enseñan. Si dos acciones tienen la misma
     /// combinación (un fichero editado a mano), se la queda la primera.
-    pub const ALL: [Action; 14] = [
+    pub const ALL: [Action; 15] = [
         Action::Palette,
         Action::NextTab,
         Action::PreviousTab,
@@ -77,6 +81,9 @@ impl Action {
         Action::NextPrompt,
         Action::Copy,
         Action::Paste,
+        // La última: quien ya hubiera dado su combinación de fábrica a otra
+        // acción la conserva.
+        Action::Console,
     ];
 
     /// Nombre con el que se guarda (no se traduce).
@@ -96,6 +103,7 @@ impl Action {
             Action::Browser => "navegador",
             Action::Presentation => "modo_presentacion",
             Action::Activity => "actividad",
+            Action::Console => "otra_consola",
         }
     }
 
@@ -120,6 +128,7 @@ impl Action {
             Action::Browser => mark!("🌐 Navegador del equipo"),
             Action::Presentation => mark!("🕶 Modo presentación"),
             Action::Activity => mark!("⏱ Panel de actividad"),
+            Action::Console => mark!("Otra consola aquí"),
         }
     }
 
@@ -132,6 +141,7 @@ impl Action {
                 | Action::NextPrompt
                 | Action::Copy
                 | Action::Paste
+                | Action::Console
         )
     }
 
@@ -165,6 +175,7 @@ impl Action {
             Action::Browser => mark!("abrir el navegador del equipo"),
             Action::Presentation => mark!("poner o quitar el modo presentación"),
             Action::Activity => mark!("abrir el panel de actividad"),
+            Action::Console => mark!("abrir otra consola en el mismo equipo"),
         };
         trf!(
             "{shortcut} está reservado para {purpose}",
@@ -205,6 +216,9 @@ impl Action {
             Action::NewTerminal => vec![ctrl_shift(Key::T)],
             Action::CloseTab => vec![ctrl_shift(Key::W)],
             Action::ReopenTab => vec![ctrl_shift(Key::Z)],
+            // La de «otra ventana» de muchos programas. En el terminal,
+            // Ctrl+Mayús+N llegaría igual que Ctrl+N, que sigue libre.
+            Action::Console => vec![ctrl_shift(Key::N)],
             Action::Search => vec![ctrl_shift(Key::F)],
             Action::PreviousPrompt => vec![ctrl_shift(Key::ArrowUp)],
             Action::NextPrompt => vec![ctrl_shift(Key::ArrowDown)],

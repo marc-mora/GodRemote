@@ -70,6 +70,9 @@ pub enum Command {
     /// Abrir el navegador tunelizado del equipo de la pestaña activa
     /// (véase `crate::browser`).
     Browser,
+    /// Abrir otra consola por la conexión de la pestaña activa (véase
+    /// `crate::console`).
+    Console,
     /// La ventana de las copias programadas de carpetas (véase
     /// `crate::sftp::schedule`).
     CopyTasks,

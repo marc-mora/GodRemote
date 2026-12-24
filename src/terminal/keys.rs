@@ -239,9 +239,11 @@ impl TerminalView {
                     self.prompt_shortcut(action == Action::PreviousPrompt);
                 }
             }
-            // Mantener pulsado no repite ni la copia ni el pegado.
+            // Mantener pulsado no repite ni la copia, ni el pegado, ni abre
+            // más de una consola.
             Action::Copy if !repeat => return self.copy_or_pass(&[*shortcut]),
             Action::Paste if !repeat => return self.request_paste(now),
+            Action::Console if !repeat => self.request_console(now),
             // (Las de la aplicación se atienden antes de llegar aquí.)
             _ => {}
         }

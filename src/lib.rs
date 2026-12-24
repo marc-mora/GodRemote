@@ -9,6 +9,7 @@ pub mod browser;
 pub mod cast;
 pub mod checks;
 pub mod cmd_history;
+pub mod console;
 pub mod containers;
 pub mod crash;
 pub mod credentials;

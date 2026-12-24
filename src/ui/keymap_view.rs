@@ -119,7 +119,8 @@ impl KeymapEditor {
         )
         .on_hover_text(tr(
             "Desactivados, esas combinaciones llegan al terminal o al escritorio remoto. Los \
-             atajos del terminal (buscar, indicadores, copiar y pegar) no dependen de esto",
+             atajos del terminal (buscar, indicadores, copiar y pegar, otra consola) no dependen \
+             de esto",
         ));
         egui::CollapsingHeader::new(tr("Atajos de teclado"))
             .id_salt("keymap_editor")

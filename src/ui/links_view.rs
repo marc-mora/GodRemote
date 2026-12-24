@@ -1,6 +1,6 @@
 //! Lo que se pide desde dentro de un terminal y tiene que hacer la
-//! aplicación: abrir un enlace (con un clic o desde el menú), el explorador
-//! SFTP de su equipo o su navegador.
+//! aplicación: abrir un enlace (con un clic o desde el menú), otra consola,
+//! el explorador SFTP de su equipo o su navegador.
 //!
 //! El terminal solo deja la petición. Se recogen aquí las de todas las
 //! pestañas, en un único sitio: da igual que el terminal esté a solas, en el
@@ -27,6 +27,7 @@ struct Asked {
     tab: u64,
     sftp: bool,
     browser: bool,
+    console: bool,
     links: Vec<LinkRequest>,
 }
 
@@ -40,9 +41,11 @@ fn collect(tabs: &mut [Tab]) -> Vec<Asked> {
             tab: tab.id,
             sftp: term.take_sftp_request(),
             browser: term.take_browser_request(),
+            console: term.take_console_request(),
             links: term.take_link_requests(),
         };
-        (asked.sftp || asked.browser || !asked.links.is_empty()).then_some(asked)
+        let any = asked.sftp || asked.browser || asked.console || !asked.links.is_empty();
+        any.then_some(asked)
     };
     tabs.iter_mut().filter_map(ask).collect()
 }
@@ -115,6 +118,11 @@ impl App {
                 && let Some(index) = self.tab_index(asked.tab)
             {
                 self.open_browser_from_tab(index);
+            }
+            if asked.console
+                && let Some(index) = self.tab_index(asked.tab)
+            {
+                self.open_console_from_tab(index);
             }
             for link in asked.links {
                 self.open_link(asked.tab, link);
@@ -352,6 +360,7 @@ mod tests {
             tab,
             sftp: false,
             browser: false,
+            console: false,
             links: vec![LinkRequest {
                 url: url.into(),
                 by_server: false,
@@ -384,6 +393,7 @@ mod tests {
             tab: 8,
             sftp: true,
             browser: true,
+            console: true,
             links: vec![],
         };
         assert_eq!(collect(&mut windows.tabs), [from_menu]);

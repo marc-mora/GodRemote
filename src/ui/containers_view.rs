@@ -30,6 +30,8 @@ struct ShellSpec {
     argv: Vec<String>,
     sudo: bool,
     title: String,
+    /// Es su registro y no una shell.
+    logs: bool,
 }
 
 /// Las ventanas de contenedores abiertas y las pestañas que salieron de
@@ -52,7 +54,11 @@ impl ContainersUi {
 /// Lo que la ventana pide a la aplicación.
 enum Request {
     /// Abrir una pestaña con esta orden.
-    Open { argv: Vec<String>, title: String },
+    Open {
+        argv: Vec<String>,
+        title: String,
+        logs: bool,
+    },
     /// Abrir en un navegador un puerto que publica un contenedor.
     Link(String),
     /// Guardar en la ficha del equipo la opción de sudo.
@@ -321,7 +327,7 @@ impl ContainersWindow {
                     format!("{name} @ {}", self.host_name)
                 };
                 self.message = Some((trf!("Abierta la pestaña «{titulo}»", titulo = title), false));
-                requests.push(Request::Open { argv, title });
+                requests.push(Request::Open { argv, title, logs });
             }
             Some(Chosen::Link(url)) => requests.push(Request::Link(url)),
             Some(Chosen::Ask(pending)) => {
@@ -955,12 +961,13 @@ impl App {
             secrets.append(&mut window.poll());
             for request in window.show(ctx) {
                 match request {
-                    Request::Open { argv, title } => opens.push((
+                    Request::Open { argv, title, logs } => opens.push((
                         ShellSpec {
                             host: window.session.clone(),
                             argv,
                             sudo: window.query.sudo,
                             title,
+                            logs,
                         },
                         window.handle.clone(),
                     )),
@@ -1070,6 +1077,9 @@ impl App {
                 if let Some(host) = &spec.host {
                     view.set_backdrop(host.backdrop.as_ref());
                 }
+                if !spec.logs {
+                    view.set_container_shell();
+                }
                 let target = spec.host.as_ref().map(Session::target).unwrap_or_default();
                 view.log = self.automatic_log(&spec.title, &target);
                 self.push_tab(
@@ -1116,6 +1126,14 @@ impl App {
         let shared = self.live_container_handle(spec.host.as_ref());
         self.open_container_tab(spec, shared);
         true
+    }
+
+    /// «Otra consola aquí» en la shell de un contenedor: otra en el mismo,
+    /// por la conexión de esa pestaña aunque su ventana ya no esté.
+    pub(super) fn open_container_console(&mut self, tab: u64, handle: SshHandle) {
+        if let Some(spec) = self.containers.shells.get(&tab).cloned() {
+            self.open_container_tab(spec, Some(handle));
+        }
     }
 }
 
